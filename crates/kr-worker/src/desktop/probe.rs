@@ -176,9 +176,10 @@ impl Check {
                 bound: Duration::from_secs(20),
             },
             Self::ApplicationLaunch => Effects {
-                performs: "starts one new hidden instance of the platform's own calculator and, \
-                           where it cannot be asked to end, leaves it open and names it; it \
-                           signals no process",
+                performs: "starts one new hidden instance of the platform's own calculator and \
+                           leaves it open, naming it in its answer; it asks no application to \
+                           end, signals none of the processes it finds, and ends only its own \
+                           helper programs, with their groups",
                 reads: "nothing",
                 writes: "nothing of its own: the application this check starts opens no document \
                          and this check gives it nothing to do",
@@ -390,7 +391,7 @@ pub trait Facilities {
 /// The time one check has, from its start to its end.
 ///
 /// Every call a check makes draws on the same deadline: the route's program, the lookup of the
-/// instance it started, the call that ends it. A check that made twenty calls of twenty seconds
+/// instance it started, the reads of it. A check that made twenty calls of twenty seconds
 /// would otherwise take far longer than the twenty seconds it declares.
 #[derive(Clone, Copy, Debug)]
 pub struct Deadline {
@@ -1556,7 +1557,8 @@ mod platform {
     //! element is read out of the accessibility tree through the platform's automation facility,
     //! which needs both the Accessibility grant and the Automation grant for the application being
     //! asked, and a refusal names which. An application is started in the background as a new
-    //! instance, and the instance this check started is the only process it ends.
+    //! instance, which is left open and named: nothing here asks an application to end or signals
+    //! a process it finds, and the only processes it ends are its own helper programs.
 
     use std::path::PathBuf;
 
@@ -1807,14 +1809,13 @@ mod platform {
         }
     }
 
-    /// Starts one new instance of an application in the background, and ends it where it can be
-    /// asked to.
+    /// Starts one new instance of an application in the background, and leaves it open.
     ///
     /// `-g` keeps it behind whatever the person is looking at and `-n` makes it a new instance, so
     /// an application they already have open is not disturbed. The one instance this check looks
     /// at is the process that carries its own mark as its last argument, runs the application's own
-    /// executable and started after the mark was made. Nothing is signalled: an instance that is
-    /// not asked to end, or that does not end, stays open and the answer names it.
+    /// executable and started after the mark was made. Nothing is asked to end and no process it
+    /// finds is signalled: the instance stays open and the answer names it.
     fn application_launch(
         plan: &Plan,
         tool: &str,
@@ -1834,8 +1835,8 @@ mod platform {
         // Hidden, in the background, and without waiting. The launcher's own wait is for the
         // application to exit, and an application that stays open would make a launch that worked
         // look like a check that never answered.
-        // The time to find and end the instance is kept back from the launcher's own, so that a
-        // launcher that runs to the end of its allowance still leaves time to clean up after it.
+        // The time to find the instance is kept back from the launcher's own, so that a launcher
+        // that runs to the end of its allowance still leaves time to look for what it started.
         let ran = bounded(
             check,
             tool,
@@ -1947,7 +1948,7 @@ mod platform {
     /// How long the launch check waits between looks for the instance it started.
     const LAUNCH_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
-    /// The part of the launch check's time that is kept for finding and ending the instance.
+    /// The part of the launch check's time that is kept for finding the instance.
     const CLEANUP_RESERVE: std::time::Duration = std::time::Duration::from_secs(5);
 
     #[cfg(test)]
