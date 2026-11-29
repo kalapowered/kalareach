@@ -490,13 +490,7 @@ pub fn apply<C: Calls>(mut calls: C) -> Result<Protected<C>, Refusal> {
     let _ = calls.suppress_crash_reports();
 
     calls.open_token()?;
-    calls.set_default_list(&threads)?;
     calls.set_token_list(&token)?;
-    read_back(
-        calls.default_list(),
-        &threads,
-        "the token's default list was not as set",
-    )?;
     read_back(
         calls.token_list(),
         &token,
