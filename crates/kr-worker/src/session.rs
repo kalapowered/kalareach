@@ -1643,9 +1643,11 @@ impl Session {
     /// Makes room for a program to be started outside the session's job, and writes the record that
     /// says one was, before the program exists.
     ///
-    /// The write is made here and waited for, under the session's lock: the program is not created
-    /// until the record is on disk, so a program that runs is never one the stored record said
-    /// nothing of.
+    /// The record goes through the thread that keeps the record of what the session owns, as every
+    /// other write of it does, and is waited for under the session's lock: the thread writes in the
+    /// order the records reach it, so an older record that it holds cannot be written after this
+    /// one and take the line away, and the program is not created until the line is on disk. A
+    /// write made on the session's own connection beside the thread would have no such order.
     ///
     /// # Errors
     ///
@@ -1665,18 +1667,28 @@ impl Session {
             .begin_external()
             .map_err(|detail| WorkerError::QuotaExceeded { detail })?;
         let record = owned.record();
-        let session_id = self.config.session_id;
-        let journal = self
-            .journal
-            .as_mut()
+        self.start_owned_writer();
+        let unwritten = || WorkerError::JournalUnavailable {
+            detail: "the record that says a program was started could not be written, so none is \
+                     started"
+                .to_owned(),
+        };
+        let written = self
+            .owned_writer
+            .as_ref()
             .ok_or_else(|| WorkerError::JournalUnavailable {
                 detail: "this session keeps no record of its processes on disk".to_owned(),
-            })?;
-        journal.record_owned(session_id, &record)?;
-        if let Some(writer) = self.owned_writer.as_ref() {
-            writer.submit(record);
+            })?
+            .submit_acknowledged(record);
+        // The answer is waited for on a thread of its own: the wait blocks, and this call can be
+        // made where the executor does not allow a blocking wait.
+        let answer = crate::runtime::off_the_executor(|| {
+            std::thread::scope(|scope| scope.spawn(move || written.blocking_recv()).join())
+        });
+        match answer {
+            Ok(Ok(true)) => Ok(()),
+            _ => Err(unwritten()),
         }
-        Ok(())
     }
 
     /// Records a program the worker started outside the session's job. The closure lists it while
@@ -1689,6 +1701,24 @@ impl Session {
         if let Some(owned) = self.owned.as_mut() {
             owned.add_external(identity, name);
         }
+    }
+
+    /// Holds the next write of the record of what the session owns, for this host's own tests. See
+    /// [`crate::owned_writer::OwnedWriter::hold_next_write`]. It is compiled away in every shipped
+    /// build.
+    ///
+    /// Returns `None` for a session that has no thread writing the record.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn hold_next_owned_write(
+        &self,
+    ) -> Option<(
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    )> {
+        self.owned_writer
+            .as_ref()
+            .map(crate::owned_writer::OwnedWriter::hold_next_write)
     }
 
     /// Returns the profile this session's worker runs under.

@@ -2713,3 +2713,142 @@ async fn a_session_gives_up_waiting_for_a_shell_that_is_still_running_at_the_bou
         "the shell ended once the session was asked to end it"
     );
 }
+
+/// What the stored record of a session says: whether it carries the line that says a program was
+/// started outside the session's job.
+fn stored_says_a_program_was_started(path: &std::path::Path, session_id: SessionId) -> bool {
+    kr_worker::journal::Journal::open(path)
+        .expect("opens the journal")
+        .read_owned(session_id)
+        .expect("reads the record")
+        .is_some_and(|record| {
+            record
+                .limits
+                .contains(&kr_worker::ownership::EXTERNAL_START_LIMIT.to_owned())
+        })
+}
+
+/// KR-REQ-07.63: the record that says a program was started is written in order with every other
+/// write of the record, and the program may exist only once it is on disk.
+///
+/// An older record is in flight in the thread that writes the record: it has been taken and has not
+/// been written. The request that makes room for a program is asked meanwhile. It must not be
+/// answered while the older record is in flight, and when it is answered the stored record carries
+/// the line, which the older record, written first, must not take away: a worker that died between
+/// the answer and the next write would otherwise leave a program running that no record named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_may_start_only_once_the_record_that_says_so_is_on_disk_after_every_older_write() {
+    let host = kr_ipc::testing::TempHost::create();
+    let config = configuration(&host, "exec cat");
+    let session_id = config.session_id;
+    let journal = config.journal_path.clone().expect("a journal file");
+    let mut session = Session::open(config).expect("opens");
+    session.launch().expect("launches");
+    let runtime = std::sync::Arc::new(
+        SessionRuntime::start(
+            session,
+            std::sync::Arc::new(kr_ipc::clock::SystemSharedClock),
+        )
+        .expect("starts"),
+    );
+    assert!(
+        !stored_says_a_program_was_started(&journal, session_id),
+        "control: no program was started yet"
+    );
+
+    // An older record in flight: the thread has it and waits before it writes it. A note changes
+    // what the record says, and a reading of what runs below a server hands the record over.
+    let (arrived, release) = runtime
+        .session()
+        .hold_next_owned_write()
+        .expect("the session has a thread that writes the record");
+    runtime
+        .session()
+        .owned()
+        .expect("the session owns its shell")
+        .note_unestablished("an older reading of the session's processes");
+    let nothing = kr_ipc::identity::current_process_start_identity().expect("a process identity");
+    assert!(runtime.session().read_below_server(&nothing).is_empty());
+    tokio::time::timeout(LIVENESS_DEADLINE, arrived)
+        .await
+        .expect("the thread comes to the record it holds")
+        .expect("the thread says so");
+
+    // The request that makes room for a program, asked while that record is in flight.
+    let (answered, heard) = std::sync::mpsc::channel();
+    let asking = {
+        let runtime = std::sync::Arc::clone(&runtime);
+        std::thread::spawn(move || {
+            let outcome = runtime.session().begin_external();
+            let _ = answered.send(());
+            outcome
+        })
+    };
+    let early = heard.recv_timeout(Duration::from_millis(500));
+    assert!(
+        early.is_err(),
+        "the request was answered while an older record was still in flight, so a program could \
+         have been created before the line was ordered after it"
+    );
+
+    release.send(()).expect("the thread is let go");
+    heard
+        .recv_timeout(LIVENESS_DEADLINE)
+        .expect("the request is answered once the older record is written");
+    asking
+        .join()
+        .expect("the request ended")
+        .expect("room is made for the program");
+    assert!(
+        stored_says_a_program_was_started(&journal, session_id),
+        "the stored record carries the line when the request is answered"
+    );
+
+    // Nothing written afterwards takes it away.
+    runtime.session().owned().expect("owns").note_unestablished("a later reading");
+    assert!(runtime.session().read_below_server(&nothing).is_empty());
+    let (_, gate) = runtime.close(ClosureReason::CloseRequested);
+    gate.release();
+    closure_record(&runtime, "the closure finishes").await;
+    assert!(
+        stored_says_a_program_was_started(&journal, session_id),
+        "the line stays in the stored record after later writes and the closure"
+    );
+}
+
+/// KR-REQ-07.63: no room is made for a program in a session that is closing, and no line is
+/// written for it: nothing the closure has begun to stop would find the program.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_program_is_started_for_a_session_that_is_closing() {
+    let host = kr_ipc::testing::TempHost::create();
+    let config = configuration(&host, "exec cat");
+    let session_id = config.session_id;
+    let journal = config.journal_path.clone().expect("a journal file");
+    let mut session = Session::open(config).expect("opens");
+    session.launch().expect("launches");
+    let runtime = std::sync::Arc::new(
+        SessionRuntime::start(
+            session,
+            std::sync::Arc::new(kr_ipc::clock::SystemSharedClock),
+        )
+        .expect("starts"),
+    );
+    let (first, gate) = runtime.close(ClosureReason::CloseRequested);
+    assert!(first.initiated);
+
+    let refused = runtime
+        .session()
+        .begin_external()
+        .expect_err("a closing session makes no room for a program");
+    assert_eq!(
+        refused.to_protocol_error().code,
+        kr_protocol::error::ErrorCode::SessionClosed,
+        "the refusal says the session is closing: {refused:?}"
+    );
+    gate.release();
+    closure_record(&runtime, "the closure finishes").await;
+    assert!(
+        !stored_says_a_program_was_started(&journal, session_id),
+        "no line was written for a program that was refused"
+    );
+}
