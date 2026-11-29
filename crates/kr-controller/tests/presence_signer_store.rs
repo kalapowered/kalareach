@@ -56,8 +56,13 @@ const BASE_PROOF_HEX: &str = concat!(
     "0606060606060606",
 );
 
-/// The proof above as the build before this one stored the answer of a paired owner device, the
-/// one channel it accepted an answer through: the same bytes with the one text that names the
+/// The device whose answer the planted row holds. The build before this one wrote the device of
+/// each device answer into `signer_device_id`, beside the actor in `answered_by`.
+const ANSWERING_DEVICE: [u8; 16] = [0x31; 16];
+
+/// The proof above as the build before this one stored the answer of a paired owner device. That
+/// build accepted answers through three channels: the bootstrap terminal, owner device presence
+/// and a paired owner device. This is the last: the same bytes with the one text that names the
 /// channel exchanged, and every other byte as it was.
 fn base_device_proof() -> Vec<u8> {
     let signer_channel = [&[0x78_u8, 0x18][..], b"enrolled_presence_signer"].concat();
@@ -271,6 +276,28 @@ fn insert_row(path: &Path, signer: &NewSigner<'_>) -> Result<usize, rusqlite::Er
     )
 }
 
+/// The device an answer is bound to, as the file holds it.
+fn answering_device_of(path: &Path, confirmation: ConfirmationId) -> Option<Vec<u8>> {
+    connection(path)
+        .query_row(
+            "SELECT signer_device_id FROM owner_confirmations WHERE confirmation_id = ?1",
+            [confirmation.get().as_bytes().as_slice()],
+            |row| row.get(0),
+        )
+        .expect("the answer's device column")
+}
+
+/// The signer row an answer is bound to, as the file holds it.
+fn signer_row_of(path: &Path, confirmation: ConfirmationId) -> Option<Vec<u8>> {
+    connection(path)
+        .query_row(
+            "SELECT signer_row_id FROM owner_confirmations WHERE confirmation_id = ?1",
+            [confirmation.get().as_bytes().as_slice()],
+            |row| row.get(0),
+        )
+        .expect("the answer's signer row column")
+}
+
 fn rows_held(path: &Path) -> i64 {
     connection(path)
         .query_row("SELECT COUNT(*) FROM presence_signers", [], |row| {
@@ -280,12 +307,13 @@ fn rows_held(path: &Path) -> i64 {
 }
 
 /// What a registry written by the build before this one holds, read back by this one: the stored
-/// proof of a paired owner device's answer (the one channel that build accepted an answer through,
-/// with no signer row to name), the commitment that embeds one and the answer kept for a request.
-/// The file is this build's own with the signer table and the column dropped and the version put
-/// back, and the rows are planted in the shapes that build wrote. The step that brings the file
-/// forward rewrites none of them, each reads as it was, and each encodes to the bytes it was read
-/// from.
+/// proof of a paired owner device's answer (one of the three channels that build accepted answers
+/// through; it bound the answer to its device in `signer_device_id` and had no signer row to
+/// name), the commitment that embeds one and the answer kept for a request. The file is this
+/// build's own with the signer table and the signer-row column dropped and the version put back,
+/// and the rows are planted in the shapes that build wrote. The step that brings the file forward
+/// rewrites none of them, each reads as it was, each encodes to the bytes it was read from, the
+/// answer stays bound to its device, and it names no signer row.
 #[test]
 fn a_registry_written_at_the_base_reads_back_unchanged() {
     let temp = tempfile::tempdir().expect("a directory on the internal disk");
@@ -316,15 +344,16 @@ fn a_registry_written_at_the_base_reads_back_unchanged() {
         connection
             .execute(
                 "INSERT INTO owner_confirmations (confirmation_id, action, action_digest, request,
-                     channel, signer_key_id, answered_at_ms, answered_by, proof)
+                     channel, signer_key_id, answered_at_ms, answered_by, proof, signer_device_id)
                  VALUES (?1, 'change_host_authority', ?2, ?3, 'paired_owner_device', ?4, 10,
-                     'owner-device', ?5)",
+                     'owner-device', ?5, ?6)",
                 rusqlite::params![
                     proof.request.confirmation_id.get().as_bytes().as_slice(),
                     proof.request.action_digest.as_bytes().as_slice(),
                     kr_cbor::to_canonical_vec(&proof.request).expect("encodes"),
                     proof.signer_key_id.as_bytes().as_slice(),
                     base_proof,
+                    ANSWERING_DEVICE.as_slice(),
                 ],
             )
             .expect("the stored proof");
@@ -366,6 +395,17 @@ fn a_registry_written_at_the_base_reads_back_unchanged() {
     assert_eq!(before[1], earlier);
     assert_eq!(recorded_version(&path), THE_BASES_VERSION);
     assert!(!object_present(&path, "table", "presence_signers"));
+    assert!(!column_present(
+        &path,
+        "owner_confirmations",
+        "signer_row_id"
+    ));
+    let confirmation = proof.request.confirmation_id;
+    assert_eq!(
+        answering_device_of(&path, confirmation),
+        Some(ANSWERING_DEVICE.to_vec()),
+        "the planted answer is bound to its device"
+    );
 
     drop(Registry::open(&path, environment()).expect("brought forward"));
 
@@ -377,6 +417,16 @@ fn a_registry_written_at_the_base_reads_back_unchanged() {
         "signer_row_id"
     ));
     assert_eq!(held(&path), before, "no row was rewritten");
+    assert_eq!(
+        answering_device_of(&path, confirmation),
+        Some(ANSWERING_DEVICE.to_vec()),
+        "the step leaves the answer bound to its device"
+    );
+    assert_eq!(
+        signer_row_of(&path, confirmation),
+        None,
+        "the new column names no signer row for an answer the earlier build wrote"
+    );
     let (_directory, invitations, _signers) = open_rows(&path);
     let accepted = invitations
         .acceptance(proof.request.confirmation_id)
