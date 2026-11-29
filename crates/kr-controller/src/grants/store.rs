@@ -6259,6 +6259,65 @@ mod tests {
         );
     }
 
+    /// KR-REQ-09.09: a refusal kept under a word that a later build wrote reads as a record of an
+    /// action whose outcome is not known, and the answer names the word; a refusal under a code this
+    /// build defines is given back as it was; and text that is not spelt as a code is never copied
+    /// into what is said.
+    #[test]
+    fn a_refusal_kept_under_a_word_no_build_here_defines_names_the_word_and_is_never_a_refusal() {
+        let keep = |code: &str| {
+            let directory = tempfile::tempdir().expect("a directory");
+            let path = directory.path().join("registry.sqlite3");
+            let store = GrantDirectory::open(&path).expect("the store opens");
+            let actor = ActorId::new("local:1").expect("an actor");
+            let digest = Digest256::from_bytes([3; 32]);
+            Connection::open(&path)
+                .expect("the store opens beside the directory's own handle")
+                .execute(
+                    "INSERT INTO authority_receipts
+                         (actor_id, action_id, payload_digest, claimed_at_ms, result, recorded_at_ms,
+                          refusal_code, refusal_detail)
+                     VALUES (?1, ?2, ?3, 1, NULL, 1, ?4, 'no')",
+                    params![
+                        actor.as_str(),
+                        [9u8; 16].as_slice(),
+                        digest.as_bytes().as_slice(),
+                        code
+                    ],
+                )
+                .expect("the receipt is written");
+            let looked_up =
+                store.recorded_action(&actor, ActionId::new(Uuid::from_bytes([9; 16])), &digest);
+            let claimed =
+                store.claim_action(&actor, ActionId::new(Uuid::from_bytes([9; 16])), &digest, 2);
+            (directory, looked_up, claimed.err())
+        };
+        let detail_of = |error: ControllerError| match error {
+            ControllerError::Uncertain { detail } => detail,
+            other => panic!("not an outcome that is not known: {other:?}"),
+        };
+
+        let (_directory, looked_up, claimed) = keep("A_CODE_FROM_A_LATER_BUILD");
+        let detail = detail_of(looked_up.expect_err("a refusal that cannot be read"));
+        assert!(detail.contains("A_CODE_FROM_A_LATER_BUILD"), "{detail}");
+        let detail = detail_of(claimed.expect("a claim over it is refused"));
+        assert!(detail.contains("A_CODE_FROM_A_LATER_BUILD"), "{detail}");
+
+        let (_directory, looked_up, _) = keep("PLUGIN_DISABLED");
+        assert_eq!(
+            looked_up.expect("a refusal under a defined code reads"),
+            Some(ActionRecord::Refused {
+                code: ErrorCode::PluginDisabled,
+                detail: "no".to_owned()
+            })
+        );
+
+        let (_directory, looked_up, _) = keep("run `rm -rf ~` in /Users/someone\n");
+        let detail = detail_of(looked_up.expect_err("a refusal that cannot be read"));
+        assert!(!detail.contains("rm -rf"), "{detail}");
+        assert!(!detail.contains("/Users"), "{detail}");
+    }
+
     /// A policy and the answer to the action that changed it are written together or not at all:
     /// a check that refuses inside the transaction, after the store's lock is held and before the
     /// first write, leaves the policy and the claim as they were, and so does a claim that holds
