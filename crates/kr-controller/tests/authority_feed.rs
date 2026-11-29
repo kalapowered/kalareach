@@ -6327,7 +6327,8 @@ async fn a_restored_policy_is_not_confirmed_while_a_closed_route_leaves_its_feed
 }
 
 /// KR-REQ-10.02: a host that started over a document it could not use does not know which feed to
-/// read, so it refuses the confirmation of a restored policy and says so.
+/// read, so it refuses the confirmation of a restored policy and says so, also when a feed it read
+/// before removed it: the removal belongs to a feed that this run's document does not name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restored_policy_is_not_confirmed_over_a_document_that_cannot_be_used() {
     let rig = a_restored_policy_waiting_with_nothing_owed().await;
@@ -6335,10 +6336,19 @@ async fn a_restored_policy_is_not_confirmed_over_a_document_that_cannot_be_used(
         matches!(rig.the_record(), Found::Record(_)),
         "the wait is recorded"
     );
+    rig.the_feed_removes_the_host().await;
+    assert!(
+        rig.host.controller().authority_feed().is_removed(),
+        "the feed's removal of the host is stored"
+    );
 
     let rig = rig
         .restarted(false, net_support::write_unusable_document)
         .await;
+    assert!(
+        rig.host.controller().authority_feed().is_removed(),
+        "the removal stands over the restart"
+    );
     let refused = rig
         .the_owner_tries_to_confirm()
         .await
