@@ -3239,6 +3239,13 @@ pub enum Audit {
     Incomplete(String),
     /// The record could not be counted.
     Uncountable(String),
+    /// A case with no ledger, of an entry that marks no turn, ended with files in the agent's record
+    /// folder (`account.conversations`): no turn was counted, and a file there is the agent's own
+    /// write, which no turn of the case explains.
+    Written {
+        /// How many files the folder holds.
+        files: u64,
+    },
 }
 
 /// Judges the agent's record of the turns against the `charged` turns of a case that `passed` or
@@ -3265,6 +3272,19 @@ pub struct CaseEnd {
     pub passed: bool,
     /// How many turns the case charged to its ledger.
     pub charged: u64,
+    /// Whether the case has a ledger: a case with a login has one, and a case with none has none.
+    pub ledger: bool,
+}
+
+/// What the end of a case counted in the agent's record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Counted {
+    /// The turns, by the entry's `turn_line`.
+    Turns(Result<Recorded, String>),
+    /// The files of the record folder and no turn: the case has no ledger and the entry no
+    /// `turn_line`, so what the record holds was never read for a turn. The count of files is not
+    /// a count of turns, and never reads as zero turns.
+    Files(Result<u64, String>),
 }
 
 /// What the end of a case read of the agent's record and what it judges of it.
@@ -3272,12 +3292,19 @@ pub struct CaseEnd {
 pub struct EndRead {
     /// What the end judges.
     pub audit: Audit,
-    /// The count that the judgement stands on.
-    pub recorded: Result<Recorded, String>,
+    /// What the judgement stands on.
+    pub counted: Counted,
 }
 
-/// Reads the agent's record below `relative` in `within` and judges it against the case's end,
-/// as [`turns_recorded`] and [`audit_turns`] do.
+/// Reads the agent's record below `relative` in `within`, the entry's `account.conversations`
+/// folder as [`conversations_relative_in`] gives it, and judges it against the case's end.
+///
+/// A case with a ledger, or an entry with a `turn_line`, has its turns counted and judged as
+/// [`turns_recorded`] and [`audit_turns`] do. A case with no ledger and an entry with no `turn_line`
+/// has no turn to count: only the files of the folder are counted. A folder that is not there holds
+/// none and agrees; any file stops the case ([`Audit::Written`]); a record beyond the bounds is
+/// incomplete; a folder that cannot be read (a link in it, for one) is uncountable, and an unread
+/// folder is never read as empty.
 #[must_use]
 pub fn audit_end(
     account: &Account,
@@ -3298,25 +3325,53 @@ fn audit_end_within(
     end: CaseEnd,
     limits: Limits,
 ) -> EndRead {
+    if !end.ledger && account.turn_line.is_none() {
+        let files = read_record_within(
+            within,
+            pin,
+            relative,
+            limits,
+            &mut |_, _| {},
+            &mut |_, _| {},
+        );
+        let audit = match &files {
+            Ok(0) => Audit::Agrees,
+            Ok(files) => Audit::Written { files: *files },
+            Err(why) if why.starts_with(RECORD_BEYOND_THE_BOUNDS) => Audit::Incomplete(why.clone()),
+            Err(why) => Audit::Uncountable(why.clone()),
+        };
+        return EndRead {
+            audit,
+            counted: Counted::Files(files),
+        };
+    }
     let recorded = turns_recorded_within(account, within, pin, relative, limits);
     EndRead {
         audit: audit_turns(end.passed, end.charged, &recorded),
-        recorded,
+        counted: Counted::Turns(recorded),
     }
 }
 
 /// The turns a case's outcome reports: what the case charged and what the agent's record holds.
+/// Where only the files of the record folder were counted, the outcome gives their number and no
+/// count of turns.
 #[must_use]
-pub fn turns_evidence(recorded: &Result<Recorded, String>, charged: u64) -> Value {
-    json!({
-        "charged": charged,
-        "in_the_agents_record": recorded.as_ref().ok().map(|found| found.turns),
-        "counted_by_occurrence_of_their_line": recorded.as_ref().ok().map(|found| found.unnamed),
-        "record_files_read": recorded.as_ref().ok().map(|found| found.files),
-        "named_by_uuid": recorded.as_ref().ok().map(|found| found.by_uuid),
-        "named_by_a_name_that_is_no_uuid": recorded.as_ref().ok().map(|found| found.by_other_name),
-        "forms_of_the_names_that_are_no_uuid": recorded.as_ref().ok().map(|found| found.forms.clone()),
-    })
+pub fn turns_evidence(counted: &Counted, charged: u64) -> Value {
+    match counted {
+        Counted::Turns(recorded) => json!({
+            "charged": charged,
+            "in_the_agents_record": recorded.as_ref().ok().map(|found| found.turns),
+            "counted_by_occurrence_of_their_line": recorded.as_ref().ok().map(|found| found.unnamed),
+            "record_files_read": recorded.as_ref().ok().map(|found| found.files),
+            "named_by_uuid": recorded.as_ref().ok().map(|found| found.by_uuid),
+            "named_by_a_name_that_is_no_uuid": recorded.as_ref().ok().map(|found| found.by_other_name),
+            "forms_of_the_names_that_are_no_uuid": recorded.as_ref().ok().map(|found| found.forms.clone()),
+        }),
+        Counted::Files(files) => json!({
+            "charged": charged,
+            "record_files_read": files.as_ref().ok(),
+        }),
+    }
 }
 
 /// The leader of a command's process group, from the moment the command is spawned: until its
@@ -5305,15 +5360,157 @@ mod tests {
             "{\"type\":\"task_started\",\"turn_id\":\"019a0000-0000-7000-8000-0000000000aa\"}\n",
         )
         .expect("a conversation");
+        // The entry marks its turns, so the case is counted by them, with a ledger or without one.
+        for ledger in [false, true] {
+            let end = CaseEnd {
+                passed: true,
+                charged: 0,
+                ledger,
+            };
+            let read = audit_end(&account(), &run, &pinned(&run), sessions, end);
+            assert_eq!(read.audit, Audit::Surplus(1), "ledger {ledger}");
+            let evidence = turns_evidence(&read.counted, 0);
+            assert_eq!(evidence["in_the_agents_record"], 1);
+            assert_eq!(evidence["record_files_read"], 1);
+        }
+        std::fs::remove_dir_all(&run).expect("clean up");
+    }
+
+    /// An account of an entry that marks no turn, with the record folder `sessions/{date}`.
+    fn unmarked() -> Account {
+        let mut account = account();
+        account.turn_line = None;
+        account
+    }
+
+    /// A case with no ledger and no `turn_line` agrees where the record folder is not there, and
+    /// where it is there and holds no file: no file, and no turn counted.
+    #[test]
+    fn a_case_with_no_ledger_and_no_turn_line_agrees_where_the_record_folder_holds_no_file() {
+        let run = scratch("end-files-none");
+        let sessions = Path::new("agent-config/sessions");
         let end = CaseEnd {
             passed: true,
             charged: 0,
+            ledger: false,
         };
-        let read = audit_end(&account(), &run, &pinned(&run), sessions, end);
-        assert_eq!(read.audit, Audit::Surplus(1));
-        let evidence = turns_evidence(&read.recorded, 0);
-        assert_eq!(evidence["in_the_agents_record"], 1);
+        for folder_there in [false, true] {
+            if folder_there {
+                std::fs::create_dir_all(run.join("agent-config/sessions/2026")).expect("a folder");
+            }
+            let read = audit_end(&unmarked(), &run, &pinned(&run), sessions, end);
+            assert_eq!(read.audit, Audit::Agrees, "folder there: {folder_there}");
+            assert_eq!(read.counted, Counted::Files(Ok(0)));
+            let evidence = turns_evidence(&read.counted, 0);
+            assert_eq!(evidence["record_files_read"], 0);
+            assert!(
+                evidence.get("in_the_agents_record").is_none(),
+                "no turn count is claimed: {evidence}"
+            );
+        }
+        std::fs::remove_dir_all(&run).expect("clean up");
+    }
+
+    /// The same case stops on a file in the record folder, whatever it holds and however deep it
+    /// lies, and says how many files there are and no count of turns.
+    #[test]
+    fn a_case_with_no_ledger_and_no_turn_line_stops_on_a_file_in_the_record_folder() {
+        let run = scratch("end-files-written");
+        let sessions = Path::new("agent-config/sessions");
+        std::fs::create_dir_all(run.join("agent-config/sessions/2026/07")).expect("a record");
+        let end = CaseEnd {
+            passed: true,
+            charged: 0,
+            ledger: false,
+        };
+        std::fs::write(run.join("agent-config/sessions/2026/07/own.jsonl"), "{}\n")
+            .expect("a file");
+        let read = audit_end(&unmarked(), &run, &pinned(&run), sessions, end);
+        assert_eq!(read.audit, Audit::Written { files: 1 });
+        let evidence = turns_evidence(&read.counted, 0);
         assert_eq!(evidence["record_files_read"], 1);
+        assert!(
+            evidence.get("in_the_agents_record").is_none(),
+            "no turn count is claimed: {evidence}"
+        );
+        std::fs::write(run.join("agent-config/sessions/2026/other.jsonl"), "").expect("a file");
+        let read = audit_end(&unmarked(), &run, &pinned(&run), sessions, end);
+        assert_eq!(read.audit, Audit::Written { files: 2 });
+        std::fs::remove_dir_all(&run).expect("clean up");
+    }
+
+    /// A link in the record folder is not read through and the folder is not read as empty: the
+    /// case is uncountable, and what is said is the link's class and no name.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_record_folder_of_a_case_with_no_turn_line_is_uncountable_and_not_empty() {
+        let run = scratch("end-files-link");
+        let sessions = Path::new("agent-config/sessions");
+        std::fs::create_dir_all(run.join("agent-config/sessions/2026")).expect("a record");
+        std::os::unix::fs::symlink(
+            "elsewhere",
+            run.join("agent-config/sessions/2026/link.jsonl"),
+        )
+        .expect("a link");
+        let end = CaseEnd {
+            passed: true,
+            charged: 0,
+            ledger: false,
+        };
+        let read = audit_end(&unmarked(), &run, &pinned(&run), sessions, end);
+        let Audit::Uncountable(why) = &read.audit else {
+            panic!("a link in the folder is uncountable: {read:?}");
+        };
+        assert!(why.contains("symbolic link"), "{why}");
+        assert!(!why.contains("no line that marks a turn"), "{why}");
+        assert!(!why.contains("link.jsonl"), "no name: {why}");
+        assert_eq!(read.counted, Counted::Files(Err(why.clone())));
+        std::fs::remove_dir_all(&run).expect("clean up");
+    }
+
+    /// A record beyond the audit's bounds is incomplete for a case with no `turn_line` too, and
+    /// none of it is read.
+    #[test]
+    fn a_record_beyond_the_bounds_is_incomplete_for_a_case_with_no_turn_line() {
+        let run = scratch("end-files-bounds");
+        let sessions = Path::new("agent-config/sessions");
+        std::fs::create_dir_all(run.join("agent-config/sessions/2026")).expect("a record");
+        // A sparse file far over the bound: a file of a size that no memory holds.
+        let sparse = std::fs::File::create(run.join("agent-config/sessions/2026/large.jsonl"))
+            .expect("a file");
+        sparse.set_len(256 << 20).expect("a sparse file");
+        let end = CaseEnd {
+            passed: true,
+            charged: 0,
+            ledger: false,
+        };
+        let read = audit_end(&unmarked(), &run, &pinned(&run), sessions, end);
+        let Audit::Incomplete(why) = &read.audit else {
+            panic!("a record beyond the bounds is incomplete: {read:?}");
+        };
+        assert!(why.starts_with(RECORD_BEYOND_THE_BOUNDS), "{why}");
+        assert!(!why.contains("large.jsonl"), "no name: {why}");
+        std::fs::remove_dir_all(&run).expect("clean up");
+    }
+
+    /// A case with a ledger and an entry with no `turn_line` is uncountable: its turns are charged
+    /// and cannot be checked, and the files of its folder are not a substitute.
+    #[test]
+    fn a_case_with_a_ledger_and_no_turn_line_is_uncountable() {
+        let run = scratch("end-ledger-unmarked");
+        let sessions = Path::new("agent-config/sessions");
+        std::fs::create_dir_all(run.join("agent-config/sessions/2026")).expect("a record");
+        let end = CaseEnd {
+            passed: true,
+            charged: 1,
+            ledger: true,
+        };
+        let read = audit_end(&unmarked(), &run, &pinned(&run), sessions, end);
+        let Audit::Uncountable(why) = &read.audit else {
+            panic!("a case with a ledger and no turn_line is uncountable: {read:?}");
+        };
+        assert!(why.contains("no line that marks a turn"), "{why}");
+        assert!(matches!(read.counted, Counted::Turns(Err(_))), "{read:?}");
         std::fs::remove_dir_all(&run).expect("clean up");
     }
 

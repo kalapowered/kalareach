@@ -102,7 +102,7 @@ use kr_e2e_agents::committed;
 use kr_e2e_agents::entry;
 use kr_e2e_agents::forced_removal;
 use kr_e2e_agents::held::{
-    Absent, Audit, CONFIG_DIRECTORY, CaseEnd, EndRead, HeldKeys, ISOLATION_UNPROVEN,
+    Absent, Audit, CONFIG_DIRECTORY, CaseEnd, Counted, EndRead, HeldKeys, ISOLATION_UNPROVEN,
     NEWER_CONFIG_DIRECTORY, PersonGuard, PersonPlan, Recorded, RunScan, Stop, absent_paths,
     absent_paths_in, audit_end, conversations_relative, conversations_relative_in, folder_of,
     grouped_output, kept_panic_text, new_turns, other_agents_refusal, panic_text, person_home,
@@ -4506,7 +4506,7 @@ fn ends(
         let charged = real.ledger.as_ref().map_or(0, Ledger::charged_here);
         evidence["turns"] = serde_json::json!({ "charged": charged });
         if let (Some(run), Ok(())) = (&run, &readable) {
-            let EndRead { audit, recorded } = audit_end(
+            let EndRead { audit, counted } = audit_end(
                 &real.account,
                 run.root(),
                 run.pin(),
@@ -4514,6 +4514,7 @@ fn ends(
                 CaseEnd {
                     passed: result.is_ok(),
                     charged,
+                    ledger: real.ledger.is_some(),
                 },
             );
             match audit {
@@ -4534,7 +4535,10 @@ fn ends(
                                 )
                         },
                     );
-                    let found = recorded.as_ref().ok().cloned().unwrap_or_default();
+                    let found = match &counted {
+                        Counted::Turns(Ok(found)) => found.clone(),
+                        _ => Recorded::default(),
+                    };
                     stops.push((
                         "uncharged_turns",
                         format!(
@@ -4569,8 +4573,17 @@ fn ends(
                     "uncharged_turns",
                     format!("the turns in the agent's record could not be counted: {why}"),
                 )),
+                Audit::Written { files } => stops.push((
+                    "turn_audit_record_written",
+                    format!(
+                        "the case runs with no login and the entry has no line that marks a turn, \
+                         so no turn was counted; the agent's record folder holds {files} file(s), \
+                         and the case is stopped on them because a turn that ran with no login \
+                         cannot be told from another write"
+                    ),
+                )),
             }
-            evidence["turns"] = turns_evidence(&recorded, charged);
+            evidence["turns"] = turns_evidence(&counted, charged);
             // Every configuration directory the run prepared is counted: no prompt is sent to a
             // newer build, so its directory holds no turn.
             let prepared_newer = real
