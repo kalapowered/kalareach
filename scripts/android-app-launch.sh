@@ -223,7 +223,8 @@ import re
 import sys
 
 pid, package = sys.argv[1], sys.argv[2]
-lines = sys.stdin.read().splitlines()
+# The log is read as bytes: a byte that is not UTF-8 is a replacement character.
+lines = sys.stdin.buffer.read().decode("utf-8", "replace").replace("\r", "").splitlines()
 # The renderer processes of the application's own web view, which it names when one is lost.
 renderers = set()
 for line in lines:
@@ -281,7 +282,7 @@ ended() {
     # The wait that found the process gone is over: reading the log is held to a deadline of its own.
     wait_started=0
     printf "android-app-launch: FAIL: the application's process (%s) ended %s\n" "$watched" "$1" >&2
-    dev logcat -d -b all | tr -d '\r' | python3 -I -c "$ended_program" "$watched" "$package" >&2
+    dev logcat -d -b all | python3 -I -c "$ended_program" "$watched" "$package" >&2
     printf 'android-app-launch: %s\n' "$(device_memory)" >&2
     exit 1
 }
@@ -354,7 +355,8 @@ span, floor, seen, watched = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3].spl
 watched = watched if len(watched) == 3 else []
 # The seconds of difference between two readings of the clock and the uptime that are noise.
 noise = 2
-lines = sys.stdin.read().splitlines()
+# The log is read as bytes: a byte that is not UTF-8 is a replacement character, and does not stop the look.
+lines = sys.stdin.buffer.read().decode("utf-8", "replace").replace("\r", "").splitlines()
 
 
 def moment(seconds):
@@ -500,7 +502,7 @@ device_is_quiet() {
     local raw answer status note newest covered shown restarted
     quiet_looks=$((quiet_looks + 1))
     if raw="$(dev shell "date +%s && cat /proc/uptime && cat /proc/meminfo && logcat -v epoch -d -b all && echo oldest && logcat -v epoch -d -b main -m 1" 2> /dev/null)"; then
-        answer="$(printf '%s\n' "$raw" | tr -d '\r' | python3 -I -c "$quiet_program" "$quiet_span" "$quiet_floor_mib" "$quiet_newest_kill" "$quiet_covered")"
+        answer="$(printf '%s\n' "$raw" | python3 -I -c "$quiet_program" "$quiet_span" "$quiet_floor_mib" "$quiet_newest_kill" "$quiet_covered")"
         status=$?
         { IFS= read -r note; IFS= read -r newest; IFS= read -r covered; IFS= read -r shown; IFS= read -r restarted; } <<< "$answer"
         quiet_full_look=$quiet_looks
