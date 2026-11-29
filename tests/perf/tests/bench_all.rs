@@ -248,3 +248,111 @@ fn a_busy_settle_without_the_reference_host_still_measures() {
     );
     assert!(!case.calls().is_empty());
 }
+
+// B2: a reconnect to a real daemon is a step of its own.
+
+const RECONNECT_MET: &str = "## KR-PERF-006 reconnect to a real daemon\n\n  verdict           no measured shortfall, and the target is met on this host\n\n";
+const RECONNECT_MISSED: &str = "## KR-PERF-006 reconnect to a real daemon\n\n  verdict           no measured shortfall, and the target is not met on this host\n\n";
+const ONE_FAILED: &str =
+    "the budget assertion\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n";
+
+#[test]
+fn the_reconnect_case_runs_alone_and_its_record_is_read() {
+    let case = Case::new();
+    case.give(
+        "rec-reconnect_real.kr-controller-reconnect.md",
+        RECONNECT_MET,
+    );
+    let run = case.run(&["--only", "reconnect_real"]);
+    assert_eq!(run.status, Some(0), "{}", run.printed);
+    assert!(case.ran("reconnect_real") && !case.ran("terminal"));
+    assert_eq!(
+        case.calls().matches("network_reconnect_time").count(),
+        2,
+        "the build and the run"
+    );
+    assert!(
+        run.record.contains("step reconnect_real  exit 0"),
+        "{}",
+        run.record
+    );
+    assert!(
+        run.record
+            .contains("outcome           every step that measured it met its target"),
+        "{}",
+        run.record
+    );
+}
+
+#[test]
+fn a_reconnect_log_with_no_result_line_is_no_run() {
+    let case = Case::new();
+    case.give(
+        "rec-reconnect_real.kr-controller-reconnect.md",
+        RECONNECT_MET,
+    );
+    case.give("out-reconnect_real", "nothing ran\n");
+    let run = case.run(&["--only", "reconnect_real"]);
+    assert_eq!(run.status, Some(1), "{}", run.printed);
+    assert!(
+        run.record.contains("the reconnect case did not run"),
+        "{}",
+        run.record
+    );
+}
+
+#[test]
+fn a_reconnect_log_that_counts_two_tests_is_no_run() {
+    let case = Case::new();
+    case.give(
+        "rec-reconnect_real.kr-controller-reconnect.md",
+        RECONNECT_MET,
+    );
+    case.give(
+        "out-reconnect_real",
+        "test result: ok. 2 passed; 0 failed; 0 ignored\n",
+    );
+    let run = case.run(&["--only", "reconnect_real"]);
+    assert!(
+        run.record.contains("the reconnect case did not run"),
+        "{}",
+        run.record
+    );
+}
+
+#[test]
+fn a_reconnect_miss_that_failed_its_assertion_is_a_miss_and_not_a_missing_run() {
+    let case = Case::new();
+    case.give(
+        "rec-reconnect_real.kr-controller-reconnect.md",
+        RECONNECT_MISSED,
+    );
+    case.give("out-reconnect_real", ONE_FAILED);
+    case.give("exit-reconnect_real", "101");
+    let run = case.run(&["--only", "reconnect_real"]);
+    assert_eq!(run.status, Some(1), "{}", run.printed);
+    assert!(
+        run.record.contains("step reconnect_real  exit 101"),
+        "{}",
+        run.record
+    );
+    assert!(
+        run.record
+            .contains("KR-PERF-006's record says the target was missed:"),
+        "{}",
+        run.record
+    );
+    assert!(!run.record.contains("did not run"), "{}", run.record);
+}
+
+#[test]
+fn the_other_steps_neither_build_nor_run_the_reconnect_case() {
+    let case = Case::new();
+    case.give("rec-terminal.kr-term-output-handling.md", TERMINAL_RECORD);
+    case.run(&["--only", "terminal"]);
+    assert!(
+        !case.calls().contains("network_reconnect_time"),
+        "{}",
+        case.calls()
+    );
+}

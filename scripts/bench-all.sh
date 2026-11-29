@@ -11,6 +11,7 @@
 #   terminal      kr-term's output handling                   KR-PERF-007
 #   transport     kr-transport's scheduling and reconnect     KR-PERF-005 and KR-PERF-006
 #   reconnect     kr-client's half of a reconnect             KR-PERF-006
+#   reconnect_real a reconnect to a real daemon on loopback    KR-PERF-006
 #   companion     the companion's semantic display            KR-PERF-008
 #   stress        section 27's 50-session stress run          KR-PERF-001, KR-PERF-003 and
 #                 (tests/perf)                                KR-PERF-007 under the stress
@@ -71,7 +72,7 @@ usage() {
   exit 2
 }
 
-all_steps="performance terminal transport reconnect companion stress descriptions"
+all_steps="performance terminal transport reconnect reconnect_real companion stress descriptions"
 reference=0
 only=""
 while [ "$#" -gt 0 ]; do
@@ -330,6 +331,9 @@ if selected transport; then
 fi
 if selected reconnect; then
   build cargo test --locked --release --no-run -p kr-client --test session
+fi
+if selected reconnect_real; then
+  build cargo test --locked --release --no-run -p kr-controller --test network_reconnect_time
 fi
 if selected companion; then
   build pnpm install --frozen-lockfile
@@ -701,6 +705,16 @@ if selected reconnect; then
     "check             a restoration reaches a painted 120x40 screen inside the 2000 ms budget, once plainly and once after one refused read; the test asserts the budget and prints no figure" \
     "outcome           $(outcome_of reconnect)"
 fi
+if selected reconnect_real; then
+  run_step reconnect_real "KR-PERF-006:kr-controller-reconnect.md" \
+    cargo test --locked --release -p kr-controller --test network_reconnect_time -- --nocapture
+  # The case counts as run when the log holds a result line for exactly one test, whether it passed
+  # or failed its assertion: a failed budget assertion is the case's own answer, and it wrote its
+  # record before it asserted. The log's absence, another count or no result line is no run.
+  if ! awk '/^test result: / { if ($4 + $6 == 1) found = 1 } END { exit !found }' "$evidence/reconnect_real.log"; then
+    add_problem reconnect_real - "the reconnect case did not run"
+  fi
+fi
 if selected companion; then
   # The default reporter is named, because the runner otherwise picks a quieter one in some
   # environments and drops what a passing test printed.
@@ -785,6 +799,7 @@ identifiers_of() {
     terminal) echo "KR-PERF-007" ;;
     transport) echo "KR-PERF-005 KR-PERF-006" ;;
     reconnect) echo "KR-PERF-006" ;;
+    reconnect_real) echo "KR-PERF-006" ;;
     companion) echo "KR-PERF-008" ;;
     stress) echo "KR-PERF-001 KR-PERF-003 KR-PERF-007" ;;
     descriptions) echo "KR-PERF-009" ;;
