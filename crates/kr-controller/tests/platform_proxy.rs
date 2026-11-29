@@ -11,6 +11,7 @@ mod net_support;
 mod connect_proxy;
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
 use std::time::Duration;
 
 use connect_proxy::ConnectProxy;
@@ -21,6 +22,7 @@ use kr_controller::service::net::rendezvous::{Bound, Rendezvous};
 use kr_controller::service::net::rendezvous_https::{HttpsRendezvous, RETRY_BUDGET};
 use kr_crypto::secret::SymmetricKey;
 use kr_ipc::client::LocalClient;
+use kr_ipc::testing::started_environment::StartedEnvironment;
 use kr_protocol::envelope::ActionTarget;
 use kr_protocol::error::ErrorCode;
 use kr_protocol::hostinfo::DoctorStatus;
@@ -383,7 +385,7 @@ async fn a_setting_the_host_cannot_follow_closes_the_route_and_nothing_goes_dire
                 Method::SessionCreate,
                 ActionId::new(kr_ipc::new_uuid()),
                 target(machine.environment_id()),
-                &session_params(machine.environment_id()),
+                &session_params(machine.environment_id(), machine.root()),
             )
             .await
             .expect("the request reaches the daemon")
@@ -490,8 +492,12 @@ async fn local_client(
     (client, guard)
 }
 
-/// A request for a session in no particular shell, in the host's own context.
-fn session_params(environment_id: kr_protocol::ids::EnvironmentId) -> SessionCreateParams {
+/// A request for a session in no particular shell, in the host's own context, with the home of the
+/// case's own tree in its snapshot.
+fn session_params(
+    environment_id: kr_protocol::ids::EnvironmentId,
+    root: &Path,
+) -> SessionCreateParams {
     SessionCreateParams {
         environment_id,
         presentation: Presentation::Invisible,
@@ -500,7 +506,7 @@ fn session_params(environment_id: kr_protocol::ids::EnvironmentId) -> SessionCre
         cwd: Nullable::some("/".to_owned()),
         dimensions: Nullable::null(),
         worker_profile: WorkerProfile::HeadlessUser,
-        environment_snapshot: Vec::new(),
+        environment_snapshot: StartedEnvironment::within(root).snapshot_home(),
         palette: Nullable::null(),
         launch_profile: LaunchProfile::default(),
         terminal: Nullable::null(),
