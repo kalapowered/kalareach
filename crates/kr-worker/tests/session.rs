@@ -2737,7 +2737,8 @@ fn stored_says_a_program_was_started(path: &std::path::Path, session_id: Session
 /// the line, which the older record, written first, must not take away: a worker that died between
 /// the answer and the next write would otherwise leave a program running that no record named.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_program_may_start_only_once_the_record_that_says_so_is_on_disk_after_every_older_write() {
+async fn a_program_may_start_only_once_the_record_that_says_so_is_on_disk_after_every_older_write()
+{
     let host = kr_ipc::testing::TempHost::create();
     let config = configuration(&host, "exec cat");
     let session_id = config.session_id;
@@ -2805,7 +2806,11 @@ async fn a_program_may_start_only_once_the_record_that_says_so_is_on_disk_after_
     );
 
     // Nothing written afterwards takes it away.
-    runtime.session().owned().expect("owns").note_unestablished("a later reading");
+    runtime
+        .session()
+        .owned()
+        .expect("owns")
+        .note_unestablished("a later reading");
     assert!(runtime.session().read_below_server(&nothing).is_empty());
     let (_, gate) = runtime.close(ClosureReason::CloseRequested);
     gate.release();
