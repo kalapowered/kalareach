@@ -554,14 +554,14 @@ impl Descriptions {
         for name in ["rm", "curl", "mv"] {
             kr_ipc::testing::place_script(
                 &bin.join(name),
-                &format!("#!/bin/sh\necho \"{name} $*\" >> \"$STAND_IN_STATE/removals\"\n"),
+                format!("#!/bin/sh\necho \"{name} $*\" >> \"$STAND_IN_STATE/removals\"\n"),
             );
         }
         kr_ipc::testing::place_script(&bin.join("cargo"), "#!/bin/sh\nexit 0\n");
         let release = directory.path().join("target/release");
         kr_ipc::testing::place_script(
             &release.join("kr-describe-bench"),
-            &format!(
+            format!(
                 "#!/bin/sh\ncase \"$*\" in *--manifest*) printf 'w.gguf\\thttps://example.invalid/w\\t5\\t{WEIGHTS_DIGEST}\\n' ;; esac\nexit 0\n"
             ),
         );
