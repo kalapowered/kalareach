@@ -699,7 +699,7 @@ fn the_vitest_and_lane_steps_of_cores_plan_each_name_their_output() {
     .expect("core's plan file");
     let plan: toml::Table = text.parse().expect("a TOML file");
     let steps = plan["step"].as_array().expect("the steps");
-    let mut reading_a_file = 0;
+    let mut reading_a_file = Vec::new();
     for step in steps {
         let table = step.as_table().expect("a step");
         let id = table["id"].as_str().expect("an id");
@@ -707,11 +707,11 @@ fn the_vitest_and_lane_steps_of_cores_plan_each_name_their_output() {
         if reading != "vitest" && reading != "lane" {
             continue;
         }
-        reading_a_file += 1;
         let output = table
             .get("output")
             .and_then(toml::Value::as_str)
             .unwrap_or_else(|| panic!("the step `{id}` reads a file and names no output"));
+        reading_a_file.push((id, output));
         assert!(
             output.starts_with("{evidence}/conformance/"),
             "{id}: {output}"
@@ -726,7 +726,14 @@ fn the_vitest_and_lane_steps_of_cores_plan_each_name_their_output() {
             "the command of `{id}` does not hold {{output}}"
         );
     }
-    assert_eq!(reading_a_file, 5);
+    assert_eq!(reading_a_file.len(), 6, "{reading_a_file:?}");
+    assert!(
+        reading_a_file.contains(&(
+            "phones-the-ios-session-package-s-unit-tests",
+            "{evidence}/conformance/ios-session.json"
+        )),
+        "the iOS session package's step is not among them: {reading_a_file:?}"
+    );
 }
 
 /// The fixture's own plan, with the exit status the set-up step's script is given replaced.
