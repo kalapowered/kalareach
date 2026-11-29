@@ -52,7 +52,7 @@ describe('the package contract', () => {
       'attachments',
       'document'
     ])
-    expect(sdkVersion).toBe('0.1.11')
+    expect(sdkVersion).toBe('0.1.12')
     expect(witVersion).toBe('0.1.0')
   })
 

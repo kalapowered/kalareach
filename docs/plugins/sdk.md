@@ -51,6 +51,15 @@ version before the member, with such a package installed, reads the package's ma
 and stops the whole package, not only its ACP mode. The plugin reference's
 [ACP launch](README.md#acp-launch) section holds the rules.
 
+The `attachments` member of an operation route is in version 0.1.12. It says where the files of a
+prompt go in the request the host writes, for an application that takes files in its prompt; only
+the `prompt_submit` route can state it, and a route that leaves it out is written as before. A
+table that states it needs an `sdk_range` written in release versions only that admits no SDK
+version before 0.1.12, such as `">=0.1.12, <0.2.0"`, and so does a package whose manifest
+contributes attachments, whether or not its table states the member. The package check refuses a
+range that admits an earlier version or has a prerelease part. [What the host writes for its own
+operations](#what-the-host-writes-for-its-own-operations) holds the grammar.
+
 The `hidden_when` member of a selection route is in version 0.1.7. It lists conditions on the
 request: each names a place in the request's message and the strings, booleans or integers that
 place may hold. A request that meets every condition starts a thread that the terminal never shows,
@@ -278,12 +287,34 @@ qualify:
 ```
 
 A hole is a whole value, `{"$": "thread_id"}`, `{"$": "turn_id"}` or `{"$": "text"}`, and the host
-fills it with a JSON string. A prompt needs the thread and the text, a steer the thread, the turn and
+fills it with a JSON string. The fourth hole, `{"$": "attachment_path"}`, belongs to the `item` of an
+attachment route and is allowed nowhere else. A prompt needs the thread and the text, a steer the thread, the turn and
 the text, and a cancellation the thread and the turn. Each method is one the table routes from the
 host to the application and classifies as a mutation, and no two operations share one. A template
 nests at most eight levels, holds at most sixty-four values, and its literals are at most 256 bytes
 without control characters. `reply_turn` is a path inside the table's result member. The table
 needs its `messages` member. An operation a table does not declare is one the host does not send.
+
+The `prompt_submit` operation can also state `attachments`, which says where the files of a prompt
+go:
+
+```json
+"attachments": {
+  "into": { "segments": [{ "type": "member", "name": "input" }] },
+  "item": { "type": "localImage", "path": { "$": "attachment_path" } }
+}
+```
+
+`into` is a path of member names, with no index, to an array that the operation's `params` already
+holds. `item` is an object that holds the hole `{"$": "attachment_path"}` once and no other hole.
+The host appends one copy of `item` for each file, in the order the person attached them, with the
+hole filled by the path of the file under the host's grant. It writes nothing else about a file, and
+the array keeps what it held. The path to the array and `item` together nest at most eight levels,
+since `item` counts one level below the array, and the values of `item` count toward the sixty-four
+of the template. The operation's other holes are as before: `attachment_path` is not one a prompt
+needs. A manifest that declares an attachment contribution with `insertion` of `upstream_upload`
+needs a table whose `prompt_submit` states `attachments`, since no other route sends a file with a
+prompt.
 
 ## The action that answers
 

@@ -209,6 +209,8 @@ fn every_part_of_the_layout_is_a_declared_payload_with_its_hash() {
         "insertion": "native_composer",
         "external_destination": null
     });
+    // A package that contributes attachments states the range that starts at the SDK that sends them.
+    manifest["sdk_range"] = json!(">=0.1.12, <0.2.0");
     let payloads = manifest["payloads"]
         .as_array_mut()
         .expect("the manifest lists payloads");

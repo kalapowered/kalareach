@@ -613,6 +613,24 @@
         }
       ]
     },
+    "AttachmentRoute": {
+      "additionalProperties": false,
+      "description": "Where the files of a prompt go in the request, and what each one is written as.\n\nThe core appends one value to the array named by `into` for each file the prompt carries, in\nthe order the person attached them, each value being `item` with its `attachment_path` hole\nfilled with the path of the file as the core's grant names it. Nothing else about a file\nreaches the application: not its name, its type or its bytes. An array that already holds\nvalues keeps them, and the files follow.",
+      "properties": {
+        "into": {
+          "$ref": "#/$defs/FieldPath",
+          "description": "The array of the request's parameters the files are appended to, as member names from the\nroot of `params`. It has no index segment, and the array is one the operation's `params`\nalready holds, empty or not."
+        },
+        "item": {
+          "description": "What one file is written as: an object that holds the hole `{\"$\": \"attachment_path\"}`\nexactly once and no other hole. It is counted against the template's depth and size where\nit lands, one level below the array."
+        }
+      },
+      "required": [
+        "into",
+        "item"
+      ],
+      "type": "object"
+    },
     "BindingState": {
       "description": "The state of the binding a control belongs to.",
       "oneOf": [
@@ -3334,8 +3352,19 @@
     },
     "OperationRoute": {
       "additionalProperties": false,
-      "description": "One of the core's operations as an application server writes it.\n\nThe core writes a prompt, a steer and a cancellation itself, and this says how the application's\nprotocol spells each: the routed method, the request's parameters with a hole where the thread,\nthe turn or the text goes, and where the reply names the turn it started. Nothing else of what\nthe application reads can be said here, so a package cannot make the core send something it did\nnot qualify.\n\nA hole is a whole value, `{\"$\": \"thread_id\"}`, `{\"$\": \"turn_id\"}` or `{\"$\": \"text\"}`, and the\ncore fills it with a JSON string. Everything else in the template is written as it is.",
+      "description": "One of the core's operations as an application server writes it.\n\nThe core writes a prompt, a steer and a cancellation itself, and this says how the application's\nprotocol spells each: the routed method, the request's parameters with a hole where the thread,\nthe turn or the text goes, and where the reply names the turn it started. Nothing else of what\nthe application reads can be said here, so a package cannot make the core send something it did\nnot qualify.\n\nA hole is a whole value, `{\"$\": \"thread_id\"}`, `{\"$\": \"turn_id\"}` or `{\"$\": \"text\"}`, and the\ncore fills it with a JSON string. Everything else in the template is written as it is. A hole\nthat names `attachment_path` is the one exception: it belongs to the item of an attachment route\nand nowhere else.",
       "properties": {
+        "attachments": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttachmentRoute"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the files a prompt carries go in the request, where the application takes them in\nits prompt. Only a prompt submission can state it. An operation that states none is\nwritten as before, and a prompt that carries files is refused by it."
+        },
         "method": {
           "$ref": "#/$defs/MethodName",
           "description": "The routed method that carries the operation, which travels from the host to the\napplication."

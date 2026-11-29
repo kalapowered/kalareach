@@ -1557,13 +1557,13 @@ export interface ConnectorManifest {
    * What the publisher says about the qualification behind this table.
    */
   qualification_note: Summary | null
-  request_id_path: FieldPath14
+  request_id_path: FieldPath15
   /**
    * How a response is matched to its request.
    */
   response_correlation:
     | {
-        id_path: FieldPath15
+        id_path: FieldPath16
         type: 'matching_id'
       }
     | {
@@ -2119,9 +2119,17 @@ export interface Operations {
  * not qualify.
  *
  * A hole is a whole value, `{"$": "thread_id"}`, `{"$": "turn_id"}` or `{"$": "text"}`, and the
- * core fills it with a JSON string. Everything else in the template is written as it is.
+ * core fills it with a JSON string. Everything else in the template is written as it is. A hole
+ * that names `attachment_path` is the one exception: it belongs to the item of an attachment route
+ * and nowhere else.
  */
 export interface OperationRoute {
+  /**
+   * Where the files a prompt carries go in the request, where the application takes them in
+   * its prompt. Only a prompt submission can state it. An operation that states none is
+   * written as before, and a prompt that carries files is refused by it.
+   */
+  attachments?: AttachmentRoute | null
   /**
    * A native protocol method name in the connector's classification table.
    */
@@ -2137,6 +2145,37 @@ export interface OperationRoute {
    * names one.
    */
   reply_turn?: FieldPath4 | null
+}
+/**
+ * Where the files of a prompt go in the request, and what each one is written as.
+ *
+ * The core appends one value to the array named by `into` for each file the prompt carries, in
+ * the order the person attached them, each value being `item` with its `attachment_path` hole
+ * filled with the path of the file as the core's grant names it. Nothing else about a file
+ * reaches the application: not its name, its type or its bytes. An array that already holds
+ * values keeps them, and the files follow.
+ */
+export interface AttachmentRoute {
+  into: FieldPath14
+  /**
+   * What one file is written as: an object that holds the hole `{"$": "attachment_path"}`
+   * exactly once and no other hole. It is counted against the template's depth and size where
+   * it lands, one level below the array.
+   */
+  item: {
+    [k: string]: unknown
+  }
+}
+/**
+ * The array of the request's parameters the files are appended to, as member names from the
+ * root of `params`. It has no index segment, and the array is one the operation's `params`
+ * already holds, empty or not.
+ */
+export interface FieldPath14 {
+  /**
+   * The path segments, from the root of the message.
+   */
+  segments: FieldSegment[]
 }
 /**
  * Where a package says its native bridge is placed.
@@ -2327,7 +2366,7 @@ export interface ProtocolPin {
  * recursive descent. The broker evaluates it against every framed message on the forwarding
  * path, so it must cost a fixed number of lookups.
  */
-export interface FieldPath14 {
+export interface FieldPath15 {
   /**
    * The path segments, from the root of the message.
    */
@@ -2340,7 +2379,7 @@ export interface FieldPath14 {
  * recursive descent. The broker evaluates it against every framed message on the forwarding
  * path, so it must cost a fixed number of lookups.
  */
-export interface FieldPath15 {
+export interface FieldPath16 {
   /**
    * The path segments, from the root of the message.
    */
@@ -4133,7 +4172,7 @@ export interface ActionDeclaration {
  * One declared parameter bound to a field of an upstream request.
  */
 export interface ParameterBinding {
-  field: FieldPath16
+  field: FieldPath17
   /**
    * The declared parameter supplying the value.
    */
@@ -4142,7 +4181,7 @@ export interface ParameterBinding {
 /**
  * Where the value goes in the upstream request.
  */
-export interface FieldPath16 {
+export interface FieldPath17 {
   /**
    * The path segments, from the root of the message.
    */

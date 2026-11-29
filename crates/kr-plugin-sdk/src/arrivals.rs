@@ -44,6 +44,12 @@ pub struct Arrival {
     pub carried_by: fn(&Value) -> bool,
 }
 
+/// The SDK version the route of a prompt's files (`OperationRoute.attachments`) arrived at.
+///
+/// A package that contributes attachments is held to it as well: no host before this one sends a
+/// file of a prompt, so a contribution an earlier host reads is one it could never carry out.
+pub const PROMPT_ATTACHMENTS: &str = "0.1.12";
+
 /// Every member that arrived inside a level, in the order it did.
 pub const ARRIVALS: &[Arrival] = &[
     Arrival {
@@ -80,6 +86,19 @@ pub const ARRIVALS: &[Arrival] = &[
         member: "launch_variables",
         sdk_version: crate::launch_variables::ARRIVAL,
         carried_by: |table| table.get("launch_variables").is_some(),
+    },
+    // Where the files of a prompt go. A table that does not state it writes a prompt as it did.
+    Arrival {
+        definition: "OperationRoute",
+        member: "attachments",
+        sdk_version: PROMPT_ATTACHMENTS,
+        carried_by: |table| {
+            table["operations"].as_object().is_some_and(|operations| {
+                operations
+                    .values()
+                    .any(|route| route.get("attachments").is_some())
+            })
+        },
     },
 ];
 

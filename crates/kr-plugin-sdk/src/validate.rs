@@ -20,14 +20,15 @@ use cap_std::fs::{Dir, OpenOptions};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::arrivals::ARRIVALS;
+use crate::arrivals::{ARRIVALS, PROMPT_ATTACHMENTS};
 use crate::capability::PluginCapability;
 use crate::connector::{
-    BrokerTransport, ConnectorManifest, DecisionDestination, DecisionResponse, FieldPath,
-    FieldSegment, Framing, MAX_CLASSIFIED_METHODS, MAX_DECISION_VALUE_BYTES, MAX_FIELD_PATH_DEPTH,
-    MAX_OBSERVED_ROUTES, MAX_REQUEST_CONDITIONS, MAX_RESPONSE_METHODS, MAX_TEMPLATE_DEPTH,
-    MAX_TEMPLATE_LITERAL_BYTES, MAX_TEMPLATE_NODES, MethodClass, Observation, Operations,
-    RequestCondition, ResponseCorrelation, RouteDirection, TemplateHole, paths_overlap,
+    AttachmentRoute, BrokerTransport, ConnectorManifest, DecisionDestination, DecisionResponse,
+    FieldPath, FieldSegment, Framing, MAX_CLASSIFIED_METHODS, MAX_DECISION_VALUE_BYTES,
+    MAX_FIELD_PATH_DEPTH, MAX_OBSERVED_ROUTES, MAX_REQUEST_CONDITIONS, MAX_RESPONSE_METHODS,
+    MAX_TEMPLATE_DEPTH, MAX_TEMPLATE_LITERAL_BYTES, MAX_TEMPLATE_NODES, MethodClass, Observation,
+    OperationRoute, Operations, RequestCondition, ResponseCorrelation, RouteDirection,
+    TemplateHole, paths_overlap,
 };
 use crate::digest::PayloadDigest;
 use crate::effect::{
@@ -50,7 +51,7 @@ use crate::plugin::{
 use crate::presentation::{
     Control, MAX_CONTROLS, MAX_DOCUMENT_NODES, NodeBody, PresentationManifest,
 };
-use crate::version::{VersionRange, sdk_version, wit_version};
+use crate::version::{PackageVersion, VersionRange, sdk_version, wit_version};
 
 /// A stable code for one kind of finding.
 ///
@@ -1445,6 +1446,26 @@ fn check_range_holds_arrival(
     }
 }
 
+/// Why a package's `sdk_range` cannot be held to the SDK version a member arrived at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FloorFault {
+    /// The range has a prerelease part, which the check cannot decide.
+    Prerelease,
+    /// The range admits an SDK version below the one the member arrived at.
+    AdmitsBelow,
+}
+
+/// Holds a range to the SDK version a member arrived at, and says how it fails to be.
+fn floor_fault(range: &VersionRange, arrived: &PackageVersion) -> Option<FloorFault> {
+    if range.has_a_prerelease() {
+        Some(FloorFault::Prerelease)
+    } else if range.admits_a_version_below(arrived) {
+        Some(FloorFault::AdmitsBelow)
+    } else {
+        None
+    }
+}
+
 /// The finding for a package whose `sdk_range` excludes the SDK version this build implements, or
 /// none when the range admits it. A range with no upper bound (`>=0.2.0`) is refused when it
 /// excludes this version, like any other; one that admits this version is another finding
@@ -1675,7 +1696,51 @@ fn check_manifest(
                 "an attachment contribution that accepts no bytes or no files accepts nothing",
             ));
         }
+        // No host before the one that sends the files of a prompt could carry out what a package
+        // contributes, whatever the table says, so the range starts there.
+        check_contribution_floor(&manifest.sdk_range, report);
+        // An upload to the upstream travels as the prompt's files, in the route the table spells
+        // for the prompt. No other route sends one: an action of the attachment class is refused by
+        // the host where a table declares no operation to carry it, so it is no route here.
+        if attachments.insertion == AttachmentInsertion::UpstreamUpload
+            && !connector.is_some_and(routes_a_prompts_files)
+        {
+            report.push(Finding::at(
+                FindingCode::ConnectorTableInvalid,
+                CONNECTOR_FILE,
+                "the manifest declares an upload to the upstream, and the table's prompt_submit routes none: no host sends the files of a prompt another way",
+            ));
+        }
     }
+}
+
+/// Holds the range of a package that contributes attachments to the first SDK that sends them.
+fn check_contribution_floor(range: &VersionRange, report: &mut Report) {
+    let arrived = PackageVersion::parse(PROMPT_ATTACHMENTS)
+        .expect("PROMPT_ATTACHMENTS is a semantic version");
+    let says = match floor_fault(range, &arrived) {
+        None => return,
+        Some(FloorFault::Prerelease) => format!(
+            "has a prerelease part: the check cannot decide a range with a prerelease part, so state the range with release versions only, for example `>={PROMPT_ATTACHMENTS}, <0.2.0`"
+        ),
+        Some(FloorFault::AdmitsBelow) => "admits an SDK version below it".to_owned(),
+    };
+    report.push(Finding::at(
+        FindingCode::AttachmentWithoutCapability,
+        MANIFEST_FILE,
+        format!(
+            "the package contributes attachments, which hosts send from SDK {PROMPT_ATTACHMENTS}, and its sdk_range {range} {says}"
+        ),
+    ));
+}
+
+/// Whether a table's prompt submission says where the files of a prompt go.
+fn routes_a_prompts_files(table: &ConnectorManifest) -> bool {
+    table
+        .operations
+        .as_ref()
+        .and_then(|operations| operations.prompt_submit.as_ref())
+        .is_some_and(|route| route.attachments.is_some())
 }
 
 /// Checks that an action's implementation can produce its effect and reaches only what the package
@@ -3219,6 +3284,8 @@ fn check_connector(connector: &ConnectorManifest, report: &mut Report) {
 struct TemplateWalk {
     nodes: usize,
     holes: BTreeSet<TemplateHole>,
+    /// How many times each hole is written, which `holes` does not say.
+    uses: BTreeMap<TemplateHole, usize>,
     problems: Vec<String>,
 }
 
@@ -3246,9 +3313,10 @@ fn walk_template(value: &serde_json::Value, depth: usize, walk: &mut TemplateWal
                 match TemplateHole::of(value) {
                     Some(hole) => {
                         walk.holes.insert(hole);
+                        *walk.uses.entry(hole).or_default() += 1;
                     }
                     None => walk.problems.push(format!(
-                        "an object with the member {:?} is a hole, which holds only {:?} naming thread_id, turn_id or text",
+                        "an object with the member {:?} is a hole, which holds only {:?} naming thread_id, turn_id, text or attachment_path",
                         TemplateHole::MEMBER,
                         TemplateHole::MEMBER
                     )),
@@ -3356,6 +3424,18 @@ fn check_operations(connector: &ConnectorManifest, operations: &Operations, repo
                 ));
             }
         }
+        if let Some(attachments) = route.attachments.as_ref() {
+            if name == "prompt_submit" {
+                check_attachment_route(name, route, attachments, walk.nodes, report);
+            } else {
+                table_invalid(
+                    report,
+                    format!(
+                        "the operation {name} states attachments, which only prompt_submit carries"
+                    ),
+                );
+            }
+        }
         if let Some(turn) = route.reply_turn.as_ref() {
             check_field_path(turn, &format!("the operation {name}'s reply turn"), report);
             if !starts_with_member(turn, messages.result.as_str()) {
@@ -3369,6 +3449,127 @@ fn check_operations(connector: &ConnectorManifest, operations: &Operations, repo
                 );
             }
         }
+    }
+}
+
+/// Where the array of a route's files is, in the parameters the operation writes.
+enum Landing {
+    /// The parameters hold no such member, or the path leaves them by an index.
+    Absent,
+    /// The path names something that is not an array.
+    NotAnArray,
+    /// The path names an array.
+    Array,
+}
+
+/// Follows member names from the root of an operation's parameters.
+fn landing(params: &serde_json::Value, into: &FieldPath) -> Landing {
+    let mut here = params;
+    for segment in &into.segments {
+        let FieldSegment::Member { name } = segment else {
+            return Landing::Absent;
+        };
+        match here.as_object().and_then(|members| members.get(name)) {
+            Some(next) => here = next,
+            None => return Landing::Absent,
+        }
+    }
+    if here.is_array() {
+        Landing::Array
+    } else {
+        Landing::NotAnArray
+    }
+}
+
+/// Checks where a prompt's files go: an array the parameters hold, named by member names, and one
+/// object to append for each file that holds the file's path once and nothing else the core fills in.
+///
+/// The object is counted where it lands, one level below the array, with the template it joins:
+/// the path to the array and the object stay inside the template's depth, and its values count
+/// toward the template's size. `params_nodes` is what the operation's own template holds.
+fn check_attachment_route(
+    name: &str,
+    route: &OperationRoute,
+    attachments: &AttachmentRoute,
+    params_nodes: usize,
+    report: &mut Report,
+) {
+    let owner = format!("the operation {name}'s attachments");
+    check_field_path(&attachments.into, &owner, report);
+    if attachments
+        .into
+        .segments
+        .iter()
+        .any(|segment| matches!(segment, FieldSegment::Index { .. }))
+    {
+        table_invalid(
+            report,
+            format!(
+                "{owner} go into a path with an index segment; the array is named by member names only"
+            ),
+        );
+    } else if !attachments.into.segments.is_empty() {
+        let into = dotted(&attachments.into);
+        match landing(&route.params, &attachments.into) {
+            Landing::Absent => table_invalid(
+                report,
+                format!("{owner} go into {into}, which its parameters do not hold"),
+            ),
+            Landing::NotAnArray => table_invalid(
+                report,
+                format!("{owner} go into {into}, which is not an array"),
+            ),
+            Landing::Array => {}
+        }
+    }
+    let item = &attachments.item;
+    if !item.is_object() {
+        table_invalid(report, format!("{owner} item is not an object"));
+        return;
+    }
+    if TemplateHole::of(item).is_some() {
+        table_invalid(
+            report,
+            format!("{owner} item is the hole itself; an item is an object that holds the hole"),
+        );
+        return;
+    }
+    // One level below the array, which is as deep as the path to it is long.
+    let mut walk = TemplateWalk::default();
+    walk_template(item, attachments.into.segments.len() + 1, &mut walk);
+    for problem in &walk.problems {
+        table_invalid(report, format!("{owner} item: {problem}"));
+    }
+    let paths = walk
+        .uses
+        .get(&TemplateHole::AttachmentPath)
+        .copied()
+        .unwrap_or(0);
+    if paths != 1 {
+        table_invalid(
+            report,
+            format!("{owner} item holds attachment_path {paths} times; it holds it once"),
+        );
+    }
+    for hole in walk.uses.keys() {
+        if *hole != TemplateHole::AttachmentPath {
+            table_invalid(
+                report,
+                format!(
+                    "{owner} item fills in {}; an item holds attachment_path and no other hole",
+                    hole.as_str()
+                ),
+            );
+        }
+    }
+    if params_nodes <= MAX_TEMPLATE_NODES && params_nodes + walk.nodes > MAX_TEMPLATE_NODES {
+        table_invalid(
+            report,
+            format!(
+                "the operation {name}'s template with its attachments item holds {} values; the most is {MAX_TEMPLATE_NODES}",
+                params_nodes + walk.nodes
+            ),
+        );
     }
 }
 
