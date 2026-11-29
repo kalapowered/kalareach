@@ -381,12 +381,16 @@ fn the_markers_of_a_prompt_are_written_together_or_not_at_all() {
 fn the_store_is_made_empty_at_version_one_and_opened_again_changes_nothing() {
     let mut harness = Harness::create();
     let connection = Connection::open(side_path(&harness)).expect("opens");
-    let version: i64 = connection
+    let version: Result<i64, String> = connection
         .query_row("SELECT version FROM prompt_markers_schema", [], |row| {
             row.get(0)
         })
-        .expect("version");
-    assert_eq!(version, kr_transfer::prompt_markers::SCHEMA_VERSION);
+        .map_err(|error| error.to_string());
+    assert_eq!(
+        version,
+        Ok(kr_transfer::prompt_markers::SCHEMA_VERSION),
+        "the store beside the journal holds its schema version"
+    );
     assert_eq!(fence(&harness), 0);
     assert!(markers(&harness).is_empty());
     let created = draft(&harness);

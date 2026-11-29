@@ -5112,23 +5112,23 @@ mod tests {
             let store = Store::open(&path, environment()).expect("opens");
             let side = rusqlite::Connection::open(PromptMarkers::beside(&path))
                 .expect("the store of prompt markers is there");
-            let read = |sql: &str| -> i64 {
+            let read = |sql: &str| -> std::result::Result<i64, String> {
                 side.query_row(sql, [], |row| row.get(0))
-                    .expect("reads the store of prompt markers")
+                    .map_err(|error| error.to_string())
             };
             assert_eq!(
                 read("SELECT version FROM prompt_markers_schema"),
-                crate::prompt_markers::SCHEMA_VERSION,
+                Ok(crate::prompt_markers::SCHEMA_VERSION),
                 "version {version}"
             );
             assert_eq!(
                 read("SELECT COUNT(*) FROM prompt_markers"),
-                0,
+                Ok(0),
                 "version {version}: the store is made empty"
             );
             assert_eq!(
                 read("SELECT through_seq FROM prompt_marker_restart"),
-                0,
+                Ok(0),
                 "version {version}: the fence reads nought"
             );
             let after = row_counts(&path);
