@@ -5500,6 +5500,40 @@ fn an_action_kept_under_a_word_no_build_here_defines_is_answered_as_an_outcome_n
     assert!(detail.starts_with("it was refused"), "{detail}");
     assert!(detail.contains("A_CODE_FROM_A_LATER_BUILD"), "{detail}");
 
+    // A repeat of that action is answered from the same record, never as a fresh refusal.
+    let repeat = service.workspace_create(
+        &actor,
+        &WorkspaceCreateParams {
+            project_repository_id: ProjectRepositoryId::new(Uuid::from_bytes([0x75; 16])),
+            label: "a repeat".to_owned(),
+            kind: WorkspaceKind::SharedExisting,
+            isolation: Nullable(None),
+            policy: InclusionPolicy {
+                dirty_files: InclusionChoice::Include,
+                untracked_files: InclusionChoice::Include,
+                submodules: InclusionChoice::Exclude,
+                binary_files: InclusionChoice::Exclude,
+                generated_artefacts: InclusionChoice::Exclude,
+            },
+            base_revision: Nullable(None),
+            base_change_set_id: Nullable(None),
+            destination: Nullable(None),
+            preview_only: false,
+        },
+        Some(&kr_project::store::Action {
+            actor_id: actor.clone(),
+            action_id: Uuid::from_bytes([1; 16]),
+            method: "workspace.create".to_owned(),
+            payload_digest: digest,
+        }),
+    );
+    let refused = repeat.expect_err("the repeat is answered from the record");
+    assert_eq!(refused.code(), ErrorCode::OutcomeUnknown);
+    assert!(
+        refused.to_string().contains("A_CODE_FROM_A_LATER_BUILD"),
+        "{refused}"
+    );
+
     let (code, detail) = answer(2, "PERMISSION_DENIED");
     assert_eq!(code, ErrorCode::PermissionDenied);
     assert_eq!(detail, "it was refused");
