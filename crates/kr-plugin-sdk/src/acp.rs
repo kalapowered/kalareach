@@ -18,6 +18,8 @@
 //! not state it means what it meant before: the host starts no agent of the package in ACP mode
 //! from it.
 
+use std::collections::BTreeSet;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -116,6 +118,59 @@ pub struct AcpMember {
 }
 
 impl AcpMember {
+    /// What is wrong with the member, each problem as a sentence that begins "the acp member".
+    ///
+    /// One list for the package check, the worker and any reader of the member, so that a table that
+    /// passes the check is one the host's client can run.
+    #[must_use]
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        if self.protocol_version != PROTOCOL_VERSION {
+            problems.push(format!(
+                "the acp member names protocol version {}, and the host speaks {PROTOCOL_VERSION} only",
+                self.protocol_version
+            ));
+        }
+        let mut kinds = BTreeSet::new();
+        for kind in &self.allowed_kinds {
+            if !kinds.insert(*kind) {
+                problems.push(format!(
+                    "the acp member lists the kind {} twice",
+                    kind.as_str()
+                ));
+            }
+        }
+        if self.text_prefixes.len() > MAX_TEXT_PREFIXES {
+            problems.push(format!(
+                "the acp member lists {} prefixes, over the limit of {MAX_TEXT_PREFIXES}",
+                self.text_prefixes.len()
+            ));
+        }
+        let mut prefixes = BTreeSet::new();
+        for prefix in &self.text_prefixes {
+            let mut characters = prefix.chars();
+            let is_one_punctuation = matches!(
+                (characters.next(), characters.next()),
+                (Some(character), None) if character.is_ascii_punctuation()
+            );
+            if !is_one_punctuation {
+                problems.push(format!(
+                    "the acp member lists the prefix {prefix} but a prefix is one ASCII punctuation character"
+                ));
+            } else if !prefixes.insert(prefix.as_str()) {
+                problems.push(format!("the acp member lists the prefix {prefix} twice"));
+            }
+        }
+        for required in REQUIRED_TEXT_PREFIXES {
+            if !prefixes.contains(required) {
+                problems.push(format!(
+                    "the acp member does not list the refused prefix {required}"
+                ));
+            }
+        }
+        problems
+    }
+
     /// Whether the tool kind `name` is one a person may allow once under this member.
     #[must_use]
     pub fn allows_kind(&self, name: &str) -> bool {
