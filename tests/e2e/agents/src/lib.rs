@@ -74,8 +74,8 @@ pub mod account;
 pub mod acp_agent;
 #[cfg(unix)]
 pub mod build;
-#[cfg(all(unix, test))]
-mod committed;
+#[cfg(unix)]
+pub mod committed;
 #[cfg(unix)]
 pub mod confine;
 #[cfg(unix)]

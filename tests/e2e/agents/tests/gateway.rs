@@ -98,6 +98,7 @@ use std::time::{Duration, Instant};
 
 use kr_e2e_agents::account::{KEY_SCAN_VARIABLE, Ledger, run_files_holding};
 use kr_e2e_agents::build::{self, Account, Build, InstallSwitch, Probe};
+use kr_e2e_agents::committed;
 use kr_e2e_agents::entry;
 use kr_e2e_agents::forced_removal;
 use kr_e2e_agents::held::{
@@ -378,7 +379,10 @@ impl Chosen {
     /// file, the generation is not one, the entry is one a real start refuses
     /// ([`entry::refuse_real_start`]), or the package's manifest cannot be read: nothing has
     /// started.
-    fn from_environment() -> Self {
+    ///
+    /// `login` is whether the case starts with a login: a start with none sends no prompt, so the
+    /// entry's want of a `turn_line` does not refuse it.
+    fn from_environment(login: bool) -> Self {
         let named = |variable: &str| {
             std::env::var_os(variable)
                 .filter(|value| !value.is_empty())
@@ -417,10 +421,11 @@ impl Chosen {
             generation.is_absolute() && generation.join("root.json").is_file(),
             "{GENERATION_VARIABLE} names no generation (an absolute directory with a root.json)"
         );
-        Self::of(build::read_build(&path), generation).unwrap_or_else(|why| panic!("{why}"))
+        Self::of(build::read_build(&path), generation, login).unwrap_or_else(|why| panic!("{why}"))
     }
 
-    /// The agent of `build`, with its package installed from the generation at `generation`.
+    /// The agent of `build`, with its package installed from the generation at `generation`, for a
+    /// start with a `login` or with none.
     ///
     /// # Errors
     ///
@@ -431,8 +436,8 @@ impl Chosen {
     ///
     /// Panics where the package's manifest cannot be read from the generation, or is not the digest
     /// the generation's index names.
-    fn of(build: Build, generation: PathBuf) -> Result<Self, String> {
-        entry::refuse_real_start(&build).map_err(|why| {
+    fn of(build: Build, generation: PathBuf, login: bool) -> Result<Self, String> {
+        entry::refuse_real_start(&build, login).map_err(|why| {
             format!("{BUILD_VARIABLE} names an entry that a real start refuses: {why}")
         })?;
         let plugin = PluginId::new(&build.package).map_err(|why| {
@@ -4899,7 +4904,10 @@ fn run_case_in(
         let asked = std::env::var_os(PROBE_ONLY_VARIABLE).is_some_and(|value| !value.is_empty());
         let probe_only =
             probe_only_mode(setup, asked, real_asked).unwrap_or_else(|why| panic!("{why}"));
-        (Chosen::from_environment(), probe_only)
+        (
+            Chosen::from_environment(!setup.no_login && !probe_only),
+            probe_only,
+        )
     }) {
         Ok(read) => read,
         Err(panic) => {
@@ -10360,6 +10368,7 @@ fn the_agent_of_an_entry_that_a_real_start_refuses_is_not_chosen() {
         Chosen::of(
             entry_of_another_package(&serde_json::json!({})),
             PathBuf::from("/no/generation"),
+            false,
         )
         .err()
     });
@@ -10371,6 +10380,31 @@ fn the_agent_of_an_entry_that_a_real_start_refuses_is_not_chosen() {
             && said.contains("isolation contract"),
         "{said}"
     );
+}
+
+/// A start with no login sends no prompt, so the entry of an agent with an account and no
+/// `turn_line` is chosen for it, and the choice goes on to the package's manifest, which no
+/// generation here holds; a start with a login is refused for the want before that.
+#[test]
+fn the_agent_of_an_entry_with_no_turn_line_is_chosen_for_a_start_with_no_login_alone() {
+    let chosen = |login: bool| {
+        std::panic::catch_unwind(move || {
+            Chosen::of(
+                committed::build_of("kalareach/claude-code"),
+                PathBuf::from("/no/generation"),
+                login,
+            )
+            .err()
+        })
+    };
+    let refused = chosen(true)
+        .expect("a start with a login is refused before the package's manifest is read")
+        .expect("the agent of an entry with no turn_line was chosen for a start with a login");
+    assert!(refused.contains("turn_line"), "{refused}");
+    let went_on = chosen(false)
+        .expect_err("the choice for a start with no login goes on to the package's manifest");
+    let said = panic_text(&*went_on);
+    assert!(said.contains("the generation's index"), "{said}");
 }
 
 /// A case that drives the gateway for an agent with no gateway, and no account either, ends as not

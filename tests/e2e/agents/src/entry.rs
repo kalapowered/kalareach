@@ -488,13 +488,18 @@ pub fn missing_for(build: &Build, case: &str, probe_only: bool) -> Option<String
 }
 
 /// Refuses a real start of `build` with every reason [`check`] gives, joined; nothing where it
-/// gives none.
+/// gives none. A start with no `login` sends no prompt and counts no turn, so the entry's want of
+/// a `turn_line` ([`Refusal::NoTurnLine`]) is no reason to refuse it; every other reason holds.
 ///
 /// # Errors
 ///
 /// Returns what the entry lacks for a real start.
-pub fn refuse_real_start(build: &Build) -> Result<(), String> {
-    let refusals = check(build).refusals;
+pub fn refuse_real_start(build: &Build, login: bool) -> Result<(), String> {
+    let refusals: Vec<Refusal> = check(build)
+        .refusals
+        .into_iter()
+        .filter(|refusal| login || *refusal != Refusal::NoTurnLine)
+        .collect();
     if refusals.is_empty() {
         Ok(())
     } else {
@@ -987,12 +992,14 @@ mod tests {
     fn a_real_start_is_refused_for_a_non_codex_entry_with_no_missing_member() {
         let mut opencode = build_of("kalareach/opencode");
         opencode.missing = None;
-        let why = refuse_real_start(&opencode)
-            .expect_err("an entry that has no `missing` member is refused");
-        assert!(why.contains("no `missing` member"), "{why}");
         let mut codex = build_of("kalareach/codex");
         codex.missing = None;
-        assert_eq!(refuse_real_start(&codex), Ok(()));
+        for login in [false, true] {
+            let why = refuse_real_start(&opencode, login)
+                .expect_err("an entry that has no `missing` member is refused");
+            assert!(why.contains("no `missing` member"), "{why}");
+            assert_eq!(refuse_real_start(&codex, login), Ok(()));
+        }
     }
 
     /// A case that reads a field the entry lists as missing is stopped, naming the field and the
@@ -1119,11 +1126,15 @@ mod tests {
             check(&unnamed).refusals,
             vec![Refusal::NoPinnedFile("the newer build")]
         );
-        let why = refuse_real_start(&unnamed).expect_err("a newer build with no pinned file");
-        assert_eq!(
-            why,
-            "the entry names no pinned file for the newer build, so a real start of it is refused"
-        );
+        for login in [false, true] {
+            let why =
+                refuse_real_start(&unnamed, login).expect_err("a newer build with no pinned file");
+            assert_eq!(
+                why,
+                "the entry names no pinned file for the newer build, so a real start of it is \
+                 refused"
+            );
+        }
     }
 
     /// A build the entry names no pinned file for is refused, whichever build it is.
@@ -1136,14 +1147,16 @@ mod tests {
             vec![Refusal::NoPinnedFile("the pinned build")],
             "the pinned build has no pinned file"
         );
-        assert_eq!(
-            refuse_real_start(&pinned),
-            Err(
-                "the entry names no pinned file for the pinned build, so a real start of it is \
-                 refused"
-                    .to_owned()
-            )
-        );
+        for login in [false, true] {
+            assert_eq!(
+                refuse_real_start(&pinned, login),
+                Err(
+                    "the entry names no pinned file for the pinned build, so a real start of it is \
+                     refused"
+                        .to_owned()
+                )
+            );
+        }
     }
 
     /// The runtime of a script or a wheel has no digest in the entry; the report names it as placed,
@@ -1191,18 +1204,50 @@ mod tests {
     /// A real start is refused with every reason the check gives, and an entry with none is not.
     #[test]
     fn a_real_start_is_refused_with_every_reason_the_check_gives_and_a_complete_entry_is_not() {
-        let claude = refuse_real_start(&build_of("kalareach/claude-code"))
-            .expect_err("an entry with an account and no turn_line is refused");
+        let claude = refuse_real_start(&build_of("kalareach/claude-code"), true).expect_err(
+            "a start with a login of an entry with an account and no turn_line is refused",
+        );
         assert!(claude.contains("turn_line"), "{claude}");
-        assert_eq!(refuse_real_start(&build_of("kalareach/codex")), Ok(()));
-        assert_eq!(refuse_real_start(&build_of("kalareach/opencode")), Ok(()));
         let mut both = build_of("kalareach/opencode");
         both.isolation = None;
         both.sha256 = "00".to_owned();
-        let why = refuse_real_start(&both).expect_err("an entry that lacks two things is refused");
-        assert!(
-            why.contains("person_trees") && why.contains("the pinned build"),
-            "{why}"
-        );
+        for login in [false, true] {
+            assert_eq!(
+                refuse_real_start(&build_of("kalareach/codex"), login),
+                Ok(())
+            );
+            assert_eq!(
+                refuse_real_start(&build_of("kalareach/opencode"), login),
+                Ok(())
+            );
+            let why = refuse_real_start(&both, login)
+                .expect_err("an entry that lacks two things is refused");
+            assert!(
+                why.contains("person_trees") && why.contains("the pinned build"),
+                "{why}"
+            );
+        }
+    }
+
+    /// A start that sends no prompt counts no turn, so an entry with an account and no `turn_line`
+    /// is not refused for that alone; a start with a login is, since its turns are counted.
+    #[test]
+    fn a_start_with_no_login_of_an_entry_with_no_turn_line_is_not_refused_for_it() {
+        let claude = build_of("kalareach/claude-code");
+        assert_eq!(refuse_real_start(&claude, false), Ok(()));
+        let why = refuse_real_start(&claude, true).expect_err("a start with a login is refused");
+        assert!(why.contains("turn_line"), "{why}");
+    }
+
+    /// A start with no login is still refused for every other reason the check gives: the missing
+    /// `turn_line` is the only one it drops.
+    #[test]
+    fn a_start_with_no_login_is_still_refused_for_what_else_the_entry_lacks() {
+        let mut claude = build_of("kalareach/claude-code");
+        claude.isolation = None;
+        let why = refuse_real_start(&claude, false)
+            .expect_err("an entry with no isolation contract is refused with no login too");
+        assert!(why.contains("person_trees"), "{why}");
+        assert!(!why.contains("turn_line"), "{why}");
     }
 }
