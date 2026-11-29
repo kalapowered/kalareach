@@ -1842,7 +1842,7 @@ mod platform {
             tool,
             &["-g", "-j", "-n", "-a", application, "--args", &text],
             plan,
-            &deadline.ending_before(CLEANUP_RESERVE),
+            &deadline.ending_before(FIND_RESERVE),
         );
         // The launcher accepting the request is not the application having started, and a launcher
         // that did not answer may still have started something. The instance is looked for on every
@@ -1949,7 +1949,7 @@ mod platform {
     const LAUNCH_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
     /// The part of the launch check's time that is kept for finding the instance.
-    const CLEANUP_RESERVE: std::time::Duration = std::time::Duration::from_secs(5);
+    const FIND_RESERVE: std::time::Duration = std::time::Duration::from_secs(5);
 
     #[cfg(test)]
     mod tests {
