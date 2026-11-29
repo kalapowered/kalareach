@@ -8,10 +8,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useEffect } from 'react'
 
 import type { ActionRight } from '@kalareach/protocol'
 
-import { AppProvider } from '../../src/app/state'
+import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import { receivedFailure } from '../../src/host/tauri'
 import { MobileApp } from '../../src/mobile/MobileApp'
@@ -54,14 +55,30 @@ if (typeof File.prototype.arrayBuffer !== 'function') {
   }
 }
 
+/** Gives a case the draft store that the screens share. */
+const shared: { drafts: ReturnType<typeof useApp>['drafts'] | null } = { drafts: null }
+function Probe(): null {
+  const { drafts } = useApp()
+  useEffect(() => {
+    shared.drafts = drafts
+  }, [drafts])
+  return null
+}
+
 async function open(
   rights: readonly ActionRight[] = RIGHTS,
   surface: 'ios' | 'android' = 'ios'
-): Promise<{ controls: FakeHostControls; person: ReturnType<typeof userEvent.setup>; port: ReturnType<typeof fakeHost>['port'] }> {
+): Promise<{
+  controls: FakeHostControls
+  person: ReturnType<typeof userEvent.setup>
+  port: ReturnType<typeof fakeHost>['port']
+  drafts: NonNullable<typeof shared.drafts>
+}> {
   const { port, controls } = fakeHost()
   controls.reachAsPhone({ rights })
   render(
     <AppProvider port={port} uploadPollMs={10}>
+      <Probe />
       <MobileApp surface={surface} storage={null} />
     </AppProvider>
   )
@@ -69,7 +86,8 @@ async function open(
   await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
   await person.click(await screen.findByRole('button', { name: /Session 1/ }))
   await screen.findByRole('group', { name: 'Add an attachment' })
-  return { controls, person, port }
+  if (shared.drafts === null) throw new Error('the draft store was not read')
+  return { controls, person, port, drafts: shared.drafts }
 }
 
 function filesInput(): HTMLInputElement {
@@ -257,17 +275,27 @@ describe('a file picked on a phone paired with a host', () => {
   })
 
   it('leaves a file the application keeps for its account as it is when its call is answered with that: no failure, no announcement, and the next file goes on', async () => {
-    const { controls, person } = await open()
+    const { controls, person, port, drafts } = await open()
     await pick(person)
     const key = await started(controls)
-    controls.pairedUploads.refuseRetaining(key, { code: 'PERMISSION_DENIED', message: words.KEPT_FOR_ITS_ACCOUNT })
-    // Long enough for the answer to reach the page and, were it to say anything, to say it.
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(screen.queryByText(/was not sent/)).toBeNull()
-    expect(document.querySelector('[data-upload="failed"]')).toBeNull()
-    await pick(person, 'second.pdf', 5)
-    await started(controls, 2)
-    expect(controls.pairedUploads.started.map((each) => each.name)).toEqual(['report.pdf', 'second.pdf'])
+    // The application lists the uploads of the account in force only, as native code does: the file
+    // kept for another account is not among them.
+    const real = port.uploadsOpen.bind(port)
+    const listing = vi.spyOn(port, 'uploadsOpen').mockImplementation(async (mark) => (await real(mark)).filter((each) => each.key !== key))
+    try {
+      controls.pairedUploads.refuseRetaining(key, { code: 'PERMISSION_DENIED', message: words.KEPT_FOR_ITS_ACCOUNT })
+      // Long enough for the answer to reach the page and, were it to say anything, to say it.
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(screen.queryByText(/was not sent/)).toBeNull()
+      // The card on the composer is still the file being sent, not a failed one; the row says what the application said.
+      expect(drafts.draft(SESSION).attachments.map((each) => [each.localId, each.upload])).toEqual([[key, 'uploading']])
+      expect(line()).toBe(words.sentence(words.KEPT_FOR_ITS_ACCOUNT))
+      await pick(person, 'second.pdf', 5)
+      await started(controls, 2)
+      expect(controls.pairedUploads.started.map((each) => each.name)).toEqual(['report.pdf', 'second.pdf'])
+    } finally {
+      listing.mockRestore()
+    }
   })
 
   it('refuses a file over the hand-over bound by its name and size, and starts nothing', async () => {
