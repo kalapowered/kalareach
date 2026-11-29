@@ -1978,8 +1978,9 @@ fn bytes_of(seed: u8) -> [u8; 16] {
     bytes
 }
 
-/// Every way a file can hold [`declared_elsewhere`]'s environment: its text, its text without
-/// separators in both cases, and its sixteen bytes.
+/// The five forms of [`declared_elsewhere`]'s environment that [`files_naming`] looks for in a
+/// file's contents: its sixteen bytes, its text with separators in both cases, and its text without
+/// separators in both cases. These are the forms the identifier's text and byte serializers write.
 fn forms_of(seed: u8) -> Vec<Vec<u8>> {
     let text = declared_elsewhere(seed).to_string();
     let plain = text.replace('-', "");
@@ -2040,19 +2041,27 @@ async fn host_info(client: &mut LocalClient) -> HostInfoResult {
 
 /// What a bridge's helper does at the destination: it declares `declared`, reads the host, enrols
 /// `record` and reads the inventory, then forgets it. What it read of the host is returned.
+/// `check` is called with the step just completed, after the hello and after each step, while the
+/// helper is still connected, so it sees what the destination holds for the connection and not only
+/// what is left once the connection has gone.
 async fn helper_works_as(
     daemon: &FixtureDaemon,
     declared: EnvironmentId,
     record: EnvironmentId,
+    check: &dyn Fn(&str),
 ) -> HostInfoResult {
     let host = daemon.environment_id();
     let mut helper =
         LocalClient::connect_for_bridge(&daemon.endpoint(), build(), declared_as(declared))
             .await
             .expect("a bridge's helper connects");
+    check("the hello");
     let read = host_info(&mut helper).await;
+    check("the read of the host");
     enrol_as(&mut helper, host, fixture_record(record, FIRST_HELPER)).await;
+    check("the enrolment");
     let _rows = inventory(&mut helper).await;
+    check("the read of the inventory");
     helper
         .mutate(
             Method::EnvironmentForget,
@@ -2065,6 +2074,7 @@ async fn helper_works_as(
         .await
         .expect("the daemon answers")
         .expect("the helper's forget is taken");
+    check("the forget");
     read
 }
 
@@ -2185,7 +2195,7 @@ async fn a_bridged_origin_never_changes_the_destinations_machine_group() {
         declared_elsewhere(1),
         declared_elsewhere(2),
     ] {
-        let read = helper_works_as(&daemon, declared, record).await;
+        let read = helper_works_as(&daemon, declared, record, &|_| {}).await;
         assert_eq!(
             read.machine.as_ref(),
             Some(&own_group),
@@ -2206,12 +2216,17 @@ async fn a_bridged_origin_never_changes_the_destinations_machine_group() {
 /// KR-ACC-021: the destination writes no record of the user or the desktop generation of a bridged
 /// origin. A declared origin is held in memory for the connection and read for what it says about
 /// the connection, so no file under the destination's state or runtime folder holds the environment
-/// a helper declared, which is all of the origin that names a user, in any form a file could hold it.
+/// a helper declared, which is all of the origin that names a user. The folders are read after the
+/// hello and after each step the helper takes while it is still connected, and again once it has
+/// gone, so a record kept only for the life of the connection is seen as well as one that stays.
 ///
 /// What this cannot show. A desktop generation is a record of a session, and this daemon starts no
 /// worker, so no session or desktop binding exists here for a bridge to be taken for: the case holds
 /// that the declaration reaches no stored record, which is where such a record would come from. The
-/// harness has one operating-system user, so the helper's user is the owner's.
+/// harness has one operating-system user, so the helper's user is the owner's. The scan reads the
+/// contents of regular files under the two folders for the five forms in [`forms_of`]. It does not
+/// read file or folder names, other encodings of the environment (a base64 form, a digest), links,
+/// the daemon's log (which stands outside both folders) or a write made after a scan has passed it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bridged_origin_leaves_no_record_of_its_user_or_its_desktop_generation() {
     let daemon = FixtureDaemon::start();
@@ -2224,16 +2239,22 @@ async fn a_bridged_origin_leaves_no_record_of_its_user_or_its_desktop_generation
     std::fs::write(probe.join("note"), declared_elsewhere(1).to_string()).expect("the probe");
     assert_eq!(files_naming(&probe, &needles), vec![probe.join("note")]);
 
+    let scan = |when: &str| {
+        for root in daemon.roots() {
+            let found = files_naming(&root, &needles);
+            assert!(
+                found.is_empty(),
+                "a bridged origin was written to {found:?}, seen at {when}"
+            );
+        }
+    };
     let record = EnvironmentId::new(Uuid::from_bytes([0x37; 16]));
     for seed in [1, 2] {
-        let _read = helper_works_as(&daemon, declared_elsewhere(seed), record).await;
-    }
-    for root in daemon.roots() {
-        let found = files_naming(&root, &needles);
-        assert!(
-            found.is_empty(),
-            "a bridged origin was written to {found:?}"
-        );
+        let _read = helper_works_as(&daemon, declared_elsewhere(seed), record, &|step| {
+            scan(&format!("{step} of a helper still connected"));
+        })
+        .await;
+        scan("the drop of a helper's connection");
     }
 }
 
