@@ -104,6 +104,15 @@ const DRIVEN: ReadonlySet<PhaseKind> = new Set([
   'cancelAsked'
 ])
 
+/**
+ * A refused row whose refusal is that the application keeps the file for the account it was picked
+ * under. Nothing failed: the upload is still held, and goes on when that account reaches the host, so
+ * a later list that names it moves the row, and the page asks for the list while the row stands.
+ */
+function keptForItsAccount(row: UploadRow): boolean {
+  return row.phase.kind === 'refused' && row.phase.refusal.kind === 'held-for-account'
+}
+
 /** The phases in which the person may cancel: a cancel asked is cancelled already. */
 const CANCELLABLE: ReadonlySet<PhaseKind> = new Set<PhaseKind>(
   [...DRIVEN, 'stuck' as const, 'queued' as const].filter((kind) => kind !== 'cancelAsked')
@@ -839,7 +848,9 @@ export class PairedUploads {
   }
 
   #anyDriven(): boolean {
-    for (const row of this.#rows.values()) if (DRIVEN.has(row.phase.kind) || row.unread === true) return true
+    for (const row of this.#rows.values()) {
+      if (DRIVEN.has(row.phase.kind) || row.unread === true || keptForItsAccount(row)) return true
+    }
     return false
   }
 
@@ -903,6 +914,7 @@ export class PairedUploads {
           DRIVEN.has(row.phase.kind) ||
           row.phase.kind === 'stuck' ||
           row.unread === true ||
+          keptForItsAccount(row) ||
           (!row.awaited && row.phase.kind === 'kept')
         ) {
           const next = phaseOf(view)

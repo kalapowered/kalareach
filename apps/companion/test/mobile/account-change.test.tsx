@@ -355,6 +355,82 @@ describe('files picked on the phone, when the account changes before their turn'
     })
   })
 
+  it('follows a file the application keeps for its account when the answer came while the list of the account in force hid the file, and adds it once it is published', async () => {
+    const { port, controls, person, input, uploads, drafts } = await opened()
+    const open = port.uploadsOpen.bind(port)
+    const listed = vi.spyOn(port, 'uploadsOpen')
+    const status = vi.spyOn(port, 'accountStatus')
+    try {
+      controls.account.set(signedIn('aa'))
+      await waitFor(() => {
+        expect(status.mock.calls.length).toBeGreaterThan(1)
+      })
+      await Promise.all(status.mock.results.map((result) => result.value as Promise<unknown>))
+      await tick()
+      await person.upload(input, new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }))
+      await waitFor(() => {
+        expect(controls.pairedUploads.started).toHaveLength(1)
+      })
+      const first = controls.pairedUploads.started[0]?.key ?? ''
+      // The account goes to B and back to A and the replies to the page's reads of it are late. While
+      // B is signed in the application lists the uploads of B only, and A's file is not among them.
+      const replies: Array<(view: AccountView) => void> = []
+      status.mockImplementation(
+        () =>
+          new Promise<AccountView>((resolve) => {
+            replies.push(resolve)
+          })
+      )
+      listed.mockImplementation(async (mark) => (await open(mark)).filter((each) => each.key !== first))
+      controls.account.set(signedIn('bb'))
+      controls.account.set(signedIn('aa'))
+      await waitFor(() => {
+        expect(replies).toHaveLength(2)
+      })
+      controls.pairedUploads.refuseRetaining(first, { code: 'PERMISSION_DENIED', message: KEPT_FOR_ITS_ACCOUNT })
+      replies[1]?.(signedIn('aa'))
+      replies[0]?.(signedIn('bb'))
+      // Long enough for the answer and the replies to reach the page, and for the page to read the list again.
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(screen.queryByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeNull()
+      expect([...uploads.snapshot().values()].map((row) => [row.key, row.phase.kind])).toEqual([[first, 'refused']])
+      expect(drafts.draft(SESSION).attachments.map((each) => [each.localId, each.upload])).toEqual([[first, 'uploading']])
+
+      // A is signed in, the application lists its file again, and the host publishes it.
+      listed.mockImplementation((mark) => open(mark))
+      controls.pairedUploads.resume(first)
+      controls.pairedUploads.publishing(first)
+      controls.pairedUploads.finish(first)
+      controls.pairedUploads.leave([
+        {
+          key: first,
+          state: 'published',
+          sessionId: SESSION,
+          fileName: 'one.pdf',
+          byteLen: 3,
+          acknowledgedChunks: 1,
+          chunks: 1,
+          stage: null,
+          handle: handleOf('11111111-1111-4111-8111-000000000001'),
+          said: null
+        }
+      ])
+      const add = await screen.findByRole('button', { name: 'Add to draft' })
+      await person.click(add)
+      await waitFor(() => {
+        expect(controls.pairedUploads.binds).toHaveLength(1)
+      })
+      await waitFor(() => {
+        expect(drafts.draft(SESSION).attachments.map((each) => [each.localId, each.upload, each.handle?.transfer_id])).toEqual([
+          [first, 'uploaded', '11111111-1111-4111-8111-000000000001']
+        ])
+      })
+    } finally {
+      listed.mockRestore()
+      status.mockRestore()
+    }
+  })
+
   it('takes the card of a file whose read failed before the account changed off the composer, with its name and size', async () => {
     const { controls, person, input } = await opened()
     const reading = vi.spyOn(File.prototype, 'arrayBuffer').mockImplementation(() => Promise.reject(new Error('EFAULT')))
