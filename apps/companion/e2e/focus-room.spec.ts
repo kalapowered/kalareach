@@ -313,6 +313,51 @@ async function expectFocusWhole(page: Page, browserName: string, topBarLies: boo
   expect(found, 'where a control that took focus is not whole below the top bar').toEqual([])
 }
 
+/** Where the page stands once what a focus scheduled for a later frame has run: a few frames and a beat. */
+async function restingScroll(page: Page): Promise<number> {
+  await frames(page)
+  await page.waitForTimeout(100)
+  await frames(page)
+  return page.evaluate(() => window.scrollY)
+}
+
+/** Opens the first session's raw terminal at 480 wide and, where asked, takes control of it as the person does. */
+async function openTerminal(page: Page, control: boolean): Promise<void> {
+  await openView(page, VIEWS[8], 480, WINDOW_HEIGHT, LARGEST)
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await page.getByTestId('raw-terminal').waitFor()
+  if (control) {
+    await page.getByRole('button', { name: 'Take control' }).click()
+    await expect(page.getByRole('button', { name: 'Look around' })).toBeVisible()
+    await expect(page.getByTestId('terminal-keyboard')).toBeAttached()
+  }
+  await page.mouse.move(0, 0)
+  await frames(page)
+}
+
+/**
+ * Scrolls the page until the top of the box that `selector` names lies `below` px under the top bar's
+ * lower edge (above it where `below` is negative), and reads where the box and that edge then are.
+ */
+async function placeBelowBar(page: Page, selector: string, below: number) {
+  await page.evaluate(
+    ([target, by]) => {
+      const bar = document.querySelector('.topbar')
+      const box = document.querySelector(target)?.getBoundingClientRect()
+      if (!bar || !box) throw new Error('the page has no top bar or the box to place')
+      window.scrollBy({ top: box.top - bar.getBoundingClientRect().bottom - by, behavior: 'instant' })
+    },
+    [selector, below] as const
+  )
+  await frames(page)
+  return page.evaluate((target) => {
+    const bar = document.querySelector('.topbar')
+    const box = document.querySelector(target)?.getBoundingClientRect()
+    if (!bar || !box) throw new Error('the page has no top bar or the box to place')
+    return { line: bar.getBoundingClientRect().bottom, top: box.top, bottom: box.bottom, left: box.left, right: box.right }
+  }, selector)
+}
+
 test.describe('keyboard focus below the sticky top bar', () => {
   for (const view of VIEWS) {
     for (const width of WIDTHS) {
@@ -504,6 +549,92 @@ test.describe('keyboard focus below the sticky top bar', () => {
       expect(after.top, `the first control's ring starts below the top line (${where})`).toBeGreaterThanOrEqual(after.lineTop - 0.5)
       expect(after.bottom, `the first control's ring ends above the setup bar (${where})`).toBeLessThanOrEqual(after.barTop + 0.5)
       expect(after.bottom, `the first control is inside the window (${where})`).toBeLessThanOrEqual(after.innerHeight + 0.5)
+    })
+  }
+
+  // WebKit brings a text field it focuses into view by its caret, so the shell moves the field a
+  // frame later. Only a field that the keyboard reached is moved: a pointer that presses a field
+  // chose where it is, and the page stays where the person left it.
+  test('leaves the page where it is when a pointer presses a text field that lies partly under the top bar', async ({
+    page
+  }) => {
+    await openView(page, VIEWS[1], 480, WINDOW_HEIGHT, LARGEST)
+    const at = await placeBelowBar(page, 'input[type="search"]', -20)
+    expect(at.bottom - at.line, 'the part of the field that lies below the top bar').toBeGreaterThan(20)
+    const before = await page.evaluate(() => window.scrollY)
+    await page.mouse.click(at.left + 20, (at.line + at.bottom) / 2)
+    await expect(page.getByRole('searchbox', { name: 'Search sessions' })).toBeFocused()
+    expect(await restingScroll(page), 'the page after a pointer pressed the field').toBe(before)
+  })
+
+  // The terminal's program keyboard takes the focus from a click with an explicit request not to
+  // scroll: the terminal is clipped by its own edge, and a scroll to the cursor's cell would take the
+  // view away from where the person clicked.
+  test('leaves the page where it is when a click puts the focus in the terminal while its cursor lies under the top bar', async ({
+    page
+  }) => {
+    await openTerminal(page, true)
+    const at = await placeBelowBar(page, '[data-testid="terminal-surface"]', -150)
+    const cursor = await page.getByTestId('terminal-keyboard').boundingBox()
+    expect(cursor?.y ?? Infinity, "the cursor's cell lies under the top bar").toBeLessThan(at.line)
+    expect(at.bottom - at.line, 'the part of the terminal that lies below the top bar').toBeGreaterThan(150)
+    const before = await page.evaluate(() => window.scrollY)
+    await page.mouse.click((at.left + at.right) / 2, at.line + 120)
+    await expect(page.getByTestId('terminal-keyboard')).toBeFocused()
+    expect(await restingScroll(page), 'the page after the click gave the terminal the focus').toBe(before)
+  })
+
+  // A window that gets its focus back sends the field that had it a focus event, and a person who
+  // had scrolled on to read must find the page where they left it.
+  test('leaves the page where it is when the window gets its focus back with a text field out of view', async ({
+    page
+  }) => {
+    await openView(page, VIEWS[1], 480, WINDOW_HEIGHT, LARGEST)
+    // The keyboard was the last input, as it is for a person who changed windows with it.
+    await page.keyboard.press('Shift')
+    await page.evaluate(() => {
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' })
+    })
+    await frames(page)
+    const before = await page.evaluate(() => window.scrollY)
+    await page.evaluate(() => {
+      const field = document.querySelector<HTMLInputElement>('input[type="search"]')
+      if (!field) throw new Error('the view has no search field')
+      window.dispatchEvent(new Event('focus'))
+      field.focus({ preventScroll: true })
+    })
+    await expect(page.getByRole('searchbox', { name: 'Search sessions' })).toBeFocused()
+    expect(await restingScroll(page), 'the page after the window got its focus back').toBe(before)
+  })
+
+  // The keyboard reaches the terminal's program keyboard after the mode button, at the cursor's
+  // cell, and the cell is where the person looks: below the top bar and above the foot, whether it
+  // lay under the bar or past the foot when the key was pressed.
+  for (const [where, below] of [
+    ['under the top bar', -150],
+    ['past the window', 640]
+  ] as const) {
+    test(`brings the terminal's cursor into view when the keyboard reaches it from ${where}`, async ({ page }) => {
+      await openTerminal(page, true)
+      await page.getByRole('button', { name: 'Look around' }).focus()
+      const at = await placeBelowBar(page, '[data-testid="terminal-surface"]', below)
+      const cursor = await page.getByTestId('terminal-keyboard').boundingBox()
+      const window_ = page.viewportSize()?.height ?? 0
+      expect(
+        (cursor?.y ?? 0) < at.line || (cursor?.y ?? 0) + (cursor?.height ?? 0) > window_,
+        `the cursor's cell lies out of view before the key (${where})`
+      ).toBe(true)
+      await page.keyboard.press('Tab')
+      await expect(page.getByTestId('terminal-keyboard')).toBeFocused()
+      await restingScroll(page)
+      const read = await page.evaluate(() => {
+        const bar = document.querySelector('.topbar')
+        const box = document.querySelector('[data-testid="terminal-keyboard"]')?.getBoundingClientRect()
+        if (!bar || !box) throw new Error('the page has no top bar or program keyboard')
+        return { line: bar.getBoundingClientRect().bottom, top: box.top, bottom: box.bottom, height: window.innerHeight }
+      })
+      expect(read.top, "the cursor's cell lies below the top bar").toBeGreaterThanOrEqual(read.line - 0.5)
+      expect(read.bottom, "the cursor's cell lies above the window's foot").toBeLessThanOrEqual(read.height + 0.5)
     })
   }
 

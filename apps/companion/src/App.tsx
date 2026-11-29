@@ -89,6 +89,9 @@ function useClipped(ref: RefObject<HTMLElement | null>, text: string): { clipped
   return state
 }
 
+/** The types of `input` that take text and show a caret; the others (a box to tick, a range, a file) have none. */
+const TEXT_TYPES: ReadonlySet<string> = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number'])
+
 /**
  * Tells the workspace how much of the top of the page its top bar lies over, as `--workspace-bar-room`.
  *
@@ -117,18 +120,41 @@ function useRoomUnderTopBar(bar: RefObject<HTMLElement | null>, narrow: boolean)
     // The measure takes the bar's whole box (its padding and its line too), so that is the box that is watched.
     watching?.observe(element, { box: 'border-box' })
     // WebKit brings a text field it focuses into view by the field's caret and not by its box, so it
-    // knows nothing of the field's scroll margin and can leave the field under the bar or below the
-    // window. A frame later the field is brought where its margin says; where the engine already
-    // did, nothing moves.
-    const placeField = (event: FocusEvent): void => {
-      const field = event.target
-      if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return
+    // knows nothing of the field's scroll margin and can leave the field under the bar or past the
+    // foot of the window. A frame later a field that the keyboard reached is brought where its margin
+    // says, and only if it lies outside what its margin keeps clear: one that is in view stays where
+    // it is, whatever pane holds it. A field that a pointer pressed is where the person pressed it,
+    // which includes the terminal's own field, that a click focuses with a request not to scroll; and
+    // the focus that comes back to a field with its window was not asked for. Neither moves.
+    let regained = false
+    let waiting = 0
+    const windowRegained = (): void => {
+      regained = true
       requestAnimationFrame(() => {
-        if (document.activeElement === field) field.scrollIntoView({ block: 'nearest' })
+        regained = false
       })
     }
+    const placeField = (event: FocusEvent): void => {
+      const field = event.target
+      const takesText =
+        field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && TEXT_TYPES.has(field.type))
+      if (!takesText || regained || document.documentElement.dataset.input !== 'keyboard') return
+      cancelAnimationFrame(waiting)
+      waiting = requestAnimationFrame(() => {
+        if (document.activeElement !== field) return
+        const style = getComputedStyle(field)
+        const box = field.getBoundingClientRect()
+        const clear =
+          box.top >= Number.parseFloat(style.scrollMarginTop) &&
+          box.bottom <= window.innerHeight - Number.parseFloat(style.scrollMarginBottom)
+        if (!clear) field.scrollIntoView({ block: 'nearest' })
+      })
+    }
+    window.addEventListener('focus', windowRegained)
     workspace.addEventListener('focusin', placeField)
     return () => {
+      cancelAnimationFrame(waiting)
+      window.removeEventListener('focus', windowRegained)
       workspace.removeEventListener('focusin', placeField)
       watching?.disconnect()
       workspace.style.removeProperty('--workspace-bar-room')
