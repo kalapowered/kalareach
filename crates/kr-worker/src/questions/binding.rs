@@ -2357,7 +2357,8 @@ mod tests {
             match kr_ipc::identity::process_start_identity(child.id()) {
                 Ok(identity) => Self { child, identity },
                 Err(error) => {
-                    let _ = child.kill();
+                    // Nothing is signalled without an identity: the sleep ends of itself, within
+                    // its thirty seconds.
                     let _ = child.wait();
                     panic!("the child's identity: {error}");
                 }

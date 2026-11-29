@@ -2962,7 +2962,8 @@ mod shutdown_tests {
             match kr_ipc::identity::process_start_identity(child.id()) {
                 Ok(identity) => Self { child, identity },
                 Err(error) => {
-                    let _ = child.kill();
+                    // Nothing is signalled without an identity: `wait` closes the shell's input
+                    // first, and the shell ends at the end of it.
                     let _ = child.wait();
                     panic!("the stand-in's identity: {error}");
                 }
