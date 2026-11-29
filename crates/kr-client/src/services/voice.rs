@@ -184,8 +184,10 @@ pub struct VoiceSessionRequest {
     /// When present, the service also refuses a start whose current price, minimum or currency
     /// differs ([`VoiceStart::RateChanged`]), so a new call is held at exactly what was accepted. A
     /// request without it is compared on the version alone. A request that repeats the offer of a
-    /// call that exists is answered from that call, with the figures it recorded and its first
-    /// duration, so the figures bind a new call and promise nothing about a replayed one.
+    /// running call is compared with that call instead: its version and figures with the ones the
+    /// call recorded, and its currency with the service's own. A difference is `rate_changed` that
+    /// names that call, whose own hold stands. A match gets that call with its first duration, so
+    /// the figures bind its rate and not its duration or its hold.
     pub accepted_rate: Option<AcceptedRate>,
     /// The latest instant at which this request may still be written, on the clock the provider was
     /// given ([`ManagedVoiceBroker::with_continuous_clock`] for the managed broker, the
@@ -550,11 +552,12 @@ pub enum VoiceRefusalReason {
     SessionInProgress,
     /// The rate the start would run under is not the one the request named: its version is no longer
     /// current, or, when the request accepted figures, its price, minimum or currency differs under
-    /// the version the request named.
+    /// the version the request named. When the offer is one that a running call already answered,
+    /// the request is compared with that call's own version and figures instead.
     ///
     /// The request recorded, held and charged nothing new. [`VoiceStart::RateChanged`] carries the
-    /// quote as it is now, and the existing call it describes, when the offer was one that call
-    /// already answered; that call keeps its own hold.
+    /// quote as it is now; for a running call it carries that call's own quote and names the call,
+    /// whose own hold stands.
     RateChanged,
     /// The provider refused the creation. Nothing was charged.
     ProviderRefused,
@@ -644,12 +647,15 @@ pub enum VoiceStart {
     },
     /// The rate the request named is no longer the one the service would charge: its version is no
     /// longer current, or, when the request accepted figures, its price, minimum or currency differs
-    /// under the version the request named.
+    /// under the version the request named. When the offer is one that a running call already
+    /// answered, the request is compared with that call's own version and figures instead.
     ///
-    /// The request recorded, held and charged nothing new. `rate` is the quote as it is now: a caller
-    /// shows it to the person, and a request naming its version is that person's decision to make.
+    /// The request recorded, held and charged nothing new. `rate` is the quote as it is now, or, when
+    /// `call_id` names a running call, that call's own quote, whose hold stands: a caller shows it to
+    /// the person, and a request naming its version is that person's decision to make.
     RateChanged {
-        /// The rate as the service quotes it now.
+        /// The rate as the service quotes it now, or the running call's own rate when `call_id`
+        /// names that call.
         rate: VoiceRateQuote,
         /// What a person is told.
         message: String,
@@ -3188,8 +3194,9 @@ mod tests {
         );
     }
 
-    /// K3a: figures whose currency is not three characters are refused here and nothing is sent;
-    /// a three-character spelling goes out as it was written.
+    /// K3a: figures whose currency is not three UTF-16 code units are refused here and nothing is
+    /// sent; a spelling of three goes out as it was written. Its inputs are ASCII, where a code unit
+    /// is a character; K3c covers the rest.
     #[tokio::test]
     async fn accepted_figures_with_a_currency_that_is_not_three_characters_are_never_sent() {
         let service = Scripted::answering([
