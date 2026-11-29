@@ -500,15 +500,17 @@ async fn local_client(
     (client, guard)
 }
 
-/// A request for a session in no particular shell, in the host's own context, with the home of the
-/// case's own tree in its snapshot.
+/// A request for a session in no particular shell, with the creator's own snapshot, which holds the
+/// home of the case's own tree. It attaches: a session nobody sees takes the host's environment
+/// and a request that carries variables is refused as an invalid one before any other refusal is
+/// reached, so the request would never come to the check of the closed route.
 fn session_params(
     environment_id: kr_protocol::ids::EnvironmentId,
     root: &Path,
 ) -> SessionCreateParams {
     SessionCreateParams {
         environment_id,
-        presentation: Presentation::Invisible,
+        presentation: Presentation::Attach,
         shell: Nullable::null(),
         shell_mode: ShellMode::NativeCompat,
         cwd: Nullable::some("/".to_owned()),
