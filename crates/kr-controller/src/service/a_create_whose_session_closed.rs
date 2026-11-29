@@ -147,6 +147,7 @@ impl Gone {
         let worker = KnownWorker {
             level: kr_protocol::retained::Level::this(),
             release: None,
+            gateway_peer_check: None,
             descriptor: WorkerDescriptor {
                 session_id: reservation.session_id,
                 session_epoch: kr_protocol::ids::SessionEpoch::V1,

@@ -1230,6 +1230,81 @@ async fn a_report_waits_for_a_look_at_its_own_reservation() {
     );
 }
 
+/// What a worker states in its ready report about its own check of the host reaches the
+/// directory's entry for that worker, class for class, and a report that states none leaves the
+/// entry with none: the doctor reads the entry, so a daemon that dropped the member would show every
+/// worker as one that never stated it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ready_report_with_a_check_reaches_the_directory() {
+    use kr_protocol::worker::GatewayPeerCheck;
+
+    let (temp, controller, _asked) = daemon().await;
+    let environment = temp.environment();
+    for check in [
+        None,
+        Some(GatewayPeerCheck::Passed),
+        Some(GatewayPeerCheck::CallFailed),
+        Some(GatewayPeerCheck::NamesNoProcess),
+        Some(GatewayPeerCheck::NamesOtherProcess),
+        Some(GatewayPeerCheck::ProbeNotMade),
+        Some(GatewayPeerCheck::Other),
+    ] {
+        let session_id = record_a_report_stating(&controller, &environment, check).await;
+        let entry = controller
+            .directory
+            .lock()
+            .await
+            .get(session_id)
+            .cloned()
+            .expect("the report admits the worker");
+        assert_eq!(
+            entry.gateway_peer_check, check,
+            "the entry holds what the report stated"
+        );
+    }
+}
+
+/// Records the ready report of a new worker, which states `check` of its host, and returns its
+/// session.
+async fn record_a_report_stating(
+    controller: &Controller,
+    environment: &kr_ipc::paths::EnvironmentPaths,
+    check: Option<kr_protocol::worker::GatewayPeerCheck>,
+) -> kr_protocol::ids::SessionId {
+    let actor_id = kr_protocol::ids::ActorId::new("local:test").expect("a principal");
+    let reservation = seed_claim(controller, &actor_id).await;
+    let keys = kr_crypto::keys::AuthorisationKeyPair::generate().expect("a key");
+    let process = kr_ipc::identity::current_process_start_identity().expect("this process");
+    let claim = kr_protocol::worker::WorkerRendezvous {
+        reservation_id: kr_protocol::worker::ReservationId::new(reservation.reservation_id.get()),
+        session_id: reservation.session_id,
+        worker_public_key: *keys.public(),
+        boot_identity: kr_ipc::identity::boot_identity().expect("a boot identity"),
+        process_start_identity: process.clone(),
+        signature: kr_crypto::sign::sign_elements(&keys, "kr-test/record-ready", Vec::new())
+            .expect("a signature"),
+    };
+    let report = kr_protocol::worker::WorkerReady {
+        session_id: reservation.session_id,
+        endpoint: environment
+            .worker_endpoint(reservation.display_number)
+            .expect("an endpoint")
+            .as_text(),
+        root_process: process,
+        shell_path: "/bin/cat".to_owned(),
+        dimensions: kr_protocol::session::Dimensions::new(80, 24),
+        session: Box::new(
+            super::a_close_a_worker_never_answers::read_result(reservation.session_id).session,
+        ),
+        gateway_peer_check: check,
+    };
+    controller
+        .record_ready(reservation.reservation_id, &claim, &report)
+        .await
+        .expect("records the worker");
+    reservation.session_id
+}
+
 /// Records a reservation in the phase a worker's claim leaves it in.
 async fn seed_claim(
     controller: &Controller,

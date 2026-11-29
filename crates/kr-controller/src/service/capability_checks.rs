@@ -1509,6 +1509,7 @@ mod tests {
         KnownWorker {
             level: kr_protocol::retained::Level::this(),
             release: Some(kr_protocol::update::ReleaseName::new(release).expect("a release")),
+            gateway_peer_check: None,
             descriptor: kr_protocol::worker::WorkerDescriptor {
                 session_id,
                 session_epoch: kr_protocol::ids::SessionEpoch::V1,
