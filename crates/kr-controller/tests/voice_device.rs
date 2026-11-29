@@ -1818,15 +1818,20 @@ mod tests {
     }
 
     /// Red 7: terms read from the environment create no call from the case until a phone makes it:
-    /// the leg stops at a named control, though every term is valid and the origin is a stand-in
-    /// on this machine that would have answered, and nothing is asked of the service.
+    /// the leg stops at a named control, though every term is valid, the account file holds the
+    /// token the stand-in accepts and the origin is the stand-in on this machine, which would have
+    /// created and held a call. Nothing is asked of the service and nothing is held.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn terms_read_from_the_environment_create_no_call_until_a_phone_makes_it() {
         let stand_in = StandIn::start().await;
         stand_in.keep_a_ledger(1_000, 20);
         let directory = tempfile::tempdir().expect("a directory");
-        let terms = terms_from(&environment(directory.path(), stand_in.origin()))
-            .expect("terms every variable of which is valid");
+        let variables = environment(directory.path(), stand_in.origin());
+        write_private(
+            Path::new(&variables[ACCOUNT_FILE_VARIABLE]),
+            voice_support::HOST_TOKEN,
+        );
+        let terms = terms_from(&variables).expect("terms every variable of which is valid");
 
         let failure = leg(&terms, &stand_in)
             .await
@@ -1836,6 +1841,16 @@ mod tests {
         assert!(
             stand_in.seen().is_empty(),
             "nothing was asked of the service"
+        );
+        assert_eq!(
+            stand_in.count("/api/voice/sessions"),
+            0,
+            "no call was created"
+        );
+        assert_eq!(
+            stand_in.balance(),
+            Some(1_000),
+            "nothing was held or settled"
         );
     }
 
@@ -2021,26 +2036,19 @@ mod tests {
     }
 
     /// Red 16: a close the service does not answer in time fails the leg on the close, as a refused
-    /// one does. The stand-in lets the held close go once the host has given up on it.
+    /// one does. The stand-in holds the close until the leg has returned, which it does on the host's
+    /// own bound for a close, so no pace of this machine can make the service answer first.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_close_the_service_does_not_answer_in_time_fails_the_leg_on_the_close() {
-        let stand_in = Arc::new(StandIn::start().await);
+        let stand_in = StandIn::start().await;
         stand_in.keep_a_ledger(1_000, 20);
         stand_in.hold_closes();
-        let release = tokio::spawn({
-            let stand_in = Arc::clone(&stand_in);
-            async move {
-                tokio::time::sleep(Duration::from_secs(11)).await;
-                stand_in.release_closes();
-            }
-        });
         let terms = terms_for(&stand_in);
 
         let failure = leg(&terms, &stand_in)
             .await
             .expect_err("an unanswered close");
         stand_in.release_closes();
-        release.abort();
 
         assert_eq!(failure, Failure::Call(Assertion::CloseNotConfirmed));
         assert_eq!(
@@ -2051,13 +2059,15 @@ mod tests {
     }
 
     /// Red 17: a close answered with metering that is not final fails the leg on that, though the
-    /// balance is within the bounds: without a final figure the exact charge is not shown.
+    /// balance is within the bounds and agrees with the closure: the stand-in answers a provisional
+    /// close of 0 seconds metered, which the provider bills at its minimum of 15 seconds, and the
+    /// balance fell by those 15. Without a final figure the exact charge is not shown.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_close_answered_with_metering_that_is_not_final_fails_the_leg_on_it() {
         let stand_in = StandIn::start().await;
         let terms = terms_for(&stand_in);
 
-        let failure = live_leg(&terms, || async { Some(980) })
+        let failure = live_leg(&terms, || async { Some(985) })
             .await
             .expect_err("metering that is not final");
 
