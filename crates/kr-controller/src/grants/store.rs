@@ -514,6 +514,11 @@ pub struct GrantDirectory {
     /// shipped build.
     #[cfg(feature = "testing")]
     before_effect: crate::attention::Pause,
+    /// Where this host's own tests stop a close or a prompt on its way to being held
+    /// ([`Self::hold_forward`]), before it takes the store's lock. Compiled away in every shipped
+    /// build.
+    #[cfg(feature = "testing")]
+    before_a_forward_is_held: crate::attention::Pause,
 }
 
 /// This host's clocks as the daemon binds them to the store ([`GrantDirectory::bind_host_clock`]).
@@ -666,6 +671,8 @@ impl GrantDirectory {
             mirror_unreadable: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "testing")]
             before_effect: crate::attention::Pause::default(),
+            #[cfg(feature = "testing")]
+            before_a_forward_is_held: crate::attention::Pause::default(),
         })
     }
 
@@ -862,6 +869,20 @@ impl GrantDirectory {
         std::sync::mpsc::SyncSender<()>,
     ) {
         self.before_effect.arm()
+    }
+
+    /// Arms the pause a close or a prompt stops at when it is about to be held
+    /// ([`Self::hold_forward`]), before it takes the store's lock. Returns the end that says it has
+    /// arrived, and the end that lets it go. The pause fires once, and it blocks the thread it
+    /// arrived on.
+    #[cfg(feature = "testing")]
+    pub fn pause_before_a_forward_is_held(
+        &self,
+    ) -> (
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::SyncSender<()>,
+    ) {
+        self.before_a_forward_is_held.arm()
     }
 
     /// Binds this host's clocks and every grant's anchor, so a grant's time bound is decided at
@@ -1985,6 +2006,8 @@ impl GrantDirectory {
     /// gone and forwards nothing; after, and the revocation sees the forward and owes the fence that
     /// makes the worker refuse it.
     pub fn hold_forward(&self, grant_id: GrantId) -> ForwardHold {
+        #[cfg(feature = "testing")]
+        self.before_a_forward_is_held.wait();
         let _store = self
             .connection
             .lock()

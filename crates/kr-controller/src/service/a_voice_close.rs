@@ -626,6 +626,52 @@ async fn a_withdrawal_after_the_close_is_held_forwards_nothing() {
     call.world.serving.abort();
 }
 
+/// KR-REQ-15.13: a stop that lands before the close is held forwards nothing. No hold stands for
+/// the stop to see, so it owes no fence and moves no revision, and nothing but the authority read
+/// after the hold can refuse the close: it finds the grant gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_that_lands_before_the_close_is_held_forwards_nothing() {
+    let call = Call::start().await;
+    let signed = call.confirmed(&call.saying("item_close")).await;
+    let before = revision(&call.controller).await;
+    let (arrived, go) = call
+        .controller
+        .sharing()
+        .grants()
+        .pause_before_a_forward_is_held();
+
+    let controller = Arc::clone(&call.controller);
+    let principal = call.device.principal();
+    let device_id = call.device.device_id;
+    let asking = tokio::spawn({
+        let signed = signed.clone();
+        async move { ask(&controller, &principal, device_id, &signed).await }
+    });
+    tokio::task::spawn_blocking(move || arrived.recv_timeout(std::time::Duration::from_secs(30)))
+        .await
+        .expect("the wait ends")
+        .expect("the close is about to be held");
+    call.stop().await;
+    assert!(
+        owed(&call.controller).is_empty(),
+        "no hold stood, so the stop owes no fence"
+    );
+    assert_eq!(
+        revision(&call.controller).await,
+        before,
+        "and withdrawing the voice grant moved no revision"
+    );
+
+    go.send(()).expect("the close goes on");
+    let refused = asking
+        .await
+        .expect("the attempt ends")
+        .expect_err("the grant is gone");
+    assert_eq!(refused.code(), ErrorCode::PermissionDenied, "{refused}");
+    assert!(call.closes().is_empty(), "nothing reached the worker");
+    call.world.serving.abort();
+}
+
 /// KR-REQ-15.13: a stop owes no fence once the worker has answered the close, and none when no
 /// close was ever held: the debt exists only while a worker can still take a close up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -715,6 +715,53 @@ async fn a_withdrawal_after_the_prompt_is_held_forwards_nothing() {
     talk.world.serving.abort();
 }
 
+/// KR-REQ-15.21 and 09.12: a stop that lands before the prompt is held forwards nothing. No hold
+/// stands for the stop to see, so it owes no fence and moves no revision, and nothing but the
+/// authority read after the hold can refuse the prompt: it finds the grant gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_that_lands_before_the_prompt_is_held_forwards_nothing() {
+    let talk = Talk::start().await;
+    talk.composes("item_compose", "fix the docs").await;
+    let sending = talk.confirming("item_send", CONFIRM_AT);
+    let before = revision(&talk.controller).await;
+    let (arrived, go) = talk
+        .controller
+        .sharing()
+        .grants()
+        .pause_before_a_forward_is_held();
+
+    let controller = Arc::clone(&talk.controller);
+    let principal = talk.device.principal();
+    let device_id = talk.device.device_id;
+    let asking = tokio::spawn({
+        let sending = sending.clone();
+        async move { ask(&controller, &principal, device_id, &sending).await }
+    });
+    tokio::task::spawn_blocking(move || arrived.recv_timeout(std::time::Duration::from_secs(30)))
+        .await
+        .expect("the wait ends")
+        .expect("the prompt is about to be held");
+    talk.stop().await;
+    assert!(
+        owed(&talk.controller).is_empty(),
+        "no hold stood, so the stop owes no fence"
+    );
+    assert_eq!(
+        revision(&talk.controller).await,
+        before,
+        "and withdrawing the voice grant moved no revision"
+    );
+
+    go.send(()).expect("the prompt goes on");
+    let refused = asking
+        .await
+        .expect("the attempt ends")
+        .expect_err("the grant is gone");
+    assert_eq!(refused.code(), ErrorCode::PermissionDenied, "{refused}");
+    assert!(talk.prompts().is_empty(), "nothing reached the worker");
+    talk.world.serving.abort();
+}
+
 /// KR-REQ-15.21 and 09.12: stopping the call while a prompt is on its way to the worker owes a fence,
 /// which a worker that has installed it answers by refusing the prompt it had not yet taken up. The
 /// prompt stays held against its grant until the deadline it travelled with: a refusal that did not
