@@ -983,13 +983,14 @@ impl Device {
         self.begin_ending(running)
     }
 
-    /// Ends a stop that a file marked in an earlier run left, unless an attempt already runs or an
-    /// owner already ends one. Both are looked at under the one hold of the running record that
-    /// takes the task: an attempt that a command started after the launch read the file is that
-    /// attempt's own, and its creation replaces the file.
+    /// Ends a stop that a file marked in an earlier run left, unless this device has an attempt's
+    /// task, running or finished, or an owner already ends one. Both are looked at under the one
+    /// hold of the running record that takes the task: an attempt that a command started after the
+    /// launch read the file is that attempt's own, whether it still runs or has ended, and nobody
+    /// stopped it.
     fn end_stopped_at_launch(self: &Arc<Self>) {
         let running = lock(&self.running);
-        if running.refusal("").is_some() {
+        if running.task.is_some() || running.ending.is_some() {
             return;
         }
         drop(self.begin_ending(running));
