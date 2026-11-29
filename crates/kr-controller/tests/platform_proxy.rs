@@ -385,7 +385,8 @@ async fn a_setting_the_host_cannot_follow_closes_the_route_and_nothing_goes_dire
             "{what}: and no login stopped it"
         );
         // A session is not refused for a document: the request reaches the supervisor, which
-        // starts no worker in this suite.
+        // starts no worker in this suite, and is refused for want of one. A host that cannot open
+        // another terminal refuses the same request first, with the same code.
         let (mut client, _serving) = local_client(&controller, &machine).await;
         let refused = client
             .mutate(
@@ -397,10 +398,11 @@ async fn a_setting_the_host_cannot_follow_closes_the_route_and_nothing_goes_dire
             .await
             .expect("the request reaches the daemon")
             .expect_err("the supervisor starts no worker");
-        assert_ne!(
+        assert_eq!(
             refused.code,
-            ErrorCode::HostNotConfigured,
-            "{what}: a session is refused for the closed route: {refused:?}"
+            ErrorCode::ResourceUnavailable,
+            "{what}: the session create is refused for want of a worker and not for the closed \
+             route: {refused:?}"
         );
         assert!(
             controller.attach_managed_delivery().expect("attaches"),
