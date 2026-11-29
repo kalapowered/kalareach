@@ -939,6 +939,39 @@ fn the_first_look_shows_the_first_line_of_the_log_as_the_device_prints_it() {
     );
 }
 
+/// The second wait of a run starts without a note: when no call of it is read whole, its failure says
+/// the device gave no answer, not what the first wait found. The first look, in the first wait, is
+/// whole and finds the device quiet; every call after it fails, the install is done and the wait
+/// before the start gives up.
+#[test]
+fn a_wait_that_has_read_no_look_whole_does_not_carry_the_note_of_the_wait_before() {
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[
+            ("log-fails-after-the-first-look", ""),
+            ("device-time", "15:50:00"),
+        ],
+        30,
+        true,
+    );
+    assert_eq!(run.status, Some(1), "{}", run.output);
+    assert!(
+        run.output.contains(
+            "gave up waiting for the device to be quiet before the application is started"
+        ),
+        "{}",
+        run.output
+    );
+    assert!(
+        run.output
+            .contains("the last look at the device: the device gave no answer\n"),
+        "the second wait carries a note of the first\n{}",
+        run.output
+    );
+}
+
 /// The looks of a busy device each see a log that began a few seconds before the look: the log of
 /// one look overlaps the log of the look before, so together they cover the time between them. The
 /// log's first line is stamped five seconds before each look and shows no kill; the device is quiet
