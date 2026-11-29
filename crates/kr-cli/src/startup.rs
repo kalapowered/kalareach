@@ -992,14 +992,14 @@ pub async fn start_by_service(
 /// Why the Windows login entry's start is refused before anything is claimed: the environment the
 /// entry was written for is not this installation's own, or the document does not choose the
 /// standalone start, which is the scheduled task the entry asks. `own` is the environment this
-/// installation has recorded, `None` where it has none.
+/// installation has recorded with its document, `None` where it has none. A document that cannot
+/// be used is refused in its own words, which say how to put it right.
 #[cfg(any(windows, test))]
 fn login_start_refusal(
     asked: kr_protocol::ids::EnvironmentId,
-    own: Option<kr_protocol::ids::EnvironmentId>,
-    chosen: Option<ControllerStartup>,
+    own: Option<(kr_protocol::ids::EnvironmentId, &Chosen)>,
 ) -> Option<Shown> {
-    let Some(own) = own else {
+    let Some((own, chosen)) = own else {
         return Some(shown!(
             "this installation has no environment of its own, so nothing was started for \
              environment {}",
@@ -1014,14 +1014,21 @@ fn login_start_refusal(
             own
         ));
     }
-    (chosen != Some(ControllerStartup::Standalone)).then(|| {
-        shown!(
-            "the login entry starts the control daemon through the standalone start, and \
-             environment {} does not choose it; nothing was started; {}",
+    let why = match chosen.controller {
+        Some(ControllerStartup::Standalone) => return None,
+        Some(startup) => shown!(
+            "environment {} chooses the {} start instead",
             own,
-            task::SETUP_ACTION
-        )
-    })
+            startup.as_str()
+        ),
+        None => chosen.nothing_chosen(),
+    };
+    Some(shown!(
+        "the login entry starts the control daemon through the standalone start, and {}; nothing \
+         was started; {}",
+        why,
+        chosen.setup_action()
+    ))
 }
 
 /// The first variable that decides where this installation keeps its files whose value in this
@@ -1084,9 +1091,9 @@ pub async fn login_start(paths: &HostPaths, asked: &str) -> Result<()> {
             ))
         })?;
     let own = paths.recorded_environment_id()?;
-    let chosen = own.and_then(|id| Chosen::read(&paths.environment(id)).controller);
-    let refusal = login_start_refusal(asked, own, chosen).or_else(|| {
-        match kr_ipc::starter::account_environment() {
+    let chosen = own.map(|id| (id, Chosen::read(&paths.environment(id))));
+    let refusal = login_start_refusal(asked, chosen.as_ref().map(|(id, chosen)| (*id, chosen)))
+        .or_else(|| match kr_ipc::starter::account_environment() {
             Ok(account) => root_not_the_accounts(&account).map(|name| {
                 shown!(
                     "{} in this shell is not the one the account gives a process it starts; \
@@ -1098,8 +1105,7 @@ pub async fn login_start(paths: &HostPaths, asked: &str) -> Result<()> {
                 "the account's environment could not be read: {}; nothing was started",
                 Shown::io(&error)
             )),
-        }
-    });
+        });
     if let Some(words) = refusal {
         if own == Some(asked) {
             note_in_the_log(&paths.environment(asked), &words.to_string());
@@ -4566,33 +4572,77 @@ mod tests {
 
     /// KR-REQ-26.04: the login entry's start goes on only for this installation's own environment
     /// and a document that chooses the standalone start; every other case is refused before
-    /// anything is claimed, and the refusal for a document names the action that sets it up.
+    /// anything is claimed, and each refusal says what is true of the document: it chooses
+    /// nothing, it chooses the other start, or it cannot be used at all and has to be put right
+    /// before any start is chosen.
     #[test]
     fn the_login_entry_start_goes_on_only_for_this_installations_own_environment_and_the_standalone_start()
      {
         use kr_protocol::ids::EnvironmentId;
 
-        let own = EnvironmentId::new(kr_ipc::new_uuid());
+        let host = kr_ipc::testing::TempHost::create();
+        let own = host.environment_id();
         let other = EnvironmentId::new(kr_ipc::new_uuid());
-        let standalone = Some(ControllerStartup::Standalone);
-        assert!(login_start_refusal(own, Some(own), standalone).is_none());
+        let document = |name: &str, text: Option<&[u8]>| {
+            let path = host.root().join(name);
+            if let Some(text) = text {
+                kr_ipc::paths::write_owner_only_file(&path, text).expect("writes a document");
+            }
+            Chosen::read_at(&path)
+        };
+        let said = |refusal: Option<Shown>| refusal.map(|words| words.to_string());
+
+        let standalone = document(
+            "standalone.json",
+            Some(br#"{"version": 1, "revision": 1, "startup": {"controller": "standalone"}}"#),
+        );
+        assert_eq!(standalone.controller, Some(ControllerStartup::Standalone));
+        assert!(login_start_refusal(own, Some((own, &standalone))).is_none());
         assert!(
-            login_start_refusal(other, Some(own), standalone).is_some(),
+            login_start_refusal(other, Some((own, &standalone))).is_some(),
             "an environment that is not this installation's own"
         );
         assert!(
-            login_start_refusal(own, None, standalone).is_some(),
+            login_start_refusal(own, None).is_some(),
             "an installation with no environment of its own"
         );
-        for chosen in [None, Some(ControllerStartup::Service)] {
-            let refusal = login_start_refusal(own, Some(own), chosen);
-            assert!(
-                refusal.is_some(),
-                "a document that does not choose the standalone start"
-            );
-            let said = refusal.map(|words| words.to_string()).unwrap_or_default();
-            assert!(said.contains(task::SETUP_ACTION), "{said}");
-        }
+
+        let nothing = document("absent.json", None);
+        assert_eq!(nothing.controller, None);
+        let words = said(login_start_refusal(own, Some((own, &nothing)))).unwrap_or_default();
+        assert!(
+            words.contains("this environment chooses no start for a control daemon")
+                && words.contains(&nothing.setup_action().to_string()),
+            "a document that chooses nothing says so and names the way to set one up: {words}"
+        );
+
+        let service = document(
+            "service.json",
+            Some(br#"{"version": 1, "revision": 1, "startup": {"controller": "service"}}"#),
+        );
+        assert_eq!(service.controller, Some(ControllerStartup::Service));
+        let words = said(login_start_refusal(own, Some((own, &service)))).unwrap_or_default();
+        assert!(
+            words.contains("chooses the service start")
+                && words.contains(&service.setup_action().to_string()),
+            "a document that chooses the other start says which: {words}"
+        );
+
+        let unusable = document(
+            "unusable.json",
+            Some(br#"{"version": 1, "startup": {"controller": "elsewhere"}}"#),
+        );
+        assert_eq!(unusable.state, DocumentState::Invalid);
+        let words = said(login_start_refusal(own, Some((own, &unusable)))).unwrap_or_default();
+        assert!(
+            words.contains(&format!("cannot be used ({})", unusable.state.as_str()))
+                && words.contains("rewrite the document so that it is valid against its schema"),
+            "a document that cannot be used says so and how to put it right: {words}"
+        );
+        assert!(
+            !words.contains(SETUP_ACTION) && !words.contains("does not choose it"),
+            "choosing a start does not mend a document that cannot be used: {words}"
+        );
     }
 
     /// A way of starting this build does not know is refused by naming the ones it does, and what
