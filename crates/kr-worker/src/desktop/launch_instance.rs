@@ -1,11 +1,10 @@
 //! The instance the launch check starts: how it is found among the processes of the machine, when
-//! it counts as the one this check started, what happens to it, and what the answer says.
+//! it counts as the one this check started, and what the answer says of it.
 //!
-//! Everything here is a function over data. The machine is reached through [`Processes`], so the
-//! rules run here against a recorder, and nothing in this module can reach a real process: it has
-//! no way to signal one and no way to end one. The one place a request to end an instance leaves
-//! this module is [`Processes::request_to_end`], and the request it describes is addressed to one
-//! instance by its identity, never to a process found by its name or by part of its command line.
+//! Everything here is a function over data. The machine is reached through [`Processes`], which
+//! only reads, so the rules run here against a recorder, and nothing in this module can reach a
+//! real process: it has no way to signal one and no way to ask one to end. The instance is left
+//! open and named.
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
@@ -83,24 +82,7 @@ pub(super) enum Seen {
     Unknown(String),
 }
 
-/// What became of the request to end the instance.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Request {
-    /// The request was made.
-    #[allow(dead_code, reason = "made by a platform that has a request to make")]
-    Made,
-    /// The request was made and refused, in these words of the platform's.
-    #[allow(dead_code, reason = "made by a platform that has a request to make")]
-    Refused(String),
-    /// No request was made, because this build has no way to make one.
-    NotMade,
-    /// No request was made, because the instance's identity could not be read again just before
-    /// it, in these words of the platform's.
-    NotChecked(String),
-}
-
-/// The processes of the machine, as far as the launch check looks at them, and the one request it
-/// makes of one of them.
+/// The processes of the machine, as far as the launch check looks at them: it only reads.
 pub(super) trait Processes {
     /// The numbers of the processes whose command line holds this check's mark, where the platform
     /// answered. `None` is a listing that could not be taken, which is not a listing that came back
@@ -110,8 +92,6 @@ pub(super) trait Processes {
     fn identity(&mut self, process: u32) -> Seen;
     /// What one process runs and was given, where the platform answered.
     fn facts(&mut self, process: u32) -> Option<Facts>;
-    /// Asks the instance with this identity to end, in the way a person quits an application.
-    fn request_to_end(&mut self, instance: &ProcessStartIdentity) -> Request;
     /// Whether the instance with this identity is still the one running.
     fn state(&mut self, instance: &ProcessStartIdentity) -> ProcessState;
     /// Whether the check's time is over.
@@ -125,23 +105,18 @@ pub(super) trait Processes {
 pub(super) struct Left {
     /// The instance, by process number and start.
     pub(super) instance: ProcessStartIdentity,
-    /// What became of the request to end it.
-    pub(super) request: Request,
     /// What was last read of it: `None` where it was running, or the platform's words where it
     /// could not be read.
     pub(super) unread: Option<String>,
 }
 
-/// What became of the instance the launch check started.
+/// What the launch check found of the instance it started.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Ended {
-    /// The instance is gone, as a read of its identity says: no process holds its number, or one
-    /// that started at another time does.
+pub(super) enum Found {
+    /// The instance is gone, as a read of its state says. This check did not end it.
     Gone {
         /// The instance.
         instance: ProcessStartIdentity,
-        /// Whether this check had asked it to end before it was found gone.
-        asked: bool,
     },
     /// One instance was accepted and it is still there.
     Left(Left),
@@ -149,7 +124,7 @@ pub(super) enum Ended {
     NeverAppeared,
     /// A listing or a process could not be read, and nothing else was found.
     Unreadable,
-    /// More than one process was accepted as the instance, so none was asked to end.
+    /// More than one process was accepted as the instance, so none is taken for it.
     Several(usize),
 }
 
@@ -234,23 +209,22 @@ fn read_candidate(
     }
 }
 
-/// Looks for the instance this check started, and asks it to end.
+/// Looks for the instance this check started, and reads what became of it. Nothing is asked of it.
 ///
 /// The listing chooses nothing: it is where candidates come from. A candidate is the instance only
 /// when [`is_the_instance`] says so on a read that two reads of its identity enclose, and exactly one
-/// is. With none, nothing is asked. With two or more, or where one candidate could not be read, no
-/// instance is known to be the only one, so none is asked and the instance stays open.
+/// is. With none, nothing is found. With two or more, or where one candidate could not be read, no
+/// instance is known to be the only one, so none is taken for it.
 ///
-/// The instance is asked to end only if its identity, read once more just before, is the one kept.
-/// It is gone only when a read says so, by no process holding its number or by another that started
-/// at another time; a read that failed says nothing, and the instance stays unresolved.
-pub(super) fn end_marked_with(
+/// The instance is gone only when a read of its state says so; a read that failed says nothing, and
+/// the instance is left unresolved.
+pub(super) fn find_instance_with(
     mark: &str,
     application: &str,
     processes: &mut dyn Processes,
-) -> Ended {
+) -> Found {
     let Some(mark) = Mark::whole(mark) else {
-        return Ended::NeverAppeared;
+        return Found::NeverAppeared;
     };
     let mut unreadable = false;
     while !processes.expired() {
@@ -269,10 +243,10 @@ pub(super) fn end_marked_with(
                 match (instances.len(), unread) {
                     (1, false) => {
                         if let Some(instance) = instances.pop() {
-                            return end_instance(processes, instance);
+                            return settle(processes, instance);
                         }
                     }
-                    (several, _) if several > 1 => return Ended::Several(several),
+                    (several, _) if several > 1 => return Found::Several(several),
                     (_, true) => unreadable = true,
                     _ => {}
                 }
@@ -281,43 +255,25 @@ pub(super) fn end_marked_with(
         processes.pause();
     }
     if unreadable {
-        Ended::Unreadable
+        Found::Unreadable
     } else {
-        Ended::NeverAppeared
+        Found::NeverAppeared
     }
 }
 
-/// Asks the one accepted instance to end and waits for the answer.
-fn end_instance(processes: &mut dyn Processes, instance: ProcessStartIdentity) -> Ended {
-    let process = u32::try_from(instance.pid.get()).unwrap_or(u32::MAX);
-    let request = match processes.identity(process) {
-        Seen::Present(now) if now == instance => processes.request_to_end(&instance),
-        Seen::Present(_) | Seen::Gone => {
-            return Ended::Gone {
-                instance,
-                asked: false,
-            };
-        }
-        Seen::Unknown(detail) => Request::NotChecked(detail),
-    };
-    let asked = request == Request::Made;
-    loop {
-        let unread = match processes.state(&instance) {
-            ProcessState::Ended => return Ended::Gone { instance, asked },
-            ProcessState::Running => None,
-            ProcessState::Unknown { detail } => Some(detail),
-        };
-        // Asked to end is not ended, and a state this check could not read is not a state that
-        // says it ended: only an answer settles it. Where no request was made there is nothing to
-        // wait for.
-        if !asked || processes.expired() {
-            return Ended::Left(Left {
-                instance,
-                request,
-                unread,
-            });
-        }
-        processes.pause();
+/// Reads, once, what became of the one accepted instance. A state this check could not read is not
+/// a state that says it ended, so the instance is left with the platform's words.
+fn settle(processes: &mut dyn Processes, instance: ProcessStartIdentity) -> Found {
+    match processes.state(&instance) {
+        ProcessState::Ended => Found::Gone { instance },
+        ProcessState::Running => Found::Left(Left {
+            instance,
+            unread: None,
+        }),
+        ProcessState::Unknown { detail } => Found::Left(Left {
+            instance,
+            unread: Some(detail),
+        }),
     }
 }
 
@@ -337,20 +293,7 @@ fn left_words(left: &Left, mark: &Mark) -> Sentence {
     let mut words = Sentence::new()
         .stated("it left a hidden instance open (")
         .sentence(&named(&left.instance, mark))
-        .stated("): ");
-    words = match &left.request {
-        Request::Made => words.stated("it was asked to end and it has not"),
-        Request::Refused(said) => words
-            .stated("the request to end it was refused: ")
-            .withheld(ContentClass::Message, said),
-        Request::NotMade => words.stated("no request to end it was made"),
-        Request::NotChecked(said) => words
-            .stated(
-                "its identity could not be read again just before the request, so none was \
-                 made: ",
-            )
-            .withheld(ContentClass::Message, said),
-    };
+        .stated("): no request to end it was made");
     if let Some(said) = &left.unread {
         words = words
             .stated(", and whether it still runs could not be read: ")
@@ -361,25 +304,24 @@ fn left_words(left: &Left, mark: &Mark) -> Sentence {
 
 /// What the check found of the instance, said after the launcher's own answer: `None` where nothing
 /// is left to say.
-fn found_words(ended: &Ended, mark: &Mark) -> Option<Sentence> {
-    match ended {
-        Ended::NeverAppeared => None,
-        Ended::Gone { instance, asked } => Some(
+fn found_words(found: &Found, mark: &Mark) -> Option<Sentence> {
+    match found {
+        Found::NeverAppeared => None,
+        Found::Gone { instance } => Some(
             Sentence::new()
-                .stated(if *asked {
-                    "it found and ended the instance it started ("
-                } else {
-                    "it found the instance it started, which had ended before it was asked to ("
-                })
+                .stated(
+                    "it found the instance it started, which had ended when the check looked \
+                     again (",
+                )
                 .sentence(&named(instance, mark))
-                .stated(")"),
+                .stated("); this check did not end it"),
         ),
-        Ended::Left(left) => Some(left_words(left, mark)),
-        Ended::Unreadable => Some(Sentence::new().stated(
+        Found::Left(left) => Some(left_words(left, mark)),
+        Found::Unreadable => Some(Sentence::new().stated(
             "a process or a listing that could carry this check's mark could not be read, so \
              nothing was asked to end and nothing was signalled",
         )),
-        Ended::Several(count) => Some(
+        Found::Several(count) => Some(
             Sentence::new()
                 .number(u64::try_from(*count).unwrap_or(u64::MAX))
                 .stated(
@@ -409,30 +351,26 @@ fn launcher_words(launcher: Exit) -> Sentence {
 
 /// What the launch check answers, from the launcher's answer and what became of the instance.
 ///
-/// An instance that was started and is gone is a launch that worked. An instance that stays, or
-/// that could not be told from another process, is not: the answer says what was left, and it says
-/// so on every path, whether the launcher answered, failed or did not finish in time.
+/// An instance that stays, or that could not be told from another process, is not a launch that
+/// worked: the answer says what was left, and it says so on every path, whether the launcher
+/// answered, failed or did not finish in time.
 pub(super) fn outcome(
     application: &'static str,
     mark: &Mark,
     launcher: Exit,
-    ended: &Ended,
+    found: &Found,
 ) -> Outcome {
-    if let (Exit::Succeeded(_), Ended::Gone { instance, asked }) = (&launcher, ended) {
+    if let (Exit::Succeeded(_), Found::Gone { instance }) = (&launcher, found) {
         return Outcome::Performed {
             detail: Sentence::new()
                 .stated("it started a new hidden instance of ")
                 .stated(application)
-                .stated(if *asked {
-                    " and ended the one instance it started ("
-                } else {
-                    ", which had ended before it was asked to ("
-                })
+                .stated(", which had ended when the check looked again (")
                 .sentence(&named(instance, mark))
-                .stated(")"),
+                .stated("); this check did not end it"),
         };
     }
-    let Some(found) = found_words(ended, mark) else {
+    let Some(found_said) = found_words(found, mark) else {
         return match launcher {
             Exit::Succeeded(_) => Outcome::NotAttempted {
                 detail: Sentence::new()
@@ -456,7 +394,7 @@ pub(super) fn outcome(
         _ => launcher_words(launcher),
     };
     Outcome::NotAttempted {
-        detail: before.stated(", and ").sentence(&found),
+        detail: before.stated(", and ").sentence(&found_said),
     }
 }
 
@@ -489,16 +427,14 @@ mod tests {
     }
 
     /// A machine that is only a list the test writes: it answers from what it was given, records
-    /// every question and every request, and holds nothing that could reach a process.
+    /// every question, and holds nothing that could reach a process.
     struct Recorder {
         listings: VecDeque<Option<Vec<u32>>>,
         identities: HashMap<u32, VecDeque<Seen>>,
         facts: HashMap<u32, Option<Facts>>,
         states: VecDeque<ProcessState>,
-        answer: Request,
         looks: usize,
         events: Vec<String>,
-        requests: Vec<ProcessStartIdentity>,
     }
 
     impl Recorder {
@@ -509,10 +445,8 @@ mod tests {
                 identities: HashMap::new(),
                 facts: HashMap::new(),
                 states: VecDeque::new(),
-                answer: Request::Made,
                 looks,
                 events: Vec::new(),
-                requests: Vec::new(),
             }
         }
 
@@ -529,11 +463,6 @@ mod tests {
 
         fn runs(mut self, process: u32, facts: Option<Facts>) -> Self {
             self.facts.insert(process, facts);
-            self
-        }
-
-        fn answers(mut self, answer: Request) -> Self {
-            self.answer = answer;
             self
         }
 
@@ -581,12 +510,6 @@ mod tests {
             self.facts.get(&process).cloned().flatten()
         }
 
-        fn request_to_end(&mut self, instance: &ProcessStartIdentity) -> Request {
-            self.events.push("request".to_owned());
-            self.requests.push(instance.clone());
-            self.answer.clone()
-        }
-
         fn state(&mut self, _: &ProcessStartIdentity) -> ProcessState {
             self.events.push("state".to_owned());
             if self.states.len() > 1 {
@@ -612,8 +535,8 @@ mod tests {
         }
     }
 
-    fn run(recorder: &mut Recorder) -> Ended {
-        end_marked_with(&mark().text(), APPLICATION, recorder)
+    fn run(recorder: &mut Recorder) -> Found {
+        find_instance_with(&mark().text(), APPLICATION, recorder)
     }
 
     fn said(outcome: &Outcome) -> String {
@@ -701,36 +624,25 @@ mod tests {
     }
 
     #[test]
-    fn one_accepted_instance_is_read_around_its_arguments_then_asked_once_by_its_identity() {
-        let mut recorder = Recorder::one_instance(7, 20).then(vec![
-            ProcessState::Running,
-            ProcessState::Running,
-            ProcessState::Ended,
-        ]);
-        let ended = run(&mut recorder);
+    fn one_accepted_instance_is_read_around_its_arguments_and_left_named() {
+        let mut recorder = Recorder::one_instance(7, 20).then(vec![ProcessState::Running]);
+        let found = run(&mut recorder);
         assert_eq!(
-            ended,
-            Ended::Gone {
+            found,
+            Found::Left(Left {
                 instance: identity(7, LATER),
-                asked: true
-            }
+                unread: None
+            })
         );
-        assert_eq!(recorder.requests, vec![identity(7, LATER)]);
-        let reads = recorder
-            .events
-            .iter()
-            .filter(|event| event.starts_with("identity") || event.starts_with("facts"))
-            .cloned()
-            .collect::<Vec<_>>();
         assert_eq!(
-            reads,
-            ["identity 7", "facts 7", "identity 7", "identity 7"],
-            "the identity, then the arguments, then the identity, then the identity again before the request"
+            recorder.events,
+            ["listed", "identity 7", "facts 7", "identity 7", "state"],
+            "the identity, the arguments, the identity again, and one read of the state, and nothing after"
         );
     }
 
     #[test]
-    fn a_process_that_is_not_the_instance_is_never_asked() {
+    fn a_process_that_is_not_the_instance_is_never_accepted() {
         let at = identity(7, LATER);
         for facts in [
             Facts {
@@ -746,26 +658,26 @@ mod tests {
                 .lists(Some(vec![7]))
                 .reads(7, vec![Seen::Present(at.clone())])
                 .runs(7, Some(facts));
-            assert_eq!(run(&mut recorder), Ended::NeverAppeared);
-            assert!(recorder.requests.is_empty());
+            assert_eq!(run(&mut recorder), Found::NeverAppeared);
+            assert!(!recorder.events.contains(&"state".to_owned()));
         }
         let early = identity(7, LATER - 400_000);
         let mut recorder = Recorder::new(4)
             .lists(Some(vec![7]))
             .reads(7, vec![Seen::Present(early)])
             .runs(7, Some(calculator()));
-        assert_eq!(run(&mut recorder), Ended::NeverAppeared);
+        assert_eq!(run(&mut recorder), Found::NeverAppeared);
         assert!(
-            recorder.requests.is_empty(),
+            !recorder.events.contains(&"state".to_owned()),
             "a start before the mark is not accepted"
         );
     }
 
     #[test]
-    fn a_mark_that_is_not_whole_lists_nothing_and_asks_nothing() {
+    fn a_mark_that_is_not_whole_lists_nothing() {
         let mut recorder = Recorder::one_instance(7, 4);
-        let ended = end_marked_with("kalareach-capability-check-", APPLICATION, &mut recorder);
-        assert_eq!(ended, Ended::NeverAppeared);
+        let found = find_instance_with("kalareach-capability-check-", APPLICATION, &mut recorder);
+        assert_eq!(found, Found::NeverAppeared);
         assert!(recorder.events.is_empty(), "{:?}", recorder.events);
     }
 
@@ -779,83 +691,34 @@ mod tests {
             .lists(Some(vec![7]))
             .reads(7, vec![Seen::Present(first), Seen::Present(second)])
             .runs(7, Some(calculator()));
-        assert_eq!(run(&mut recorder), Ended::NeverAppeared);
-        assert!(recorder.requests.is_empty());
+        assert_eq!(run(&mut recorder), Found::NeverAppeared);
+        assert!(!recorder.events.contains(&"state".to_owned()));
 
         let mut recorder = Recorder::new(1)
             .lists(Some(vec![7]))
             .reads(7, vec![Seen::Present(identity(7, LATER)), Seen::Gone])
             .runs(7, Some(calculator()));
-        assert_eq!(run(&mut recorder), Ended::NeverAppeared);
-        assert!(recorder.requests.is_empty());
+        assert_eq!(run(&mut recorder), Found::NeverAppeared);
+        assert!(!recorder.events.contains(&"state".to_owned()));
     }
 
     #[test]
-    fn an_instance_whose_identity_changes_before_the_request_is_not_asked() {
-        let kept = identity(7, LATER);
-        for later in [Seen::Gone, Seen::Present(identity(7, LATER + 9_000))] {
-            let mut recorder = Recorder::new(8)
-                .lists(Some(vec![7]))
-                .reads(
-                    7,
-                    vec![
-                        Seen::Present(kept.clone()),
-                        Seen::Present(kept.clone()),
-                        later,
-                    ],
-                )
-                .runs(7, Some(calculator()));
-            assert_eq!(
-                run(&mut recorder),
-                Ended::Gone {
-                    instance: kept.clone(),
-                    asked: false
-                }
-            );
-            assert!(recorder.requests.is_empty());
-        }
-    }
-
-    #[test]
-    fn an_identity_that_cannot_be_read_before_the_request_leaves_the_instance_unresolved() {
-        let kept = identity(7, LATER);
-        let mut recorder = Recorder::new(8)
-            .lists(Some(vec![7]))
-            .reads(
-                7,
-                vec![
-                    Seen::Present(kept.clone()),
-                    Seen::Present(kept.clone()),
-                    Seen::Unknown("the platform did not answer".to_owned()),
-                ],
-            )
-            .runs(7, Some(calculator()));
-        let ended = run(&mut recorder);
-        assert!(
-            recorder.requests.is_empty(),
-            "no request without the identity"
-        );
-        let Ended::Left(left) = ended else {
-            panic!("an unread identity is not an instance that went: {ended:?}");
-        };
-        assert_eq!(left.instance, kept);
-        assert!(matches!(left.request, Request::NotChecked(_)), "{left:?}");
-    }
-
-    #[test]
-    fn two_accepted_instances_ask_none() {
+    fn two_accepted_instances_take_none() {
         let mut recorder = Recorder::new(4)
             .lists(Some(vec![7, 8]))
             .reads(7, vec![Seen::Present(identity(7, LATER))])
             .runs(7, Some(calculator()))
             .reads(8, vec![Seen::Present(identity(8, LATER + 5))])
             .runs(8, Some(calculator()));
-        assert_eq!(run(&mut recorder), Ended::Several(2));
-        assert!(recorder.requests.is_empty());
+        assert_eq!(run(&mut recorder), Found::Several(2));
+        assert!(
+            !recorder.events.contains(&"state".to_owned()),
+            "no state is read of an instance that is not taken"
+        );
     }
 
     #[test]
-    fn an_unreadable_candidate_beside_an_accepted_one_asks_none() {
+    fn an_unreadable_candidate_beside_an_accepted_one_takes_none() {
         let mut recorder = Recorder::new(3)
             .lists(Some(vec![7, 8]))
             .reads(7, vec![Seen::Present(identity(7, LATER))])
@@ -864,16 +727,16 @@ mod tests {
                 8,
                 vec![Seen::Unknown("the platform did not answer".to_owned())],
             );
-        assert_eq!(run(&mut recorder), Ended::Unreadable);
-        assert!(recorder.requests.is_empty());
+        assert_eq!(run(&mut recorder), Found::Unreadable);
+        assert!(!recorder.events.contains(&"state".to_owned()));
     }
 
     #[test]
     fn a_listing_that_could_not_be_taken_is_not_a_listing_that_came_back_empty() {
         let mut recorder = Recorder::new(3).lists(None);
-        assert_eq!(run(&mut recorder), Ended::Unreadable);
+        assert_eq!(run(&mut recorder), Found::Unreadable);
         let mut recorder = Recorder::new(3).lists(Some(Vec::new()));
-        assert_eq!(run(&mut recorder), Ended::NeverAppeared);
+        assert_eq!(run(&mut recorder), Found::NeverAppeared);
     }
 
     #[test]
@@ -889,103 +752,75 @@ mod tests {
                 .runs(7, None),
         ] {
             let mut recorder = recorder;
-            assert_eq!(run(&mut recorder), Ended::Unreadable);
-            assert!(recorder.requests.is_empty());
+            assert_eq!(run(&mut recorder), Found::Unreadable);
+            assert!(!recorder.events.contains(&"state".to_owned()));
         }
     }
 
     #[test]
-    fn a_refused_request_leaves_the_instance_and_the_answer_is_not_a_launch_that_worked() {
-        let mut recorder = Recorder::one_instance(7, 12)
-            .answers(Request::Refused("not allowed".to_owned()))
-            .then(vec![ProcessState::Running]);
-        let ended = run(&mut recorder);
-        let Ended::Left(left) = &ended else {
-            panic!("a refused request leaves the instance: {ended:?}");
+    fn an_accepted_instance_that_stays_is_left_open_and_named() {
+        let mut recorder = Recorder::one_instance(7, 12);
+        let found = run(&mut recorder);
+        let Found::Left(left) = &found else {
+            panic!("an instance that stays is left: {found:?}");
         };
-        assert!(matches!(left.request, Request::Refused(_)));
-        assert_eq!(
-            recorder.requests.len(),
-            1,
-            "one request, and no wait for what was refused"
-        );
-        let answer = outcome(APPLICATION, &mark(), Exit::Succeeded(String::new()), &ended);
+        assert_eq!(left.instance, identity(7, LATER));
+        let answer = outcome(APPLICATION, &mark(), Exit::Succeeded(String::new()), &found);
         assert!(matches!(answer, Outcome::NotAttempted { .. }), "{answer:?}");
         let words = said(&answer);
         assert!(words.contains("process 7, started at "), "{words}");
         assert!(words.contains(&mark().text()), "{words}");
+        assert!(words.contains("no request to end it was made"), "{words}");
         assert!(words.contains("Nothing was signalled"), "{words}");
-        assert!(
-            !words.contains("not allowed"),
-            "what the platform said is withheld: {words}"
-        );
     }
 
     #[test]
-    fn where_no_request_can_be_made_the_instance_is_left_open_and_named() {
-        let mut recorder = Recorder::one_instance(7, 12).answers(Request::NotMade);
-        let ended = run(&mut recorder);
-        let Ended::Left(left) = &ended else {
-            panic!("an instance nobody could ask is left: {ended:?}");
-        };
-        assert_eq!(left.request, Request::NotMade);
-        let answer = outcome(APPLICATION, &mark(), Exit::Succeeded(String::new()), &ended);
-        assert!(matches!(answer, Outcome::NotAttempted { .. }), "{answer:?}");
-        assert!(said(&answer).contains("no request to end it was made"));
-    }
-
-    #[test]
-    fn an_instance_asked_to_end_that_stays_is_left_and_one_that_goes_is_gone() {
+    fn an_accepted_instance_is_left_unless_a_read_says_it_ended() {
         let mut recorder = Recorder::one_instance(7, 6).then(vec![ProcessState::Running]);
-        let ended = run(&mut recorder);
+        let found = run(&mut recorder);
         assert!(
-            matches!(&ended, Ended::Left(left) if left.request == Request::Made && left.unread.is_none()),
-            "{ended:?}"
+            matches!(&found, Found::Left(left) if left.unread.is_none()),
+            "{found:?}"
         );
 
         let mut recorder = Recorder::one_instance(7, 6).then(vec![ProcessState::Unknown {
             detail: "the platform did not answer".to_owned(),
         }]);
-        let ended = run(&mut recorder);
+        let found = run(&mut recorder);
         assert!(
-            matches!(&ended, Ended::Left(left) if left.unread.is_some()),
-            "a state that could not be read is not an instance that went: {ended:?}"
+            matches!(&found, Found::Left(left) if left.unread.is_some()),
+            "a state that could not be read is not an instance that went: {found:?}"
         );
 
-        let mut recorder = Recorder::one_instance(7, 6).then(vec![
-            ProcessState::Unknown {
-                detail: "the platform did not answer".to_owned(),
-            },
-            ProcessState::Ended,
-        ]);
-        assert!(matches!(
+        let mut recorder = Recorder::one_instance(7, 6).then(vec![ProcessState::Ended]);
+        assert_eq!(
             run(&mut recorder),
-            Ended::Gone { asked: true, .. }
-        ));
+            Found::Gone {
+                instance: identity(7, LATER)
+            }
+        );
     }
 
     #[test]
     fn a_launch_that_started_and_ended_is_the_only_one_that_worked() {
-        let gone = Ended::Gone {
+        let gone = Found::Gone {
             instance: identity(7, LATER),
-            asked: true,
         };
         let answer = outcome(APPLICATION, &mark(), Exit::Succeeded(String::new()), &gone);
         assert!(matches!(answer, Outcome::Performed { .. }), "{answer:?}");
-        for ended in [
-            Ended::NeverAppeared,
-            Ended::Unreadable,
-            Ended::Several(2),
-            Ended::Left(Left {
+        for found in [
+            Found::NeverAppeared,
+            Found::Unreadable,
+            Found::Several(2),
+            Found::Left(Left {
                 instance: identity(7, LATER),
-                request: Request::Made,
                 unread: None,
             }),
         ] {
-            let answer = outcome(APPLICATION, &mark(), Exit::Succeeded(String::new()), &ended);
+            let answer = outcome(APPLICATION, &mark(), Exit::Succeeded(String::new()), &found);
             assert!(
                 matches!(answer, Outcome::NotAttempted { .. }),
-                "{ended:?} gave {answer:?}"
+                "{found:?} gave {answer:?}"
             );
         }
     }
@@ -993,9 +828,8 @@ mod tests {
     #[test]
     fn an_instance_the_launcher_did_not_report_is_still_named_when_the_launcher_failed_or_ran_out()
     {
-        let left = Ended::Left(Left {
+        let left = Found::Left(Left {
             instance: identity(7, LATER),
-            request: Request::NotMade,
             unread: None,
         });
         for launcher in [
@@ -1031,7 +865,7 @@ mod tests {
             APPLICATION,
             &mark(),
             Exit::Failed("it broke".to_owned()),
-            &Ended::Unreadable,
+            &Found::Unreadable,
         ));
         assert!(words.contains("nothing was asked to end"), "{words}");
     }
@@ -1042,14 +876,14 @@ mod tests {
             APPLICATION,
             &mark(),
             Exit::Unfinished(Outcome::TimedOut),
-            &Ended::NeverAppeared,
+            &Found::NeverAppeared,
         );
         assert_eq!(answer, Outcome::TimedOut);
         let answer = outcome(
             APPLICATION,
             &mark(),
             Exit::Failed("it broke".to_owned()),
-            &Ended::NeverAppeared,
+            &Found::NeverAppeared,
         );
         assert!(matches!(answer, Outcome::NotAttempted { .. }));
         assert!(said(&answer).starts_with("the facility exited with a failure"));
