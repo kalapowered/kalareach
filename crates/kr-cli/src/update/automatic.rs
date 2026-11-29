@@ -240,15 +240,11 @@ pub fn record(store: &Store, current: &ReleaseName, outcome: &str, ended: &Resul
         ),
     );
     if let Err(error) = append(store, &line) {
-        let _ = writeln!(
-            std::io::stderr(),
-            "{}",
-            shown!(
-                "this automatic update could not be recorded in {}: {}",
-                Shown::root(&store.root().join(LOG_FILE)),
-                Shown::io(&error)
-            )
-        );
+        crate::report::say(&shown!(
+            "this automatic update could not be recorded in {}: {}",
+            Shown::root(&store.root().join(LOG_FILE)),
+            Shown::io(&error)
+        ));
     }
 }
 
