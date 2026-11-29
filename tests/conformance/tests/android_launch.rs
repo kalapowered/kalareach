@@ -1066,3 +1066,203 @@ fn a_log_with_no_line_in_it_is_never_observed_for_the_span() {
     );
     assert_eq!(run.count("installed-at"), 0, "{}", run.output);
 }
+
+/// What the log of a device that has been up for some time begins with, a hundred seconds before a
+/// look at 15:50:00.
+const LOG_FROM_15_48_20: &str =
+    "2026-11-28 15:48:20.000   500   500 I boot_progress_ams_ready: 40000\n";
+
+/// The device's clock steps forward by a minute between the first look and the second. The first look
+/// at 15:50:00 finds a kill five seconds old in a log that reaches back a hundred seconds; the second
+/// look, one second later, reads a clock a minute ahead, so that the kill looks a minute old and the
+/// log a hundred and sixty seconds long. The clock and the log are no longer known to agree: the
+/// device's uptime moved by one second, its clock by sixty-one. The observation of the log starts
+/// again at the second look, and the device is quiet when it has been observed for the span from
+/// there.
+#[test]
+fn a_clock_that_steps_forward_between_two_looks_starts_the_observation_again() {
+    let log = format!("{LOG_FROM_15_48_20}{KILL_AT_15_49_55}");
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[
+            ("log", log.as_str()),
+            ("clock-step", "2 60"),
+            ("device-time", "15:50:00"),
+        ],
+        120,
+        true,
+    );
+    assert_eq!(run.status, Some(0), "{}", run.output);
+    let second_look = seconds_at(15, 50, 0) + 1 + 60;
+    let installed = run.count("installed-at");
+    assert!(
+        (second_look + QUIET_SPAN..second_look + QUIET_SPAN + 5).contains(&installed),
+        "the application was installed at {installed} seconds, and the look after the step of the clock was at {second_look}: the span is {QUIET_SPAN} seconds from that look\n{}",
+        run.output
+    );
+    assert!(
+        run.output.contains("the observation of the log of the device starts again: its clock moved by +60 s against its uptime since the look before"),
+        "{}",
+        run.output
+    );
+    assert!(
+        run.output.contains("the device is quiet: no low-memory kill in the last 20 s (none in the log), MemAvailable 2343 MiB of 3920 MiB (floor 1536 MiB); the log has been observed for 20 s"),
+        "{}",
+        run.output
+    );
+}
+
+/// The same with a step back of a minute across the install. The last look before the install is at
+/// 15:50:00 and finds nothing; the install takes five seconds and logs a kill; the log the device
+/// then holds has rolled over and begins at 15:49:03 with no kill, and the device's clock reads
+/// 15:49:05, a minute behind. By the clocks the log reaches back past the last look, so no time
+/// is missing from it; by the device's uptime it lacks the seconds after that look, in which the kill
+/// was. The observation starts again at the look after the install, and the start waits for the span
+/// from it.
+#[test]
+fn a_clock_that_steps_back_across_the_install_starts_the_observation_again_before_the_start() {
+    let kept = "2026-11-28 15:49:03.000  1373  1412 W HWUI    : Image decoding logging dropped!\n";
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[
+            ("kills-at-install", ""),
+            ("install-takes", "5"),
+            ("log-after-install", kept),
+            ("clock-step", "2 -60"),
+            ("device-time", "15:50:00"),
+        ],
+        120,
+        true,
+    );
+    assert_eq!(run.status, Some(0), "{}", run.output);
+    assert_eq!(
+        run.count("installed-at"),
+        seconds_at(15, 50, 0),
+        "{}",
+        run.output
+    );
+    let look_after_the_install = seconds_at(15, 49, 5);
+    let started = run.count("started-at");
+    assert!(
+        (look_after_the_install + QUIET_SPAN..look_after_the_install + QUIET_SPAN + 5)
+            .contains(&started),
+        "the application was started at {started} seconds, and the look after the install, which found the clock a minute back, was at {look_after_the_install}: the span is {QUIET_SPAN} seconds from that look\n{}",
+        run.output
+    );
+    assert!(
+        run.output.contains("the observation of the log of the device starts again: its clock moved by -60 s against its uptime since the look before"),
+        "{}",
+        run.output
+    );
+}
+
+/// A step of the clock of no more than two seconds is not taken for one: the clocks of a look differ
+/// by that much without a step, as the device's clock counts whole seconds and its uptime does not.
+/// The clock reads two seconds more from the second look on; the kill of 15:49:55.1 is twenty
+/// seconds old at 15:50:16, and the observation does not start again.
+#[test]
+fn a_step_of_the_clock_of_two_seconds_is_not_a_step() {
+    let log = format!("{LOG_FROM_15_48_20}{KILL_AT_15_49_55}");
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[
+            ("log", log.as_str()),
+            ("clock-step", "2 2"),
+            ("device-time", "15:50:00"),
+        ],
+        120,
+        true,
+    );
+    assert_eq!(run.status, Some(0), "{}", run.output);
+    assert_eq!(
+        run.count("installed-at"),
+        seconds_at(15, 50, 16),
+        "the kill is twenty seconds old at 15:50:16\n{}",
+        run.output
+    );
+    assert!(
+        !run.output.contains("starts again"),
+        "a step of two seconds was taken for a step\n{}",
+        run.output
+    );
+}
+
+/// The device's clock was set after it began its log: the first lines of a device that has just
+/// started are stamped near 1970 until the time is known. A kill among them, and the log's age, say
+/// nothing of the seconds before the first look, so the observation starts at that look and the device
+/// is quiet when it has been observed for the span from there, in the first wait and not again in the
+/// second.
+#[test]
+fn a_log_that_begins_before_the_clock_was_set_starts_the_observation_at_the_first_look() {
+    let early_kill = KILL_AT_15_49_55.replace("2026-11-28 15:49:55.100", "1970-01-01 00:00:09.250");
+    let log = format!(
+        "1970-01-01 00:00:00.996   212   212 I prng_seeder: main: Starting listen loop\n{early_kill}"
+    );
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[("log", log.as_str()), ("device-time", "15:50:00")],
+        120,
+        true,
+    );
+    assert_eq!(run.status, Some(0), "{}", run.output);
+    let installed = run.count("installed-at");
+    let first_look = seconds_at(15, 50, 0);
+    assert!(
+        (first_look + QUIET_SPAN..first_look + QUIET_SPAN + 5).contains(&installed),
+        "the application was installed at {installed} seconds, and the first look was at {first_look}: the span is {QUIET_SPAN} seconds from it\n{}",
+        run.output
+    );
+    let started = run.count("started-at");
+    assert!(
+        started < installed + 5,
+        "the start waited again, at {started} seconds, for a log that the first look had already taken as new\n{}",
+        run.output
+    );
+    assert!(
+        run.output.contains("the observation of the log of the device starts again: the first line of its log is stamped outside the time that it has been up"),
+        "{}",
+        run.output
+    );
+    assert!(
+        run.output.contains("the device is quiet: no low-memory kill in the last 20 s (none in the log), MemAvailable 2343 MiB of 3920 MiB (floor 1536 MiB); the log has been observed for 20 s"),
+        "{}",
+        run.output
+    );
+}
+
+/// The first line of the log can also be stamped after the clock: a device whose clock was set back
+/// before the first look still holds the lines it logged before. The log begins an hour after the
+/// clock of 15:50:00; the observation starts at the first look, not an hour ahead.
+#[test]
+fn a_log_that_begins_after_the_clock_starts_the_observation_at_the_first_look() {
+    let log = "2026-11-28 16:50:00.000   500   500 I boot_progress_ams_ready: 40000\n";
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[("log", log), ("device-time", "15:50:00")],
+        120,
+        true,
+    );
+    assert_eq!(
+        run.status,
+        Some(0),
+        "the device whose log begins an hour after its clock was never quiet\n{}",
+        run.output
+    );
+    let installed = run.count("installed-at");
+    let first_look = seconds_at(15, 50, 0);
+    assert!(
+        (first_look + QUIET_SPAN..first_look + QUIET_SPAN + 5).contains(&installed),
+        "the application was installed at {installed} seconds, and the first look was at {first_look}: the span is {QUIET_SPAN} seconds from it\n{}",
+        run.output
+    );
+}
