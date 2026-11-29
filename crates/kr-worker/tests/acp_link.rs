@@ -239,9 +239,9 @@ async fn the_handshake_deadline_runs_through_the_link_while_the_agent_is_silent(
     }
     pipes.clock.advance(HANDSHAKE_DEADLINE);
     pipes.link.expire();
-    let event = pipes.link.next_event().await.expect("the pipes work");
+    let event = waits(pipes.link.next_event()).await;
     assert!(
-        matches!(event, Some(Event::Ended(why)) if why.contains("sign-in")),
+        matches!(&event, Some(Ok(Some(Event::Ended(why)))) if why.contains("sign-in")),
         "{event:?}"
     );
 }
