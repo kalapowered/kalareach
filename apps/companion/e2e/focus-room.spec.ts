@@ -293,9 +293,9 @@ async function walkFocus(page: Page, back: boolean, option: boolean): Promise<St
  * and inside the visible box of every pane that scrolls inside the page and holds it. A control
  * taller than the room between the bar and the foot cannot be shown whole by any scroll, and is a
  * fault here at the foot; no fixture of a view has one. A pane that takes focus itself (the kept
- * draft's text) is brought to the foot by Chromium's focus up to a pixel and a half short of where
- * `scrollIntoView` puts the same box (measured: the box ends 795.5 against 794.5), so at the foot
- * such a pane is allowed 2 px and no other control is allowed more than 0.5.
+ * draft's text) is brought to the foot by Chromium's focus a pixel lower than `scrollIntoView` puts
+ * the same box (measured: the box ends 795.5 against 794.5, where the room asks for 794), so at the
+ * foot such a pane is allowed 2 px and no other control is allowed more than 0.5.
  */
 async function expectFocusWhole(page: Page, browserName: string, topBarLies: boolean): Promise<void> {
   const option = browserName === 'webkit' && platform() === 'darwin'
