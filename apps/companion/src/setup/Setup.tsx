@@ -9,10 +9,12 @@
  *
  * Three rules run through it.
  *
- * Progress never implies a grant. The rail counts the answers that are ready or passed, and a
- * capability the host holds no result for counts as unchecked rather than done, because a
- * first-run flow that reported four of four on a machine where nothing was established would be
- * lying to somebody who is about to rely on it.
+ * Progress never implies a grant. The rail counts the answers that are ready or passed, the ones
+ * that wait on the person, and, as not checked, only a capability the host holds no result of a
+ * check for. That one is never counted as done, because a first-run flow that reported four of
+ * four on a machine where nothing was established would be lying to somebody who is about to
+ * rely on it. A capability with a result that is none of these, such as a tool that cannot do
+ * it, is in the total and in no part.
  *
  * The ceiling is stated rather than hidden. This application cannot grant a permission and cannot
  * know one was granted without performing the operation it guards. Both sentences are on the

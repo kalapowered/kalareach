@@ -260,7 +260,8 @@ describe('what an answer that no check produced says it was established by', () 
 describe('what the progress line counts', () => {
   it('counts an established answer and never an unchecked one', () => {
     // A passed result counts as done as a ready answer does: the new state moves nothing in the
-    // count, and a tool that ran and cannot do it is not counted as done.
+    // count, and a tool that ran and cannot do it is not counted as done. It is not counted as
+    // unchecked either: a check ran and gave a result, so only the one record that holds none is.
     const counted = tally(
       [
         record('desktop.application_launch', 'qualified_available'),
@@ -271,10 +272,39 @@ describe('what the progress line counts', () => {
       ],
       NOT_OFFERED
     )
-    expect(counted).toEqual({ ready: 2, waiting: 1, unchecked: 2, total: 5 })
+    expect(counted).toEqual({ ready: 2, waiting: 1, unchecked: 1, total: 5 })
     // "Ready or passed", the two words the cards use: the system's own answer is counted under its
     // own name, and only a check's result is a passing one.
-    expect(tallyLine(counted)).toBe('2 of 5 ready or passed · 1 waiting on you · 2 not checked')
+    expect(tallyLine(counted)).toBe('2 of 5 ready or passed · 1 waiting on you · 1 not checked')
+  })
+
+  // The third part of the line is the capabilities the host holds no result of a check for. A
+  // result that a check produced, or the platform's own no, is a result, so it is never counted
+  // there: the line would say the host holds no result where it holds one.
+  it('counts as not checked only a capability the host holds no result for', () => {
+    const counted = tally(
+      [
+        record('desktop.accessibility', 'incompatible'),
+        record('desktop.screen_capture', 'temporarily_unavailable'),
+        record('desktop.display_server', 'temporarily_unavailable', 'platform_query'),
+        record('desktop.application_launch', 'missing_installation'),
+        record('desktop.input_injection', 'not_tested', 'not_probed')
+      ],
+      NOT_OFFERED
+    )
+    expect(counted).toEqual({ ready: 0, waiting: 0, unchecked: 1, total: 5 })
+    expect(tallyLine(counted)).toBe('0 of 5 ready or passed · 1 not checked')
+    const resulted = tally(
+      [
+        record('desktop.accessibility', 'incompatible'),
+        record('desktop.screen_capture', 'temporarily_unavailable'),
+        record('desktop.display_server', 'temporarily_unavailable', 'platform_query'),
+        record('desktop.application_launch', 'missing_installation')
+      ],
+      NOT_OFFERED
+    )
+    expect(resulted).toEqual({ ready: 0, waiting: 0, unchecked: 0, total: 4 })
+    expect(tallyLine(resulted)).toBe('0 of 4 ready or passed')
   })
 
   it('never reports everything done on a machine where nothing was established', () => {

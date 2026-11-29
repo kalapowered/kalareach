@@ -283,10 +283,18 @@ export function capabilityLabel(capability: string): string {
   return CAPABILITY_LABEL[capability] ?? capability
 }
 
-/** How many capabilities are in each state. */
+/**
+ * How many capabilities each part of the progress line counts, and how many there are.
+ *
+ * The parts do not add up to the total: a capability in a state that no part names is only in the
+ * total.
+ */
 export interface Tally {
+  /** The answers that say a capability can be used: ready and passed. */
   readonly ready: number
+  /** The answers that wait on the person: permission required and restart required. */
   readonly waiting: number
+  /** Only the capabilities the host holds no result of a check for: not checked. */
   readonly unchecked: number
   readonly total: number
 }
@@ -298,8 +306,13 @@ export interface Tally {
  * and a check's result (passed), and from nothing else. A capability the host holds no result for
  * counts as unchecked, never as done, because a first-run flow that showed four of four complete
  * on a machine where nothing had been established would be lying to somebody who is about to rely
- * on it. A passed result counts as done, as a ready answer does, and a tool that ran and cannot do
- * the thing does not.
+ * on it.
+ *
+ * Each part counts the states it names and no others. A result that says a capability cannot be
+ * used is neither done nor unchecked: it is a result. A tool that ran and cannot do the thing
+ * (incompatible), a check that got nowhere (not established), a tool that is not installed and a
+ * desktop that is not there are counted in the total and in no part, so the line never says that
+ * the host holds no result where it holds one.
  */
 export function tally(records: readonly CapabilityRecord[], since: SinceRead): Tally {
   let ready = 0
@@ -309,7 +322,7 @@ export function tally(records: readonly CapabilityRecord[], since: SinceRead): T
     const state = displayState(record, since)
     if (state === 'ready' || state === 'passed') ready += 1
     else if (state === 'permission_required' || state === 'restart_required') waiting += 1
-    else unchecked += 1
+    else if (state === 'not_checked') unchecked += 1
   }
   return { ready, waiting, unchecked, total: records.length }
 }

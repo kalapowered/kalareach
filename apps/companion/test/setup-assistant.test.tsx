@@ -398,6 +398,30 @@ describe('what the machine can do, and how that is known', () => {
     expect(tally.textContent).toMatch(/2 waiting on you/)
     expect(tally.textContent).toMatch(/1 not checked/)
   })
+
+  // KR-REQ-11.17: a check that ran and established nothing is a dated result, so the rail does not
+  // count it under "not checked", which is for a capability the host holds no result for.
+  it('does not count a dated result that established nothing as not checked', async () => {
+    const { controls } = start()
+    await screen.findByTestId('setup-identity')
+    controls.setFileNominated(false)
+    await goTo('capabilities')
+    await userEvent.click(screen.getByTestId('setup-recheck'))
+    await waitFor(() => {
+      expect(screen.getByTestId('setup-state-desktop.authorised_file_read').textContent).toBe(
+        'Not established'
+      )
+    })
+    await goTo('ready')
+    const summary = screen.getByTestId('setup-summary')
+    expect(
+      within(summary).getByTestId('setup-checked-desktop.authorised_file_read').textContent
+    ).toMatch(/^Checked at /)
+    for (const line of [screen.getByTestId('setup-tally'), summary]) {
+      expect(line.textContent).toMatch(/1 not checked/)
+      expect(line.textContent).not.toMatch(/2 not checked/)
+    }
+  })
 })
 
 describe('how KalaReach runs here', () => {
