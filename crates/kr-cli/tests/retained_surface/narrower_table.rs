@@ -1112,7 +1112,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "send",
                 kinds: &[SightKind::Target],
-                now: "8d39829b399d5aa3f9b8d102235b17c2f934bff7d580058c42b57ad3236b2907",
+                now: "28804fdf2658b951fb6698b8783d3027ce874a10eda5f89166ca47a3f5ca5a5a",
                 why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
             },
             Account {
@@ -1441,7 +1441,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "Desk::restart",
                 kinds: &[SightKind::Target],
-                now: "6b1c9cd6d343d01c079ca833fbf6f4c76c0907d838c85d616c6af7269cf5187a",
+                now: "63243b6a4f2bb4ce01c1fd77afbe8bf76581b7a6186f1f700213277551835db1",
                 why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
             },
         ],
