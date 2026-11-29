@@ -1190,6 +1190,32 @@ impl Observing {
     }
 }
 
+/// Closes the plugin host's compile gate and ends the plugin runtime, and waits until it has ended.
+/// The replacement's registration is then held at the gate until the case lets the compiles go.
+pub async fn kill_the_runtime(world: &Observing) {
+    world.hold_the_compiles();
+    let host = world.hosted.published().expect("the runtime is published");
+    super::kill(&host);
+    until("the runtime to have ended", || async {
+        (kr_ipc::identity::process_state(&host) == kr_ipc::identity::ProcessState::Ended)
+            .then_some(())
+    })
+    .await;
+}
+
+/// Closes the plugin host's compile gate and kills the plugin runtime: the component is not
+/// registered in the replacement until the case lets the compiles go, so that what the worker does
+/// while the runtime is away can be done with the runtime away. Waits until the replacement's
+/// registration is queued behind the gate.
+pub async fn lose_the_runtime(world: &Observing) {
+    kill_the_runtime(world).await;
+    until(
+        "the replacement's registration to wait at the gate",
+        || async { world.a_compile_is_held().then_some(()) },
+    )
+    .await;
+}
+
 /// The receipt, the question and the approval the worker holds, as the owner reads them.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Live {

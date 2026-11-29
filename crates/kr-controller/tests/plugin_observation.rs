@@ -18,7 +18,7 @@ use kr_worker::broker::decoding::{NotDecoded, Verdict};
 use kr_worker::broker::observation::{Audience, Pause, Source};
 use plugin_world::observing::{
     Observing, Options, Spec, answered, binding, credential, digest, highest_line, instance,
-    notification, request, request_noting, unlisted,
+    lose_the_runtime, notification, request, request_noting, unlisted,
 };
 use plugin_world::{Epoch, until};
 
@@ -913,26 +913,6 @@ async fn kr_req_24_06_a_plugin_runtime_that_is_killed_leaves_the_receipt_the_app
             |account| account.observes >= 2,
         )
         .await;
-}
-
-/// Closes the plugin host's compile gate and kills the plugin runtime: the component is not
-/// registered in the replacement until the case lets the compiles go, so that what the worker does
-/// while the runtime is away can be done with the runtime away. Waits until the replacement's
-/// registration is queued behind the gate.
-async fn lose_the_runtime(world: &Observing) {
-    world.hold_the_compiles();
-    let host = world.hosted.published().expect("the runtime is published");
-    plugin_world::kill(&host);
-    until("the runtime to have ended", || async {
-        (kr_ipc::identity::process_state(&host) == kr_ipc::identity::ProcessState::Ended)
-            .then_some(())
-    })
-    .await;
-    until(
-        "the replacement's registration to wait at the gate",
-        || async { world.a_compile_is_held().then_some(()) },
-    )
-    .await;
 }
 
 /// Waits until the component of binding `number` has been registered again and the worker has given
