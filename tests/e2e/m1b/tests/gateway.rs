@@ -1499,9 +1499,10 @@ fn kr_req_12_06_a_gateway_served_terminals_unread_thread_suspends_rich_mutations
     ctx.close(&host);
 }
 
-/// KR-REQ-12.10, KR-ACC-006 and the daemon-restart leg of KR-REQ-11.27: the control daemon is
-/// killed with nothing said to it while the terminal writes. The worker, the terminal and the
-/// server go on, and the terminal's output reaches the local terminal in order while no daemon
+/// KR-REQ-12.10, KR-ACC-006, the daemon-restart leg of KR-REQ-11.27 and the approval's leg of
+/// KR-REQ-24.06's daemon restart: the control daemon is killed with nothing said to it while the
+/// terminal writes. The worker, the terminal and the server go on, and the terminal's output
+/// reaches the local terminal in order while no daemon
 /// exists. A daemon started again serves a reconnecting device the same agent instance, the same
 /// binding and the same pending request, field for field, once its first admissions round has
 /// reached the worker. The device that reconnects had drawn the terminal's output up to the kill,
@@ -1514,7 +1515,8 @@ fn kr_req_12_06_a_gateway_served_terminals_unread_thread_suspends_rich_mutations
 /// (typing into the shell while no daemon exists) is `kr-worker`'s `controller_kill` suite's.
 ///
 /// Not claimed: Windows, where no gateway runs; the Windows leg of KR-ACC-006 is a native
-/// Windows run's.
+/// Windows run's. Of KR-REQ-24.06 only the approval's leg is shown here: the receipt and the
+/// question a daemon restart leaves are `kr-worker`'s `live_ownership` suite's.
 #[test]
 fn kr_acc_006_a_daemon_killed_while_the_terminal_writes_leaves_its_agent_and_a_restarted_daemon_serves_the_same_request()
  {
