@@ -294,9 +294,10 @@ mod tests {
 
     /// A store with one marker, closed again and opened over the same file, with a second
     /// connection that holds the write lock. The store is prepared before the lock is taken, and
-    /// its wait for the lock is short.
+    /// its wait for the lock is short. The marker is recorded twice, so that the number the store
+    /// has given (2) is above the highest marker it holds (1).
     struct Held {
-        _folder: std::path::PathBuf,
+        _folder: tempfile::TempDir,
         path: PathBuf,
         store: PromptMarkers,
         lock: Connection,
@@ -304,17 +305,17 @@ mod tests {
 
     impl Held {
         fn new(name: &str) -> Self {
-            let folder = std::env::temp_dir().join(format!(
-                "prompt-markers-{name}-{}-{}",
-                std::process::id(),
-                kr_ipc_free_nonce()
-            ));
-            std::fs::create_dir_all(&folder).expect("makes the folder");
-            let path = folder.join(FILE_NAME);
+            let folder = tempfile::Builder::new()
+                .prefix(&format!("prompt-markers-{name}-"))
+                .tempdir()
+                .expect("makes the folder");
+            let path = folder.path().join(FILE_NAME);
             let first = PromptMarkers::open(&path);
-            first
-                .keep(id(1), id(2), &[id(3)], 1_000, 2)
-                .expect("a marker is kept");
+            for _ in 0..2 {
+                first
+                    .keep(id(1), id(2), &[id(3)], 1_000, 2)
+                    .expect("a marker is kept");
+            }
             drop(first);
             let store = PromptMarkers::open(&path);
             store
@@ -338,18 +339,6 @@ mod tests {
         }
     }
 
-    impl Drop for Held {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self._folder);
-        }
-    }
-
-    fn kr_ipc_free_nonce() -> u128 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos())
-    }
-
     /// A raise that cannot commit closes the store for the boot, and a start that has nothing to
     /// raise writes nothing, so a held lock does not close it.
     #[test]
@@ -371,7 +360,11 @@ mod tests {
         held.store = PromptMarkers::open(&held.path);
         held.store.note_restart(2, true);
         assert!(held.store.connection().is_ok());
-        assert_eq!(through_seq(&held.path), 1);
+        assert_eq!(
+            through_seq(&held.path),
+            2,
+            "the raise is to the number the store has given, not to the highest marker it holds"
+        );
 
         // Step 2: the fence is raised, the lock is held again, and there is nothing to raise.
         held.store

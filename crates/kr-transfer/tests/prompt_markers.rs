@@ -106,6 +106,19 @@ fn fence(harness: &Harness) -> i64 {
         .expect("reads the fence")
 }
 
+/// The highest sequence number the store has given, which an insert that the store ignored
+/// uses up too: the number a restart-bound start raises the fence to.
+fn given(harness: &Harness) -> i64 {
+    Connection::open(side_path(harness))
+        .expect("opens the store")
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'prompt_markers'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("reads the sequence")
+}
+
 fn draft(harness: &Harness) -> DraftRecord {
     harness
         .service
@@ -423,19 +436,24 @@ fn a_restart_bound_start_raises_the_fence_and_it_never_goes_down() {
         1,
         "m is above the fence in its own boot"
     );
+    // The same draft is recorded again: its file already has a marker, so the store ignores the
+    // insert and still uses up a number. The highest marker held is 1 and the number given is 2.
+    prompt(&harness, created.draft_id, 2).expect("records again");
+    assert_eq!(markers(&harness).len(), 1, "the first marker stands");
+    assert_eq!(given(&harness), 2, "an ignored insert uses up a number");
     assert_eq!(fence(&harness), 0);
     restart(&mut harness);
     harness.service.note_restart(2, true).expect("start 2");
     assert_eq!(
         fence(&harness),
-        1,
-        "the raise is stored at the start, with no read"
+        2,
+        "the raise is stored at the start, with no read, to the number the store has given"
     );
     restart(&mut harness);
     harness.service.note_restart(2, true).expect("start 3");
     assert_eq!(
         fence(&harness),
-        1,
+        2,
         "nothing to raise again; the number did not go down"
     );
     // A marker of this boot has a sequence above the fence.
