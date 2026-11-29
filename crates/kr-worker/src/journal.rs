@@ -5963,6 +5963,78 @@ mod tests {
         assert_eq!(reconciled.state, ReceiptState::Applied);
     }
 
+    /// KR-REQ-09.07: a receipt kept under a word that a later build wrote reads as an outcome that is
+    /// not known with the word named, and a settlement that sets no error of its own leaves the
+    /// kept code and message exactly as they were: what a reader makes of a word is never written
+    /// back over it.
+    #[test]
+    fn a_receipt_kept_under_a_word_no_build_here_defines_reads_and_keeps_its_word_when_settled() {
+        let mut journal = Journal::in_memory().expect("opens");
+        journal.accept(&submission(7, 1)).expect("accepts");
+        journal
+            .mark_dispatching(actor(), action_id_from([7; 16]), TimestampMs::new(1_100))
+            .expect("marks");
+        journal
+            .resolve_unfinished_dispatches(TimestampMs::new(2_000))
+            .expect("resolves");
+        journal
+            .connection
+            .execute(
+                "UPDATE receipts SET error_code = 'A_CODE_FROM_A_LATER_BUILD',
+                        error_message = 'the worker restarted'",
+                [],
+            )
+            .expect("writes the word of a later build");
+        let kept = |journal: &Journal| -> (Option<String>, Option<String>) {
+            journal
+                .connection
+                .query_row(
+                    "SELECT error_code, error_message FROM receipts WHERE action_id = ?1",
+                    params![[7u8; 16].as_slice()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .expect("the columns read")
+        };
+        let before = kept(&journal);
+        assert_eq!(before.0.as_deref(), Some("A_CODE_FROM_A_LATER_BUILD"));
+
+        let read = journal.read(actor(), action_id_from([7; 16]));
+        assert!(matches!(read, Ok(Some(_))), "{read:?}");
+        let error = read
+            .expect("reads")
+            .expect("present")
+            .error
+            .0
+            .expect("an error");
+        assert_eq!(error.code, ErrorCode::OutcomeUnknown);
+        assert!(error.message.starts_with("the worker restarted"));
+        assert!(
+            error.message.contains("A_CODE_FROM_A_LATER_BUILD"),
+            "{}",
+            error.message
+        );
+
+        let settled = journal.record_observation_settling(
+            &actor(),
+            &kr_protocol::action::ActionObservation {
+                action_id: action_id_from([7; 16]),
+                provenance: kr_protocol::action::ObservationProvenance::AuthoritativeInterface,
+                subject: "agent.approval:upstream-request".to_owned(),
+                subject_revision: Nullable::null(),
+                source_cursor: Nullable::null(),
+                claimed_result: kr_protocol::action::ObservedResult::Refused,
+                observed_at_ms: TimestampMs::new(3_000),
+            },
+            None,
+            None,
+        );
+        assert!(
+            matches!(&settled, Ok(receipt) if receipt.state == ReceiptState::Refused),
+            "{settled:?}"
+        );
+        assert_eq!(kept(&journal), before, "the kept code and message stand");
+    }
+
     #[test]
     fn a_receipt_survives_reopening_the_journal() {
         let directory = std::env::temp_dir().join(format!("kr-journal-{}", kr_ipc::new_uuid()));
