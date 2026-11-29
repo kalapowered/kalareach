@@ -4254,7 +4254,7 @@ async fn the_registration_of_a_create_no_claim_took_ends_when_its_worker_ends() 
 /// A worker that was claimed and that kept no journal shows nothing about what its session left
 /// running (it starts its shell even when it cannot open a journal), so the registration stays; a
 /// journal with no closure in it, and one whose closure lists a survivor, keep it too; a journal
-/// whose closure lists nothing lets it go.
+/// whose closure lists nothing, or only programs the session started outside its job, lets it go.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_registration_of_a_claimed_failed_create_follows_what_the_workers_journal_shows() {
@@ -4262,6 +4262,11 @@ async fn the_registration_of_a_claimed_failed_create_follows_what_the_workers_jo
         kind: "process".to_owned(),
         detail: "a process the shell's startup files started".to_owned(),
     }];
+    let external = kr_protocol::session::SurvivingResource {
+        kind: kr_worker::ownership::EXTERNAL.to_owned(),
+        detail: "a program the session's worker started outside its job".to_owned(),
+    };
+    let external_and_survivor = vec![external.clone(), survivor[0].clone()];
     for (journal, earlier, counted, what) in [
         (None, false, true, "no journal"),
         (Some(None), false, true, "a journal with no closure in it"),
@@ -4270,6 +4275,18 @@ async fn the_registration_of_a_claimed_failed_create_follows_what_the_workers_jo
             false,
             true,
             "a closure that lists a survivor",
+        ),
+        (
+            Some(Some(vec![external])),
+            false,
+            false,
+            "a closure that lists only a program started outside the session's job",
+        ),
+        (
+            Some(Some(external_and_survivor)),
+            false,
+            true,
+            "a closure that lists such a program and a survivor",
         ),
         (
             Some(Some(Vec::new())),
