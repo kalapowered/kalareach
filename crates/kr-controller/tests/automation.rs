@@ -4167,11 +4167,12 @@ async fn an_apply_diff_node_that_is_not_a_plain_proposal_is_refused_with_its_rea
     for (position, (row, params, words)) in rows.iter().enumerate() {
         let number = 55 + u8::try_from(position).expect("a few rows");
         let document = an_apply_workflow(&mut control, &host, number, None, params).await;
-        let run: WorkflowRunResult = typed(
-            &start(&mut control, &host, &document, "evt-refused")
-                .await
-                .unwrap_or_else(|refusal| panic!("row {row}: the run is admitted: {refusal:?}")),
+        let started = start(&mut control, &host, &document, "evt-refused").await;
+        assert!(
+            started.is_ok(),
+            "row {row}: the run is admitted and the node fails: {started:?}"
         );
+        let run: WorkflowRunResult = typed(&started.expect("checked above"));
         assert_eq!(run.status, WorkflowRunStatus::Failed, "row {row}: {run:?}");
         let read = run_receipts(&mut control, &document, run.run_id).await;
         assert_eq!(
@@ -4230,7 +4231,12 @@ async fn an_apply_of_a_version_from_another_workspace_is_refused() {
         &apply_params(elsewhere, version, TREE_AT_THE_CAPTURE),
     )
     .await;
-    let refused = failure(start(&mut control, &host, &document, "evt-elsewhere").await);
+    let started = start(&mut control, &host, &document, "evt-elsewhere").await;
+    assert!(
+        started.is_err(),
+        "the apply of another workspace's version is refused: {started:?}"
+    );
+    let refused = failure(started);
     assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
     assert!(
         refused.message.contains(&workspace.to_string())
