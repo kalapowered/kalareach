@@ -29,7 +29,7 @@
 //! # The read
 //!
 //! A read of a session's images takes the fence and the scan in one transaction of this store
-//! ([`PromptMarkers::read`]). A file is a candidate only when its first marker, the one with the
+//! (`PromptMarkers::read`). A file is a candidate only when its first marker, the one with the
 //! least `seq` of its transfer, chosen before any test below, belongs to the session and passes all
 //! three: it was stamped under the generation the read is made under, it carries a moment of at
 //! least the floor, and its `seq` is above the stored fence. The tests are ANDed, so each can only
