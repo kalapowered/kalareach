@@ -392,8 +392,8 @@ fn kr_req_13_12_an_attempt_of_another_host_is_another_attempt_for_the_same_invit
     }
 }
 
-/// KR-REQ-13.12: a clear removes a file that cannot be read, as the clear before it did, and an
-/// absent file is not an error.
+/// KR-REQ-13.12: a clear removes a file that cannot be read, whichever clear it is, and an absent
+/// file is not an error.
 #[test]
 fn kr_req_13_12_a_clear_removes_an_unreadable_attempt_file_and_an_absent_file_is_not_an_error() {
     let (_directory, records) = store();

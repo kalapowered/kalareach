@@ -452,8 +452,8 @@ impl PairedHosts {
     ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when the records or the attempt cannot be read or
-    /// written, and when the kept attempt cannot be read: nothing is recorded then.
+    /// Returns [`FailureKind::StoreFailed`] when the kept attempt cannot be read and when the
+    /// records cannot be read or written: nothing is recorded then.
     pub fn record_first(
         &self,
         host: PairedHost,
@@ -522,9 +522,11 @@ impl PairedHosts {
         self.write_hosts(hosts)
     }
 
-    /// How the waiting attempt that is kept stands toward the attempt `key`: the one test that every
-    /// write of an attempt, and the write that makes its pairing exist, is made on. It compares the
-    /// host as well as the invitation, so an attempt with another host is another attempt.
+    /// How the waiting attempt that is kept stands toward the attempt `key`: the one test that the
+    /// attempt's own task makes before it updates the attempt, writes the first record of its
+    /// pairing or clears the attempt. It compares the host as well as the invitation, so an attempt
+    /// with another host is another attempt. The creation of an attempt, the stop owner's clear and
+    /// the forget of a host do not use it.
     ///
     /// # Errors
     ///
@@ -618,8 +620,9 @@ impl PairedHosts {
 
     /// Removes the stored attempt unless it reads as another attempt's: one that names another host
     /// or another invitation is left as it is. An attempt that is absent is not an error, and a
-    /// file that cannot be read is removed, as the clear before this one did: this is the one write
-    /// of an attempt that does not need proof that the file is the caller's own.
+    /// file that cannot be read is removed: this is the one write of an attempt that does not need
+    /// proof that the file is the caller's own. Every clear that names an attempt does this, the
+    /// final clear and the clears after a removed pairing and a repeated pairing among them.
     ///
     /// # Errors
     ///
