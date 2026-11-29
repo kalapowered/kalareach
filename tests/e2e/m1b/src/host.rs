@@ -2803,14 +2803,14 @@ mod shutdown_tests {
         assert_eq!(worker_session("/tmp/kr-a/b/kr-worker", program), None);
     }
 
-    /// The processes of the process group `group` that have not ended, read from the process table
-    /// of the namespace the case runs in. A process that has ended and waits to be collected is not
-    /// one.
+    /// The processes of the process group `group` that the process table at `table` lists, each
+    /// with the letter of its state: `Z` for one that has ended and waits to be collected. The
+    /// table of the namespace the case runs in is `/proc`.
     #[cfg(target_os = "linux")]
-    fn running_in_group(group: u32) -> Vec<u32> {
+    fn members_of_group(table: &Path, group: u32) -> Result<Vec<(u32, u8)>, String> {
         let mut found = Vec::new();
-        for entry in std::fs::read_dir("/proc")
-            .expect("the process table")
+        for entry in std::fs::read_dir(table)
+            .map_err(|error| format!("{}: {error}", table.display()))?
             .flatten()
         {
             let Some(pid) = entry
@@ -2821,7 +2821,7 @@ mod shutdown_tests {
                 continue;
             };
             // A process that ended since the listing has no file.
-            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
                 continue;
             };
             // The command's name is in parentheses and may hold any byte: the fields that matter
@@ -2831,12 +2831,86 @@ mod shutdown_tests {
             };
             let mut fields = fields.split_whitespace();
             let (state, _parent, process_group) = (fields.next(), fields.next(), fields.next());
-            if state != Some("Z") && process_group.and_then(|text| text.parse().ok()) == Some(group)
+            if let (Some(state), Some(process_group)) = (state, process_group)
+                && process_group.parse().ok() == Some(group)
             {
-                found.push(pid);
+                found.push((pid, state.as_bytes()[0]));
             }
         }
-        found
+        Ok(found)
+    }
+
+    /// A folder laid out as the kernel's process table is: one folder for each number in `entries`,
+    /// holding the file `stat` with the bytes given beside it.
+    #[cfg(target_os = "linux")]
+    fn table_of(entries: &[(&str, &[u8])]) -> tempfile::TempDir {
+        let table = tempfile::tempdir().expect("a table");
+        for (pid, stat) in entries {
+            std::fs::create_dir(table.path().join(pid)).expect("an entry");
+            std::fs::write(table.path().join(pid).join("stat"), stat).expect("its stat");
+        }
+        table
+    }
+
+    /// An entry that ended since the listing has no file and is passed over, a name of the
+    /// process table that is no number is not an entry, and the others are read by the group at
+    /// the fourth field after the command's name, whatever that name holds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_members_of_a_group_are_read_from_the_table_by_their_group() {
+        let table = table_of(&[
+            ("11", b"11 (sleep) Z 1 700 700 0 -1 4194560 0\n"),
+            ("12", b"12 (a) b) T 1 700 700 0 -1 4194560 0\n"),
+            ("13", b"13 (sleep) S 1 701 701 0 -1 4194560 0\n"),
+        ]);
+        std::fs::create_dir(table.path().join("14")).expect("an entry that has ended");
+        std::fs::create_dir(table.path().join("self")).expect("a name that is no number");
+        let mut members = members_of_group(table.path(), 700).expect("the table");
+        members.sort_unstable();
+        assert_eq!(members, vec![(11, b'Z'), (12, b'T')]);
+    }
+
+    /// A command's name that is not text does not hide its entry.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_that_is_not_text_does_not_hide_its_entry() {
+        let table = table_of(&[("21", b"21 (\xff\xfe) S 1 700 700 0 -1 4194560 0\n")]);
+        assert_eq!(
+            members_of_group(table.path(), 700),
+            Ok(vec![(21, b'S')]),
+            "the entry of a process whose name is not text is in the group"
+        );
+    }
+
+    /// An entry that exists and cannot be read fails the check: the table is then not known to be
+    /// complete, and a process left running could be the one it hides.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_entry_that_cannot_be_read_fails_the_check() {
+        let table = tempfile::tempdir().expect("a table");
+        std::fs::create_dir_all(table.path().join("31").join("stat"))
+            .expect("a stat that is a directory");
+        assert!(
+            members_of_group(table.path(), 700).is_err(),
+            "an entry whose stat cannot be read is not passed over"
+        );
+    }
+
+    /// An entry whose text does not hold a name and the three fields after it fails the check.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_entry_that_cannot_be_understood_fails_the_check() {
+        for (name, stat) in [
+            ("a text with no name", &b"41 sleep S 1 700\n"[..]),
+            ("a text that stops after the state", b"41 (sleep) S\n"),
+            ("a group that is no number", b"41 (sleep) S 1 group 700\n"),
+        ] {
+            let table = table_of(&[("41", stat)]);
+            assert!(
+                members_of_group(table.path(), 700).is_err(),
+                "{name} is not passed over"
+            );
+        }
     }
 
     /// A process standing for a worker, in a process group of its own: a shell whose command line
@@ -2869,11 +2943,27 @@ mod shutdown_tests {
                 }
             }
         }
+
+        /// Ends the shell by its identity and waits until it has ended. Its input is closed as
+        /// well, so that it ends of its own accord if the system will not signal it.
+        fn end(&mut self) {
+            let _ = kr_ipc::identity::stop_process(&self.identity, kr_ipc::identity::Stop::Kill);
+            drop(self.child.stdin.take());
+            if let Some(pid) = i32::try_from(self.child.id())
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                let _ = rustix::process::waitid(
+                    rustix::process::WaitId::Pid(pid),
+                    rustix::process::WaitIdOptions::EXITED,
+                );
+            }
+        }
     }
 
     impl Drop for WorkerStandIn {
         fn drop(&mut self) {
-            let _ = kr_ipc::identity::stop_process(&self.identity, kr_ipc::identity::Stop::Kill);
+            self.end();
             let _ = self.child.wait();
         }
     }
@@ -4700,7 +4790,8 @@ mod shutdown_tests {
     fn the_kill_of_a_stand_ins_host_records_no_worker() {
         let root = scratch("stand-in-kill");
         let run = run_with_a_controller(&root);
-        let worker = WorkerStandIn::start(
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut worker = WorkerStandIn::start(
             &run.root().join("b/kr-worker"),
             &kr_ipc::new_uuid().to_string(),
         );
@@ -4716,16 +4807,26 @@ mod shutdown_tests {
             "the kill recorded workers of the stand-in's host: {workers:?}"
         );
         #[cfg(target_os = "linux")]
-        let group = worker.child.id();
-        drop(worker);
-        #[cfg(target_os = "linux")]
         {
-            let left = running_in_group(group);
+            let group = worker.child.id();
+            worker.end();
+            let members = members_of_group(Path::new("/proc"), group).expect("the process table");
+            assert!(
+                members.contains(&(group, b'Z')),
+                "the ended stand-in of group {group} is not held until the group is read, so its \
+                 number can pass to another group: {members:?}"
+            );
+            let left: Vec<u32> = members
+                .iter()
+                .filter(|(_, state)| *state != b'Z')
+                .map(|(pid, _)| *pid)
+                .collect();
             assert!(
                 left.is_empty(),
                 "the case left processes of its group {group} running: {left:?}"
             );
         }
+        drop(worker);
         drop(host);
         drop(run);
         std::fs::remove_dir_all(&root).expect("clean up");
