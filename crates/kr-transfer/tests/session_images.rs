@@ -255,19 +255,25 @@ fn pages_within(harness: &Harness, size_budget: u64) -> Vec<SessionImagesResult>
     }
 }
 
-/// `count` files of the session, each a copy of one picture so that every file takes the same
-/// room in a page, prompted one moment apart, newest first.
+/// A copy of one picture, bound to a draft of its own and prompted to the session at the clock's
+/// moment: every file made this way takes the same room in a page, whatever ran before it.
+fn prompted_copy(harness: &Harness) -> TransferId {
+    let created = draft(harness);
+    let file = harness
+        .publish(&support::png(4, 2), "image/png", "photo.png")
+        .transfer_id;
+    bind_file(harness, &created, file);
+    prompt(harness, created.draft_id, 2).expect("records");
+    file
+}
+
+/// `count` files of the session, each a copy of one picture, prompted one moment apart, newest
+/// first.
 fn served_files(harness: &Harness, count: u64) -> Vec<TransferId> {
     let mut files = Vec::new();
     for number in 0..count {
         harness.clock.set(moment(100 + number));
-        let created = draft(harness);
-        let file = harness
-            .publish(&support::png(4, 2), "image/png", "photo.png")
-            .transfer_id;
-        bind_file(harness, &created, file);
-        prompt(harness, created.draft_id, 2).expect("records");
-        files.push(file);
+        files.push(prompted_copy(harness));
     }
     files.reverse();
     files
@@ -1119,13 +1125,9 @@ fn a_batch_the_journal_rejects_is_followed_by_the_next() {
 fn files_prompted_at_one_moment_are_paged_in_the_order_of_their_transfer_ids() {
     let harness = Harness::create();
     harness.clock.set(moment(100));
-    let mut expected = Vec::new();
-    for _ in 0..5 {
-        let created = draft(&harness);
-        let (_, file) = bind(&harness, &created, "photo.png");
-        prompt(&harness, created.draft_id, 2).expect("records");
-        expected.push(file);
-    }
+    // Copies of one picture: the budget below is one file's room, and pictures of different sizes
+    // would let five files fit in two pages.
+    let mut expected: Vec<_> = (0..5).map(|_| prompted_copy(&harness)).collect();
     expected.sort_by_key(|file| std::cmp::Reverse(*file.get().as_bytes()));
 
     let whole = page_of(&harness, session(), 2, 0).expect("reads");
