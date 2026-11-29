@@ -4801,7 +4801,7 @@ async fn a_heartbeat_after_a_stop_is_answered_from_the_final_status_and_the_othe
 async fn voice_delegate_on_a_host_call_refuses_an_id_its_side_channel_never_heard_and_spends_nothing()
  {
     let (provider, voice, call) = own_key_call().await;
-    voice.reads_everything_as(voice.submitting_a_prompt());
+    voice.reads_everything_as(voice.cancelling_a_turn());
     let params = voice.prompt(call, "d-unheard");
 
     let refused = voice
@@ -5108,7 +5108,7 @@ async fn a_heartbeat_after_a_silence_end_whose_revocation_failed_writes_nothing_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_heard_delegation_is_refused_after_the_end_while_the_revocation_failed() {
     let (provider, voice, call) = own_key_call().await;
-    voice.reads_everything_as(voice.submitting_a_prompt());
+    voice.reads_everything_as(voice.cancelling_a_turn());
     let params = voice.prompt(call, "d-heard");
     provider.sideband().hear(params.delegation_id.as_str(), 0);
     let module = Arc::clone(voice.host.controller().voice());
