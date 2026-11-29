@@ -177,9 +177,10 @@ impl Check {
             },
             Self::ApplicationLaunch => Effects {
                 performs: "starts one new hidden instance of the platform's own calculator and \
-                           leaves it open, naming it in its answer; it asks no application to \
-                           end, signals none of the processes it finds, and ends only its own \
-                           helper programs, with their groups",
+                           leaves it open, naming it in its answer only where one process is \
+                           accepted as that instance; it asks no application to end, signals \
+                           none of the processes it finds, and ends only its own helper \
+                           programs, with their groups",
                 reads: "nothing",
                 writes: "nothing of its own: the application this check starts opens no document \
                          and this check gives it nothing to do",
