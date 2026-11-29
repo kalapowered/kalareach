@@ -1946,10 +1946,10 @@ impl Desk {
             *locked(&live.content) = content;
             return true;
         }
-        locked(&self.verdicts).insert(file.key, Verdict::CannotResume);
-        self.end_as(
+        self.end_with_verdict_as(
             live,
             generation,
+            Verdict::CannotResume,
             Outcome::Failed(CommandError::refused(CANNOT_RESUME)),
         );
         false
@@ -1999,10 +1999,10 @@ impl Desk {
                 true
             }
             Read::Gone => {
-                locked(&self.verdicts).insert(file.key, Verdict::CannotResume);
-                self.end_as(
+                self.end_with_verdict_as(
                     live,
                     generation,
+                    Verdict::CannotResume,
                     Outcome::Failed(CommandError::refused(CANNOT_RESUME)),
                 );
                 false
@@ -2144,7 +2144,12 @@ impl Desk {
         }
         if transfer.is_some() && !uncertain && self.store().is_ok() {
             // Refused for good while the host holds the reservation: the entry stays, and says so.
-            locked(&self.verdicts).insert(file.key, Verdict::Failed(words));
+            return self.end_with_verdict_as(
+                live,
+                generation,
+                Verdict::Failed(words),
+                Outcome::Failed(failure),
+            );
         }
         self.end_as(live, generation, Outcome::Failed(failure));
     }
@@ -2160,6 +2165,23 @@ impl Desk {
     fn end_as(&self, live: &Arc<Live>, generation: u64, outcome: Outcome) {
         let mut registry = locked(&self.registry);
         if live.generation.load(Ordering::Acquire) == generation {
+            Self::end_under(&mut registry, live, outcome);
+        }
+    }
+
+    /// As [`Self::end_as`], with the upload's verdict: the sender that a stop took over writes
+    /// neither, since the verdict is written in the gate section that checks the generation (the
+    /// gate, then `verdicts`).
+    fn end_with_verdict_as(
+        &self,
+        live: &Arc<Live>,
+        generation: u64,
+        verdict: Verdict,
+        outcome: Outcome,
+    ) {
+        let mut registry = locked(&self.registry);
+        if live.generation.load(Ordering::Acquire) == generation {
+            locked(&self.verdicts).insert(live.key, verdict);
             Self::end_under(&mut registry, live, outcome);
         }
     }
@@ -5379,6 +5401,130 @@ mod tests {
         assert!(desk.is_the_content(&live, 1).await);
         assert!(!live.released.load(Ordering::Acquire));
         assert!(keeps_its_bytes(&live));
+    }
+
+    /// KR-REQ-13.12: a reload that finds its copy changed or gone while a stop takes the sender's
+    /// place writes no verdict: the verdict is written in the gate section that checks the
+    /// generation, as the end of the upload is. The sender in force finds the same copy and ends the
+    /// upload with the verdict.
+    #[cfg(feature = "testing")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stale_reload_of_a_changed_or_missing_copy_writes_no_verdict() {
+        let bytes = b"the file that the account kept".to_vec();
+        for changed in [true, false] {
+            let (_dir, desk, live, store) =
+                released_with(&bytes, Some(TransferId::new(kr_ipc::new_uuid()))).await;
+            let copy = store.path(live.key, COPY_EXTENSION);
+            if changed {
+                let mut other = bytes.clone();
+                other[3] ^= 1;
+                std::fs::write(&copy, &other).expect("the copy changed");
+            } else {
+                std::fs::remove_file(&copy).expect("the copy is gone");
+            }
+            let hold = testing::hold_at(live.key, testing::Point::Reloading);
+            let reloading = {
+                let (desk, live) = (Arc::clone(&desk), Arc::clone(&live));
+                tokio::spawn(async move { desk.is_the_content(&live, 0).await })
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(60), hold.until_passed(1))
+                .await
+                .expect("the reload read the copy");
+            // A stop moves the generation on while the read is held.
+            live.generation.fetch_add(1, Ordering::AcqRel);
+            hold.release();
+            assert!(
+                !reloading.await.expect("the reload ended"),
+                "a reload that a stop overtook goes no further (changed: {changed})"
+            );
+            assert!(
+                locked(&desk.verdicts).get(&live.key).is_none(),
+                "the stale reload wrote no verdict (changed: {changed})"
+            );
+            assert_eq!(outcome_words(&live).as_deref(), Some(KEPT_FOR_ITS_ACCOUNT));
+            assert!(locked(&desk.registry).held.contains_key(&live.key));
+            // The sender in force reads the same copy and ends the upload with the verdict.
+            assert!(!desk.is_the_content(&live, 1).await);
+            assert!(matches!(
+                locked(&desk.verdicts).get(&live.key),
+                Some(Verdict::CannotResume)
+            ));
+            assert_eq!(outcome_words(&live).as_deref(), Some(CANNOT_RESUME));
+            assert!(!locked(&desk.registry).held.contains_key(&live.key));
+        }
+    }
+
+    /// KR-REQ-13.12: the check of a file that is read from where it is, which finds it gone after a
+    /// stop took the sender's place, writes no verdict; the sender in force writes it and ends the
+    /// upload.
+    #[tokio::test]
+    async fn a_stale_check_of_a_file_read_from_where_it_is_writes_no_verdict() {
+        let (dir, desk, live, _store) =
+            held(Some(TransferId::new(kr_ipc::new_uuid())), Reached::Begun);
+        let gone = Live::new(
+            UploadFile {
+                source: Source::Path {
+                    path: dir.path().join("moved-away"),
+                },
+                ..live.file()
+            },
+            Arc::new(Held::new(vec![1; 4])),
+            true,
+        );
+        locked(&desk.registry)
+            .held
+            .insert(gone.key, Arc::clone(&gone));
+        // A stop took the sender's place before its check ended.
+        gone.generation.fetch_add(1, Ordering::AcqRel);
+        assert!(!desk.is_the_content(&gone, 0).await);
+        assert!(
+            locked(&desk.verdicts).get(&gone.key).is_none(),
+            "the stale check wrote no verdict"
+        );
+        assert_eq!(outcome_words(&gone), None);
+        assert!(locked(&desk.registry).held.contains_key(&gone.key));
+        // The sender in force finds the file gone and ends the upload.
+        assert!(!desk.is_the_content(&gone, 1).await);
+        assert!(matches!(
+            locked(&desk.verdicts).get(&gone.key),
+            Some(Verdict::CannotResume)
+        ));
+        assert_eq!(outcome_words(&gone).as_deref(), Some(CANNOT_RESUME));
+    }
+
+    /// KR-REQ-13.12: a refusal for good that a sender meets after a stop took its place writes no
+    /// verdict: the sender checked it was the one in force, and the stop came before it took the gate.
+    /// The sender in force records the host's words.
+    #[cfg(feature = "testing")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refusal_that_a_stop_overtook_writes_no_verdict() {
+        let (_dir, desk, live, store) =
+            held(Some(TransferId::new(kr_ipc::new_uuid())), Reached::Begun);
+        let hold = testing::hold_at(live.key, testing::Point::Settling);
+        let old = {
+            let (desk, live) = (Arc::clone(&desk), Arc::clone(&live));
+            tokio::spawn(async move {
+                desk.settle_as(&live, 0, false, refused(ErrorCode::QuotaExceeded));
+            })
+        };
+        hold.until_passed(1).await;
+        // A stop moved the generation on before the sender read how its send ended.
+        live.generation.fetch_add(1, Ordering::AcqRel);
+        hold.release();
+        old.await.expect("the old sender settled");
+        assert!(
+            locked(&desk.verdicts).get(&live.key).is_none(),
+            "the stale refusal wrote no verdict"
+        );
+        assert_eq!(outcome_words(&live), None);
+        assert!(locked(&desk.registry).held.contains_key(&live.key));
+        // The sender in force records what the host said.
+        desk.settle_as(&live, 1, false, refused(ErrorCode::QuotaExceeded));
+        assert_eq!(
+            locked(&desk.verdicts).get(&live.key),
+            Some(&Verdict::Failed("the host's words".to_owned()))
+        );
+        assert!(store.path(live.key, UPLOAD_EXTENSION).exists());
     }
 
     /// KR-REQ-13.12: the failure a sender ends its command with is written in the gate
