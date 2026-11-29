@@ -233,6 +233,19 @@ impl World {
             .expect("the question is cancelled");
     }
 
+    /// Has the upstream withdraw the approval `resource_id`, so that it is no longer pending. The
+    /// worker's broker keeps a settled resource while its connection is open, so the snapshot the
+    /// daemon reads still lists this one.
+    fn withdraw(&self, resource_id: kr_protocol::ids::PendingResourceId) {
+        let broker = self.worker().service.broker();
+        let resource = broker
+            .pending(resource_id)
+            .expect("the broker holds the approval");
+        broker
+            .upstream_resolved(&resource.request, kr_ipc::now_ms())
+            .expect("the upstream withdraws its own request");
+    }
+
     /// Pins `name` on the session, as the person at this machine does.
     async fn pin(&self, name: &str) {
         self.adopted
@@ -656,16 +669,35 @@ async fn many_old_pending_decisions_still_fit_the_cap() {
 
 /// KR-REQ-15.20: only a decision that is still pending is current state. A question that was
 /// cancelled is not a decision waiting on a person, whatever its age: neither the old one nor the
-/// recent one is carried, and the pending old one beside them is.
+/// recent one is carried, and the pending old one beside them is. An approval the upstream
+/// withdrew from before the bound is not carried either, though the worker's snapshot still lists
+/// it while its connection is open; the control is the same read before it was withdrawn, which
+/// carries it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_decision_that_is_no_longer_pending_is_not_carried_whatever_its_age() {
     let world = World::start().await;
+    let agent = world.agent();
     let started = world.started_ms;
     let old_gone = world.worker().ask_at("old-gone", started - 5_000);
     let recent_gone = world.worker().ask_at("recent-gone", started + 50);
     world.worker().ask_at("old-open", started - 4_000);
+    let ended = world.worker().offer_approval_at(
+        agent,
+        Arc::new(Upstream::default()),
+        None,
+        TimestampMs::new(started - 3_000),
+    );
     world.cancel(&old_gone);
     world.cancel(&recent_gone);
+
+    let control = world.context().await;
+    assert!(
+        texts(&control)
+            .iter()
+            .any(|text| text.contains("session/request_permission")),
+        "the approval is carried while it is pending: {control:?}"
+    );
+    world.withdraw(ended);
 
     let result = world.context().await;
     assert_eq!(result.selection.pending_decisions.len(), 1, "{result:?}");
@@ -674,9 +706,9 @@ async fn a_decision_that_is_no_longer_pending_is_not_carried_whatever_its_age() 
         "{result:?}"
     );
     assert!(
-        texts(&result)
-            .iter()
-            .all(|text| !text.contains("old-gone") && !text.contains("recent-gone")),
+        texts(&result).iter().all(|text| !text.contains("old-gone")
+            && !text.contains("recent-gone")
+            && !text.contains("session/request_permission")),
         "{result:?}"
     );
     world.stop().await;
