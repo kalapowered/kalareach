@@ -4876,7 +4876,11 @@ async fn kr_req_11_32_a_failed_write_reports_every_frame_behind_it_and_the_write
     // The terminal's end reaches end of file. That is what ends the reading, and the connection's
     // own supervision takes it from there.
     drop(client_in_there);
-    let ended = tokio::time::timeout(kr_worker::broker::WRITE_DEADLINE, attached.served())
+    // Two write deadlines are waited, not one: a connection nothing supervised ends when its
+    // stuck write gives up, a moment after one deadline, and the elapsed time below is what says
+    // so. A wait of one deadline would give up before the connection ended, and say nothing about
+    // who ended it.
+    let ended = tokio::time::timeout(kr_worker::broker::WRITE_DEADLINE * 2, attached.served())
         .await
         .expect(
             "the supervision ends the connection rather than waiting on a write that cannot finish",
