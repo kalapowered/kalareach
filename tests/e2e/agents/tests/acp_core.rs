@@ -108,7 +108,7 @@ impl Stood {
             Config {
                 cwd: "/work".to_owned(),
                 member: member(shape),
-                expected_version: Some(expected_version.to_owned()),
+                expected_version: expected_version.to_owned(),
             },
             kr_transport::clock::ContinuousClock::now(&*clock),
         );

@@ -7,6 +7,10 @@
 //! prefix the connector's table lists is refused. The agents trim before they test, so the rule
 //! removes at least what they remove.
 
+/// The prefixes an agent reads as a command of its own. They are refused whatever list a
+/// connector's table holds, which can only add to them.
+const AGENT_COMMAND_PREFIXES: [&str; 2] = ["/", "$"];
+
 /// The most bytes one prompt's text may have.
 pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
 
@@ -24,8 +28,8 @@ pub enum TextRefusal {
     TooLong,
 }
 
-/// Admits `text` as the text of a prompt, or says why not. Every entry of `prefixes` is one
-/// character.
+/// Admits `text` as the text of a prompt, or says why not. `prefixes` adds to the two the module
+/// always refuses; every entry is one character.
 ///
 /// # Errors
 ///
@@ -37,9 +41,11 @@ pub fn admit(text: &str, prefixes: &[String]) -> Result<(), TextRefusal> {
     let rest = text.trim_start_matches(|character: char| {
         character.is_whitespace() || is_default_ignorable(character)
     });
-    if prefixes
+    if AGENT_COMMAND_PREFIXES
         .iter()
-        .any(|prefix| rest.starts_with(prefix.as_str()))
+        .copied()
+        .chain(prefixes.iter().map(String::as_str))
+        .any(|prefix| rest.starts_with(prefix))
     {
         return Err(TextRefusal::AgentCommand);
     }
