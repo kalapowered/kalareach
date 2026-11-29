@@ -28,6 +28,8 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+use crate::external::refuse_program;
+
 /// The lock every start of a process takes while this worker's streams are inheritable.
 static INHERITING: Mutex<()> = Mutex::new(());
 
@@ -45,48 +47,6 @@ pub fn inheriting() -> MutexGuard<'static, ()> {
 
 /// The longest command line `CreateProcessW` takes, in UTF-16 units, its terminator included.
 const MAX_COMMAND_LINE: usize = 32_767;
-
-/// Refuses a program that is not one the operating system starts itself.
-///
-/// Only `.exe` and `.com` are programs. A batch file is run by `cmd.exe`, a script by its
-/// interpreter, and a program a runtime runs by that runtime: the process that starts is the
-/// interpreter or the runtime, and its identity is not the program's.
-///
-/// # Errors
-///
-/// Returns the reason by name.
-pub fn refuse_program(program: &Path) -> Result<(), String> {
-    let extension = program
-        .extension()
-        .and_then(std::ffi::OsStr::to_str)
-        .map(str::to_ascii_lowercase);
-    match extension.as_deref() {
-        Some("exe" | "com") => Ok(()),
-        Some("cmd" | "bat") => Err(format!(
-            "{} is a batch file, which cmd.exe runs, and the process that would start is cmd.exe, \
-             not the program",
-            program.display()
-        )),
-        Some("ps1") => Err(format!(
-            "{} is a PowerShell script, which an interpreter runs, and the process that would \
-             start is the interpreter, not the program",
-            program.display()
-        )),
-        Some("js" | "mjs" | "cjs" | "vbs" | "wsf" | "py") => Err(format!(
-            "{} is a script, which a runtime runs, and the process that would start is the \
-             runtime, not the program",
-            program.display()
-        )),
-        Some(other) => Err(format!(
-            "{} is a .{other} file, and only a .exe or a .com program is started here",
-            program.display()
-        )),
-        None => Err(format!(
-            "{} has no extension, and only a .exe or a .com program is started here",
-            program.display()
-        )),
-    }
-}
 
 /// Builds the command line a program is started with: the program's path and each argument,
 /// quoted so that the program's own parser reads every one of them back whole.
@@ -1945,30 +1905,6 @@ mod tests {
 
     fn variable(name: &str, value: &str) -> Variable {
         (wide(name), wide(value))
-    }
-
-    #[test]
-    fn only_an_exe_or_a_com_is_a_program() {
-        for accepted in [
-            "C:\\bin\\agent.exe",
-            "C:\\bin\\AGENT.EXE",
-            "C:\\bin\\old.com",
-        ] {
-            assert_eq!(refuse_program(Path::new(accepted)), Ok(()), "{accepted}");
-        }
-        for (refused, named) in [
-            ("C:\\npm\\codex.cmd", "batch file"),
-            ("C:\\npm\\codex.BAT", "batch file"),
-            ("C:\\npm\\codex.ps1", "PowerShell script"),
-            ("C:\\npm\\codex.js", "runtime"),
-            ("C:\\npm\\codex.mjs", "runtime"),
-            ("C:\\bin\\agent.dll", ".dll file"),
-            ("C:\\bin\\agent", "no extension"),
-        ] {
-            let why = refuse_program(Path::new(refused)).expect_err(refused);
-            assert!(why.contains(named), "{refused}: {why}");
-            assert!(why.contains(refused), "{why}");
-        }
     }
 
     #[test]
