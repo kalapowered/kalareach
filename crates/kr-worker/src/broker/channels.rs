@@ -91,7 +91,7 @@ const CHANNEL_CLOSED: &str = "The channel is closed. Nothing was sent.";
 /// What a person is told when a message is not the queued kind.
 const QUEUE_ONLY: &str = "Use Queue to send a message through this channel.";
 
-/// What a person is told when a message names a draft.
+/// What a person is told when a message names a draft or carries files.
 const TEXT_ONLY: &str = "This channel accepts text only. It cannot send a draft or attachments.";
 
 /// Why the queue capability is unavailable once the channel has closed.
@@ -449,7 +449,7 @@ impl ChannelDispatch {
     fn admit_message(
         &self,
         operation: RichOperation,
-        draft: bool,
+        beyond_text: bool,
         text: Option<&str>,
         sender: &PromptSender,
     ) -> Result<()> {
@@ -465,7 +465,7 @@ impl ChannelDispatch {
                     .to_owned(),
             });
         };
-        if draft {
+        if beyond_text {
             return Err(BrokerError::UnsupportedCapability {
                 detail: TEXT_ONLY.to_owned(),
             });
@@ -496,10 +496,10 @@ impl UpstreamDispatch for ChannelDispatch {
                 draft_id,
                 text,
                 sender,
-                ..
+                attachments,
             } => self.admit_message(
                 request.operation,
-                draft_id.is_some(),
+                draft_id.is_some() || !attachments.is_empty(),
                 text.as_deref(),
                 sender,
             ),

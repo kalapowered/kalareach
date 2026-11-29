@@ -52,6 +52,7 @@ use crate::broker::ledger::ClientRequestOutcome;
 use crate::broker::methods::{
     PendingTransmission, UpstreamBody, UpstreamDispatch, UpstreamOutcome, UpstreamRequest,
 };
+use crate::broker::reading::Unwritable;
 use crate::broker::splice;
 use crate::broker::{Broker, settled};
 
@@ -1810,12 +1811,24 @@ impl Dispatch {
                 text,
                 attachments: &files,
             })
-            .map_err(|hole| BrokerError::PreconditionFailed {
-                detail: format!(
-                    "{operation} needs the {} and the host has none to write, so nothing is \
-                     transmitted for it",
-                    hole.as_str()
-                ),
+            .map_err(|unwritable| match unwritable {
+                Unwritable::NoValueFor(hole) => BrokerError::PreconditionFailed {
+                    detail: format!(
+                        "{operation} needs the {} and the host has none to write, so nothing is \
+                         transmitted for it",
+                        hole.as_str()
+                    ),
+                },
+                Unwritable::NoPlaceForFiles => BrokerError::UnsupportedCapability {
+                    detail: format!(
+                        "this connector's table states no place for the files of {operation}, so \
+                         a prompt that carries files is not sent"
+                    ),
+                },
+                Unwritable::NoArrayForFiles => BrokerError::invalid(format!(
+                    "the request for {operation} holds no array for its files where the table \
+                     puts them, so nothing is transmitted for it"
+                )),
             })?;
         Ok(Planned {
             method: entry.method.clone(),

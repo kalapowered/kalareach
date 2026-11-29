@@ -161,41 +161,94 @@ pub struct Fill<'a> {
     pub attachments: &'a [&'a str],
 }
 
+/// Why a template cannot be written for what the core holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unwritable {
+    /// The template has a hole the core has no value for.
+    NoValueFor(TemplateHole),
+    /// The operation carries files and the table states no place for them.
+    NoPlaceForFiles,
+    /// The operation carries files and the array the table names for them is not in the request.
+    NoArrayForFiles,
+}
+
 impl OperationTemplate {
-    /// Writes the request's parameters, with each hole filled by a JSON string.
+    /// Writes the request's parameters, with each hole filled by a JSON string and the files the
+    /// operation carries appended, in the order given, to the array the table names for them.
     ///
     /// # Errors
     ///
     /// Returns the first hole the core has no value for, so an operation that would go out with a
-    /// part missing is refused before anything is written.
-    pub fn expand(&self, fill: Fill<'_>) -> Result<serde_json::Value, TemplateHole> {
-        fill_in(&self.params, fill)
+    /// part missing is refused before anything is written. It also refuses an operation that
+    /// carries files when the table states no place for them or the array it names is not in the
+    /// request: the files are never dropped.
+    pub fn expand(&self, fill: Fill<'_>) -> Result<serde_json::Value, Unwritable> {
+        let mut params = fill_in(&self.params, fill, None)?;
+        if fill.attachments.is_empty() {
+            return Ok(params);
+        }
+        let route = self
+            .attachments
+            .as_ref()
+            .ok_or(Unwritable::NoPlaceForFiles)?;
+        let files = fill
+            .attachments
+            .iter()
+            .map(|path| fill_in(&route.item, fill, Some(path)))
+            .collect::<Result<Vec<_>, _>>()?;
+        array_at(&mut params, &route.into)
+            .ok_or(Unwritable::NoArrayForFiles)?
+            .extend(files);
+        Ok(params)
     }
 }
 
-fn fill_in(value: &serde_json::Value, fill: Fill<'_>) -> Result<serde_json::Value, TemplateHole> {
+/// Follows a table path of member names to an array of the parameters.
+fn array_at<'a>(
+    value: &'a mut serde_json::Value,
+    path: &FieldPath,
+) -> Option<&'a mut Vec<serde_json::Value>> {
+    let mut current = value;
+    for segment in &path.segments {
+        let FieldSegment::Member { name } = segment else {
+            return None;
+        };
+        current = current.as_object_mut()?.get_mut(name)?;
+    }
+    current.as_array_mut()
+}
+
+/// Fills the holes of a template. The path of one file fills the `attachment_path` hole, and only
+/// while the item that holds it is written; the hole has no value anywhere else.
+fn fill_in(
+    value: &serde_json::Value,
+    fill: Fill<'_>,
+    attachment: Option<&str>,
+) -> Result<serde_json::Value, Unwritable> {
     if let Some(hole) = TemplateHole::of(value) {
         let given = match hole {
             TemplateHole::ThreadId => fill.thread,
             TemplateHole::TurnId => fill.turn,
             TemplateHole::Text => fill.text,
-            TemplateHole::AttachmentPath => None,
+            TemplateHole::AttachmentPath => attachment,
         };
         return given
             .map(|text| serde_json::Value::String(text.to_owned()))
-            .ok_or(hole);
+            .ok_or(Unwritable::NoValueFor(hole));
     }
     Ok(match value {
         serde_json::Value::Object(members) => serde_json::Value::Object(
             members
                 .iter()
-                .map(|(name, member)| fill_in(member, fill).map(|member| (name.clone(), member)))
+                .map(|(name, member)| {
+                    fill_in(member, fill, attachment).map(|member| (name.clone(), member))
+                })
                 .collect::<Result<_, _>>()?,
         ),
         serde_json::Value::Array(items) => serde_json::Value::Array(
             items
                 .iter()
-                .map(|item| fill_in(item, fill))
+                .map(|item| fill_in(item, fill, attachment))
                 .collect::<Result<_, _>>()?,
         ),
         other => other.clone(),
