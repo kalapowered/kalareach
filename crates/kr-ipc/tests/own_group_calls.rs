@@ -1048,7 +1048,7 @@ struct Pin {
 }
 
 /// The pinned files of the product.
-const DATA_FILES: [(&str, Option<&str>, &str); 16] = [
+const DATA_FILES: [(&str, Option<&str>, &str); 18] = [
     (
         "bundled-plugins/targets/packages/kalareach/claude-code/0.5.0/README.md",
         Some("3134eb0cfde9e7c2c6a3f0c3301fc307c34e415c96bca6976407559f7e089fde"),
@@ -1100,6 +1100,16 @@ const DATA_FILES: [(&str, Option<&str>, &str); 16] = [
         "a profile's signature, included as text at crates/kr-describe/src/profile.rs:794",
     ),
     (
+        "crates/kr-boundary-windows/clippy.toml",
+        Some("81aa7e7b9a05962a1035a819851e1e9410597d556b05e0111775c65905947f55"),
+        "the clippy configuration of this package, which the linter reads and every clippy unit of the package lists; TOML, not code",
+    ),
+    (
+        "crates/kr-worker/clippy.toml",
+        Some("56150da3e1cd6fcee23bd4f4075e901b3f2fde0e064fd6714cd5d0907ffa4c51"),
+        "the clippy configuration of this package, which the linter reads and every clippy unit of the package lists; TOML, not code",
+    ),
+    (
         "fixtures/plugins/catalogue/development/targets/packages/kalareach/example-declarative/0.1.0/README.md",
         Some("8696fa4d9de1f26d0b021aff9a30545d086a30fff8f6298ba7d84f13dbbfec8e"),
         "the example plugin's readme, included as bytes at crates/kr-worker/src/broker/connectors.rs:1109",
@@ -1122,7 +1132,7 @@ const DATA_FILES: [(&str, Option<&str>, &str); 16] = [
     (
         "out:companion-tauri/aa2e526f1f88fa0a23217584974aaaabd32d47342c168c8cf921633943ea0b60",
         None,
-        "the interface file that tauri::generate_context!() (apps/companion/src-tauri/src/lib.rs:208) writes to the build script's output folder, named by the checksum of its input; generated, not code, and a different interface is another name",
+        "the default window icon's RGBA pixels, which tauri::generate_context!() (apps/companion/src-tauri/src/lib.rs:208) decodes from icons/32x32.png and writes to the build script's output folder, named by the blake3 checksum of those bytes; generated, not code; a different icon is another name",
     ),
     (
         "out:companion-tauri/push_gateway_origin",
@@ -1189,10 +1199,25 @@ fn pinned_words(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// The clippy file that applies to the package in `folder`: the nearest `.clippy.toml` or
+/// `clippy.toml` from that folder up to the checkout `root`, in the order of clippy's own search.
+fn clippy_file(root: &Path, folder: &Path) -> Option<PathBuf> {
+    folder
+        .ancestors()
+        .take_while(|directory| directory.starts_with(root))
+        .find_map(|directory| {
+            [".clippy.toml", "clippy.toml"]
+                .iter()
+                .map(|name| directory.join(name))
+                .find(|file| file.is_file())
+        })
+}
+
 /// Compares the files that a record lists for the units of its members with what the scan read,
-/// in the order of the rule (a file is product code until it has been read): the linter's manifest
-/// is skipped in a unit that also lists `clippy.toml`; a file under a build script's output folder
-/// must be pinned by key and hash and is read as code too; a file the scan knows must be product
+/// in the order of the rule (a file is product code until it has been read): the checkout's
+/// manifest is skipped in a unit that also lists the clippy file of its package (the linter reads
+/// both); a file under a build script's output folder must be pinned by its key (a hash only
+/// where the file is not generated) and is read as code too; a file the scan knows must be product
 /// where a product build lists it; a `.rs` of the checkout that the scan does not know is a
 /// problem; every other file is read as code (a call in it is a site that fails by name) and,
 /// when no reader reads it, accepted only by its pin. A listed file must be no newer than
@@ -1210,11 +1235,16 @@ fn compiled_problems(
             .map(|rest| rest.to_string_lossy().into_owned())
             .unwrap_or_else(|_| path.display().to_string())
     };
-    let (manifest, clippy) = (root.join("Cargo.toml"), root.join("clippy.toml"));
+    let manifest = root.join("Cargo.toml");
     let mut listed: BTreeMap<PathBuf, (bool, bool)> = BTreeMap::new();
     for unit in &record.units {
+        let linter = clippy_file(root, &unit.package);
         for path in &unit.files {
-            if *path == manifest && unit.files.contains(&clippy) {
+            if *path == manifest
+                && linter
+                    .as_ref()
+                    .is_some_and(|file| unit.files.contains(file))
+            {
                 out.linter_inputs += 1;
                 continue;
             }
@@ -2763,6 +2793,78 @@ fn a_listed_file_is_product_code_until_it_has_been_read() {
         pin_problems(&[], &[&holding]),
         ["the pinned bytes of k hold the word TIOCSCTTY"]
     );
+}
+
+/// The linter's manifest is skipped only in a unit that lists the clippy file that applies to its
+/// package: the package's own `clippy.toml` where it has one, the root's otherwise. A member's own
+/// manifest is never skipped.
+#[test]
+fn the_linters_manifest_is_skipped_only_beside_the_clippy_file_of_its_package() {
+    let (_scratch, folder) = tree(&[
+        ("Cargo.toml", "[package]\nname = \"x\n"),
+        ("clippy.toml", "msrv = \"1.97.1\"\n"),
+        ("crates/a/Cargo.toml", "[package]\nname = \"a\n"),
+        ("crates/a/clippy.toml", "msrv = \"1.97.1\"\n"),
+        ("crates/b/Cargo.toml", "[package]\nname = \"b\n"),
+    ]);
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    let run = |package: &str, names: &[&str]| {
+        let record = Record {
+            units: vec![Unit {
+                package: folder.join(package),
+                name: "p".to_owned(),
+                kinds: vec!["lib".to_owned()],
+                root: folder.join(package).join("src/lib.rs"),
+                test: false,
+                files: names.iter().map(|name| folder.join(name)).collect(),
+                outputs: Vec::new(),
+            }],
+            out_dirs: Vec::new(),
+            test_cfgs: Vec::new(),
+        };
+        compiled_problems(&folder, &record, &BTreeMap::new(), &[], later)
+    };
+    let refused = |found: &Compared, name: &str| {
+        found.problems.iter().any(|each| {
+            each.contains(&format!(
+                "{name} is compiled in a product build and cannot be read as code"
+            ))
+        })
+    };
+    // A package with no file of its own: the root's pair.
+    let found = run("crates/b", &["Cargo.toml", "clippy.toml"]);
+    assert_eq!(
+        (found.linter_inputs, found.problems.len()),
+        (1, 0),
+        "{:?}",
+        found.problems
+    );
+    // A package with its own file: the root's manifest and that file.
+    let found = run("crates/a", &["Cargo.toml", "crates/a/clippy.toml"]);
+    assert_eq!(
+        (found.linter_inputs, found.problems.len()),
+        (1, 0),
+        "{:?}",
+        found.problems
+    );
+    // The root's file is not the file of that package: the manifest is read, and it does not lex.
+    let found = run("crates/a", &["Cargo.toml", "clippy.toml"]);
+    assert!(refused(&found, "Cargo.toml"), "{:?}", found.problems);
+    assert_eq!(found.linter_inputs, 0);
+    // A member's own manifest is read, whatever clippy file stands beside it.
+    let found = run("crates/a", &["crates/a/Cargo.toml", "crates/a/clippy.toml"]);
+    assert!(
+        refused(&found, "crates/a/Cargo.toml"),
+        "{:?}",
+        found.problems
+    );
+    let found = run("crates/b", &["crates/b/Cargo.toml", "clippy.toml"]);
+    assert!(
+        refused(&found, "crates/b/Cargo.toml"),
+        "{:?}",
+        found.problems
+    );
+    assert_eq!(found.linter_inputs, 0);
 }
 
 /// A tree of `files` and of symbolic links (a path from the tree and the text of the link's target),
