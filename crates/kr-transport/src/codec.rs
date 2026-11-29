@@ -43,9 +43,25 @@ pub struct FrameWriter {
     codec: FrameCodec,
     /// The bound in force: the stream kind's ceiling, lowered to whatever the peer negotiated.
     max_payload: usize,
-    /// Set while a write is in progress. A write that never completed left part of a frame on the
-    /// stream, so the stream can carry nothing more.
-    interrupted: bool,
+    /// Whether the stream holds the start of a frame that was not finished. It is set when the
+    /// stream takes the first byte of a frame and cleared when it takes the last, and it is kept
+    /// when a write is dropped or fails in between: the stream then holds part of a frame, so it can
+    /// carry nothing more.
+    mid_frame: bool,
+}
+
+/// How a frame offered under an admission came out ([`FrameWriter::offer_message_while`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameWhile {
+    /// Every byte of the frame is with the stream.
+    Sent,
+    /// The admission refused before the stream took a byte of the frame. The stream is whole for
+    /// the next frame.
+    Withdrawn,
+    /// The admission refused after the stream took part of the frame. The rest is never written:
+    /// the stream holds the start of a frame ([`FrameWriter::is_mid_frame`]), and the caller ends
+    /// the connection, so that the peer reads a frame that stops short and acts on nothing of it.
+    Cut,
 }
 
 impl FrameWriter {
@@ -57,7 +73,7 @@ impl FrameWriter {
             stream,
             codec,
             max_payload: codec.max_payload_len(),
-            interrupted: false,
+            mid_frame: false,
         }
     }
 
@@ -166,35 +182,53 @@ impl FrameWriter {
         self.write_framed(&length.to_be_bytes(), payload).await
     }
 
-    /// Writes a complete frame, refusing to continue a stream a cancelled write left in pieces.
+    /// Returns whether the stream holds the start of a frame that was not finished.
     ///
-    /// `SendStream::write_all` is not cancellation safe: a caller that drops the future part way
-    /// through leaves a prefix of one frame on the stream, and the next frame written after it
-    /// would be read as the rest of that one. The flag below is set before the write and cleared
-    /// only when it finishes, so an interrupted stream is reset rather than silently corrupted.
-    /// Writes one frame's prefix and payload, in that order and as one unit.
-    async fn write_framed(&mut self, prefix: &[u8], payload: &[u8]) -> Result<()> {
-        if self.interrupted {
+    /// A write that is dropped, abandoned by its admission or failed after the stream took some of
+    /// its bytes leaves the stream so: what the peer has is no whole frame, and the writer refuses
+    /// every later write. A write that is dropped before the stream took a byte leaves the stream
+    /// whole, and the next frame is written as usual. The answer is exact at every point where a
+    /// write can be dropped, because the stream's own write says how much it took, and a dropped
+    /// write took nothing more.
+    #[must_use]
+    pub const fn is_mid_frame(&self) -> bool {
+        self.mid_frame
+    }
+
+    /// Refuses a write on a stream that holds the start of a frame, and resets the stream.
+    fn refuse_mid_frame(&mut self) -> Result<()> {
+        if self.mid_frame {
             self.reset();
             return Err(TransportError::Stream(
                 "a cancelled write left this stream incomplete".to_owned(),
             ));
         }
-        self.interrupted = true;
-        let mut outcome = self
-            .stream
-            .write_all(prefix)
-            .await
-            .map_err(|error| TransportError::Stream(error.to_string()));
-        if outcome.is_ok() {
-            outcome = self
-                .stream
-                .write_all(payload)
-                .await
-                .map_err(|error| TransportError::Stream(error.to_string()));
+        Ok(())
+    }
+
+    /// Writes one frame's prefix and payload, in that order and as one unit.
+    ///
+    /// The write goes through `SendStream::write`, which is safe to cancel and says how many bytes
+    /// it took, and so the writer knows at every await how much of the frame the stream holds
+    /// ([`FrameWriter::is_mid_frame`]). A caller that drops the future part way through leaves a
+    /// prefix of one frame on the stream, and the next frame written after it would be read as the
+    /// rest of that one, so a writer in that state refuses and resets the stream.
+    async fn write_framed(&mut self, prefix: &[u8], payload: &[u8]) -> Result<()> {
+        self.refuse_mid_frame()?;
+        for part in [prefix, payload] {
+            let mut rest = part;
+            while !rest.is_empty() {
+                let taken = self
+                    .stream
+                    .write(rest)
+                    .await
+                    .map_err(|error| TransportError::Stream(error.to_string()))?;
+                self.mid_frame = true;
+                rest = &rest[taken..];
+            }
         }
-        self.interrupted = false;
-        outcome
+        self.mid_frame = false;
+        Ok(())
     }
 
     /// Writes one message while `admits` holds, and says whether it went.
@@ -209,7 +243,10 @@ impl FrameWriter {
     ///
     /// An abandoned frame leaves the stream in pieces when part of it had already gone, so the
     /// stream is reset and carries nothing more. That is the right end for a stream whose
-    /// authority went: the peer sees the stream gone rather than a frame it can complete.
+    /// authority went: the peer sees the stream gone rather than a frame it can complete. A frame
+    /// abandoned before any byte went resets the stream all the same; a caller that keeps the
+    /// stream for the next frame in that case offers the frame with
+    /// [`FrameWriter::offer_message_while`].
     ///
     /// # Errors
     ///
@@ -239,6 +276,42 @@ impl FrameWriter {
         payload: &[u8],
         admits: Admission<'_>,
     ) -> Result<bool> {
+        let sent = self.offer_payload_while(payload, admits).await? == FrameWhile::Sent;
+        if !sent {
+            self.reset();
+        }
+        Ok(sent)
+    }
+
+    /// Offers one message while `admits` holds, and says how it came out, leaving what a refusal
+    /// means to the caller.
+    ///
+    /// The admission is held as [`FrameWriter::write_message_while`] holds it. The difference is
+    /// the end of a refused frame: nothing is reset here. A refusal before the stream took a byte
+    /// is [`FrameWhile::Withdrawn`] and leaves the stream whole for the next frame. A refusal after
+    /// it took part is [`FrameWhile::Cut`], and the caller ends the connection.
+    ///
+    /// # Errors
+    ///
+    /// As [`FrameWriter::write_message_while`].
+    pub async fn offer_message_while<T: Serialize + ?Sized>(
+        &mut self,
+        message: &T,
+        admits: Admission<'_>,
+    ) -> Result<FrameWhile> {
+        let payload = kr_cbor::to_canonical_vec_within(
+            message,
+            &kr_cbor::Limits::DEFAULT.with_max_message_len(self.max_payload),
+        )
+        .map_err(FrameError::Cbor)?;
+        self.offer_payload_while(&payload, admits).await
+    }
+
+    async fn offer_payload_while(
+        &mut self,
+        payload: &[u8],
+        admits: Admission<'_>,
+    ) -> Result<FrameWhile> {
         if payload.is_empty() {
             return Err(FrameError::EmptyPayload.into());
         }
@@ -263,15 +336,8 @@ impl FrameWriter {
         prefix: &[u8],
         payload: &[u8],
         admits: Admission<'_>,
-    ) -> Result<bool> {
-        if self.interrupted {
-            self.reset();
-            return Err(TransportError::Stream(
-                "a cancelled write left this stream incomplete".to_owned(),
-            ));
-        }
-        self.interrupted = true;
-        let mut sent = true;
+    ) -> Result<FrameWhile> {
+        self.refuse_mid_frame()?;
         for part in [prefix, payload] {
             let mut written = 0;
             while written < part.len() {
@@ -295,28 +361,27 @@ impl FrameWriter {
                 .await;
                 match attempt {
                     None => {
-                        sent = false;
-                        break;
+                        return Ok(if self.mid_frame {
+                            FrameWhile::Cut
+                        } else {
+                            FrameWhile::Withdrawn
+                        });
                     }
                     Some(Ok(0)) => {
                         return Err(TransportError::Stream(
                             "the peer accepted none of this frame".to_owned(),
                         ));
                     }
-                    Some(Ok(accepted)) => written += accepted,
+                    Some(Ok(accepted)) => {
+                        written += accepted;
+                        self.mid_frame = true;
+                    }
                     Some(Err(error)) => return Err(TransportError::Stream(error.to_string())),
                 }
             }
-            if !sent {
-                break;
-            }
         }
-        if sent {
-            self.interrupted = false;
-        } else {
-            self.reset();
-        }
-        Ok(sent)
+        self.mid_frame = false;
+        Ok(FrameWhile::Sent)
     }
 
     /// Finishes the stream, telling the peer no more frames follow.
