@@ -138,6 +138,15 @@ struct Run {
     directory: TempDir,
 }
 
+/// What a push run's output folder holds that is a link to another folder of the case.
+#[derive(Clone, Copy, Debug)]
+enum LinkedOutput {
+    /// The run's output folder is the link.
+    Folder,
+    /// The run's own log, in a folder that is not a link, is the link.
+    Log,
+}
+
 /// What a machine has beyond the virtual devices its emulator lists and the one that is running.
 #[derive(Default)]
 struct Setup<'a> {
@@ -177,6 +186,9 @@ struct Setup<'a> {
     emulator_ignores_term: bool,
     /// The host the script starts ignores the signal that asks it to end, and ends with its script.
     host_ignores_term: bool,
+    /// The push run's output folder, or its log, is a link to a folder that holds a file of the case's
+    /// own, `elsewhere/victim.txt`.
+    linked_output: Option<LinkedOutput>,
 }
 
 impl Run {
@@ -524,6 +536,21 @@ fn run_with(
         if wanted {
             fs::write(root.join(name), "").expect("a flag");
         }
+    }
+    if let Some(linked) = setup.linked_output {
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).expect("a directory");
+        fs::write(elsewhere.join("victim.txt"), "keep").expect("a file");
+        let folder = root.join("scratch/artefacts/push-device-android");
+        fs::create_dir_all(folder.parent().expect("a parent")).expect("a directory");
+        match linked {
+            LinkedOutput::Folder => std::os::unix::fs::symlink(&elsewhere, &folder),
+            LinkedOutput::Log => {
+                fs::create_dir_all(&folder).expect("a directory");
+                std::os::unix::fs::symlink(elsewhere.join("victim.txt"), folder.join("run.log"))
+            }
+        }
+        .expect("a link");
     }
     if setup.readable_outputs {
         let folder = root.join("scratch/artefacts/pairing-device-android");
@@ -2634,6 +2661,47 @@ fn a_run_that_ended_early_stops_the_gateway_then_scans_then_ends_the_device_and_
         kept_run_folders(&run),
         run.output
     );
+}
+
+#[test]
+fn an_output_folder_or_log_that_is_a_link_is_refused_before_the_script_writes_or_starts_anything() {
+    for linked in [LinkedOutput::Folder, LinkedOutput::Log] {
+        let run = push_run(Setup {
+            linked_output: Some(linked),
+            driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+            ..Setup::default()
+        });
+        assert_eq!(run.status, Some(2), "{linked:?}: {}", run.output);
+        assert!(
+            run.output.contains("is a link"),
+            "{linked:?}: {}",
+            run.output
+        );
+        assert!(
+            run.calls.iter().all(|call| !call.starts_with("adb ")
+                && !call.starts_with("emulator ")
+                && !call.starts_with("node ")),
+            "{linked:?}: nothing was started: {:?}",
+            run.calls
+        );
+        let elsewhere = run.directory.path().join("elsewhere");
+        assert_eq!(
+            fs::read_to_string(elsewhere.join("victim.txt")).expect("the case's own file"),
+            "keep",
+            "{linked:?}: nothing was written through the link"
+        );
+        let mut names: Vec<String> = fs::read_dir(&elsewhere)
+            .expect("the folder")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["victim.txt"], "{linked:?}: nothing was made in it");
+        assert!(
+            kept_run_folders(&run).is_empty(),
+            "{linked:?}: no run folder was made"
+        );
+    }
 }
 
 #[test]

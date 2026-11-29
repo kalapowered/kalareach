@@ -96,9 +96,15 @@ artefacts="$kr_artifacts/push-device-$platform"
 kr_artifacts_shots KR_PUSH_SHOTS push-phone
 shots="$kr_shots"
 cache="${HOME}/Library/Caches/kalareach-tests/push-device"
+log="$artefacts/run.log"
+# The run's output folder and its log are this script's own: a link at either would take what the run
+# writes to a place that is not its own, so neither is written to while it is one.
+if [ -L "${artefacts:?}" ] || [ -L "${log:?}" ]; then
+    printf 'the run'\''s output folder or its run.log is a link, so the run is refused\n' >&2
+    exit 2
+fi
 mkdir -p "${artefacts:?}" "${shots:?}" "${cache:?}"
 app_id=to.kala.reach
-log="$artefacts/run.log"
 : >"${log:?}"
 # What the harness and the gateway hold lives on the internal disk, for this run. Every raw output of
 # the run is written to `$raw` and nowhere else: only a scan of that folder (and of the gateway's
