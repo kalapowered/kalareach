@@ -376,9 +376,10 @@ fn collect_by_number(child: &mut std::process::Child) -> Collected {
 // cannot name another process, or for a group another group. The callers of this file are read for
 // that and nothing enforces it: neither a sole parent (threads of it can collect children) nor the
 // PID namespace (it contains a stray signal and prevents neither the reuse nor a second collector)
-// establishes it. The case that sends a group signal after a collection breaks it on purpose and
-// runs alone. The group signal's condition closes with a rustix that passes the group flag of
-// `pidfd_send_signal` or a stable std group signal.
+// establishes it. The case that sends a group signal after a collection breaks it on purpose, so
+// it is ignored by default and runs only when asked for by name, with one test thread, in a PID
+// namespace other than the machine's first. The group signal's condition closes with a rustix that
+// passes the group flag of `pidfd_send_signal` or a stable std group signal.
 //
 // Elsewhere (macOS) the calls this file uses give no descriptor, so the recheck, the end and the
 // collect are by number, and a second collector could free the number before one of them. That is
@@ -2635,10 +2636,12 @@ fn a_program_collected_after_the_recheck_is_not_ended_by_its_handle() {
 /// collects it after the runner's recheck, which finds it still there, and before the group signal.
 /// The group has no member by then, so the call finds none. This case deliberately breaks the
 /// condition that the group signal rests on, that no other wait collects the program before the
-/// signal, so it runs alone and in a PID namespace other than the machine's first, where the number
-/// can reach only the processes of the namespace, and elsewhere passes after a line that says it did
-/// not run.
+/// signal. It is ignored by default and runs only when asked for by name, with one test thread, so
+/// that no other case runs beside it. It runs in a PID namespace other than the machine's first,
+/// where the number can reach only the processes of the namespace, and elsewhere passes after a line
+/// that says it did not run.
 #[test]
+#[ignore = "it signals a group of a number that another wait has freed; it runs by name, with one test thread, in a PID namespace of its own (--include-ignored)"]
 fn a_group_signal_sent_after_the_collection_is_reported_as_sent() {
     const CASE: &str = "a_group_signal_sent_after_the_collection_is_reported_as_sent";
     if !contained() {
