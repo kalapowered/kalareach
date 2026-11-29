@@ -214,12 +214,13 @@ impl Notice {
     /// The summary is the announcement's own line when that line is the host's own words. It goes
     /// inside a push destination's seal, and into an external message only for the rule that
     /// carries it. A workflow's notice has none: its line is words the workflow's author wrote, and
-    /// they are read in the inbox and nowhere else. A line that is a session's text is left out: the attention store keeps
-    /// none of a session's text, only where to read it, so this journal never holds it either. No
-    /// consumer sends a session's text yet; one would have to read it when it sends, through the
-    /// control daemon's privacy fence (`delivery_texts` and `release_delivery` on the daemon's
-    /// attention module). The collapse group is the session and the rule, so repeated attention
-    /// about one thing replaces itself on the device rather than stacking.
+    /// they are read in the inbox and nowhere else. A line that is a session's text is left out:
+    /// the attention store keeps none of a session's text, only where to read it, so this journal
+    /// never holds it either. No consumer sends a session's text yet; one would have to read it
+    /// when it sends, through the control daemon's privacy fence (`delivery_texts` and
+    /// `release_delivery` on the daemon's attention module). The collapse group is the session and
+    /// the rule, so repeated attention about one thing replaces itself on the device rather than
+    /// stacking.
     #[must_use]
     pub fn from_announcement(announcement: &Announcement, audience: Audience, now_ms: u64) -> Self {
         let session = announcement.session_id;
@@ -3315,9 +3316,11 @@ mod tests {
     }
 
     /// A store at schema 14 that owes the announcement of a workflow's notice whose summary is
-    /// `words`, as the release that raises the rule leaves it when a host goes back to a release
-    /// that reads 14: the item belongs to no session, was decided under no privacy state, and its
-    /// line is held as the host's words.
+    /// `words`, as a host that goes back to a release that reads 14 can find it: the item belongs
+    /// to no session and its line is held as the host's words. The release that raises the rule
+    /// stamps each decision with the privacy state it was made under; the stamp is left empty here
+    /// as set-up, so that the notice is decided under no privacy state and reaches the rule's own
+    /// filter, which is what the privacy case below is about.
     fn a_store_that_owes_a_workflow_notice(directory: &std::path::Path, words: &str) -> Attention {
         let path = directory.join("attention.db");
         let claimant = || {
@@ -3429,6 +3432,24 @@ mod tests {
             "the host's sentence: {message}"
         );
         assert!(!message.contains(WORDS), "and not the words: {message}");
+    }
+
+    /// The host's line for a workflow's notice is its fixed sentence alone, whatever summary the
+    /// notice it is composed from holds: of every rule, only an automation pause carries its summary
+    /// into an external message.
+    #[test]
+    fn the_host_line_of_a_workflow_notice_is_its_sentence_alone_even_when_the_notice_holds_a_summary()
+     {
+        let mut notice = notice(1_000);
+        notice.summary = "the deploy key rotates at midnight".to_owned();
+        let lines = host_lines(AttentionRule::AutomationNotice, &notice);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["An automation notice was raised."]
+        );
     }
 
     /// A workflow's notice is withheld while privacy mode is on, as every rule but an approval and
