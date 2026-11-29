@@ -56,7 +56,6 @@ fn hold_over<T>(
 impl Drop for Console {
     fn drop(&mut self) {
         let _ = self.terminal.put_modes_back(&self.saved);
-        let _ = self.terminal.discard_input();
     }
 }
 
