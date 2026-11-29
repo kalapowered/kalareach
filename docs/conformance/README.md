@@ -845,9 +845,10 @@ run, as a failure of those rows or as one listed outside any row.
 The three scripts run the tests unchanged and leave what the tool wrote at the path `--results` names:
 Gradle's JUnit files in a directory, and, for Xcode, the tree `xcrun xcresulttool get test-results
 tests` prints for the result bundle, in one file with the bundle beside it. They print
-`kr-tool: <name>: <value>` lines for the JDK and Gradle, or Xcode, the simulator and its runtime
-build, and the result lists them under `run.toolchain.phones`: the first line of a name stands and an
-empty value is `unknown`.
+`kr-tool: <name>: <value>` lines for the JDK and Gradle, or for Xcode and either the simulator and
+its runtime build (the application's script) or the Mac's macOS version (the session package's
+script), and the result lists them under `run.toolchain.phones`: the first line of a name stands and
+an empty value is `unknown`.
 
 The report checks the results before it uses them. A JUnit file has to agree with the counts its
 test suite states. A suite recorded as failed has to have a failed case under it. A case reported
