@@ -1031,24 +1031,111 @@ fn login_start_refusal(
     ))
 }
 
-/// The first variable that decides where this installation keeps its files whose value in this
-/// shell is not the one the account gives a process it starts: the entry runs under the account's
-/// values, so the task a start asks for would serve other roots than the ones this command found.
-/// `account` is the account's environment with its names in capitals.
-#[cfg(windows)]
+/// Whether `text` names a place from the root of a drive or a share, as places are spelled on
+/// Windows: `C:\x` or `C:/x`, `\\server\share` and the verbatim `\\?\C:\x`. The current directory
+/// of a drive, `C:x`, and a place from the root of the current drive, `\x`, name a place only
+/// where a process runs, so they are not one.
+#[cfg(any(windows, test))]
+fn from_a_root(text: &str) -> bool {
+    match text.as_bytes() {
+        [drive, b':', separator, ..] => {
+            drive.is_ascii_alphabetic() && matches!(separator, b'\\' | b'/')
+        }
+        [b'\\' | b'/', b'\\' | b'/', ..] => true,
+        _ => false,
+    }
+}
+
+/// Why this shell's two roots are not the ones the account gives a process it starts, in words,
+/// for the first that is not: the entry runs under the account's environment, so the task a start
+/// asks for would serve other roots than the ones this command found. `shell` is the runtime root
+/// and the state root this command resolved; `account` is the account's environment with its names
+/// in capitals.
+///
+/// A root of the account is its own `KR_RUNTIME_DIR` or `KR_STATE_DIR` where it has one, and else
+/// the default below its `LOCALAPPDATA`, as `kr_ipc::paths` derives them, so a variable this shell
+/// sets to the account's default is the same root, and a variable the account sets and this shell
+/// does not is a different one when the two places differ. A root of the account that does not
+/// start at a drive or a share names no place without a directory to resolve it in, so it is
+/// refused.
+#[cfg(any(windows, test))]
 fn root_not_the_accounts(
+    (runtime, state): (&str, &str),
     account: &std::collections::BTreeMap<String, String>,
-) -> Option<&'static str> {
-    ["KR_RUNTIME_DIR", "KR_STATE_DIR", "LOCALAPPDATA"]
-        .into_iter()
-        .find(|name| {
-            let shell = std::env::var(name).ok();
-            match (shell.as_deref(), account.get(*name).map(String::as_str)) {
-                (None, None) => false,
-                (Some(shell), Some(given)) => !crate::update::same_place(shell, given),
-                _ => true,
+) -> Option<Shown> {
+    let local = account.get("LOCALAPPDATA").cloned();
+    [
+        (
+            "runtime",
+            runtime,
+            kr_ipc::paths::RUNTIME_DIR_VARIABLE,
+            r"KalaReach\run",
+        ),
+        (
+            "state",
+            state,
+            kr_ipc::paths::STATE_DIR_VARIABLE,
+            "KalaReach",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(what, shell, variable, below)| {
+        let given = match (account.get(variable), &local) {
+            (Some(value), _) => value.clone(),
+            (None, Some(base)) => format!(r"{}\{below}", base.trim_end_matches(['\\', '/'])),
+            (None, None) => {
+                return Some(shown!(
+                    "the account gives neither {} nor LOCALAPPDATA, so its {} root cannot be told; \
+                     nothing was started",
+                    variable,
+                    what
+                ));
             }
+        };
+        if !from_a_root(&given) {
+            return Some(shown!(
+                "the account's {} root, {}, does not start at a drive or a share, so it cannot be \
+                 compared with this shell's; nothing was started",
+                what,
+                Shown::root(std::path::Path::new(&given))
+            ));
+        }
+        (!crate::update::same_place(shell, &given)).then(|| {
+            shown!(
+                "this shell's {} root, {}, is not the account's, {}; nothing was started",
+                what,
+                Shown::root(std::path::Path::new(shell)),
+                Shown::root(std::path::Path::new(&given))
+            )
         })
+    })
+}
+
+/// Why this shell's roots cannot be taken for the account's, given what the account's environment
+/// read as: an environment that could not be read, a root that is not text, or the roots'
+/// difference.
+#[cfg(any(windows, test))]
+fn roots_refusal(
+    paths: &HostPaths,
+    account: std::io::Result<std::collections::BTreeMap<String, String>>,
+) -> Option<Shown> {
+    let account = match account {
+        Ok(account) => account,
+        Err(error) => {
+            return Some(shown!(
+                "the account's environment could not be read: {}; nothing was started",
+                Shown::io(&error)
+            ));
+        }
+    };
+    let (Some(runtime), Some(state)) = (paths.runtime_root().to_str(), paths.state_root().to_str())
+    else {
+        return Some(Shown::said(
+            "a root of this shell is not text, so it cannot be compared with the account's; \
+             nothing was started",
+        ));
+    };
+    root_not_the_accounts((runtime, state), &account)
 }
 
 /// Adds one line to the environment's `controller.log` through the checked append, when its state
@@ -1067,22 +1154,29 @@ fn note_in_the_log(environment: &EnvironmentPaths, line: &str) {
     }
 }
 
-/// `kr host login-item start`, what the Windows login entry runs when the account logs on: the
-/// start of this installation's control daemon through its scheduled task, as `kr new` makes it.
+/// `kr host login-item start` with what it asks of the host handed in: `roots` says why this
+/// shell's roots are not the account's, `start` has the scheduled task start the daemon, and `note`
+/// adds one line to an environment's log.
 ///
 /// Every refusal comes before a claim is left or the task is run: an environment that is not this
-/// installation's own (named from the recorded identity, which this never makes), roots that are
-/// not the account's, and a document that does not choose the standalone start. A refusal for
-/// this installation's own environment is also one line in its `controller.log`; one for another
-/// environment goes to standard error alone, never to that environment's log. A daemon that
-/// already answers is left as it is. The entry runs once per logon and nothing retries it.
+/// installation's own (named from the recorded identity, which this never makes), a document that
+/// does not choose the standalone start, and roots that are not the account's. A refusal for this
+/// installation's own environment is also one line in its log; one for another environment goes to
+/// standard error alone, never to that environment's log. What the start returns after that is the
+/// task's own: a daemon that already answers is left as it is, and a failure of the start is also
+/// one line in the log, whatever the start left behind.
 ///
 /// # Errors
 ///
-/// Returns the refusal or what the start returns for a task that is not this installation's or a
-/// daemon that did not answer.
-#[cfg(windows)]
-pub async fn login_start(paths: &HostPaths, asked: &str) -> Result<()> {
+/// Returns the refusal or what the start returns.
+#[cfg(any(windows, test))]
+async fn login_start_with(
+    paths: &HostPaths,
+    asked: &str,
+    roots: impl FnOnce(&HostPaths) -> Option<Shown>,
+    start: impl AsyncFnOnce(KnownEnvironment) -> Result<()>,
+    note: impl Fn(&EnvironmentPaths, &str),
+) -> Result<()> {
     let asked = asked
         .parse::<kr_protocol::ids::EnvironmentId>()
         .map_err(|_| {
@@ -1093,22 +1187,10 @@ pub async fn login_start(paths: &HostPaths, asked: &str) -> Result<()> {
     let own = paths.recorded_environment_id()?;
     let chosen = own.map(|id| (id, Chosen::read(&paths.environment(id))));
     let refusal = login_start_refusal(asked, chosen.as_ref().map(|(id, chosen)| (*id, chosen)))
-        .or_else(|| match kr_ipc::starter::account_environment() {
-            Ok(account) => root_not_the_accounts(&account).map(|name| {
-                shown!(
-                    "{} in this shell is not the one the account gives a process it starts; \
-                     nothing was started",
-                    name
-                )
-            }),
-            Err(error) => Some(shown!(
-                "the account's environment could not be read: {}; nothing was started",
-                Shown::io(&error)
-            )),
-        });
+        .or_else(|| roots(paths));
     if let Some(words) = refusal {
         if own == Some(asked) {
-            note_in_the_log(&paths.environment(asked), &words.to_string());
+            note(&paths.environment(asked), &words.to_string());
         }
         return Err(CliError::HostUnavailable(words));
     }
@@ -1116,13 +1198,35 @@ pub async fn login_start(paths: &HostPaths, asked: &str) -> Result<()> {
         environment_id: asked,
         paths: paths.environment(asked),
     };
-    match start_by_service(&environment, &[]).await {
-        Ok(_) => Ok(()),
+    match start(environment).await {
+        Ok(()) => Ok(()),
         Err(error) => {
-            note_in_the_log(&environment.paths, &error.to_string());
+            note(&paths.environment(asked), &error.to_string());
             Err(error)
         }
     }
+}
+
+/// `kr host login-item start`, what the Windows login entry runs when the account logs on: the
+/// start of this installation's control daemon through its scheduled task, as `kr new` makes it,
+/// with the roots held to the account's and the refusals written to `controller.log`.
+///
+/// # Errors
+///
+/// Returns the refusal or what the start returns for a task that is not this installation's or a
+/// daemon that did not answer.
+#[cfg(windows)]
+pub async fn login_start(paths: &HostPaths, asked: &str) -> Result<()> {
+    login_start_with(
+        paths,
+        asked,
+        |paths| roots_refusal(paths, kr_ipc::starter::account_environment()),
+        async |environment: KnownEnvironment| {
+            start_by_service(&environment, &[]).await.map(|_started| ())
+        },
+        note_in_the_log,
+    )
+    .await
 }
 
 /// The client of a daemon found by a look that listed no other major than this command's: the
@@ -4642,6 +4746,359 @@ mod tests {
         assert!(
             !words.contains(SETUP_ACTION) && !words.contains("does not choose it"),
             "choosing a start does not mend a document that cannot be used: {words}"
+        );
+    }
+
+    fn account(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    fn roots_said(
+        shell: (&str, &str),
+        account: &std::collections::BTreeMap<String, String>,
+    ) -> Option<String> {
+        root_not_the_accounts(shell, account).map(|words| words.to_string())
+    }
+
+    const LOCAL: &str = r"C:\Users\kr\AppData\Local";
+    const RUN: &str = r"C:\Users\kr\AppData\Local\KalaReach\run";
+    const STATE: &str = r"C:\Users\kr\AppData\Local\KalaReach";
+
+    /// KR-REQ-26.04: this shell's two roots are compared with the roots the account gives a process
+    /// it starts, root by root and not variable by variable: the account's defaults below its
+    /// `LOCALAPPDATA` are the same roots as a shell's variable that names them, a place spelled with
+    /// another case, `/`, a final separator or the verbatim prefix is the same place, and a root
+    /// that only one side sets is a difference when the places differ.
+    #[test]
+    fn this_shells_roots_are_the_accounts_when_they_are_the_same_places() {
+        let defaults = account(&[("LOCALAPPDATA", LOCAL)]);
+        assert_eq!(roots_said((RUN, STATE), &defaults), None, "the defaults");
+        // A shell that sets a variable to the account's default, in any spelling, is not refused.
+        assert_eq!(
+            roots_said(
+                (
+                    r"\\?\c:/users/KR/appdata/local/KALAREACH/run/",
+                    r"C:\Users\kr\AppData\Local\KalaReach\"
+                ),
+                &defaults
+            ),
+            None,
+            "an override equal to the account's default"
+        );
+        // An account whose application data ends in a separator has the same defaults.
+        assert_eq!(
+            roots_said(
+                (RUN, STATE),
+                &account(&[("LOCALAPPDATA", r"C:\Users\kr\AppData\Local\")])
+            ),
+            None,
+            "a final separator in the account's LOCALAPPDATA"
+        );
+        // Roots the account sets for itself are held to as they are, with no LOCALAPPDATA.
+        let persistent = account(&[
+            ("KR_RUNTIME_DIR", r"D:\kr\run"),
+            ("KR_STATE_DIR", r"D:\kr\state"),
+        ]);
+        assert_eq!(
+            roots_said((r"d:/KR/run/", r"\\?\D:\kr\state"), &persistent),
+            None,
+            "persistent overrides spelled another way"
+        );
+        // One variable the account sets and the other it does not.
+        let mixed = account(&[("KR_STATE_DIR", r"D:\kr\state"), ("LOCALAPPDATA", LOCAL)]);
+        assert_eq!(roots_said((RUN, r"D:\kr\state"), &mixed), None);
+    }
+
+    /// KR-REQ-26.04: a root of this shell that is not the account's is refused, and the words name
+    /// which: the runtime root alone, the state root alone, a root the account sets and this shell
+    /// does not have, and a root this shell sets and the account does not.
+    #[test]
+    fn a_root_that_is_not_the_accounts_is_refused_and_named() {
+        let defaults = account(&[("LOCALAPPDATA", LOCAL)]);
+        let said = roots_said((r"D:\elsewhere\run", STATE), &defaults).unwrap_or_default();
+        assert!(
+            said.contains("runtime root") && !said.contains("state root"),
+            "a change to the runtime root alone: {said}"
+        );
+        let said = roots_said((RUN, r"D:\elsewhere"), &defaults).unwrap_or_default();
+        assert!(
+            said.contains("state root") && !said.contains("runtime root"),
+            "a change to the state root alone: {said}"
+        );
+        let given = account(&[("KR_RUNTIME_DIR", r"D:\kr\run"), ("LOCALAPPDATA", LOCAL)]);
+        let said = roots_said((RUN, STATE), &given).unwrap_or_default();
+        assert!(
+            said.contains("runtime root"),
+            "a variable the account has and this shell does not: {said}"
+        );
+        let said = roots_said((r"D:\kr\run", STATE), &defaults).unwrap_or_default();
+        assert!(
+            said.contains("runtime root"),
+            "a variable this shell has and the account does not: {said}"
+        );
+        // A parent is not the place: a root inside another is another place.
+        assert!(roots_said((RUN, r"C:\Users\kr\AppData\Local\KalaReach\x"), &defaults).is_some());
+    }
+
+    /// KR-REQ-26.04: a root of the account that names a place only where a process runs, a path
+    /// from no drive, `C:` or `C:x` for the current directory of a drive, or `\x` for the current
+    /// drive, cannot be compared with a root of this shell and is refused, as is an account that
+    /// gives no root and no `LOCALAPPDATA` for the root to be told from.
+    #[test]
+    fn a_root_the_account_gives_that_is_not_from_a_drive_or_a_share_is_refused() {
+        for relative in ["state", r"..\state", "C:", "C:state", r"\state", ""] {
+            let given = account(&[("KR_STATE_DIR", relative), ("LOCALAPPDATA", LOCAL)]);
+            let said = roots_said((RUN, r"C:\"), &given).unwrap_or_default();
+            assert!(
+                said.contains("does not start at a drive or a share"),
+                "{relative:?}: {said}"
+            );
+        }
+        let said = roots_said(
+            (RUN, STATE),
+            &account(&[("LOCALAPPDATA", r"AppData\Local")]),
+        )
+        .unwrap_or_default();
+        assert!(
+            said.contains("does not start at a drive or a share"),
+            "a relative LOCALAPPDATA: {said}"
+        );
+        for place in [r"\\server\share\kr", r"\\?\C:\kr", "C:/kr"] {
+            let given = account(&[("KR_STATE_DIR", place), ("KR_RUNTIME_DIR", place)]);
+            assert_eq!(
+                roots_said((place, place), &given),
+                None,
+                "{place}: a share, a verbatim path and a path with / start at a root"
+            );
+        }
+        let said = roots_said((RUN, STATE), &account(&[])).unwrap_or_default();
+        assert!(
+            said.contains("neither KR_RUNTIME_DIR nor LOCALAPPDATA"),
+            "{said}"
+        );
+        // A drive's current directory is not its root, whatever the shell holds.
+        let said = roots_said(
+            (RUN, r"C:\"),
+            &account(&[("KR_STATE_DIR", "C:"), ("LOCALAPPDATA", LOCAL)]),
+        )
+        .unwrap_or_default();
+        assert!(said.contains("state root"), "{said}");
+    }
+
+    /// KR-REQ-26.04: the roots compared are the ones this command resolved, whole as text, and an
+    /// account whose environment cannot be read is a refusal that says so.
+    #[test]
+    fn the_roots_compared_are_this_commands_own_and_an_account_that_cannot_be_read_refuses() {
+        let host = kr_ipc::testing::TempHost::create();
+        let runtime = host.paths().runtime_root().to_string_lossy().into_owned();
+        let state = host.paths().state_root().to_string_lossy().into_owned();
+        // This host's roots are not places of the account's drive, so they are refused, runtime
+        // root first, and the words show the root of this shell that was compared.
+        let said = roots_refusal(host.paths(), Ok(account(&[("LOCALAPPDATA", LOCAL)])))
+            .map(|words| words.to_string())
+            .unwrap_or_default();
+        assert!(
+            said.contains("runtime root") && said.contains(&runtime) && !said.contains(&state),
+            "{said}"
+        );
+        let said = roots_refusal(
+            host.paths(),
+            Err(std::io::Error::other("the token is closed")),
+        )
+        .map(|words| words.to_string())
+        .unwrap_or_default();
+        assert!(
+            said.starts_with("the account's environment could not be read")
+                && said.ends_with("nothing was started"),
+            "{said}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+
+            let root = kr_ipc::testing::PrivateTempDir::create();
+            let odd = root.path().join(std::ffi::OsStr::from_bytes(b"r-\xff"));
+            let paths = HostPaths::new(odd, root.path().join("s")).expect("roots");
+            let said = roots_refusal(&paths, Ok(account(&[("LOCALAPPDATA", LOCAL)])))
+                .map(|words| words.to_string())
+                .unwrap_or_default();
+            assert!(said.contains("is not text"), "{said}");
+        }
+    }
+
+    /// What `login_start_with` was asked to do, recorded by the stand-ins a case hands it.
+    #[derive(Default)]
+    struct Calls {
+        roots: std::cell::Cell<u32>,
+        started: std::cell::RefCell<Vec<(kr_protocol::ids::EnvironmentId, PathBuf)>>,
+        noted: std::cell::RefCell<Vec<(PathBuf, String)>>,
+    }
+
+    /// Runs `login_start_with` with the roots check, the start and the log replaced by recorders.
+    async fn started_with(
+        paths: &HostPaths,
+        asked: &str,
+        roots: Option<&'static str>,
+        start: std::result::Result<(), &'static str>,
+        calls: &Calls,
+    ) -> Result<()> {
+        login_start_with(
+            paths,
+            asked,
+            |_| {
+                calls.roots.set(calls.roots.get() + 1);
+                roots.map(Shown::said)
+            },
+            async |environment: KnownEnvironment| {
+                calls.started.borrow_mut().push((
+                    environment.environment_id,
+                    environment.paths.state_dir().to_path_buf(),
+                ));
+                start.map_err(|words| CliError::Other(Shown::said(words)))
+            },
+            |environment, line| {
+                calls
+                    .noted
+                    .borrow_mut()
+                    .push((environment.state_dir().to_path_buf(), line.to_owned()));
+            },
+        )
+        .await
+    }
+
+    fn refused_with(result: Result<()>) -> String {
+        match result {
+            Err(CliError::HostUnavailable(words)) => words.to_string(),
+            Err(other) => panic!("a refusal was expected, not: {other}"),
+            Ok(()) => panic!("a refusal was expected"),
+        }
+    }
+
+    /// KR-REQ-26.04: the login entry's start, whole but for the scheduled task, the account's
+    /// environment and the log file, which a case hands in: every refusal comes before the start
+    /// is asked, and each of the three that can name this installation's own environment is one
+    /// line in that environment's log, and the other environment's is no line anywhere.
+    #[tokio::test]
+    async fn the_login_entry_start_refuses_before_it_starts_and_writes_only_its_own_log() {
+        let host = kr_ipc::testing::TempHost::create();
+        let own = host.environment_id();
+        let own_state = host.environment().state_dir().to_path_buf();
+        let standalone =
+            br#"{"version": 1, "revision": 1, "startup": {"controller": "standalone"}}"#;
+        let document = crate::doctor::configuration::document_path(&host.environment());
+
+        // An argument that is no identifier is a usage mistake and nothing else happens.
+        let calls = Calls::default();
+        let result = started_with(host.paths(), "not-an-id", None, Ok(()), &calls).await;
+        assert!(matches!(result, Err(CliError::Usage(_))));
+        assert_eq!(calls.roots.get(), 0);
+        assert!(calls.started.borrow().is_empty() && calls.noted.borrow().is_empty());
+
+        // Another environment: refused with both identifiers, nothing started, no log line, and the
+        // roots are not even looked at.
+        kr_ipc::paths::write_owner_only_file(&document, standalone).expect("the document");
+        let other = kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid());
+        let calls = Calls::default();
+        let said = refused_with(
+            started_with(host.paths(), &other.to_string(), None, Ok(()), &calls).await,
+        );
+        assert!(
+            said.contains(&other.to_string()) && said.contains(&own.to_string()),
+            "{said}"
+        );
+        assert_eq!(calls.roots.get(), 0);
+        assert!(
+            calls.started.borrow().is_empty() && calls.noted.borrow().is_empty(),
+            "another environment's refusal is standard error alone"
+        );
+
+        // This installation's own environment, a document that chooses nothing: one line in its log.
+        kr_ipc::paths::write_owner_only_file(&document, br#"{"version": 1, "revision": 1}"#)
+            .expect("a document that chooses nothing");
+        let calls = Calls::default();
+        let said =
+            refused_with(started_with(host.paths(), &own.to_string(), None, Ok(()), &calls).await);
+        assert!(
+            said.contains("chooses no start for a control daemon"),
+            "{said}"
+        );
+        assert_eq!(
+            calls.roots.get(),
+            0,
+            "the document is refused before the roots are read"
+        );
+        assert!(calls.started.borrow().is_empty());
+        assert_eq!(*calls.noted.borrow(), vec![(own_state.clone(), said)]);
+
+        // Roots that are not the account's: one line, and the start is not asked.
+        kr_ipc::paths::write_owner_only_file(&document, standalone).expect("the document");
+        let calls = Calls::default();
+        let said = refused_with(
+            started_with(
+                host.paths(),
+                &own.to_string(),
+                Some("the roots differ"),
+                Ok(()),
+                &calls,
+            )
+            .await,
+        );
+        assert_eq!(said, "the roots differ");
+        assert_eq!(calls.roots.get(), 1);
+        assert!(calls.started.borrow().is_empty());
+        assert_eq!(*calls.noted.borrow(), vec![(own_state.clone(), said)]);
+
+        // Everything holds: the start is asked once for this installation's environment, and a
+        // start that succeeds leaves no line.
+        let calls = Calls::default();
+        started_with(host.paths(), &own.to_string(), None, Ok(()), &calls)
+            .await
+            .expect("the start goes on");
+        assert_eq!(*calls.started.borrow(), vec![(own, own_state.clone())]);
+        assert!(calls.noted.borrow().is_empty());
+
+        // A start that fails is that failure, and one line in the log.
+        let calls = Calls::default();
+        let result = started_with(
+            host.paths(),
+            &own.to_string(),
+            None,
+            Err("the daemon did not answer"),
+            &calls,
+        )
+        .await;
+        assert!(
+            matches!(&result, Err(CliError::Other(words)) if words.to_string() == "the daemon did not answer")
+        );
+        assert_eq!(calls.started.borrow().len(), 1);
+        assert_eq!(
+            *calls.noted.borrow(),
+            vec![(own_state, "the daemon did not answer".to_owned())]
+        );
+    }
+
+    /// KR-REQ-26.04: an installation with no identity of its own is refused, and the refusal makes
+    /// none: the state root is as it was, with no directory, identity or log in it.
+    #[tokio::test]
+    async fn the_login_entry_start_makes_no_identity_for_an_installation_that_has_none() {
+        let root = kr_ipc::testing::PrivateTempDir::create();
+        let paths = HostPaths::new(root.path().join("r"), root.path().join("s")).expect("roots");
+        let asked = kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid());
+        let calls = Calls::default();
+        let said =
+            refused_with(started_with(&paths, &asked.to_string(), None, Ok(()), &calls).await);
+        assert!(said.contains("no environment of its own"), "{said}");
+        assert!(calls.started.borrow().is_empty() && calls.noted.borrow().is_empty());
+        assert_eq!(calls.roots.get(), 0);
+        assert!(
+            std::fs::read_dir(root.path())
+                .expect("the tree")
+                .next()
+                .is_none(),
+            "no root, identity or log was made"
         );
     }
 

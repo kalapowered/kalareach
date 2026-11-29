@@ -2949,7 +2949,7 @@ fn restart_by_task(
 
 /// Whether two spellings name one place, as the starter spells them: the verbatim prefix is not part
 /// of a place's name, `/` is `\\`, a trailing separator is nothing, and capitals are not told apart.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) fn same_place(one: &str, other: &str) -> bool {
     let plain = |text: &str| {
         text.strip_prefix(r"\\?\")
