@@ -145,10 +145,12 @@ Android's microphone foreground service:
   an adb server of its own that it starts, holds and ends with the instance. Every adb command that
   the run sends goes through one program that names only that server and the one connection that
   server holds to that instance, and the run goes on only after the server lists the instance and
-  nothing else; the emulator's own adb commands go to that server only while the run lasts, and a
-  server that another program starts on the same port after the run's processes have ended is not
-  covered. What the run changes inside the virtual device lives in the instance's disks and goes when
-  the instance ends; the six entries of the device's own folder that every start rewrites
+  nothing else; the emulator's own adb commands go to that server only while the holder and the
+  server keep its port, and a server that another program starts on the same port once they
+  release it is not covered: an instance that still runs then, and its own clients, which carry
+  no adopted id and are already past the run's gate, can reach it. What the run changes inside the
+  virtual device lives in the instance's disks and goes when the instance ends; the six entries
+  of the device's own folder that every start rewrites
   (`bootcompleted.ini`, `emu-launch-params.txt`, `emulator-user.ini`, `initrd`, `read-snapshot.txt`,
   `tmpAdbCmds`) and the host's logs are not discarded, and the instance's disks of an interrupted run
   are not covered. Two starts of the device in one instant are excluded only by the device lease. The
