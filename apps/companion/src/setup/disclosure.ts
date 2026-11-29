@@ -115,8 +115,9 @@ const CHECKS: readonly CheckLines[] = [
     capability: 'desktop.application_launch',
     by: {
       macos: {
-        performs: 'Starts one new background instance of an application and ends the one it started.',
-        effect: 'Touches nothing you already have open.'
+        performs: 'Starts one new background instance of an application and leaves it open.',
+        effect:
+          'Touches nothing you already have open. The new instance stays open until you close it.'
       }
     }
   },

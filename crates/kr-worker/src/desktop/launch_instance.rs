@@ -300,6 +300,11 @@ fn named(instance: &ProcessStartIdentity, mark: &Mark) -> Sentence {
         .sentence(&mark.said())
 }
 
+/// What every answer that names an instance says at its end: what this check does to processes.
+const SAID_AT_THE_END: &str = "this check asks no application to end; no process it found was \
+                               signalled, and only its own helper programs were ended, with \
+                               their groups";
+
 /// Every one of several processes, each named as one instance is.
 fn named_all(instances: &[ProcessStartIdentity], mark: &Mark) -> Sentence {
     let mut words = Sentence::new();
@@ -317,13 +322,13 @@ fn left_words(left: &Left, mark: &Mark) -> Sentence {
     let mut words = Sentence::new()
         .stated("it left a hidden instance open (")
         .sentence(&named(&left.instance, mark))
-        .stated("): no request to end it was made");
+        .stated(")");
     if let Some(said) = &left.unread {
         words = words
             .stated(", and whether it still runs could not be read: ")
             .withheld(ContentClass::Message, said);
     }
-    words.stated(". Nothing was signalled")
+    words.stated("; ").stated(SAID_AT_THE_END)
 }
 
 /// What the check found of the instance, said after the launcher's own answer: `None` where nothing
@@ -338,7 +343,8 @@ fn found_words(found: &Found, mark: &Mark) -> Option<Sentence> {
                      again (",
                 )
                 .sentence(&named(instance, mark))
-                .stated("); this check did not end it"),
+                .stated("); this check did not end it; ")
+                .stated(SAID_AT_THE_END),
         ),
         Found::Left(left) => Some(left_words(left, mark)),
         Found::Unreadable { observed } => {
@@ -351,20 +357,19 @@ fn found_words(found: &Found, mark: &Mark) -> Option<Sentence> {
                     .sentence(&named_all(observed, mark))
                     .stated(")");
             }
-            Some(words.stated(
-                ": none is taken for the instance this check started, so nothing was asked to \
-                 end and nothing was signalled",
-            ))
+            Some(
+                words
+                    .stated(": none is taken for the instance this check started; ")
+                    .stated(SAID_AT_THE_END),
+            )
         }
         Found::Several(several) => Some(
             Sentence::new()
                 .number(u64::try_from(several.len()).unwrap_or(u64::MAX))
                 .stated(" processes were read as matching the rule (")
                 .sentence(&named_all(several, mark))
-                .stated(
-                    "): none is taken for the instance this check started, so nothing was asked \
-                     to end and nothing was signalled",
-                ),
+                .stated("): none is taken for the instance this check started; ")
+                .stated(SAID_AT_THE_END),
         ),
     }
 }
@@ -461,6 +466,10 @@ mod tests {
     use super::*;
 
     const APPLICATION: &str = "Calculator";
+    /// What every answer that names an instance says at its end.
+    const SAID_AT_THE_END: &str = "this check asks no application to end; no process it found was \
+                                   signalled, and only its own helper programs were ended, with \
+                                   their groups";
     const EXECUTABLE: &str = "/System/Applications/Calculator.app/Contents/MacOS/Calculator";
     /// The instant of the mark, in milliseconds, and the start that is later than it.
     const MARK_MS: u64 = 1_700_000_000_000;
@@ -857,6 +866,7 @@ mod tests {
             words.contains("none is taken for the instance this check started"),
             "{words}"
         );
+        assert!(words.contains(SAID_AT_THE_END), "{words}");
     }
 
     #[test]
@@ -885,6 +895,7 @@ mod tests {
             words.contains("none is taken for the instance this check started"),
             "{words}"
         );
+        assert!(words.contains(SAID_AT_THE_END), "{words}");
     }
 
     #[test]
@@ -940,8 +951,7 @@ mod tests {
         let words = said(&answer);
         assert!(words.contains("process 7, started at "), "{words}");
         assert!(words.contains(&mark().text()), "{words}");
-        assert!(words.contains("no request to end it was made"), "{words}");
-        assert!(words.contains("Nothing was signalled"), "{words}");
+        assert!(words.contains(SAID_AT_THE_END), "{words}");
     }
 
     #[test]
@@ -1015,6 +1025,7 @@ mod tests {
                 "{words}"
             );
             assert!(words.contains("this check did not end it"), "{words}");
+            assert!(words.contains(SAID_AT_THE_END), "{words}");
         }
     }
 
@@ -1038,7 +1049,7 @@ mod tests {
             let words = said(&answer);
             assert!(words.contains("process 7, started at "), "{words}");
             assert!(words.contains(&mark().text()), "{words}");
-            assert!(words.contains("no request to end it was made"), "{words}");
+            assert!(words.contains(SAID_AT_THE_END), "{words}");
             assert!(
                 !words.contains("it broke"),
                 "what the platform said is withheld: {words}"
@@ -1075,7 +1086,7 @@ mod tests {
             Exit::Failed("it broke".to_owned()),
             &unreadable(),
         ));
-        assert!(words.contains("nothing was asked to end"), "{words}");
+        assert!(words.contains(SAID_AT_THE_END), "{words}");
     }
 
     #[test]
