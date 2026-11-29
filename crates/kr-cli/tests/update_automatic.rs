@@ -1531,6 +1531,51 @@ fn an_entry_a_delegated_role_lists_again_does_not_change_the_release_that_is_tak
     }
 }
 
+/// KR-REQ-26.09: a proxy that asks for a login at the request for the release, after it passed the
+/// channel's metadata on, is named as the reason as it is where it asks at the metadata: exit 1 for
+/// the update a person runs and for an automatic one, the proxy's reason and the `--archive`
+/// remedy in the words, a `failed` line in the log, and nothing admitted or left.
+#[test]
+fn a_proxy_that_asks_for_a_login_at_the_release_is_named_as_the_reason() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&two]);
+    let proxy = AskingProxy::passing_metadata_to(server.port);
+    choose_channel_through(&host, &server.address(), &proxy.address());
+    for more in [&[][..], &["--automatic"][..]] {
+        let (output, _) = from_channel(&host, more);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{more:?}: {}",
+            words(&output)
+        );
+        assert!(
+            words(&output).contains("asks for a login") && words(&output).contains("--archive"),
+            "{more:?}: {}",
+            words(&output)
+        );
+        assert_not_admitted(&host, &two);
+        assert_staging_is_empty(&host);
+    }
+    assert!(
+        proxy
+            .requests()
+            .iter()
+            .any(|line| line.contains("/channel/targets/")),
+        "the request for the release went to the proxy: {:?}",
+        proxy.requests()
+    );
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|path| !path.contains("/targets/")),
+        "the release was never asked of the channel itself: {:?}",
+        server.requests()
+    );
+    assert!(automatic_log(&host).contains(" failed "));
+}
+
 /* -------------------------------------------------------------------------------------------- */
 /* The automatic gate, the exit each end has, and the log                                         */
 /* -------------------------------------------------------------------------------------------- */

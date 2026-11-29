@@ -103,8 +103,9 @@ impl Drop for ChannelServer {
     }
 }
 
-/// A proxy on loopback that answers every request that it asks for a login, as a proxy of a company
-/// does, and records the first line of each request.
+/// A proxy on loopback that answers the requests that it asks for a login, as a proxy of a company
+/// does, and records the first line of each request. It asks for a login at every request, or, where
+/// it passes the channel's metadata on, at each request for a release.
 struct AskingProxy {
     port: u16,
     asked: Arc<Mutex<Vec<String>>>,
@@ -112,7 +113,18 @@ struct AskingProxy {
 }
 
 impl AskingProxy {
+    /// A proxy that asks for a login at every request.
     fn start() -> Self {
+        Self::start_passing(None)
+    }
+
+    /// A proxy that passes the requests for metadata on to the channel's server at `channel`, a
+    /// port on loopback, and asks for a login at each request for a release.
+    fn passing_metadata_to(channel: u16) -> Self {
+        Self::start_passing(Some(channel))
+    }
+
+    fn start_passing(channel: Option<u16>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
         let port = listener.local_addr().expect("an address").port();
         let asked = Arc::new(Mutex::new(Vec::new()));
@@ -132,7 +144,11 @@ impl AskingProxy {
                         return;
                     };
                     let line = head.lines().next().unwrap_or_default().to_owned();
-                    seen.lock().expect("a lock").push(line);
+                    seen.lock().expect("a lock").push(line.clone());
+                    if let Some(port) = channel.filter(|_| !line.contains("/targets/")) {
+                        pass_on(&mut connection, port, &line);
+                        return;
+                    }
                     let _ = connection.write_all(
                         b"HTTP/1.1 407 Proxy Authentication Required\r\n\
                           Proxy-Authenticate: Basic realm=\"proxy\"\r\n\
@@ -160,6 +176,21 @@ impl Drop for AskingProxy {
         self.stop.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect(("127.0.0.1", self.port));
     }
+}
+
+/// Passes the request that `line` begins on to the channel's server at `port` on loopback, as a
+/// proxy does, and hands its answer back.
+fn pass_on(connection: &mut TcpStream, port: u16, line: &str) {
+    let url = line.split_whitespace().nth(1).unwrap_or("/");
+    let path = url.find("/channel/").map_or("/", |at| &url[at..]);
+    let Ok(mut upstream) = TcpStream::connect(("127.0.0.1", port)) else {
+        return;
+    };
+    let _ = write!(
+        upstream,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    );
+    let _ = std::io::copy(&mut upstream, connection);
 }
 
 /// The path a request names, with its percent-encoding read.

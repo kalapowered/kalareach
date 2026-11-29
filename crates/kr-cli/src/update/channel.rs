@@ -581,6 +581,7 @@ pub async fn read(
             length,
             &archive,
             deadlines.idle,
+            &proxy_asked,
         )),
     )
     .await
@@ -617,13 +618,16 @@ fn addresses(source: &str) -> Option<(reqwest::Url, reqwest::Url)> {
 }
 
 /// Reads `name` into the file `archive`, which is made new, and says whether the whole of it
-/// arrived: with the length and the digest the channel signed.
+/// arrived: with the length and the digest the channel signed. A proxy that asked for a login at
+/// the request for the release, as it may after it passed the metadata on, is the reason, as it is
+/// where it asked at the metadata.
 async fn download(
     repository: &tough::Repository,
     name: &TargetName,
     length: u64,
     archive: &Path,
     idle: Duration,
+    proxy_asked: &AtomicBool,
 ) -> std::result::Result<(), Failure> {
     let stopped = || {
         Failure::Unreachable(Shown::said(
@@ -637,7 +641,7 @@ async fn download(
                 "the update channel lists a release it does not serve",
             )));
         }
-        Err(error) => return Err(failure(&error, false)),
+        Err(error) => return Err(failure(&error, proxy_asked.load(Ordering::SeqCst))),
     };
     let unwritten = |error: &std::io::Error| {
         Failure::Refused(shown!(
@@ -659,7 +663,9 @@ async fn download(
                 written = written.saturating_add(part.len() as u64);
                 file.write_all(&part).map_err(|error| unwritten(&error))?;
             }
-            Ok(Some(Err(error))) => return Err(failure(&error, false)),
+            Ok(Some(Err(error))) => {
+                return Err(failure(&error, proxy_asked.load(Ordering::SeqCst)));
+            }
             Ok(None) => break,
             Err(_) => return Err(stopped()),
         }
