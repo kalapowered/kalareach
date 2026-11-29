@@ -1854,20 +1854,23 @@ test.describe('the first-start assistant', () => {
    * - `fills`: the room is smaller than the control and its margins together are taller than the
    *   window, so that an engine centres it or keeps one end. The control with its ring must fill the
    *   room, so that neither bar hides it. This is a phone's window, 320 points wide, at the largest
-   *   text: its top bar and its setup bar leave 32 px (107 px where no edge shows) in a window 568 px
-   *   high, so no control fits, and `ANY_CONTROL` gives the rule to all of them.
+   *   text: its top bar and its setup bar leave 33 px (107 px where no edge shows) in a window 568 px
+   *   high. The switches of the host step, 32 px with their rings, fit it and take the strict rule;
+   *   `ANY_CONTROL` gives `fills` to every control that does not fit.
    *
-   * The list is exact, per control and per direction, both ways: a control that does not fit and is
-   * not here fails the case, one here that now fits fails it, and a `ring` entry that falls short of
-   * the top line fails it. The list shrinks when the rail is cured.
+   * The named entries are exact, per control and per direction: a control that does not fit and has
+   * neither an entry nor `ANY_CONTROL` fails the case, a named control that now fits fails it, and a
+   * `ring` entry that falls short of the top line fails it. A control that `ANY_CONTROL` covers and
+   * that now fits gets no such finding: it is held to the strict rule. The list shrinks when the rail
+   * is cured.
    */
   type StartRule = 'ring' | 'fills'
   const ANY_CONTROL = '*'
   type TallerList = Readonly<Record<string, Readonly<Record<'forward' | 'back', StartRule>>>>
   const THE_CAPABILITIES_STEP: TallerList = { 'setup-step-capabilities': { forward: 'ring', back: 'ring' } }
-  const NO_CONTROL_FITS: TallerList = { [ANY_CONTROL]: { forward: 'fills', back: 'fills' } }
+  const UNFITTING_CONTROLS_FILL: TallerList = { [ANY_CONTROL]: { forward: 'fills', back: 'fills' } }
   const TALLER_THAN_THE_ROOM: Readonly<Record<string, TallerList>> = {
-    '320 largest': NO_CONTROL_FITS,
+    '320 largest': UNFITTING_CONTROLS_FILL,
     '390 largest': THE_CAPABILITIES_STEP,
     '480 largest': THE_CAPABILITIES_STEP,
     '600 largest': THE_CAPABILITIES_STEP,
@@ -2000,7 +2003,7 @@ test.describe('the first-start assistant', () => {
     for (const [size, ratio] of BAR_SIZES) {
       const tallerThanTheRoom = TALLER_THAN_THE_ROOM[`${String(width)} ${size}`] ?? {}
       for (const name of FOCUS_STEPS) {
-        test(`shows a control that takes focus whole above the setup bar on the ${name} step at the ${size} text size, ${width} wide`, async ({
+        test(`shows a control that takes focus whole below any top bar and above the setup bar on the ${name} step at the ${size} text size, ${width} wide`, async ({
           page,
           browserName
         }) => {
@@ -2028,11 +2031,11 @@ test.describe('the first-start assistant', () => {
 
   // In reduced transparency the bar has a line in place of the soft edge, so the room that the edge
   // covers above the bar is not kept for focus: the room ends at the bar's top line, and is the window
-  // less the two bars, 106.9 px at 320 points and the largest text. A control and its ring that fit it
+  // less the two bars, 107.0 px at 320 points and the largest text. A control and its ring that fit it
   // are shown whole below the top bar; none of the rail's steps and no wrapped button does, and
-  // `NO_CONTROL_FITS` holds for them as it does with the soft edge.
+  // `UNFITTING_CONTROLS_FILL` holds for them as it does with the soft edge.
   for (const name of FOCUS_STEPS) {
-    test(`shows a control that takes focus whole above the setup bar in reduced transparency on the ${name} step at the largest text size, 320 wide`, async ({
+    test(`shows a control that takes focus whole below the top bar and above the setup bar in reduced transparency on the ${name} step at the largest text size, 320 wide`, async ({
       page,
       browserName
     }) => {
@@ -2041,14 +2044,14 @@ test.describe('the first-start assistant', () => {
       await reduceTransparency(page, browserName)
       await settled(page)
       expect((await barMaterial(page)).edgeShown, 'no soft edge').toBe(false)
-      await expectFocusWhole(page, browserName, NO_CONTROL_FITS, true)
+      await expectFocusWhole(page, browserName, UNFITTING_CONTROLS_FILL, true)
     })
   }
 
   // More contrast takes the same room as reduced transparency (one media rule), and both engines take
   // the preference from the test tool, so the identity step's walk shows it in each: a control must
   // still not lie under the top bar, where the room below no longer holds the gap.
-  test('shows a control that takes focus whole above the setup bar when more contrast is asked for on the identity step at the largest text size, 320 wide', async ({
+  test('shows a control that takes focus whole below the top bar and above the setup bar when more contrast is asked for on the identity step at the largest text size, 320 wide', async ({
     page,
     browserName
   }) => {
@@ -2061,7 +2064,7 @@ test.describe('the first-start assistant', () => {
     await settled(page)
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     expect((await barMaterial(page)).edgeShown, 'no soft edge').toBe(false)
-    await expectFocusWhole(page, browserName, NO_CONTROL_FITS, true)
+    await expectFocusWhole(page, browserName, UNFITTING_CONTROLS_FILL, true)
   })
 
   // Where the top bar and the setup bar lie over each other, no room is left between them, and a
@@ -2069,7 +2072,7 @@ test.describe('the first-start assistant', () => {
   // refuse it: the walk must refuse the room itself, at every stop.
   test('refuses a window that leaves no room between the top bar and the setup bar', async ({ page, browserName }) => {
     await openForBar(page, 'identity', 320, 400, LARGEST)
-    const found = await focusFindings(page, browserName, NO_CONTROL_FITS, true)
+    const found = await focusFindings(page, browserName, UNFITTING_CONTROLS_FILL, true)
     expect(found.length, 'the stops that the walk refused').toBeGreaterThan(0)
     expect(
       found.filter((each) => !each.includes('no room is left')),
@@ -2253,7 +2256,7 @@ test.describe('the first-start assistant', () => {
     await page.setViewportSize({ width: SHELL_NARROW + 1, height: SHELL_HEIGHT })
     await frames()
     const wide = await read()
-    expect(wide.sticky, 'the top bar lies over the page at 721 wide').toBe(false)
+    expect(wide.sticky, 'the top bar scrolls away with the page at 721 wide').toBe(false)
     expect(wide.held, 'the room that the shell holds at 721 wide').toBe('')
     expect(wide.margin, 'the room above a control that takes focus at 721 wide').toBeCloseTo(FOCUS_RING_ROOM, 1)
   })
