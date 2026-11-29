@@ -3313,27 +3313,8 @@ pub fn audit_end(
     relative: &Path,
     end: CaseEnd,
 ) -> EndRead {
-    audit_end_within(account, within, pin, relative, end, Limits::RECORD)
-}
-
-/// [`audit_end`] within `limits`.
-fn audit_end_within(
-    account: &Account,
-    within: &Path,
-    pin: &kr_e2e_m1b::run::RootPin,
-    relative: &Path,
-    end: CaseEnd,
-    limits: Limits,
-) -> EndRead {
     if !end.ledger && account.turn_line.is_none() {
-        let files = read_record_within(
-            within,
-            pin,
-            relative,
-            limits,
-            &mut |_, _| {},
-            &mut |_, _| {},
-        );
+        let files = read_record_by(within, pin, relative, &mut |_, _| {}, &mut |_, _| {});
         let audit = match &files {
             Ok(0) => Audit::Agrees,
             Ok(files) => Audit::Written { files: *files },
@@ -3345,7 +3326,7 @@ fn audit_end_within(
             counted: Counted::Files(files),
         };
     }
-    let recorded = turns_recorded_within(account, within, pin, relative, limits);
+    let recorded = turns_recorded(account, within, pin, relative);
     EndRead {
         audit: audit_turns(end.passed, end.charged, &recorded),
         counted: Counted::Turns(recorded),
