@@ -611,6 +611,7 @@ impl Controller {
                 // A worker this daemon launched is of this daemon's own release.
                 level: kr_protocol::retained::Level::this(),
                 release: self.own_release(),
+                gateway_peer_check: ready.gateway_peer_check,
             },
             Some(ready.session.as_ref().clone()),
             &held,

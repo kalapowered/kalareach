@@ -56,6 +56,12 @@ pub struct KnownWorker {
     /// release this daemon runs from one of an earlier release, and so what the disclosed checks
     /// are taken in. Kept in memory only, as the level is.
     pub release: Option<kr_protocol::update::ReleaseName>,
+    /// What the worker's own check of its host found, as its ready report to this daemon stated
+    /// it, where it stated one: what the doctor says of a Windows host's gateway. Kept in memory
+    /// only, as the level is. A worker states it once, to the daemon that started it, so a daemon
+    /// that starts again and adopts the worker has none, and the doctor reads the worker as not
+    /// known until its session ends and a new worker states it.
+    pub gateway_peer_check: Option<kr_protocol::worker::GatewayPeerCheck>,
 }
 
 /// The release a worker states it runs in its answer to this daemon's hello, where it states one.
@@ -195,6 +201,8 @@ impl Directory {
                             endpoint,
                             level,
                             release,
+                            // A worker states its check once, to the daemon that launched it.
+                            gateway_peer_check: None,
                         },
                         described,
                     );
@@ -439,6 +447,7 @@ mod tests {
         KnownWorker {
             level: kr_protocol::retained::Level::this(),
             release: None,
+            gateway_peer_check: None,
             descriptor: WorkerDescriptor {
                 session_id,
                 session_epoch: SessionEpoch::V1,

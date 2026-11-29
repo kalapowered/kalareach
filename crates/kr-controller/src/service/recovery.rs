@@ -583,6 +583,8 @@ impl Controller {
                 endpoint: endpoint.clone(),
                 level,
                 release,
+                // A worker states its check once, to the daemon that launched it.
+                gateway_peer_check: None,
             },
             described,
             held,

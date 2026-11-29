@@ -2295,6 +2295,7 @@ impl Served {
             crate::directory::KnownWorker {
                 level: kr_protocol::retained::Level::this(),
                 release: None,
+                gateway_peer_check: None,
                 descriptor,
                 endpoint: endpoint.clone(),
             },

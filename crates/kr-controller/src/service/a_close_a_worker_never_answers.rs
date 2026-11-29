@@ -495,6 +495,7 @@ async fn fake_world_with(
     let worker = KnownWorker {
         level: kr_protocol::retained::Level::this(),
         release: None,
+        gateway_peer_check: None,
         descriptor,
         endpoint: worker_endpoint,
     };
