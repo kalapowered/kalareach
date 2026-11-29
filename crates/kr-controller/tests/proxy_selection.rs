@@ -7,6 +7,7 @@
 //! none selected they go directly, and never through a proxy the environment names. Mail
 //! submission follows the same route, as a `CONNECT` tunnel to the mail server.
 
+mod mail_support;
 mod net_support;
 
 #[path = "../../kr-client/src/services/http/connect_proxy.rs"]
@@ -31,7 +32,7 @@ use kr_protocol::pairing::{Locator, RendezvousOrigin};
 use kr_protocol::scalars::{Digest256, Nullable, TimestampMs, Uuid};
 use kr_protocol::service::GatewayOrigin;
 use kr_transport::config::ProxyUrl;
-use net_support::submit_mail;
+use mail_support::submit_mail;
 
 /// How long an exchange may take before the test gives up on it.
 const WATCHDOG: Duration = Duration::from_secs(20);
