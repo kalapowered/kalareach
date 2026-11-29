@@ -62,7 +62,7 @@ pub const PROCESS_MASK: u32 =
 /// of a process is `0x1000`, which as a thread right would let a thread be resumed.
 pub const THREAD_MASK: u32 = SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION | READ_CONTROL;
 /// What the token object's list gives the account and the system.
-pub const TOKEN_MASK: u32 = TOKEN_QUERY | READ_CONTROL;
+pub const TOKEN_MASK: u32 = TOKEN_QUERY | READ_CONTROL | 0x0080;
 
 /// One entry of an access list.
 #[derive(Clone, PartialEq, Eq)]
