@@ -154,40 +154,101 @@ pub(crate) fn read_holding(
     for _ in 0..IDENTITY_ATTEMPTS {
         let file = open_without_waiting(path)
             .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
-        let before = regular_identity(&file, path)?;
-        let cached = cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&before)
-            .cloned();
-        if let Some(hashed) = cached {
+        if let Some(hashed) = read_through(&file, path, cache, stop)? {
             return Ok((hashed, file));
         }
-        let directories = directories_of(&file, before.size);
-        let Some((digest, code_directories)) =
-            hash_file(&file, path, before.size, directories, stop)?
-        else {
-            continue;
-        };
-        let after = regular_identity(&file, path)?;
-        if before != after {
-            continue;
-        }
-        let hashed = HashedFile {
-            file: before,
-            digest,
-            code_directories,
-        };
-        cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(before, hashed.clone());
-        return Ok((hashed, file));
     }
-    Err(format!(
-        "{} kept changing while it was read",
-        path.display()
-    ))
+    Err(kept_changing(path))
+}
+
+/// Opens an executable to hold it, before anything else is done with it: nothing can rename, delete,
+/// write or copy over it for as long as the file is held, so what is hashed through it and what a
+/// launch is later shown against is this file object and not whatever is at the path then.
+///
+/// # Errors
+///
+/// Returns why the file cannot be opened, or that it is not a regular file.
+#[cfg(windows)]
+pub(crate) fn hold(path: &Path) -> Result<std::fs::File, String> {
+    let file = open_without_waiting(path)
+        .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+    regular_identity(&file, path)?;
+    Ok(file)
+}
+
+/// Reads a file that [`hold`] opened as [`read_holding`] does: its identity, its digest and its
+/// code-directory hashes, through the same file object.
+///
+/// A file that changed while it was read is read again from its start through the same handle, up
+/// to the same number of times, and one that keeps changing is not read at all. A file held for
+/// readers only cannot be written, so a change is a reading that was disturbed and not a file that
+/// was replaced.
+///
+/// # Errors
+///
+/// Returns why it could not be read: a read that failed, a script, a stop, or a file that kept
+/// changing.
+#[cfg(windows)]
+pub(crate) fn hash_held(
+    file: &std::fs::File,
+    path: &Path,
+    cache: &HashedFiles,
+    stop: &AtomicBool,
+) -> Result<HashedFile, String> {
+    use std::io::Seek as _;
+    for _ in 0..IDENTITY_ATTEMPTS {
+        // A hash reads from the file's cursor, which a duplicate of the handle shares.
+        let mut cursor = file;
+        cursor
+            .seek(std::io::SeekFrom::Start(0))
+            .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+        if let Some(hashed) = read_through(file, path, cache, stop)? {
+            return Ok(hashed);
+        }
+    }
+    Err(kept_changing(path))
+}
+
+/// One attempt to read an opened file: its identity before, its digest and code-directory hashes,
+/// and its identity after. `None` is a file that changed meanwhile.
+fn read_through(
+    file: &std::fs::File,
+    path: &Path,
+    cache: &HashedFiles,
+    stop: &AtomicBool,
+) -> Result<Option<HashedFile>, String> {
+    let before = regular_identity(file, path)?;
+    let cached = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&before)
+        .cloned();
+    if let Some(hashed) = cached {
+        return Ok(Some(hashed));
+    }
+    let directories = directories_of(file, before.size);
+    let Some((digest, code_directories)) = hash_file(file, path, before.size, directories, stop)?
+    else {
+        return Ok(None);
+    };
+    let after = regular_identity(file, path)?;
+    if before != after {
+        return Ok(None);
+    }
+    let hashed = HashedFile {
+        file: before,
+        digest,
+        code_directories,
+    };
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(before, hashed.clone());
+    Ok(Some(hashed))
+}
+
+fn kept_changing(path: &Path) -> String {
+    format!("{} kept changing while it was read", path.display())
 }
 
 /// Opens a file to read without waiting for it, whatever the file is: a FIFO or a device in its
