@@ -2879,13 +2879,22 @@ async fn no_program_is_started_when_the_record_that_says_so_is_not_written_withi
         "the refusal says the journal could not take the record: {refused:?}"
     );
 
+    // The thread writes the older record it holds, with no line, and then the record that carries
+    // it; the closure hands its own record to the thread and does not wait for it, so the line is
+    // waited for before the session is closed.
     release.send(()).expect("the thread is let go");
+    until(
+        "the late write to leave the line in the stored record",
+        || stored_says_a_program_was_started(&journal, session_id).then_some(()),
+    )
+    .await;
     let (_, gate) = runtime.close(ClosureReason::CloseRequested);
     gate.release();
     closure_record(&runtime, "the closure finishes").await;
     assert!(
         stored_says_a_program_was_started(&journal, session_id),
-        "the line a late write leaves is in the stored record, and it names no program"
+        "the line a late write leaves stays in the stored record after the closure, and it names \
+         no program"
     );
 }
 
