@@ -2192,10 +2192,15 @@ impl Store {
             (Some(result), _) => Ok(Some(RetainedOutcome::Ok(
                 crate::answer::protect_stored_result(method, &result)?,
             ))),
-            (None, Some(code)) => Ok(Some(RetainedOutcome::Error {
-                code: ErrorCode::from_wire(&code).unwrap_or(ErrorCode::OutcomeUnknown),
-                detail: kr_project::git::redact(&detail.unwrap_or_default()),
-            })),
+            (None, Some(code)) => {
+                let failure = kr_protocol::error::KeptFailure::read(&code, |_| {
+                    kr_project::git::redact(&detail.unwrap_or_default())
+                });
+                Ok(Some(RetainedOutcome::Error {
+                    code: failure.code,
+                    detail: failure.detail,
+                }))
+            }
             (None, None) => Ok(Some(RetainedOutcome::Error {
                 code: ErrorCode::OutcomeUnknown,
                 detail: UNFINISHED_CLAIM.to_owned(),
