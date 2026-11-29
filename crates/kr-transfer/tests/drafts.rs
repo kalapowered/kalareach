@@ -2806,3 +2806,66 @@ fn a_draft_a_session_of_an_earlier_build_may_have_been_sent_is_kept() {
         .expect("the draft stands");
     discard(other.draft_id).expect("a draft for another session is ended");
 }
+
+/// KR-REQ-09.07: a draft update whose action is kept under a word that a later build wrote is
+/// answered as an outcome that is not known, with the word named, also when the draft has moved
+/// since. The record is consulted before the draft's own conflict is returned, and a word this
+/// build lacks is never turned into that conflict or into another definite refusal.
+#[test]
+fn a_draft_action_kept_under_a_word_no_build_here_defines_is_not_answered_with_the_drafts_conflict()
+{
+    let harness = Harness::create();
+    let created = draft(&harness);
+    let id = kr_ipc::new_uuid();
+    let action = draft_action(&harness, id, "draft.update", b"one");
+    harness
+        .service
+        .record_action(
+            &harness.actor,
+            id,
+            "draft.update",
+            action.payload_digest,
+            &kr_transfer::RetainedOutcome::Error {
+                code: ErrorCode::DraftConflict,
+                detail: "the draft moved".to_owned(),
+            },
+        )
+        .expect("the refusal is recorded");
+    rusqlite::Connection::open(kr_transfer::StagingArea::store_path(
+        &harness.host.environment(),
+    ))
+    .expect("opens the journal")
+    .execute(
+        "UPDATE actions SET error_code = 'A_CODE_FROM_A_LATER_BUILD' WHERE action_id = ?1",
+        [id.as_bytes().to_vec()],
+    )
+    .expect("writes the word of a later build");
+
+    let kept = harness
+        .service
+        .retained_action(&harness.actor, id, "draft.update", action.payload_digest)
+        .expect("the record reads");
+    let Some(kr_transfer::RetainedOutcome::Error { code, detail }) = kept else {
+        panic!("a kept failure is answered: {kept:?}");
+    };
+    assert_eq!(code, ErrorCode::OutcomeUnknown);
+    assert!(detail.contains("A_CODE_FROM_A_LATER_BUILD"), "{detail}");
+
+    let stale = harness
+        .service
+        .draft_update(
+            &harness.actor,
+            &DraftUpdateParams {
+                draft_id: created.draft_id,
+                expected_revision: DraftRevision::new(99),
+                text: "one".to_owned(),
+            },
+            Some(&action),
+        )
+        .expect_err("the record answers before the draft's conflict does");
+    assert_eq!(stale.code(), ErrorCode::OutcomeUnknown, "{stale}");
+    assert!(
+        stale.to_string().contains("A_CODE_FROM_A_LATER_BUILD"),
+        "{stale}"
+    );
+}
