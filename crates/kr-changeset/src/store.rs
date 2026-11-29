@@ -3360,6 +3360,59 @@ mod tests {
         crate::objects::digest_of(b"another request")
     }
 
+    /// KR-REQ-23.44: an action kept under a word that a later build wrote is answered as an outcome
+    /// that is not known and the answer names the word; one kept under a defined code is answered
+    /// as it was; and text that is no code word is not copied into what is said.
+    #[test]
+    fn an_action_kept_under_a_word_no_build_here_defines_is_answered_as_an_outcome_not_known() {
+        let mut store = store();
+        let actor = ActorId::new("an actor").expect("an actor identifier");
+        let authority = Authority::new(true);
+        let digest = crate::objects::digest_of(b"the request");
+        let mut answer = |kept: &str| {
+            let action = kr_ipc::new_uuid();
+            assert!(
+                store
+                    .claim_action(
+                        &actor,
+                        action,
+                        "changeset.capture",
+                        digest,
+                        Some(&authority)
+                    )
+                    .expect("the claim is taken")
+            );
+            store
+                .connection
+                .execute(
+                    "UPDATE actions SET error_code = ?2, error_detail = 'it was refused'
+                      WHERE action_id = ?1",
+                    params![action.as_bytes().to_vec(), kept],
+                )
+                .expect("the row is written");
+            let Some(RetainedOutcome::Error { code, detail }) = store
+                .retained_action(&actor, action, "changeset.capture", digest)
+                .expect("the record reads")
+            else {
+                panic!("a kept failure is answered");
+            };
+            (code, detail)
+        };
+
+        let (code, detail) = answer("A_CODE_FROM_A_LATER_BUILD");
+        assert_eq!(code, ErrorCode::OutcomeUnknown);
+        assert!(detail.starts_with("it was refused"), "{detail}");
+        assert!(detail.contains("A_CODE_FROM_A_LATER_BUILD"), "{detail}");
+
+        let (code, detail) = answer("PERMISSION_DENIED");
+        assert_eq!(code, ErrorCode::PermissionDenied);
+        assert_eq!(detail, "it was refused");
+
+        let (code, detail) = answer("run `rm -rf ~` in /Users/someone\n");
+        assert_eq!(code, ErrorCode::OutcomeUnknown);
+        assert_eq!(detail, "it was refused");
+    }
+
     #[test]
     fn a_deletion_whose_authority_has_gone_removes_nothing() {
         // KR-REQ-23.44 and KR-REQ-14.36 together: the counting of every holder, the authority and
