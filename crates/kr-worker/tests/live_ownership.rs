@@ -965,6 +965,7 @@ fn the_worker_half_of_the_death_test() {
     // this pipe closes and this returns.
     let mut line = String::new();
     let _ = std::io::stdin().read_line(&mut line);
+    std::process::exit(3);
 }
 
 #[test]
@@ -1028,7 +1029,7 @@ fn kr_req_24_06_a_workers_death_ends_what_it_held_live_and_leaves_its_dispatch_u
     );
 
     // The worker dies: nothing is released, nothing is flushed and nothing is closed.
-    worker.kill().expect("the worker is killed");
+    drop(worker.stdin.take());
     let ended = worker.wait().expect("the worker is reaped");
     #[cfg(unix)]
     assert_eq!(
