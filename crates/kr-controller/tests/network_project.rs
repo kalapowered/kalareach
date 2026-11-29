@@ -5477,9 +5477,10 @@ async fn a_repeat_of_a_capture_an_apply_and_a_revert_on_a_new_connection_gets_th
 
 /// KR-REQ-10.49 and section 9: the same repeat, for a device whose history starts at a moment. The
 /// device names the version it applies and reverts by the number it was shown, the host turns that
-/// back into its own before the action is claimed, performed and recorded, so the repeat finds the
-/// first attempt's record through the rewritten number and is answered in the number the device was
-/// shown. The host's own number for the version is not one the device was shown, and is refused.
+/// back into its own before the change-set service claims, performs and records the action, so the
+/// repeat finds the first attempt's record through the rewritten number and is answered in the
+/// number the device was shown. The route of the action holds the request as the device sent it.
+/// The host's own number for the version is not one the device was shown, and is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_repeat_of_an_apply_and_a_revert_by_a_shown_version_number_gets_the_retained_result() {
     let _place = take_a_place().await;
@@ -5609,6 +5610,33 @@ async fn a_repeat_gets_the_retained_result(granted: Granted, numbered: bool) {
         Some(ApplyOutcomeClass::Applied),
         "{reverted:?}"
     );
+    // The route of each holds the request as the device sent it, with the number it was shown, as
+    // the checks before dispatch compare a repeat with it; the host's own number is in the request
+    // the effect and its record hold, not in the route.
+    for (method, action_id, params) in [
+        (Method::DiffApply, apply_id, &apply),
+        (Method::DiffRevert, revert_id, &revert),
+    ] {
+        let (_, frame) = first.mutation_frame_for(method, action_id, target.clone(), params);
+        let kr_protocol::envelope::ControlFrame::Mutation(sent) = frame else {
+            panic!("the frame is a mutation");
+        };
+        let routed = granted
+            .host
+            .controller()
+            .devices()
+            .action_route(&granted.record.principal(), action_id)
+            .expect("the routes are readable")
+            .expect("the first attempt claimed the route of its action");
+        assert_eq!(
+            routed.payload_digest,
+            Some(
+                kr_protocol::digest::mutation_digest(&sent, &granted.record.principal())
+                    .expect("the request has a digest")
+            ),
+            "{method:?}: the route holds the request as the device sent it"
+        );
+    }
     // Someone else's edit, so that performing the apply or the revert again would meet a conflict
     // and be refused, where answering it from the record leaves the file alone.
     std::fs::write(&readme, "someone else's edit\n").expect("the file");
