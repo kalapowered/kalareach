@@ -120,9 +120,17 @@ fn launch_with_deadline(
 
     let device = fixtures().join("device.py");
     let adb = tools.join("adb");
+    // The wrapper counts the looks at the device that the script asks for (`look-attempts`) before the
+    // stand-in starts, so that a look the script cuts short is counted too.
     kr_ipc::testing::place_script(
         &adb,
-        format!("#!/bin/sh\nexec python3 \"{}\" \"$@\"\n", device.display()),
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n*\"logcat -v epoch\"*)\n\
+             asked=$(cat \"$KR_FAKE_DEVICE_DIR/look-attempts\" 2> /dev/null || echo 0)\n\
+             echo $((asked + 1)) > \"$KR_FAKE_DEVICE_DIR/look-attempts\" ;;\nesac\n\
+             exec python3 \"{}\" \"$@\"\n",
+            device.display()
+        ),
     );
     if moved_by_hand {
         for (name, body) in [
@@ -757,7 +765,7 @@ fn the_note_of_a_wait_that_failed_counts_the_calls_that_failed_after_the_last_fu
         true,
     );
     assert_eq!(run.status, Some(1), "{}", run.output);
-    let failed = run.count("calls-look") - 1;
+    let failed = run.count("look-attempts") - 1;
     assert!(failed > 1, "{}", run.output);
     assert!(
         run.output.contains(&format!(
@@ -801,7 +809,8 @@ fn a_log_that_begins_twelve_hours_back_is_quiet_at_the_first_look() {
 /// Runs the script on a device that logged a kill at 23:59:45.5 on `day` (`YYYY-MM-DD`) and is first
 /// looked at at 23:59:50, and says how many seconds after the kill the application was installed: the
 /// device is quiet when twenty seconds have passed since the kill, after midnight, whatever the day
-/// after `day` is.
+/// after `day` is. The kill is half a second into its second and the device's clock counts whole
+/// seconds, so the first look that is twenty seconds after it is the twenty-first second.
 fn seconds_from_a_kill_before_midnight_to_the_install(day: &str) -> (Launch, u32) {
     let kill = KILL_AT_15_49_55.replace("2026-11-28 15:49:55.100", &format!("{day} 23:59:45.500"));
     let clock = format!("{day} 23:59:50");
@@ -831,7 +840,7 @@ fn a_wait_that_runs_through_midnight_and_the_new_year_counts_the_span_across_it(
         run.output
     );
     assert!(
-        (QUIET_SPAN..QUIET_SPAN + 5).contains(&since_the_kill),
+        (QUIET_SPAN + 1..QUIET_SPAN + 5).contains(&since_the_kill),
         "the application was installed {since_the_kill} seconds after the kill at 23:59:45.5 on 2026-12-31\n{}",
         run.output
     );
@@ -850,7 +859,7 @@ fn a_wait_that_runs_through_the_end_of_february_in_a_common_year_counts_no_leap_
         run.output
     );
     assert!(
-        (QUIET_SPAN..QUIET_SPAN + 5).contains(&since_the_kill),
+        (QUIET_SPAN + 1..QUIET_SPAN + 5).contains(&since_the_kill),
         "the application was installed {since_the_kill} seconds after the kill at 23:59:45.5 on 2027-02-28\n{}",
         run.output
     );
@@ -867,7 +876,7 @@ fn a_wait_that_runs_through_the_end_of_february_in_a_leap_year_counts_its_leap_d
         run.output
     );
     assert!(
-        (QUIET_SPAN..QUIET_SPAN + 5).contains(&since_the_kill),
+        (QUIET_SPAN + 1..QUIET_SPAN + 5).contains(&since_the_kill),
         "the application was installed {since_the_kill} seconds after the kill at 23:59:45.5 on 2028-02-28\n{}",
         run.output
     );
@@ -899,7 +908,7 @@ fn a_kill_stamped_after_the_clock_across_the_new_year_is_young() {
     );
     let installed = run.count("installed-at");
     assert!(
-        (QUIET_SPAN..QUIET_SPAN + 5).contains(&installed),
+        (QUIET_SPAN + 1..QUIET_SPAN + 5).contains(&installed),
         "the application was installed at {installed} seconds after midnight, when the kill stamped 00:00:00.5 was less than {QUIET_SPAN} seconds old\n{}",
         run.output
     );
