@@ -226,10 +226,12 @@ impl Ending {
     /// is.
     ///
     /// The stored attempt is marked as stopped first, so that from then on no launch takes it up
-    /// and no write of the aborted task changes the records, whatever becomes of the rest. The
-    /// mark waits for the records' writer lock, with no bound, as the task's own writes do. An
-    /// attempt that ended before this mark, by a process end or a mark the store refused, is not
-    /// protected: a launch takes it up.
+    /// and the store refuses two writes of the aborted task: the first write of its pairing and
+    /// its update of the attempt. Its own clears still remove the file; a pairing recorded before
+    /// the mark stays, and the naming of a pairing and the settling of a checkpoint keep their own
+    /// rules. The mark waits for the records' writer lock, with no bound, as the task's own writes
+    /// do. An attempt that ended before this mark, by a process end or a mark the store refused,
+    /// is not protected: a launch takes it up.
     async fn run(mut self, task: Option<tauri::async_runtime::JoinHandle<()>>) {
         // Inline, as the records' other writes are. A refused mark is not told apart: the clear
         // below answers for the file.
@@ -239,8 +241,10 @@ impl Ending {
         }
         self.ended = true;
         // The clear is the one of the attempt that the mark named, so a newer attempt that took
-        // the file meanwhile keeps it; with no mark to name one it clears whatever is stored. It
-        // is inline, as the records' other writes are: the hold on starts stands until this has
+        // the file after the mark keeps it. With no key (no file at the mark, a file that could not
+        // be read, or a mark that failed) it clears whatever file stands then: one that the aborted
+        // task made after the mark, or a newer attempt that another instance stored after it. It is
+        // inline, as the records' other writes are: the hold on starts stands until this has
         // returned or unwound, so no clear can be queued behind a hold that was released.
         let cleared = match marked {
             Ok(Some(key)) => self.device.pairing.hosts.clear_attempt_of(&key),
@@ -947,8 +951,9 @@ impl Device {
     /// when the application ended the owner before it finished. The attempt's task has ended in
     /// the first case and in the second one that follows its end. A file that stays is marked as
     /// stopped once the owner has made its mark, and the next launch ends it without taking the
-    /// attempt up; before the mark, in the first moments of a stop or when the store refused it,
-    /// a file that stays is taken up at the next launch.
+    /// attempt up; before the mark, which waits for a free worker and the records' writer lock
+    /// with no bound, or when the store refused it, a file that stays is taken up at the next
+    /// launch.
     pub async fn stop(self: &Arc<Self>) -> Result<()> {
         // An intake still waiting must hold nothing once this has ended what is held.
         self.void_intakes();
