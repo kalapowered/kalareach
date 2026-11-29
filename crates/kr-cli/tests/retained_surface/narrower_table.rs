@@ -730,7 +730,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_controller",
                             name: "Controller::voice_perform",
-                            now: "b2265c95d9f9a1204bad26fb056dc5f1d6c6b4c819fde03524634bf07402d082",
+                            now: "550e4fbd32aa3e9cf5b01c821069fbb3cd4995ac8facda6f834fb9b1a967dec6",
                             across: &[],
                         },
                         Item {
