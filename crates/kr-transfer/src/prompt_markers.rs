@@ -57,6 +57,18 @@ pub const FILE_NAME: &str = "prompt-markers.sqlite3";
 /// The schema version of this store: the version it is made at and reads.
 pub const SCHEMA_VERSION: i64 = 1;
 
+/// What a read of a session's images is held to, which the door decides and the store applies.
+///
+/// A file is listed only when its first marker was stamped under `generation` and carries a moment
+/// of at least `floor_ms`. There is no form of the read without it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Carried {
+    /// The privacy generation the read is made under.
+    pub generation: u64,
+    /// The earliest moment a marker may carry and be listed, in milliseconds.
+    pub floor_ms: u64,
+}
+
 /// The store, or the reason it is not open.
 #[derive(Debug)]
 pub(crate) struct PromptMarkers {

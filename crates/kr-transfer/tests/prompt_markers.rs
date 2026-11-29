@@ -17,7 +17,7 @@ use kr_protocol::transfer::{
     AgentDraftAddAttachmentParams, AttachmentContribution, DraftCreateParams, DraftRecord,
     InsertionMethod,
 };
-use kr_transfer::prompt_markers::FILE_NAME;
+use kr_transfer::prompt_markers::{Carried, FILE_NAME};
 use kr_transfer::service::Admission;
 use kr_transfer::{ManualClock, StagingArea, TransferService};
 use rusqlite::Connection;
@@ -585,5 +585,34 @@ fn a_restored_generation_below_a_marker_raises_the_fence_at_the_start() {
     assert!(
         markers(&harness)[1].seq > fence(&harness),
         "a marker recorded after the raise is above the fence"
+    );
+}
+
+/// KR-REQ-13.22: a session that has no image is answered with an empty page and no cursor. The
+/// answer is a success and not a refusal, so a caller can tell a session with nothing to show
+/// from a list it could not read.
+#[test]
+fn a_session_with_no_image_is_answered_with_an_empty_page_and_no_cursor() {
+    let harness = harness_over(|_| {});
+    let answered = harness.service.session_images(
+        harness.environment_id(),
+        session(),
+        Carried {
+            generation: 0,
+            floor_ms: 0,
+        },
+        None,
+        kr_protocol::transfer::MAX_TRANSFER_RESULT_BYTES,
+    );
+    assert!(
+        answered.is_ok(),
+        "a session with no image is answered, not refused: {answered:?}"
+    );
+    let page = answered.expect("answered");
+    assert!(page.images.is_empty(), "no image is listed");
+    assert_eq!(
+        page.next,
+        Nullable::null(),
+        "no cursor follows an empty page"
     );
 }

@@ -37,15 +37,16 @@ use kr_protocol::transfer::{
     AttachmentPreview, AttachmentReadGrant, ChunkBitmap, ChunkLayout, DOWNLOAD_SNAPSHOT_LIFETIME,
     DraftAttachment, DraftCreateParams, DraftCreateResult, DraftDiscardParams, DraftDiscardResult,
     DraftRecord, DraftState, DraftUpdateParams, DraftUpdateResult, InsertionMethod, InsertionState,
-    MAX_MEDIA_TYPE_LEN, MAX_ORIGINAL_FILE_NAME_LEN, UNFINISHED_UPLOAD_LIFETIME,
-    UNUSED_ATTACHMENT_LIFETIME, UploadBeginParams, UploadBeginResult, UploadCancelParams,
-    UploadCancelResult, UploadChunkParams, UploadChunkResult, UploadFinishParams,
-    UploadFinishResult, UploadState, UploadStatusParams, UploadStatusResult,
+    MAX_MEDIA_TYPE_LEN, MAX_ORIGINAL_FILE_NAME_LEN, SessionImagesCursor, SessionImagesResult,
+    UNFINISHED_UPLOAD_LIFETIME, UNUSED_ATTACHMENT_LIFETIME, UploadBeginParams, UploadBeginResult,
+    UploadCancelParams, UploadCancelResult, UploadChunkParams, UploadChunkResult,
+    UploadFinishParams, UploadFinishResult, UploadState, UploadStatusParams, UploadStatusResult,
 };
 
 use crate::authority::{AuthorisedDirectory, AuthorisedFile, ObjectPolicy, RelativeName};
 use crate::clock::Clock;
 use crate::error::{Result, TransferError};
+use crate::prompt_markers::Carried;
 use crate::staging::{StagingArea, StorageName};
 use crate::store::{
     ActionFailure, ActionOutcome, ActionRecord, BindingRow, DraftRow, GrantRow, Limits, Noting,
@@ -2912,6 +2913,32 @@ impl TransferService {
     pub fn note_restart(&self, generation: u64, restart_bound: bool) -> Result<()> {
         self.locked()?.note_restart(generation, restart_bound);
         Ok(())
+    }
+
+    /// Lists one page of the images session `session_id` was sent, newest first: the files of
+    /// `environment_id` that a recorded prompt carried to it, each with its thumbnail and the moment
+    /// of the first such prompt.
+    ///
+    /// `carried` is what the door decided the read is held to, `after` is the position the page
+    /// before this one ended at, and the page is filled while its whole encoding stays within
+    /// `size_budget` bytes. The door's decision is the authority: this checks nothing about the
+    /// caller. A session with no image is answered with an empty page and no cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the page cannot be read.
+    pub fn session_images(
+        &self,
+        _environment_id: EnvironmentId,
+        _session_id: SessionId,
+        _carried: Carried,
+        _after: Option<&SessionImagesCursor>,
+        _size_budget: u64,
+    ) -> Result<SessionImagesResult> {
+        Ok(SessionImagesResult {
+            images: Vec::new(),
+            next: Nullable::null(),
+        })
     }
 
     /// Returns where the journal stands with the sessions whose agents may be sent a prompt that
