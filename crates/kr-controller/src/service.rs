@@ -887,6 +887,18 @@ pub struct Controller {
     /// privacy mode can change in between. Compiled away in every shipped build.
     #[cfg(feature = "testing")]
     after_the_stamp: ReadPause,
+    /// Where this host's own tests stop a paired device's `session.images` read after the
+    /// session has been found open and the first registry look is done, before the transfer
+    /// journal is read, so that the session can close in between. Compiled away in every shipped
+    /// build.
+    #[cfg(feature = "testing")]
+    after_the_first_registry_ask: ReadPause,
+    /// Where this host's own tests stop a paired device's `session.images` read once the transfer
+    /// journal has been read, before the registry is looked at again, so that privacy mode, the
+    /// session or the device's registration can change in between. Compiled away in every shipped
+    /// build.
+    #[cfg(feature = "testing")]
+    after_the_store_read: ReadPause,
     /// Where this host's own tests stop a paired device's voice read, after the privacy state a
     /// context read is held to has been taken and before the read, so that privacy mode can change
     /// in between. Compiled away in every shipped build.

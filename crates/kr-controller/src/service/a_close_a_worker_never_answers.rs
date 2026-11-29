@@ -422,6 +422,27 @@ pub(super) async fn fake_world_open(
     fake_world_with(None, false, true, serve).await
 }
 
+/// A daemon with one fake worker that is never asked, on the clocks a test moves by hand, and the
+/// worker's session held open in the registry as every session a daemon creates is. A read that
+/// never reaches a worker needs no more.
+pub(super) async fn silent_world_open_on(clocks: crate::service::Clocks) -> Silent {
+    fake_world_with(
+        Some(clocks),
+        false,
+        true,
+        |listener, identity, endpoint_text| {
+            serve_fake_worker(
+                listener,
+                identity,
+                endpoint_text,
+                None,
+                ErrorCode::ResourceUnavailable,
+            )
+        },
+    )
+    .await
+}
+
 /// Reserves a session in `controller`'s registry and opens it, and returns its identity.
 pub(super) async fn open_session(controller: &Controller) -> SessionId {
     let mut registry = controller.registry.lock().await;

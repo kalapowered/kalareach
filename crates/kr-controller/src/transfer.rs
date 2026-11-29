@@ -1379,6 +1379,34 @@ impl TransferModule {
         .await
     }
 
+    /// Serves one page of `session.images` for `session_id`: the images the prompts of the session
+    /// carried, as the transfer service lists them under `carried`, within the result bound.
+    ///
+    /// The privacy generation and the moment the list is held to come from the door, which took
+    /// them before it read anything, and the page is made from one read of the service's stores.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal the service decided, under the service's own code.
+    pub(crate) async fn session_images(
+        &self,
+        session_id: SessionId,
+        carried: kr_transfer::prompt_markers::Carried,
+        after: Option<kr_protocol::transfer::SessionImagesCursor>,
+    ) -> Answer<ParamsValue> {
+        let service = Arc::clone(&self.service);
+        blocking(move || {
+            encode(&service.session_images(
+                service.environment_id(),
+                session_id,
+                carried,
+                after.as_ref(),
+                kr_protocol::transfer::MAX_TRANSFER_RESULT_BYTES,
+            )?)
+        })
+        .await
+    }
+
     /// Serves one transfer mutation, answering an exact repeat from its retained record.
     ///
     /// The de-duplication key is the actor and the action together, and the payload digest decides

@@ -3223,6 +3223,21 @@ pub(super) fn reservation_is_open(reservation: &crate::registry::Reservation) ->
     )
 }
 
+impl Controller {
+    /// Refuses a read that needs `session_id` open when the registry holds it closed, or holds no
+    /// reservation for it. The registry is looked at under its lock, at this moment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ControllerError::SessionClosed`] for a session that ran and has closed,
+    /// [`ControllerError::UnknownSession`] for one this host holds no running reservation for, and
+    /// the registry's own error when the reservation cannot be read.
+    pub(crate) async fn require_open(&self, session_id: SessionId) -> Result<()> {
+        let registry = self.registry.lock().await;
+        require_open_session(&registry, session_id)
+    }
+}
+
 /// Refuses a request that needs `session_id` open when it is not.
 ///
 /// A session that ran and has closed is refused as closed. One this host has no reservation for,

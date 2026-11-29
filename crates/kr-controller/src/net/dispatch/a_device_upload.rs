@@ -16,8 +16,7 @@ use kr_protocol::method::{Method, MethodVersion};
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{Bytes, Digest256, Nullable, U64};
 use kr_protocol::transfer::{
-    ChunkDescriptor, SessionImagesParams, UploadBeginParams, UploadChunkParams, UploadStatusParams,
-    UploadStatusResult,
+    ChunkDescriptor, UploadBeginParams, UploadChunkParams, UploadStatusParams, UploadStatusResult,
 };
 
 use super::a_copy_from_a_services_record::{mutation_of, written};
@@ -104,52 +103,6 @@ fn the_walk_serves_the_upload_methods_and_the_reads_that_go_with_them() {
             "{method:?} is served to a paired device: {route:?}"
         );
     }
-}
-
-/// KR-REQ-23.41: a paired device that holds every right `session.images` asks for, over a session
-/// of this host, is refused the list by name, with the code a device acts on and not the refusal
-/// the routing keeps for a method it cannot place. The route is the one `download.begin` has.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_session_image_list_is_refused_to_a_paired_device_by_name() {
-    let world = fake::fake_worker(None).await;
-    let controller = &world.controller;
-    assert!(
-        matches!(
-            DeviceRead::of(Method::SessionImages),
-            Some(DeviceRead::Refused(_))
-        ),
-        "the routing places the method and refuses it by name"
-    );
-    let (connection, _) = paired_connection(
-        controller,
-        42,
-        &[ActionRight::SessionView, ActionRight::FilesRead],
-    );
-    let answer = connection
-        .read(&Request {
-            request_id: RequestId::new(1),
-            method: Method::SessionImages.into(),
-            method_version: MethodVersion::V1,
-            params: ParamsValue::from_typed(&SessionImagesParams {
-                session_id: world.session_id,
-                after: Nullable::null(),
-            })
-            .expect("encodes"),
-        })
-        .await;
-    let ControlFrame::Response(Response {
-        outcome: Outcome::Error(error),
-        ..
-    }) = answer
-    else {
-        panic!("a refusal was expected: {answer:?}");
-    };
-    assert_eq!(error.code, ErrorCode::UnsupportedCapability);
-    assert!(
-        error.message.contains("session.images"),
-        "the refusal names the method: {}",
-        error.message
-    );
 }
 
 /// KR-REQ-23.21 and KR-REQ-09.09: a chunk another attempt recorded, which the service finds after

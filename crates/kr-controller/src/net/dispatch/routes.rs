@@ -121,6 +121,14 @@ pub(super) enum DeviceRead {
     /// bound to none ([`RemoteConnection::upload_session`]). The answer is a read of recorded state,
     /// so it goes through the end check a recorded answer is owed.
     UploadStatus,
+    /// `session.images`: the images the prompts of one session carried, from the transfer service's
+    /// record of those prompts, for a device whose decision over that session holds
+    /// `session.view` and `files.read` and whose grant's history reaches attachments. A page is
+    /// listed from the later of the moment that history reaches back to and the moment privacy
+    /// mode last took effect, is refused while privacy mode is on, and is released only under the
+    /// privacy state it was read under. The session is looked at in the registry before the
+    /// service is read and again after, so a session that closed meanwhile is not listed.
+    SessionImages,
     /// Refused by name, for the reason [`Unserved::refusal`] gives.
     Refused(Unserved),
 }
@@ -179,9 +187,8 @@ impl DeviceRead {
             Method::SessionOpen => Self::Opening,
             Method::TransferStreams => Self::Transfer,
             Method::UploadStatus => Self::UploadStatus,
-            Method::DownloadBegin | Method::DownloadChunk | Method::SessionImages => {
-                Self::Refused(Unserved::Transfer)
-            }
+            Method::SessionImages => Self::SessionImages,
+            Method::DownloadBegin | Method::DownloadChunk => Self::Refused(Unserved::Transfer),
             _ if crate::catalogue::CatalogueModule::serves(method) => Self::Catalogue,
             _ if crate::attention::AttentionModule::serves(method) => Self::Attention,
             _ => return None,
@@ -193,8 +200,7 @@ impl DeviceRead {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Unserved {
     /// `download.begin` and `download.chunk`, which this host does not serve to a paired device on
-    /// its control stream: a download begun for one would stage a copy nothing can read. Also
-    /// `session.images`, whose list this host does not serve to a paired device.
+    /// its control stream: a download begun for one would stage a copy nothing can read.
     Transfer,
     /// `upload.chunk` on the control stream. A chunk is as large as a control frame may not be, and
     /// travels on an attachment-chunk stream.
@@ -704,6 +710,15 @@ impl RemoteConnection {
                     _ => failure(request.request_id, outcome_not_shown()),
                 }
             }
+            DeviceRead::SessionImages => {
+                match self.session_images(request, &decided, asked).await {
+                    Ok(page) => ControlFrame::Response(Response {
+                        request_id: request.request_id,
+                        outcome: Outcome::Ok(page),
+                    }),
+                    Err(error) => failure(request.request_id, error),
+                }
+            }
             // Answered before the routes are read, so a request cannot arrive here.
             DeviceRead::Opening => {
                 return failure(
@@ -806,7 +821,9 @@ impl RemoteConnection {
                 prompted,
                 super::output::ReadUnder::now(&self.controller)
                     .await?
-                    .generation(),
+                    .published()
+                    .generation
+                    .get(),
             )),
             None => None,
         };
@@ -2130,6 +2147,64 @@ impl RemoteConnection {
             .transfer
             .stored_session(&self.device.principal(), params.transfer_id)
             .await
+    }
+
+    /// One page of `session.images`, for the session the request names, decided as `decided`.
+    ///
+    /// The privacy state is taken before anything is read, and a list is not made while privacy
+    /// mode is on. The session is looked at in the registry before the transfer service is read and
+    /// again after, so a session that closed while its list was read is refused as closed and its
+    /// page is not sent. The page is held to the state it was read under: it is written only while
+    /// that state stands ([`RemoteConnection::write_answer`]).
+    async fn session_images(
+        &self,
+        request: &Request,
+        decided: &Asked,
+        asked: &mut Option<Asked>,
+    ) -> std::result::Result<ParamsValue, ProtocolError> {
+        let params: kr_protocol::transfer::SessionImagesParams = request
+            .params
+            .to_typed()
+            .map_err(|error| ProtocolError::new(ErrorCode::InvalidArgument, error.to_string()))?;
+        let first_moment =
+            super::decision::attachments_reached_from(&decided.acting.grant.history)?;
+        let read_under = super::output::ReadUnder::now(&self.controller).await?;
+        let published = *read_under.published();
+        if published.private {
+            return Err(ProtocolError::new(
+                ErrorCode::ResourceUnavailable,
+                "a session's images are not listed while privacy mode is on",
+            ));
+        }
+        // What an image was carried under privacy mode is never listed: the later of the moment the
+        // grant's history reaches back to and the moment after this state took effect.
+        let carried = kr_transfer::prompt_markers::Carried {
+            generation: published.generation.get(),
+            floor_ms: first_moment.max(published.since_ms.saturating_add(1)),
+        };
+        let session_id = params.session_id;
+        let closed = |error: crate::error::ControllerError| error.to_protocol_error();
+        self.controller
+            .require_open(session_id)
+            .await
+            .map_err(closed)?;
+        #[cfg(feature = "testing")]
+        self.controller.after_the_first_registry_ask.wait().await;
+        let page = self
+            .controller
+            .transfer
+            .session_images(session_id, carried, params.after.0)
+            .await?;
+        #[cfg(feature = "testing")]
+        self.controller.after_the_store_read.wait().await;
+        self.controller
+            .require_open(session_id)
+            .await
+            .map_err(closed)?;
+        if let Some(asked) = asked.as_mut() {
+            asked.read_under = Some(read_under);
+        }
+        Ok(page)
     }
 }
 

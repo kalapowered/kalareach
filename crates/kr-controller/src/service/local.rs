@@ -531,6 +531,32 @@ impl Controller {
         self.after_the_stamp.arm()
     }
 
+    /// Arms the pause a paired device's `session.images` read stops at once the session has been
+    /// found open, before the transfer journal is read. Returns the end that says it has arrived,
+    /// and the end that lets it go. The pause fires once.
+    #[cfg(feature = "testing")]
+    pub fn pause_after_the_first_registry_ask(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.after_the_first_registry_ask.arm()
+    }
+
+    /// Arms the pause a paired device's `session.images` read stops at once the transfer journal
+    /// has been read, before the registry is looked at again. Returns the end that says it has
+    /// arrived, and the end that lets it go. The pause fires once.
+    #[cfg(feature = "testing")]
+    pub fn pause_after_the_store_read(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.after_the_store_read.arm()
+    }
+
     /// Arms the pause the next first admission at this door stops at once its effect is spawned,
     /// before the service that performs it is asked and so before its action has written a claim.
     /// Returns the end that says the effect has arrived, and the end that lets it go. The pause

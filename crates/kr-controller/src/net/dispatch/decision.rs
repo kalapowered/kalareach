@@ -1120,6 +1120,10 @@ impl RemoteConnection {
                     ))
                 }
             }
+            // The images a session's prompts carried are listed from the moment the grant's history
+            // reaches back to, by the moment of each prompt. A grant with no history bound reaches
+            // none, and is refused by name rather than answered with a list that is empty.
+            Method::SessionImages => attachments_reached_from(scope).map(|_| ()),
             // These return the session's current screen and the stream that follows it, which is
             // the live view the scope either includes or does not.
             Method::EventsSubscribe | Method::EventsSnapshot | Method::SessionAttach
@@ -1309,6 +1313,24 @@ pub(super) fn session_of(
     Ok(SessionId::new(kr_protocol::scalars::Uuid::from_bytes(
         bytes,
     )))
+}
+
+/// The earliest moment a grant's history reaches the attachments a session's prompts carried: the
+/// one place the bound of `session.images` is read from, for the check at the decision and for the
+/// floor of the list. A grant with no history bound reaches none, and is refused by name.
+pub(super) fn attachments_reached_from(
+    history: &kr_protocol::grant::HistoryScope,
+) -> std::result::Result<u64, ProtocolError> {
+    kr_worker::history_filter::HistoryFilter::new(
+        kr_worker::history_filter::ViewerScope::from_history(history, true),
+    )
+    .first_moment(kr_worker::history_filter::Surface::AttachmentReference)
+    .ok_or_else(|| {
+        ProtocolError::new(
+            ErrorCode::PermissionDenied,
+            "this device's grant does not reach the session's attachments",
+        )
+    })
 }
 
 /// The request an answer answers, when it answers one.

@@ -208,9 +208,10 @@ impl ReadUnder {
         Ok(read_under)
     }
 
-    /// The privacy generation this read was made under.
-    pub(super) fn generation(&self) -> u64 {
-        self.decided.generation.get()
+    /// The privacy state this read was made under: its generation, whether privacy mode was on and
+    /// the moment from which that state holds.
+    pub(super) const fn published(&self) -> &crate::privacy::Published {
+        &self.decided
     }
 
     /// Takes the state the read was made under, held, when it still stands and either privacy mode

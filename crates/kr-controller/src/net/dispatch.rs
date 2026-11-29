@@ -451,6 +451,9 @@ mod a_draft_a_device_writes;
 mod a_prompt_stamp;
 
 #[cfg(test)]
+mod a_session_image_list;
+
+#[cfg(test)]
 mod a_draft_a_device_ends;
 
 #[cfg(test)]
