@@ -1615,6 +1615,8 @@ impl Session {
     pub fn record_backend(
         &mut self,
         identity: kr_protocol::identity::ProcessStartIdentity,
+        within_boundary: bool,
+        job: Option<std::sync::Arc<crate::ownership::BackendJob>>,
     ) -> std::result::Result<tokio::sync::oneshot::Receiver<bool>, String> {
         // The state is the input domain's, read while this session is held: the lifecycle only
         // changes under the session, so it cannot change between this and the record below.
@@ -1625,7 +1627,7 @@ impl Session {
             .owned
             .as_mut()
             .ok_or_else(|| "this session records no processes".to_owned())?;
-        owned.add_backend(identity);
+        owned.add_backend(identity, within_boundary, job);
         let record = owned.record();
         self.start_owned_writer();
         self.owned_writer

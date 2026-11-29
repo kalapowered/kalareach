@@ -211,7 +211,7 @@ fn kr_req_07_60_a_servers_commands_are_recorded_below_it_and_the_session_s_stop_
     let mut server = Server::start("exec sleep 600");
     let mut owned = record_for(&shell);
     let plain = owned.record();
-    owned.add_backend(server.identity.clone());
+    owned.add_backend(server.identity.clone(), false, None);
     observe_until_below(&mut owned, &server.identity, &server.command_identity);
 
     let command = process_lineage(pid_of(&server.command_identity)).expect("the command's lineage");
@@ -282,7 +282,7 @@ fn kr_req_07_60_a_command_whose_server_has_gone_is_still_read_and_stopped() {
     let shell = a_shell();
     let mut server = Server::start(&script);
     let mut owned = record_for(&shell);
-    owned.add_backend(server.identity.clone());
+    owned.add_backend(server.identity.clone(), false, None);
     observe_until_below(&mut owned, &server.identity, &server.command_identity);
 
     assert_eq!(
@@ -342,8 +342,8 @@ fn kr_req_07_60_what_is_recorded_below_a_server_is_below_that_server_only() {
     let first = Server::start("exec sleep 600");
     let second = Server::start("exec sleep 600");
     let mut owned = record_for(&shell);
-    owned.add_backend(first.identity.clone());
-    owned.add_backend(second.identity.clone());
+    owned.add_backend(first.identity.clone(), false, None);
+    owned.add_backend(second.identity.clone(), false, None);
     observe_until_below(&mut owned, &first.identity, &first.command_identity);
     observe_until_below(&mut owned, &second.identity, &second.command_identity);
 
@@ -387,7 +387,7 @@ fn kr_req_07_60_a_session_that_had_a_server_never_reads_complete() {
         "the control: with nothing left and a complete boundary the cover is complete"
     );
     let server = identity_of(&shell.0);
-    owned.add_backend(server.clone());
+    owned.add_backend(server.clone(), false, None);
     shell.0.kill().expect("ends the server");
     let _ = shell.0.wait();
     assert!(ended(&server));
