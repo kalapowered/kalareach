@@ -10983,9 +10983,11 @@ async fn a_paired_device_cannot_resume_a_paused_apply_workflow_and_the_owner_can
     assert!(is_paused(&session, &apply).await, "it is still paused");
 
     // The owner at the host resumes it.
-    call(&local, environment_id, Method::WorkflowEnable, &apply)
-        .await
-        .expect("(iv) the owner at the host resumes it");
+    let resumed_by_the_owner = call(&local, environment_id, Method::WorkflowEnable, &apply).await;
+    assert!(
+        resumed_by_the_owner.is_ok(),
+        "(iv) the owner at the host resumes it: {resumed_by_the_owner:?}"
+    );
     assert!(
         !is_paused(&session, &apply).await,
         "the owner's enable resumed the revision"
@@ -11085,8 +11087,9 @@ fn proposals_in(environment: &kr_ipc::paths::EnvironmentPaths) -> i64 {
 /// carried the kind out left enabled applies nothing until the owner enables it. The journal is at
 /// the version before the hold, with the revision enabled, a run waiting for a place and a run
 /// left running whose apply node was never dispatched. The new daemon pauses the revision when it
-/// opens the journal; the run it finds running ends paused with no proposal written, and the run
-/// waiting for a place keeps waiting. Once the owner enables the revision the waiting run starts
+/// opens the journal; the run it finds running ends paused with no proposal written, and the case
+/// waits for that before the owner acts, so it shows the enable that comes after the recovery. The
+/// run waiting for a place keeps waiting. Once the owner enables the revision the waiting run starts
 /// and writes exactly one proposal, which names that run, and the run that ended paused stays
 /// paused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
