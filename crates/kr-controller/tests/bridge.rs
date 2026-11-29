@@ -2339,6 +2339,44 @@ async fn an_origin_that_carries_a_user_a_machine_or_a_desktop_generation_is_refu
     }
 }
 
+/// KR-ACC-021: the type an origin is read as is closed, so a member it does not declare is refused
+/// by the type itself and not only by the check that runs over a frame before the type is read. The
+/// helper's user, the logical machine and the desktop generation, offered by name on an origin that
+/// is otherwise the valid one, are each refused, each tested apart. The case above holds that the
+/// destination refuses them on the wire; this one holds that the refusal does not rest on that
+/// check alone.
+///
+/// What this cannot show. The type is read here from its JSON form, which is the form its derive
+/// closes for every reader; what a destination does with a hello is the case above's.
+#[test]
+fn a_bridge_origin_read_as_a_type_refuses_a_user_a_machine_or_a_desktop_generation() {
+    let valid = serde_json::to_value(declared_origin()).expect("an origin renders");
+    let read: BridgeOrigin =
+        serde_json::from_value(valid.clone()).expect("the origin with its three members reads");
+    assert_eq!(read, declared_origin(), "the control reads back as written");
+
+    let offered = [
+        ("os_user", serde_json::json!("root")),
+        (
+            "machine_id",
+            serde_json::json!("4d6f9a2e-18b3-4c57-9e0a-6b2d8f1c3a75"),
+        ),
+        ("desktop_generation", serde_json::json!(7)),
+    ];
+    for (member, value) in offered {
+        let mut origin = valid.clone();
+        origin
+            .as_object_mut()
+            .expect("an origin is an object")
+            .insert(member.to_owned(), value);
+        let read = serde_json::from_value::<BridgeOrigin>(origin);
+        assert!(
+            read.is_err(),
+            "an origin that also carries {member} is refused, and it was read: {read:?}"
+        );
+    }
+}
+
 fn ssh_record(environment_id: EnvironmentId) -> EnvironmentEnrolment {
     EnvironmentEnrolment {
         environment_id,
