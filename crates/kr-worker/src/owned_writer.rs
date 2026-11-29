@@ -47,7 +47,14 @@ pub struct OwnedWriter {
     /// Whether every write is to fail, for this host's own tests.
     #[cfg(feature = "testing")]
     writes_refused: Arc<AtomicBool>,
+    /// The hold the next write waits at, for this host's own tests.
+    #[cfg(feature = "testing")]
+    held: Arc<Mutex<Option<WriteHold>>>,
 }
+
+/// What the thread does when a write is held: says it has arrived, then waits to be let go.
+#[cfg(feature = "testing")]
+type WriteHold = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
 impl OwnedWriter {
     /// Starts a writer for the journal at `path`.
@@ -63,6 +70,10 @@ impl OwnedWriter {
         let writes_refused = Arc::new(AtomicBool::new(false));
         #[cfg(feature = "testing")]
         let refusing = Arc::clone(&writes_refused);
+        #[cfg(feature = "testing")]
+        let held: Arc<Mutex<Option<WriteHold>>> = Arc::new(Mutex::new(None));
+        #[cfg(feature = "testing")]
+        let holding = Arc::clone(&held);
         std::thread::Builder::new()
             .name("kr-owned-record".to_owned())
             .spawn(move || {
@@ -95,6 +106,17 @@ impl OwnedWriter {
                         record = newer;
                         acknowledge.extend(asked);
                     }
+                    #[cfg(feature = "testing")]
+                    {
+                        let hold = holding
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take();
+                        if let Some((arrived, go)) = hold {
+                            let _ = arrived.send(());
+                            let _ = go.blocking_recv();
+                        }
+                    }
                     let written = (|| -> rusqlite::Result<()> {
                         #[cfg(feature = "testing")]
                         if refusing.load(Ordering::Acquire) {
@@ -126,6 +148,8 @@ impl OwnedWriter {
             failed,
             #[cfg(feature = "testing")]
             writes_refused,
+            #[cfg(feature = "testing")]
+            held,
         })
     }
 
@@ -134,6 +158,20 @@ impl OwnedWriter {
     #[cfg(feature = "testing")]
     pub fn refuse_writes(&self) {
         self.writes_refused.store(true, Ordering::Release);
+    }
+
+    /// Holds the next write at the moment the thread has the record it is to write and has not
+    /// written it, for this host's own tests: an older record is then in flight while the case
+    /// asks for another write.
+    ///
+    /// Returns the end that says the thread has arrived there and the end that lets it go on;
+    /// dropping that end lets it go on too. It is compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    pub fn hold_next_write(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (arrived, watch) = oneshot::channel();
+        let (release, go) = oneshot::channel();
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Some((arrived, go));
+        (watch, release)
     }
 
     /// Hands the thread `record`, unless it is the one last handed and that was written.
