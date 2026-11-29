@@ -2821,6 +2821,74 @@ async fn a_program_may_start_only_once_the_record_that_says_so_is_on_disk_after_
     );
 }
 
+/// KR-REQ-07.63: the wait for the record that says a program was started is bounded (thirty
+/// seconds). An older record stays in flight past the bound, so the request is refused with the
+/// journal's refusal and no program is made; the line that is written once the older record is let
+/// go names no program.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_program_is_started_when_the_record_that_says_so_is_not_written_within_the_bound() {
+    let host = kr_ipc::testing::TempHost::create();
+    let config = configuration(&host, "exec cat");
+    let session_id = config.session_id;
+    let journal = config.journal_path.clone().expect("a journal file");
+    let mut session = Session::open(config).expect("opens");
+    session.launch().expect("launches");
+    let runtime = std::sync::Arc::new(
+        SessionRuntime::start(
+            session,
+            std::sync::Arc::new(kr_ipc::clock::SystemSharedClock),
+        )
+        .expect("starts"),
+    );
+    let (arrived, release) = runtime
+        .session()
+        .hold_next_owned_write()
+        .expect("the session has a thread that writes the record");
+    runtime
+        .session()
+        .owned()
+        .expect("the session owns its shell")
+        .note_unestablished("an older reading of the session's processes");
+    let nothing = kr_ipc::identity::current_process_start_identity().expect("a process identity");
+    assert!(runtime.session().read_below_server(&nothing).is_empty());
+    tokio::time::timeout(LIVENESS_DEADLINE, arrived)
+        .await
+        .expect("the thread comes to the record it holds")
+        .expect("the thread says so");
+
+    let started = std::time::Instant::now();
+    let refused = {
+        let runtime = std::sync::Arc::clone(&runtime);
+        std::thread::spawn(move || runtime.session().begin_external())
+    }
+    .join()
+    .expect("the request ended")
+    .expect_err("no room is made while the record is not on disk");
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_secs(29),
+        "the request waited for the record up to its bound, not less: {waited:?}"
+    );
+    assert!(
+        waited < Duration::from_secs(90),
+        "the wait for the record has a bound: {waited:?}"
+    );
+    assert_eq!(
+        refused.to_protocol_error().code,
+        kr_protocol::error::ErrorCode::StorageUnavailable,
+        "the refusal says the journal could not take the record: {refused:?}"
+    );
+
+    release.send(()).expect("the thread is let go");
+    let (_, gate) = runtime.close(ClosureReason::CloseRequested);
+    gate.release();
+    closure_record(&runtime, "the closure finishes").await;
+    assert!(
+        stored_says_a_program_was_started(&journal, session_id),
+        "the line a late write leaves is in the stored record, and it names no program"
+    );
+}
+
 /// KR-REQ-07.63: no room is made for a program in a session that is closing, and no line is
 /// written for it: nothing the closure has begun to stop would find the program.
 #[tokio::test(flavor = "multi_thread")]
