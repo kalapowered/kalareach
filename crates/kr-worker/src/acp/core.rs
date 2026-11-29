@@ -523,8 +523,9 @@ impl Core {
 }
 
 /// The kinds of JSON-RPC message the client reads. Both agents number their requests from 0, so an
-/// id is a non-negative integer, and a response carries exactly one of `result` and `error`. A
-/// frame of any other shape is not a message the client can answer.
+/// id is a non-negative integer, and a response carries exactly one of `result` and `error`, where
+/// an `error` is an object with an integer `code` and a string `message`. A frame of any other
+/// shape is not a message the client can answer.
 enum Envelope<'a> {
     Request { method: &'a str, id: u64 },
     Notification { method: &'a str },
@@ -545,10 +546,17 @@ impl<'a> Envelope<'a> {
                 id: id?,
             }),
             (Some(method), None) => Some(Self::Notification { method: method? }),
-            (None, Some(id)) if object.contains_key("result") != object.contains_key("error") => {
-                Some(Self::Response { id: id? })
-            }
+            (None, Some(id)) if is_whole_response(object) => Some(Self::Response { id: id? }),
             _ => None,
         }
+    }
+}
+
+/// Whether a response has exactly one of `result` and `error`, and an `error` that is whole.
+fn is_whole_response(object: &serde_json::Map<String, Value>) -> bool {
+    match (object.get("result"), object.get("error")) {
+        (Some(_), None) => true,
+        (None, Some(error)) => error["code"].is_i64() && error["message"].is_string(),
+        _ => false,
     }
 }

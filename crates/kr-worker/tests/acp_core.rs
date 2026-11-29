@@ -933,6 +933,85 @@ fn the_command_prefixes_are_refused_whatever_the_members_list_holds() {
 }
 
 #[test]
+fn a_response_whose_error_is_not_an_object_with_a_code_and_a_message_changes_nothing() {
+    let mut agent = open(AcpDialect::Qoder);
+    let prompt = agent.core.submit("go").expect("a prompt");
+    agent.frames();
+    for error in [
+        json!(null),
+        json!("failed"),
+        json!([-1, "m"]),
+        json!({}),
+        json!({"code": "1", "message": "m"}),
+        json!({"code": 1.5, "message": "m"}),
+        json!({"code": 1}),
+        json!({"message": "m"}),
+        json!({"code": 1, "message": 5}),
+    ] {
+        agent.clock.advance(Duration::from_secs(1));
+        agent.feed(&json!({"jsonrpc": "2.0", "id": prompt, "error": error}));
+        let events = agent.events();
+        assert!(
+            matches!(events.as_slice(), [Event::Notice(_)]),
+            "{error}: dropped with a notice, not {events:?}"
+        );
+        assert!(agent.frames().is_empty(), "{error}");
+    }
+    agent.feed(&json!({"jsonrpc": "2.0", "id": prompt,
+        "error": {"code": -32000, "message": "refused"}}));
+    assert!(
+        matches!(
+            agent.events().as_slice(),
+            [Event::PromptReply {
+                stop_reason: None,
+                ..
+            }]
+        ),
+        "a whole error still ends the turn"
+    );
+    let mut agent = open(AcpDialect::Qoder);
+    for _ in 0..19 {
+        agent.core.receive(
+            br#"{"jsonrpc":"2.0","id":3,"error":null}"#,
+            agent.clock.now(),
+        );
+    }
+    assert_eq!(agent.ended(), None);
+    agent.core.receive(
+        br#"{"jsonrpc":"2.0","id":3,"error":null}"#,
+        agent.clock.now(),
+    );
+    assert!(
+        agent
+            .ended()
+            .is_some_and(|why| why.contains("not JSON-RPC")),
+        "twenty malformed errors in a row end the agent"
+    );
+}
+
+#[test]
+fn a_malformed_error_during_the_handshake_does_not_end_it() {
+    let mut agent = start(AcpDialect::Gemini, "1.1.63");
+    agent.frames();
+    agent.feed(&json!({"jsonrpc": "2.0", "id": 1, "error": null}));
+    assert_eq!(agent.ended(), None, "a malformed error is not an error");
+    agent.feed(&json!({"jsonrpc": "2.0", "id": 1, "result": {
+        "protocolVersion": 1, "agentInfo": {"version": "1.1.63"}}}));
+    assert_eq!(agent.frames().len(), 1, "the handshake goes on");
+    agent.clock.advance(Duration::from_secs(1));
+    agent.feed(&json!({"jsonrpc": "2.0", "id": 2, "error": {"code": 1}}));
+    assert_eq!(agent.ended(), None, "nor does it end the session's opening");
+    agent.feed(&json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": SESSION}}));
+    assert!(
+        agent
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::Ready { .. })),
+        "the session opens"
+    );
+}
+
+#[test]
 fn an_option_id_that_is_offered_twice_under_any_kinds_is_never_selected() {
     let twice_allowed = offered(
         "read",
