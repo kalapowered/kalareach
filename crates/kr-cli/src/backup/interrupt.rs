@@ -104,14 +104,14 @@ impl Interrupt {
             if self.ctrl_break.is_none() {
                 self.ctrl_break = Some(tokio::signal::windows::ctrl_break().map_err(failed)?);
             }
-            let mut kept = KEPT
+            let kept = KEPT
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if kept.is_none() {
-                *kept = Some((
+                let _ = (
                     tokio::signal::windows::ctrl_c().map_err(failed)?,
                     tokio::signal::windows::ctrl_break().map_err(failed)?,
-                ));
+                );
             }
         }
         Ok(())
