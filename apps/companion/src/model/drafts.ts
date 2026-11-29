@@ -220,10 +220,11 @@ export function submittable(draft: Draft, carriesFiles = false): boolean {
  * Why the draft cannot be submitted, for the composer to say.
  *
  * `inContact` is false only where the host is known to be out of contact, and true before anything
- * has said where contact stands. A detached draft waits for the page to read the session again:
- * while contact is not known to be lost that read is on its way, so the line says what the page
- * knows and no more, and does not say that contact is lost. Where contact is known to be lost, it
- * says so.
+ * has said where contact stands. A detached draft waits for the page to check the session again,
+ * which the page does once the host is in contact. While contact is not known to be lost the line
+ * says what the page knows and no more: the draft is kept and waits for that check. It does not say
+ * that a check has started, and it does not say that contact is lost. Where contact is known to be
+ * lost, it says so.
  */
 export function notSubmittableBecause(draft: Draft, carriesFiles: boolean, inContact: boolean): string | null {
   switch (draft.state) {
