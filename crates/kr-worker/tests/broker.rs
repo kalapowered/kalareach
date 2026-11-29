@@ -35,6 +35,7 @@ use kr_protocol::scalars::{Bytes, CanonicalSet, Digest256, Nullable, TimestampMs
 use kr_worker::broker::bridge::BridgeProcess;
 use kr_worker::broker::connectors::{DECISION_SCHEMA, InstalledConnector, decoding_trust, fixture};
 use kr_worker::broker::decoding::{ComponentDecoded, DecodeRefusal, project};
+use kr_worker::broker::server::Emptiness;
 use kr_worker::broker::{
     Broker, BrokerError, BrokerTransport, Caller, Credential, ForegroundMark, Invocation, Ledger,
     ManagedProcess, MutationAdmission, PackageIdentity, PendingTransmission, Probe,
@@ -2561,7 +2562,7 @@ fn kr_req_12_05_a_conversation_another_session_holds_is_not_launched_against() {
         Err(BrokerError::ConversationHeldElsewhere)
     ));
     // The retirement is over with nothing left running: the conversation is free.
-    first.server_retired(instance(2), &server, true);
+    first.server_retired(instance(2), &server, Emptiness::Empty);
     launched_on(&second, "thread-7", instance(3)).expect("the conversation is free once it is");
 }
 
@@ -2576,7 +2577,7 @@ fn kr_req_12_05_a_server_that_left_a_process_running_keeps_its_conversation_held
     first
         .set_instance_backend(instance(2), server.clone())
         .expect("the instance has a server");
-    first.server_retired(instance(2), &server, false);
+    first.server_retired(instance(2), &server, Emptiness::Nonempty);
     assert!(first.end(instance(2)));
     assert!(matches!(
         launched_on(&second, "thread-7", instance(3)),
@@ -2591,9 +2592,52 @@ fn kr_req_12_05_a_server_that_left_a_process_running_keeps_its_conversation_held
     first
         .set_instance_backend(instance(2), server.clone())
         .expect("the instance has a server");
-    first.server_retired(instance(2), &server, true);
+    first.server_retired(instance(2), &server, Emptiness::Empty);
     assert!(first.end(instance(2)));
     launched_on(&second, "thread-7", instance(3)).expect("free at once");
+}
+
+/// KR-REQ-12.05: a server's hold on a conversation is released only for a retirement that found
+/// nothing it started left running. A retirement that found something running, and one that could
+/// not tell, keep the hold until the worker ends: a process that may still run may be writing to
+/// the conversation, and a session that took it over would write beside it.
+#[test]
+fn kr_req_12_05_a_server_hold_is_released_only_for_empty() {
+    let server = process_identity(77, 1_000);
+    for (emptiness, released) in [
+        (Emptiness::Empty, true),
+        (Emptiness::Nonempty, false),
+        (Emptiness::Unknown, false),
+    ] {
+        // The retirement arrives before the instance ends, and after it.
+        for retired_first in [true, false] {
+            let (_directory, first, second) = two_sessions();
+            launched_on(&first, "thread-7", instance(2)).expect("launched");
+            first
+                .set_instance_backend(instance(2), server.clone())
+                .expect("the instance has a server");
+            if retired_first {
+                first.server_retired(instance(2), &server, emptiness);
+                assert!(first.end(instance(2)));
+            } else {
+                assert!(first.end(instance(2)));
+                first.server_retired(instance(2), &server, emptiness);
+            }
+            let launched = launched_on(&second, "thread-7", instance(3));
+            if released {
+                launched.expect("an empty retirement frees the conversation");
+            } else {
+                assert!(
+                    matches!(launched, Err(BrokerError::ConversationHeldElsewhere)),
+                    "{emptiness:?} (retired first: {retired_first}) keeps the hold: {launched:?}"
+                );
+                // The hold lasts until this worker ends, and no longer.
+                drop(first);
+                launched_on(&second, "thread-7", instance(3))
+                    .expect("a worker that has ended holds nothing");
+            }
+        }
+    }
 }
 
 /// KR-REQ-12.05: the retirement of one server settles that server's conversations and no other's.
@@ -2615,7 +2659,7 @@ fn kr_req_12_05_the_retirement_of_an_earlier_server_frees_only_the_conversations
         .expect("a server");
 
     // The earlier retirement arrives after the second launch.
-    first.server_retired(instance(2), &earlier, true);
+    first.server_retired(instance(2), &earlier, Emptiness::Empty);
     launched_on(&second, "earlier", instance(3))
         .expect("what the earlier server ran against is free");
     assert!(first.end(instance(2)));
@@ -2626,7 +2670,7 @@ fn kr_req_12_05_the_retirement_of_an_earlier_server_frees_only_the_conversations
         ),
         "what the later server runs against is held until its own retirement"
     );
-    first.server_retired(instance(2), &later, true);
+    first.server_retired(instance(2), &later, Emptiness::Empty);
     launched_on(&second, "later", instance(4)).expect("free once the later server is retired");
 }
 
@@ -2655,7 +2699,7 @@ fn kr_req_12_05_an_instance_that_ends_while_its_server_starts_keeps_its_conversa
         launched_on(&second, "recorded", instance(3)),
         Err(BrokerError::ConversationHeldElsewhere)
     ));
-    first.server_retired(instance(2), &server, true);
+    first.server_retired(instance(2), &server, Emptiness::Empty);
     launched_on(&second, "recorded", instance(3)).expect("free once the server is retired");
 
     launched_on(&first, "unstarted", instance(4)).expect("launched");
