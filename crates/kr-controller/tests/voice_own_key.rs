@@ -1987,7 +1987,7 @@ async fn a_hand_edited_document_naming_both_providers_is_refused_at_load_with_it
     let stopped = host.shut_down().await;
     net_support::write_document_text(
         stopped.tree(),
-        r#"{"version": 3, "level": 8, "voice": {"broker_origin": "https://broker.example.com"}, "own_voice": {"provider": "openai_live"}}"#,
+        r#"{"version": 3, "level": 9, "voice": {"broker_origin": "https://broker.example.com"}, "own_voice": {"provider": "openai_live"}}"#,
     );
     let settings = stopped.settings().clone();
     let host = stopped.start(settings).await;
