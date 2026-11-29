@@ -53,8 +53,8 @@ rustix = { workspace = true, features = ["fs", "net", "process", "termios"] }
 
 [dev-dependencies]
 # A runtime whose clock is paused, so that a case reads a bound off the runtime's clock and not off
-# the time the machine took.
-tokio = { workspace = true, features = ["test-util"] }
+# the time the machine took; the pipes and processes the ACP cases join the client core to.
+tokio ={ workspace = true, features = ["io-util", "process", "test-util"] }
 # The keys and expiry a test signs a catalogue generation of its own with, through the catalogue's
 # own generation builder, and the connector package the host reads.
 aws-lc-rs.workspace = true
@@ -64,6 +64,8 @@ clap.workspace = true
 jiff.workspace = true
 kr-hook = { path = "../../../crates/kr-hook" }
 kr-plugin-catalogue = { workspace = true, features = ["testing"] }
+# The clock the ACP client core reads its deadlines from, as the worker gives it one.
+kr-transport.workspace = true
 kr-worker = { workspace = true, features = ["testing"] }
 # The source of the ACP cases, read as a syntax tree: the guard of their table reads every attribute a
 # case has, wherever blank lines, comments and the lines of a longer attribute fall between them.

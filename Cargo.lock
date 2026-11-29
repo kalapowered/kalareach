@@ -4797,6 +4797,7 @@ dependencies = [
  "kr-plugin-catalogue",
  "kr-plugin-sdk",
  "kr-protocol",
+ "kr-transport",
  "kr-worker",
  "memchr",
  "rusqlite",
