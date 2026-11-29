@@ -2839,6 +2839,45 @@ mod shutdown_tests {
         found
     }
 
+    /// A process standing for a worker, in a process group of its own: a shell whose command line
+    /// is a worker's, waiting in its own `read` on a pipe the case holds open, so that no other
+    /// process runs beneath it. When this is dropped the shell is ended by its identity, which the
+    /// system checks against its start, and collected, so that a case that fails leaves nothing
+    /// running.
+    struct WorkerStandIn {
+        child: std::process::Child,
+        identity: ProcessStartIdentity,
+    }
+
+    impl WorkerStandIn {
+        /// The stand-in for the worker `program` of `session`.
+        fn start(program: &Path, session: &str) -> Self {
+            use std::os::unix::process::CommandExt as _;
+            let mut child = Command::new("/bin/sh")
+                .arg0(program)
+                .args(["-c", "read line", "--session", session])
+                .stdin(Stdio::piped())
+                .process_group(0)
+                .spawn()
+                .expect("a process standing for a worker");
+            match kr_ipc::identity::process_start_identity(child.id()) {
+                Ok(identity) => Self { child, identity },
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("the stand-in's identity: {error}");
+                }
+            }
+        }
+    }
+
+    impl Drop for WorkerStandIn {
+        fn drop(&mut self) {
+            let _ = kr_ipc::identity::stop_process(&self.identity, kr_ipc::identity::Stop::Kill);
+            let _ = self.child.wait();
+        }
+    }
+
     /// Ends the stand-in's process group when the case ends, passed or failed: the shell's `sleep` is
     /// another process, and it outlives the shell.
     struct StandIn(std::process::Child);
@@ -4659,21 +4698,12 @@ mod shutdown_tests {
     /// found when it ends, as it was.
     #[test]
     fn the_kill_of_a_stand_ins_host_records_no_worker() {
-        use std::os::unix::process::CommandExt as _;
         let root = scratch("stand-in-kill");
         let run = run_with_a_controller(&root);
-        let mut worker = Command::new("/bin/sh")
-            .arg0(run.root().join("b/kr-worker"))
-            .args([
-                "-c",
-                "/bin/sleep 30; true",
-                "--session",
-                &kr_ipc::new_uuid().to_string(),
-            ])
-            .stdin(Stdio::null())
-            .process_group(0)
-            .spawn()
-            .expect("a process standing for a worker");
+        let worker = WorkerStandIn::start(
+            &run.root().join("b/kr-worker"),
+            &kr_ipc::new_uuid().to_string(),
+        );
         let host = killed_stand_in_host(&run, Restart::Declared, |_| {});
         let workers: Vec<String> = run
             .owned()
@@ -4685,14 +4715,15 @@ mod shutdown_tests {
             workers.is_empty(),
             "the kill recorded workers of the stand-in's host: {workers:?}"
         );
-        let _ = worker.kill();
-        let _ = worker.wait();
+        #[cfg(target_os = "linux")]
+        let group = worker.child.id();
+        drop(worker);
         #[cfg(target_os = "linux")]
         {
-            let left = running_in_group(worker.id());
+            let left = running_in_group(group);
             assert!(
                 left.is_empty(),
-                "the case left processes of its group running: {left:?}"
+                "the case left processes of its group {group} running: {left:?}"
             );
         }
         drop(host);

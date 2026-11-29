@@ -2233,36 +2233,67 @@ mod tests {
         assert_eq!(parent_of(&stranger), None);
     }
 
+    /// A `sleep` a case started, in a process group of its own. It is the program itself and not a
+    /// shell that starts it, so nothing runs beneath it: when this is dropped it is ended by its
+    /// identity, which the system checks against its start, and collected, so that a case that
+    /// fails leaves nothing running.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    struct Sleeper {
+        child: std::process::Child,
+        identity: ProcessStartIdentity,
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    impl Sleeper {
+        fn start() -> Self {
+            use std::os::unix::process::CommandExt as _;
+            let mut child = std::process::Command::new("/bin/sleep")
+                .arg("30")
+                .process_group(0)
+                .spawn()
+                .expect("a child");
+            match kr_ipc::identity::process_start_identity(child.id()) {
+                Ok(identity) => Self { child, identity },
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("the child's identity: {error}");
+                }
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    impl Drop for Sleeper {
+        fn drop(&mut self) {
+            let _ = kr_ipc::identity::stop_process(&self.identity, kr_ipc::identity::Stop::Kill);
+            let _ = self.child.wait();
+        }
+    }
+
     /// A process started later has a record no earlier than one started before it, and a record
-    /// read for an identity the kernel never reported is refused.
+    /// read for an identity the kernel never reported is refused. The processes the case starts
+    /// are ended and collected before it ends, whatever it finds, and none is left in their groups.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_later_process_has_a_later_monotonic_start() {
-        use std::os::unix::process::CommandExt as _;
-        let start = || {
-            std::process::Command::new("/bin/sh")
-                .args(["-c", "sleep 30"])
-                .process_group(0)
-                .spawn()
-                .expect("a child")
-        };
         let record = |pid: u32| {
             monotonic_start(&kr_ipc::identity::process_start_identity(pid).expect("an identity"))
                 .expect("a reading")
                 .expect("a record")
         };
-        let (mut first, mut second) = (start(), start());
+        let (first, second) = (Sleeper::start(), Sleeper::start());
         let (mine, one, two) = (
             record(std::process::id()),
-            record(first.id()),
-            record(second.id()),
+            record(first.child.id()),
+            record(second.child.id()),
         );
-        for child in [&mut first, &mut second] {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
         #[cfg(target_os = "linux")]
-        for group in [first.id(), second.id()] {
+        let groups = [first.child.id(), second.child.id()];
+        drop(first);
+        drop(second);
+        #[cfg(target_os = "linux")]
+        for group in groups {
             let left = running_in_group(group);
             assert!(
                 left.is_empty(),
