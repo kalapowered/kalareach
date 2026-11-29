@@ -2350,7 +2350,7 @@ fn gate_problems(gate: &Gate, switch: &str, folder: &Path) -> (String, Vec<Strin
 #[test]
 fn every_file_that_the_compiler_lists_for_a_product_unit_is_read_by_the_scan() {
     let Ok(switch) = std::env::var("KR_REQUIRE_COMPILER_RECORDS") else {
-        println!("compiled reach: NOT RUN (KR_REQUIRE_COMPILER_RECORDS is not set)");
+        println!("compiled reach: skipped, because KR_REQUIRE_COMPILER_RECORDS is not set");
         return;
     };
     let folder = PathBuf::from(
