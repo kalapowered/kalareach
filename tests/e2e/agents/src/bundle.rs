@@ -125,7 +125,25 @@ impl Bundled {
     /// # Errors
     ///
     /// Returns the first file that is missing, unreadable or not the bundle's bytes, by its path.
-    pub fn same_bytes(&self, _installed: &Path) -> Result<(), String> {
+    pub fn same_bytes(&self, installed: &Path) -> Result<(), String> {
+        let files = std::iter::once(MANIFEST_FILE)
+            .chain(self.payloads.iter().map(|(path, _)| path.as_str()));
+        for path in files {
+            let held = std::fs::read(installed.join(path)).map_err(|why| {
+                format!("{path}: the installed package's file cannot be read: {why}")
+            })?;
+            let bundled = std::fs::read(self.directory.join(path)).map_err(|why| {
+                format!("{path}: the bundled package's file cannot be read: {why}")
+            })?;
+            if held != bundled {
+                return Err(format!(
+                    "{path}: the installed file is not the bundle's bytes (its digest is {}, and the \
+                     bundle's is {})",
+                    PayloadDigest::of(&held),
+                    PayloadDigest::of(&bundled)
+                ));
+            }
+        }
         Ok(())
     }
 }
