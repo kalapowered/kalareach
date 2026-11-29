@@ -97,6 +97,11 @@
       "sdk_version": "0.1.10"
     },
     {
+      "definition": "ConnectorManifest",
+      "member": "acp",
+      "sdk_version": "0.1.11"
+    },
+    {
       "definition": "OperationRoute",
       "member": "attachments",
       "sdk_version": "0.1.12"

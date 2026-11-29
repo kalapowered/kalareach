@@ -95,6 +95,7 @@
 //! assert!(!PluginCapability::TerminalInput.within_default_ceiling());
 //! ```
 
+pub mod acp;
 pub mod acp_launch;
 pub mod arrivals;
 pub mod bundle;

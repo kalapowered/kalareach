@@ -124,6 +124,11 @@ export type VersionRange = string
  */
 export type Architecture = 'x86_64' | 'aarch64'
 /**
+ * A kind of tool call that a person may allow once. The protocol has three more (`think`,
+ * `switch_mode` and `other`), which can only be declined.
+ */
+export type AcpToolKind = 'read' | 'search' | 'edit' | 'delete' | 'move' | 'execute' | 'fetch'
+/**
  * One segment of a [`FieldPath`].
  */
 export type FieldSegment =
@@ -1423,6 +1428,17 @@ export interface PublisherRecord {
  */
 export interface ConnectorManifest {
   /**
+   * What the table pins about the package's agent when the host starts it in ACP mode: the
+   * protocol version it is qualified for, its dialect, the tool kinds a person may allow once
+   * and the prompt prefixes that are refused.
+   *
+   * A table that does not state it leaves the member out, and the host starts no agent of the
+   * package in ACP mode from it. A package that states it declares an `sdk_range` written in
+   * release versions only that admits no SDK version before the one the contract's `arrivals`
+   * table lists for this member.
+   */
+  acp?: AcpMember | null
+  /**
    * Where an answer to a pending approval goes, for a table that answers approvals.
    *
    * Null for a table that answers none. Without a destination nothing a package declares can
@@ -1592,6 +1608,30 @@ export interface ConnectorManifest {
    * reader assume otherwise.
    */
   volatile_forwarding: boolean
+}
+/**
+ * What a table pins about one agent that speaks ACP.
+ */
+export interface AcpMember {
+  /**
+   * The kinds of tool call a person may allow once. A request of any other kind can only be
+   * declined.
+   */
+  allowed_kinds: AcpToolKind[]
+  /**
+   * How the agent behaves where the protocol leaves it open.
+   */
+  dialect: 'gemini' | 'qoder'
+  /**
+   * The protocol version the agent is qualified for. The host's client speaks
+   * [`PROTOCOL_VERSION`] only.
+   */
+  protocol_version: number
+  /**
+   * The characters a prompt may not start with, after the white space and invisible
+   * characters at its start are removed. `/` and `$` are always listed.
+   */
+  text_prefixes: string[]
 }
 /**
  * Where an answer to a pending approval goes, and what the upstream reads for each decision.

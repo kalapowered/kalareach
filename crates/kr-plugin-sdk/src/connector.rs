@@ -762,6 +762,16 @@ pub struct ConnectorManifest {
     /// command starts gets the variables too, unless the command removes them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_variables: Option<Vec<crate::launch_variables::LaunchVariable>>,
+    /// What the table pins about the package's agent when the host starts it in ACP mode: the
+    /// protocol version it is qualified for, its dialect, the tool kinds a person may allow once
+    /// and the prompt prefixes that are refused.
+    ///
+    /// A table that does not state it leaves the member out, and the host starts no agent of the
+    /// package in ACP mode from it. A package that states it declares an `sdk_range` written in
+    /// release versions only that admits no SDK version before the one the contract's `arrivals`
+    /// table lists for this member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<crate::acp::AcpMember>,
     /// Whether the connector has a tested volatile forwarding mode.
     ///
     /// Without one it is not a resilient managed gateway, so this host serves no gateway for it:
@@ -1103,6 +1113,7 @@ mod tests {
             hook_events: None,
             placement: None,
             launch_variables: None,
+            acp: None,
             volatile_forwarding: false,
             qualification_note: Nullable(None),
         }
