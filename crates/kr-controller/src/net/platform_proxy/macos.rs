@@ -75,7 +75,7 @@ fn settings_of(dictionary: &CFDictionary<CFString, CFType>) -> Option<MacOsSetti
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Followed, Reading, route_of};
+    use super::super::{Followed, ReadGate, Reading, platform_read_within, route_of};
     use super::*;
     use kr_protocol::hostinfo::configuration::NetworkSelection;
     use kr_protocol::scalars::Nullable;
@@ -136,13 +136,20 @@ mod tests {
     /// KR-REQ-10.02: the store returns a dictionary on this Mac, the reader's fixed keys equal the
     /// ones `scutil --proxy` prints for the same dictionary, and with the key on and no proxy set
     /// the route is direct. A Mac that shows any proxy key skips with its reason: the case says
-    /// what a Mac with no proxy gives, and does not set one. The store is read without the
-    /// reader's bound, which has its own case: a Mac under heavy load answers late, and the late
-    /// answer is what this case compares.
+    /// what a Mac with no proxy gives, and does not set one. The store is read within 30 seconds,
+    /// not within the reader's own bound, which has its own case: a Mac under heavy load answers
+    /// late, and the late answer is what this case compares; a store that never answers fails the
+    /// case at the bound and does not hang it.
     #[test]
     fn the_real_store_gives_the_keys_scutil_prints() {
-        let Raw::MacOs(settings) = read_store() else {
-            panic!("the store returned no dictionary on this Mac");
+        static GATE: ReadGate = ReadGate::new();
+        let Raw::MacOs(settings) = platform_read_within(
+            &GATE,
+            std::time::Duration::from_secs(30),
+            Raw::Unreadable(Source::MacOs),
+            read_store,
+        ) else {
+            panic!("the store returned no dictionary on this Mac within 30 seconds");
         };
         let keys = scutil_keys();
         let number = |key: &str| keys.get(key).and_then(|value| value.parse::<i64>().ok());
