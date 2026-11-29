@@ -22,13 +22,13 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use kr_ipc::identity::{
-    ProcessState, Stop, current_process_start_identity, process_state, started_process_identity,
+    ProcessState, Stop, ended_process_identity, process_state, started_process_identity,
     stop_process,
 };
 use kr_protocol::identity::ProcessStartIdentity;
 use kr_protocol::scalars::Digest256;
 use kr_worker::broker::server::{Emptiness, Ended, Owned, Server, ServerSpec};
-use kr_worker::ownership::{OwnedProcesses, OwnershipBoundary};
+use kr_worker::ownership::{MAX_RECORDED_PROCESSES, OwnedProcesses, OwnershipBoundary};
 use kr_worker::windows::job::{AgentJob, MemberReading, SessionJob, agent_job, record};
 use kr_worker::windows::launch::{Environment, Spec, Stdio, start};
 use sha2::{Digest as _, Sha256};
@@ -135,7 +135,8 @@ impl Wired {
     fn of(session: &Session, server: &Server, within_boundary: bool) -> Arc<Self> {
         let mut owned = OwnedProcesses::establish(
             OwnershipBoundary::JobObject { root: session.root },
-            current_process_start_identity().expect("this process"),
+            // The session's root shell has ended: what the closure reads is the server's.
+            ended_process_identity(session.root),
         );
         owned.add_backend(
             server.identity().clone(),
@@ -222,35 +223,70 @@ fn end_root(server: &Server) {
     eventually("the server's process ended", || !running(server.identity()));
 }
 
-/// A server whose process ended while a program it started still runs stays a recorded root, and
-/// the program is read below it from the job; its retirement ends the program.
+/// Numbers that no process has, for the rows that fill the record.
+const FILLERS: u32 = 0x7e00_0000;
+
+/// A server whose process ended while a program it started still runs stays a recorded root when
+/// the record is full and trimmed, the program stays recorded below it and is read from the job,
+/// and the server's retirement ends the program.
 #[tokio::test]
 async fn kr_req_07_64_an_exited_server_root_with_a_running_grandchild_survives_record_pressure() {
     let (stand_in, session) = (stand_in(), session());
     let server = start_server(&stand_in, &session).await;
     let wired = Wired::of(&session, &server, true);
     let below = waiting_in(server.job(), Some(&session));
-    end_root(&server);
-
-    // Readings made while the server's own process is gone: the root is not forgotten, and what
-    // runs below it is still read from its job.
-    for _ in 0..3 {
-        wired.owned().observe();
-    }
-    assert!(wired.owned().is_backend(server.identity()));
+    wired.owned().observe();
     assert_eq!(
         wired.owned().below_backend(server.identity()),
         vec![below.clone()]
     );
+    end_root(&server);
+
+    // The record holds more rows than its bound: each is a process that has ended, of a server
+    // whose retirement is recorded.
+    {
+        let mut owned = wired.owned();
+        for number in 0..u32::try_from(MAX_RECORDED_PROCESSES).expect("a count") {
+            let filler = ended_process_identity(FILLERS + 4 * number);
+            owned.add_backend(filler.clone(), true, None);
+            owned.retire_backend(&filler, Emptiness::Empty);
+        }
+    }
+    // A program the full record has no room for is started in the server's job: recording it
+    // trims the record, which keeps the exited server and what runs below it.
+    let late = waiting_in(server.job(), Some(&session));
+    wired.owned().observe();
+    {
+        let owned = wired.owned();
+        assert!(
+            owned.is_backend(server.identity()),
+            "the exited server was forgotten when the record was trimmed"
+        );
+        let held = owned.below_backend(server.identity());
+        assert!(held.contains(&below), "{held:?}");
+        assert!(
+            held.contains(&late),
+            "the trim made room for the program: {held:?}"
+        );
+        assert!(
+            owned.unestablished().is_empty(),
+            "{:?}",
+            owned.unestablished()
+        );
+    }
 
     let retirement = server.retire(&*wired, tokio::time::Instant::now()).await;
     assert_eq!(retirement.emptiness, Emptiness::Empty);
-    assert!(
-        retirement.forced.contains(&below),
-        "{:?}",
-        retirement.forced
-    );
-    eventually("the program below the server ended", || !running(&below));
+    for program in [&below, &late] {
+        assert!(
+            retirement.forced.contains(program),
+            "{:?}",
+            retirement.forced
+        );
+    }
+    eventually("the programs below the server ended", || {
+        !running(&below) && !running(&late)
+    });
     assert!(!wired.owned().is_backend(server.identity()));
 }
 
@@ -346,8 +382,15 @@ async fn kr_req_07_60_a_failed_enumeration_is_unknown_and_keeps_the_hold() {
         agent_job(&identity).is_some(),
         "an unknown retirement keeps the job"
     );
-    // The destruction of a server whose retirement ran neither ends the job nor lets it go.
+    // The destruction of a server whose retirement ran neither ends the job nor lets it go, and
+    // does not so much as ask for the job to be ended.
+    let asked = job.terminations();
     drop(server);
+    assert_eq!(
+        job.terminations(),
+        asked,
+        "the destruction of a retired server asked for its job to be ended"
+    );
     assert!(
         agent_job(&identity).is_some(),
         "the hold survives the destruction"
@@ -388,7 +431,15 @@ async fn kr_req_07_60_a_survivor_that_is_not_ended_is_nonempty_and_keeps_the_hol
         agent_job(&identity).is_some(),
         "a nonempty retirement keeps the job"
     );
+    // The retirement asked for the job to be ended and was refused; the destruction asks no more.
+    let asked = job.terminations();
+    assert!(asked >= 1, "the retirement tried to end the job");
     drop(server);
+    assert_eq!(
+        job.terminations(),
+        asked,
+        "the destruction of a retired server asked for its job to be ended"
+    );
     assert!(
         agent_job(&identity).is_some(),
         "the hold survives the destruction"
