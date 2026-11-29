@@ -71,7 +71,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Link<R, W> {
             }
             match self.reader.next().await? {
                 Line::Frame(line) => self.core.receive(&line, self.clock.now()),
-                Line::Oversized(prefix) => self.core.oversized(&prefix),
+                Line::Oversized(prefix) => self.core.oversized(&prefix, self.clock.now()),
                 Line::End => self.core.agent_output_ended(),
             }
         }

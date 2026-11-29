@@ -36,7 +36,7 @@ pub enum Oversize {
 /// unless it is `0`, and is above every id the agent sent before. That also means it is neither
 /// pending nor answered, so the worker keeps one number and no set of ids.
 #[must_use]
-pub fn classify(prefix: &[u8], largest_seen: Option<u64>) -> Oversize {
+pub fn read_oversized_prefix(prefix: &[u8], largest_seen: Option<u64>) -> Oversize {
     if prefix.starts_with(UPDATE_START) {
         return Oversize::Update;
     }
