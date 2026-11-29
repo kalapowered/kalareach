@@ -1093,7 +1093,11 @@ impl Controller {
             .directory_workers()
             .await
             .into_iter()
-            .map(|worker| worker.gateway_peer_check)
+            .map(|worker| {
+                worker
+                    .gateway_peer_check
+                    .or_else(|| Some(kr_worker::windows::uds::gateway_peer_check()))
+            })
             .collect();
         crate::peer_check::check(windows, &stated)
     }
