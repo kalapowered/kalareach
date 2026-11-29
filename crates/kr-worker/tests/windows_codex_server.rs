@@ -7,10 +7,11 @@
 //! sandbox does not), and end with the server's retirement while the session's own processes live.
 //!
 //! The program is never run unless the host names it: the case is ignored by default and takes
-//! the path of the release asset from `KR_CODEX_EXE` and the name of the firewall rule that blocks the
-//! run's account from `KR_CODEX_FIREWALL_RULE`; the SHA-256 the asset must have is pinned below. It runs in a
-//! private home with no sign-in and no model turn (see `support`); each connection that reaches
-//! the case's recorder is listed, and the case does not claim that nothing else was attempted.
+//! the full path of the release asset from `KR_CODEX_EXE`, which it runs where it stands, and the
+//! name of the outbound block rule for that program from `KR_CODEX_FIREWALL_RULE`; the SHA-256 the
+//! asset must have is pinned below. It runs in a private home with no sign-in and no model turn
+//! (see `support`); each connection that reaches the case's recorder is listed, and the case does
+//! not claim that nothing else was attempted.
 //!
 //! | Row | What is checked here |
 //! | --- | --- |

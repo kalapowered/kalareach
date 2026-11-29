@@ -7,12 +7,15 @@
 //! variables are never set and no bypass list is present, so a request that honours the proxy
 //! variables reaches the recorder and nothing else. That is not a guard on its own: a request that
 //! ignores them goes where the system sends it, so the run also needs the host's firewall rule for
-//! the account, which this checks in place before the first vendor process starts.
+//! the account, which this checks in place, with the program it names, before the first vendor
+//! process starts.
 //!
 //! The record is complete from before the first vendor process to the end of cleanup: each line is
 //! printed as it is made and kept, so the log of the run holds it after the run folder is gone.
 //! An absent line never shows that no attempt was made; it shows that none reached the recorder.
-//! The program's own copy lives inside the run folder, so removing the folder removes it.
+//! The program runs from the path the host names and is never copied: the rule blocks that path,
+//! so a copy elsewhere would run outside the rule. It is hashed where it stands, and the account
+//! must not be able to write it.
 //!
 //! Every case that runs the real program uses this module: the unelevated server case and, later,
 //! the cases of the elevated setup.
@@ -206,14 +209,14 @@ impl Drop for Proxy {
     }
 }
 
-/// What the host's firewall says about `rule`, where it is a rule that blocks outbound traffic and
-/// is on.
+/// What the host's firewall says about `rule`, where it is the one rule of that name, it blocks
+/// outbound traffic, it is on, and it names `program` as the program it applies to.
 ///
 /// # Errors
 ///
 /// Returns why the rule cannot be shown to be in place: a run that cannot check the guard does not
 /// start the program.
-pub fn firewall_in_place(rule: &str) -> Result<String, String> {
+pub fn firewall_in_place(rule: &str, program: &Path) -> Result<String, String> {
     let output = Command::new("netsh")
         .args(["advfirewall", "firewall", "show", "rule"])
         .arg(format!("name={rule}"))
@@ -221,36 +224,49 @@ pub fn firewall_in_place(rule: &str) -> Result<String, String> {
         .output()
         .map_err(|why| format!("the firewall could not be asked: {why}"))?;
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    let field = |name: &str| {
-        text.lines().find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            key.trim()
-                .eq_ignore_ascii_case(name)
-                .then(|| value.trim().to_owned())
-        })
+    let fields = |name: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.trim()
+                    .eq_ignore_ascii_case(name)
+                    .then(|| value.trim().to_owned())
+            })
+            .collect()
     };
-    let is = |name: &str, want: &str| field(name).is_some_and(|got| got.eq_ignore_ascii_case(want));
-    if is("Enabled", "Yes") && is("Direction", "Out") && is("Action", "Block") {
+    let is = |name: &str, want: &str| {
+        fields(name)
+            .first()
+            .is_some_and(|got| got.eq_ignore_ascii_case(want))
+    };
+    let named = program.to_string_lossy();
+    if fields("Rule Name").len() == 1
+        && is("Enabled", "Yes")
+        && is("Direction", "Out")
+        && is("Action", "Block")
+        && is("Program", &named)
+    {
         Ok(text)
     } else {
         Err(format!(
-            "the rule `{rule}` is not an enabled outbound block (exit {:?}): {}",
+            "the rule `{rule}` is not the one enabled outbound block of `{named}` (exit {:?}): {}",
             output.status.code(),
-            text.lines().take(12).collect::<Vec<_>>().join(" | ")
+            text.lines().take(14).collect::<Vec<_>>().join(" | ")
         ))
     }
 }
 
-/// The hex of a file's SHA-256.
-fn hex_of(path: &Path) -> String {
-    let bytes = std::fs::read(path).expect("the program is read");
-    Sha256::digest(bytes)
+/// The lower-case hex of a digest.
+fn hex_of(digest: &Digest256) -> String {
+    digest
+        .as_bytes()
         .iter()
         .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"))
 }
 
-/// A run folder holding the program's copy, its home, the working folder it is told to write in,
-/// a second writable folder and its temporary folder, with the recorder open.
+/// A run folder holding the program's home, the working folder it is told to write in, a second
+/// writable folder and its temporary folder, with the recorder open. The program itself stays
+/// where the host put it.
 #[derive(Debug)]
 pub struct Isolation {
     pub evidence: Arc<Evidence>,
@@ -265,24 +281,27 @@ pub struct Isolation {
 }
 
 impl Isolation {
-    /// Prepares a run: checks the firewall guard named by `firewall_rule`, checks `source` is the
-    /// release asset whose SHA-256 is `pinned`, copies it into the run folder, writes the home's
-    /// configuration and opens the recorder. No vendor process has started when this returns.
+    /// Prepares a run: checks the firewall guard named by `firewall_rule` is the one outbound
+    /// block of `program`, checks `program` is the release asset whose SHA-256 is `pinned` and
+    /// that this account cannot write it, makes the run folder, writes the home's configuration
+    /// and opens the recorder. No vendor process has started when this returns.
     ///
     /// # Panics
     ///
-    /// Panics, before anything of the vendor's runs, when the guard cannot be shown in place or
-    /// the file is not the one named.
+    /// Panics, before anything of the vendor's runs, when the guard cannot be shown in place, the
+    /// file is not the one named, or this account can write it.
     #[must_use]
-    pub fn prepare(source: &Path, pinned: &str, firewall_rule: &str) -> Self {
+    pub fn prepare(program: &Path, pinned: &str, firewall_rule: &str) -> Self {
         let evidence = Evidence::new();
         evidence.note(format!(
             "run begins before the first vendor process; account {}",
             std::env::var("USERNAME").unwrap_or_default()
         ));
-        match firewall_in_place(firewall_rule) {
+        assert!(program.is_absolute(), "the program is named by a full path");
+        match firewall_in_place(firewall_rule, program) {
             Ok(text) => evidence.note(format!(
-                "firewall rule `{firewall_rule}` is an enabled outbound block: {}",
+                "firewall rule `{firewall_rule}` is an enabled outbound block of {}: {}",
+                program.display(),
                 text.lines()
                     .map(str::trim)
                     .filter(|line| !line.is_empty() && !line.starts_with('-'))
@@ -291,32 +310,40 @@ impl Isolation {
             )),
             Err(why) => panic!("STOP: the firewall guard is not in place for this run: {why}"),
         }
-        let got = hex_of(source);
-        assert_eq!(got, pinned, "{} is not the release asset", source.display());
+        let bytes = std::fs::read(program).expect("the program is read");
+        let digest = Digest256::from_bytes(Sha256::digest(&bytes).into());
+        drop(bytes);
+        assert_eq!(
+            hex_of(&digest),
+            pinned,
+            "{} is not the release asset",
+            program.display()
+        );
+        let refused = match std::fs::OpenOptions::new().append(true).open(program) {
+            Ok(_) => panic!("STOP: this account can write {}", program.display()),
+            Err(why) => why,
+        };
+        evidence.note(format!(
+            "program {} has sha256 {pinned} and is not writable by this account ({refused})",
+            program.display()
+        ));
         let folder = tempfile::Builder::new()
             .prefix("kr-codex-")
             .tempdir()
             .expect("a run folder");
         let root = folder.path();
-        let (home, work, extra, temp, bin) = (
+        let (home, work, extra, temp) = (
             root.join("home"),
             root.join("work"),
             root.join("extra"),
             root.join("temp"),
-            root.join("bin"),
         );
-        for directory in [&home, &work, &extra, &temp, &bin] {
+        for directory in [&home, &work, &extra, &temp] {
             std::fs::create_dir(directory).expect("a folder of the run");
         }
-        let executable = bin.join("codex.exe");
-        std::fs::copy(source, &executable).expect("the program is copied into the run folder");
-        assert_eq!(hex_of(&executable), pinned, "the copy is the asset");
         std::fs::write(home.join("config.toml"), CONFIG).expect("the configuration");
-        let digest = Digest256::from_bytes(
-            Sha256::digest(std::fs::read(&executable).expect("the copy")).into(),
-        );
         evidence.note(format!(
-            "run folder {}; program sha256 {pinned}; home config.toml written",
+            "run folder {}; home config.toml written",
             root.display()
         ));
         let proxy = Proxy::open(&evidence);
@@ -328,7 +355,7 @@ impl Isolation {
             work,
             extra,
             temp,
-            executable,
+            executable: program.to_path_buf(),
             digest,
         };
         isolation.note_profile_files("before the run");
