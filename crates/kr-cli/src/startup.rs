@@ -4970,11 +4970,12 @@ mod tests {
         .await
     }
 
+    /// The words of a refusal, or what else the command did, for the case to assert on.
     fn refused_with(result: Result<()>) -> String {
         match result {
             Err(CliError::HostUnavailable(words)) => words.to_string(),
-            Err(other) => panic!("a refusal was expected, not: {other}"),
-            Ok(()) => panic!("a refusal was expected"),
+            Err(other) => format!("not a refusal: {other}"),
+            Ok(()) => "not a refusal: the start went on".to_owned(),
         }
     }
 
