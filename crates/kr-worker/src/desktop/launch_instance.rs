@@ -440,8 +440,8 @@ pub(super) fn outcome(
                     .stated("the launcher accepted a request to start ")
                     .stated(application)
                     .stated(
-                        " and no process of it appeared, so whether it starts here is not \
-                         established",
+                        " and no process that this check could tell for the instance it started \
+                         was found, so whether it starts here is not established",
                     ),
             },
             Exit::Failed(said) => Outcome::NotAttempted {
@@ -1153,5 +1153,41 @@ mod tests {
         );
         assert!(matches!(answer, Outcome::NotAttempted { .. }));
         assert!(said(&answer).starts_with("the facility exited with a failure"));
+    }
+
+    #[test]
+    fn the_words_say_only_what_the_check_could_tell_of_the_instance() {
+        // A launcher that accepted the request and a check that found nothing it could tell for the
+        // instance: a hidden instance may stand that the check's rule did not accept, so the words
+        // say what the check did not find and not that no process of the application appeared.
+        let words = said(&outcome(
+            APPLICATION,
+            &mark(),
+            Exit::Succeeded(String::new()),
+            &Found::NeverAppeared,
+        ));
+        assert!(
+            words.contains(
+                "no process that this check could tell for the instance it started was found"
+            ),
+            "{words}"
+        );
+        assert!(!words.contains("no process of it appeared"), "{words}");
+
+        // An instance whose state could not be read says that, and keeps the platform's words apart.
+        let left = Found::Left(Left {
+            instance: identity(7, LATER),
+            unread: Some("the platform did not answer".to_owned()),
+        });
+        let words = said(&outcome(
+            APPLICATION,
+            &mark(),
+            Exit::Succeeded(String::new()),
+            &left,
+        ));
+        assert!(
+            words.contains(", and whether it still runs could not be read: "),
+            "{words}"
+        );
     }
 }
