@@ -507,20 +507,4 @@ impl Core {
         self.respond(id, &answer.result());
         Ok(())
     }
-
-    /// Answers the approval request `id` with the option `option`, which the request must offer.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the option is not sent.
-    pub fn choose(
-        &mut self,
-        id: &Value,
-        request: &Permission,
-        option: &str,
-    ) -> Result<(), Refused> {
-        let answer = request.choose(option)?;
-        self.respond(id, &answer.result());
-        Ok(())
-    }
 }

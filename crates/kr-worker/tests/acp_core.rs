@@ -76,11 +76,15 @@ fn notices(events: &[Event]) -> usize {
 }
 
 fn start(dialect: AcpDialect, expected_version: Option<&str>) -> Harness {
+    start_with(member(dialect), expected_version)
+}
+
+fn start_with(member: AcpMember, expected_version: Option<&str>) -> Harness {
     let clock = ManualClock::new();
     let core = Core::new(
         Config {
             cwd: "/work".to_owned(),
-            member: member(dialect),
+            member,
             expected_version: expected_version.map(str::to_owned),
         },
         clock.now(),
@@ -90,7 +94,11 @@ fn start(dialect: AcpDialect, expected_version: Option<&str>) -> Harness {
 
 /// A core whose handshake is done, with the frames and events of the handshake taken.
 fn open(dialect: AcpDialect) -> Harness {
-    let mut agent = start(dialect, Some("1.1.63"));
+    open_with(member(dialect))
+}
+
+fn open_with(member: AcpMember) -> Harness {
+    let mut agent = start_with(member, Some("1.1.63"));
     agent.feed(&json!({"jsonrpc": "2.0", "id": 1, "result": {
         "protocolVersion": 1, "agentInfo": {"name": "agent", "version": "1.1.63"}}}));
     agent.feed(&json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": SESSION}}));
@@ -629,4 +637,61 @@ fn notices_between_turns_are_counted_when_the_next_turn_starts() {
         ),
         "one shown, four counted, before the turn starts"
     );
+}
+
+fn offered(kind: &str, options: &[(&str, &str)]) -> Permission {
+    Permission::parse(
+        &permission_params(kind, options),
+        &member(AcpDialect::Qoder),
+    )
+    .expect("a request")
+}
+
+fn with_a_mode() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("proceed_once", "allow_once"),
+        ("plan", "allow_once"),
+        ("cancel", "reject_once"),
+    ]
+}
+
+#[test]
+fn a_selection_by_id_is_held_to_the_policy_of_an_answer() {
+    let think = offered("think", &once_and_cancel());
+    assert_eq!(think.choose("proceed_once"), Err(Refused::DeclineOnly));
+    assert_eq!(
+        think.choose("cancel"),
+        Ok(Answer::Selected("cancel".to_owned())),
+        "a decline of the request is still sent"
+    );
+    let other_id = offered("read", &[("run", "allow_once"), ("cancel", "reject_once")]);
+    assert!(!other_id.can_accept());
+    assert_eq!(other_id.choose("run"), Err(Refused::DeclineOnly));
+    let with_mode = offered("read", &with_a_mode());
+    for id in ["proceed_once", "cancel"] {
+        assert_eq!(with_mode.choose(id), Err(Refused::Mode), "{id}");
+    }
+    let plain = offered("read", &once_and_cancel());
+    assert_eq!(
+        plain.choose("proceed_once"),
+        Ok(Answer::Selected("proceed_once".to_owned()))
+    );
+}
+
+#[test]
+fn a_decline_of_a_request_that_offers_a_mode_is_the_outcome_cancelled_even_with_cancel_offered() {
+    let with_mode = offered("read", &with_a_mode());
+    assert_eq!(with_mode.answer(Decision::Decline), Ok(Answer::Cancelled));
+    assert_eq!(
+        with_mode.answer(Decision::Accept),
+        Err(Refused::DeclineOnly)
+    );
+    let mut agent = open(AcpDialect::Qoder);
+    let id = json!(4);
+    agent
+        .core
+        .decide(&id, &with_mode, Decision::Decline)
+        .expect("a decline");
+    let frames = agent.frames();
+    assert_eq!(frames[0]["result"]["outcome"]["outcome"], "cancelled");
 }
