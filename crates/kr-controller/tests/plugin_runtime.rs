@@ -2736,7 +2736,7 @@ async fn a_registration_the_runtime_holds_is_named_in_the_workers_account_with_i
 /// KR-REQ-05.07: a plugin runtime that keeps ending is not started without end, and the workers
 /// are told why.
 ///
-/// The daemon starts at most five in ten minutes. The runtime is killed each time it is published;
+/// The daemon starts at most five in ten minutes. The runtime is killed each time it answers;
 /// after the fifth start the next request is answered that the runtime cannot be reached, and the
 /// binding's component is reported unavailable with that reason. A program run after that, while
 /// the worker holds off for the time the daemon named, has its binding told the same reason as soon
@@ -2756,17 +2756,14 @@ async fn a_plugin_runtime_that_keeps_ending_is_started_five_times_and_the_bindin
     let created = world.session().await;
     let (mut typing, agent) = world.run_agent(&created).await;
 
-    let mut previous = None;
+    // Each runtime is killed once it serves, which it does only after the daemon has acknowledged
+    // it. One killed before that is a start that failed, and the daemon answers a failed start with
+    // the wait it names for its own reason; the answer this case looks for is the one for a start
+    // that succeeded and whose runtime then ended.
     for _ in 0..attempts {
-        let host = until("a runtime to be published", || async {
-            world
-                .published_host()
-                .filter(|published| Some(published) != previous.as_ref())
-        })
-        .await;
+        let host = world.running_published_host().await;
         kill(&host);
         ended(&host).await;
-        previous = Some(host);
     }
 
     // The sixth is not started: the worker's binding says so.
