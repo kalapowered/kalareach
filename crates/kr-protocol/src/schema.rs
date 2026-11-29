@@ -269,7 +269,7 @@ use crate::transfer::{
     AttachmentHandle, AttachmentReadGrant, DownloadBeginParams, DownloadBeginResult,
     DownloadChunkParams, DownloadChunkResult, DownloadPlacement, DraftCreateParams,
     DraftCreateResult, DraftDiscardParams, DraftDiscardResult, DraftRecord, DraftUpdateParams,
-    DraftUpdateResult, SessionImage, SessionImagesCursor, SessionImagesParams, SessionImagesResult,
+    DraftUpdateResult, SessionImagesCursor, SessionImagesParams, SessionImagesResult,
     TransferStreamsParams, TransferStreamsResult, UploadBeginParams, UploadBeginResult,
     UploadCancelParams, UploadCancelResult, UploadChunkParams, UploadChunkResult,
     UploadFinishParams, UploadFinishResult, UploadStatusParams, UploadStatusResult,
