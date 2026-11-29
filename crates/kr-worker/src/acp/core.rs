@@ -335,10 +335,20 @@ impl Core {
                 self.respond(id, &Answer::Cancelled.result());
                 self.notice("an approval request was too large to keep and was cancelled");
             } else if let Some(request) = Permission::parse(params, &self.config.member) {
-                self.events.push_back(Event::Approval {
-                    id: id.clone(),
-                    request,
-                });
+                if !request.offers_a_mapped_option() {
+                    self.respond(id, &Answer::Cancelled.result());
+                    self.notice("an approval request offered no option the client can answer and was cancelled");
+                } else {
+                    if !request.can_accept() {
+                        self.notice(
+                            "an approval request can only be declined here; use the agent in its terminal for it",
+                        );
+                    }
+                    self.events.push_back(Event::Approval {
+                        id: id.clone(),
+                        request,
+                    });
+                }
             } else {
                 self.refuse(id, INVALID_PARAMS, "not a permission request");
                 self.notice("a request that could not be read was refused");
