@@ -248,7 +248,8 @@ enum Program {
     /// It may still run: its end was not seen, or its state could not be read for a reason that does
     /// not say that it is gone.
     Running,
-    /// It has ended and nobody has collected it.
+    /// It had ended at the runner's last read. Another wait may have collected it since, which the
+    /// recheck before the end finds out.
     Ended,
     /// Another wait has collected it, which `waitid` reports as `ECHILD`: no child has its number.
     Gone,
@@ -697,9 +698,10 @@ fn unheld(
 /// that returns, the clean end of the program too, before this returns, so that what the step
 /// started and left in that group does not outlive the step; a descendant that leaves the group is
 /// not reached. Elsewhere no group is signalled and a program still running is ended through its
-/// hold alone (the process descriptor on Linux, the child's number elsewhere). A program still running at the bound, or an output that a descendant still holds
-/// after the program has ended, fails the step, and the failure comes back naming it once the end
-/// is done. This is the one bounded runner of this file.
+/// hold alone (the process descriptor on Linux, the child's number elsewhere). A program still
+/// running at the bound, or an output that a descendant still holds after the program has ended,
+/// fails the step, and the failure comes back naming it once the end is done. This is the one
+/// bounded runner of this file.
 ///
 /// Three things panic before the end, and none of them signals a group: a program that does not
 /// start, a number that names no group (the program is ended by its number first), and a
