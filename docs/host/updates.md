@@ -341,12 +341,14 @@ The read is bounded, and it changes nothing of the host until the release is who
   its words and under `not_removed` in its `--json` document.
 - The expiry and the order of the metadata are judged by this host's clock and by the time the
   library kept from the last read, and nothing else tells the time. A clock far ahead makes the
-  channel's metadata look expired, so a run does nothing and exits 0, and the words blame the
-  channel though the clock is wrong. A clock a little ahead keeps a later time, and each run after
-  the clock is put right says that the clock is behind until real time passes the kept time. A
-  clock far behind accepts metadata that has expired in real time, until one read has kept a time.
-  A channel over `https` that is read with a wrong clock usually fails its certificate first, and
-  is then said not to answer. Set this host's clock right, or take the release with `--archive`.
+  channel's metadata look expired: an automatic run then does nothing and exits 0, the update a
+  person runs fails with exit 1, and the words name the clock as well as the channel's metadata. A
+  clock a little ahead keeps a later time, and each run after the clock is put right says that the
+  clock is behind until real time passes the kept time. A kept time finds a clock that moves
+  backward and does not correct one that stays behind real time: such a clock goes on accepting
+  metadata that has expired in real time, with a kept time as without one. A channel over `https`
+  that is read with a wrong clock usually fails its certificate first, and is then said not to
+  answer. Set this host's clock right, or take the release with `--archive`.
 
 `--check` reads the channel, takes the release and checks it as an archive is checked, and
 installs nothing; the only thing it keeps is the channel's metadata.
@@ -382,9 +384,13 @@ until the document is put right. Nothing in the host's update commands
 repairs that document: `kr doctor` names what is wrong with it, and a person edits the document.
 A `kr` that a package manager put on the search path does not admit its release first when it is
 asked for `--automatic` or `--policy`: it runs as the `kr` of the release that is current, so the
-policy is read before any release is switched to. `kr host update --policy manual` ends no running
-cycle: a run that has read the policy finishes, and the next run reads `manual` and does nothing.
-Otherwise the run updates as above, with these changes:
+policy is read before any release is switched to. A `kr` of an earlier release does not know
+`--automatic`: it refuses the flag as a usage error with exit 2, which a scheduler that runs the
+command after a rollback to such a release finds in its own log each time, and which changes
+nothing. `kr host update --policy manual` ends no running cycle: a run that has read the policy
+finishes, except that a channel run reads the document again where it names the channel, and ends
+with exit 2 and nothing done if the document no longer names one (below); the next run reads
+`manual` and does nothing. Otherwise the run updates as above, with these changes:
 
 - It takes a release only if that release carries the root this host holds, lists every public
   major the current release lists, is for this system, and has a sequence above the release this
@@ -408,8 +414,11 @@ Otherwise the run updates as above, with these changes:
   exits 1. Nothing was stopped or switched.
 - A failure of the update itself keeps its own exit: 2 when the document stops naming a channel
   between the run's first read of the policy and its second read, which names the channel, and 3
-  when the host is unavailable or its control daemon does not answer. A change between the two
-  reads ends the run with that exit and nothing done; a change after the second read does not.
+  when a local failure stops it: a path, the runtime or state directory, or the store's record of
+  releases cannot be used. A change between the two reads ends the run with exit 2 and nothing
+  done; a change after the second read does not. A control daemon that does not answer is no exit
+  3: before the switch the run waits, which is exit 0 for an automatic run as above, and after the
+  switch the run ends with exit 1.
 
 Nothing changed here means that no release was switched and no daemon was handed over. The
 channel's kept metadata, the log below and the recovery of an earlier update can change.

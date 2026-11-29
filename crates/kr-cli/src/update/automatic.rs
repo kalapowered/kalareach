@@ -6,7 +6,9 @@
 //! document says `automatic` and names a channel. A run that finds the host unready for it, or the
 //! channel out of reach, or another update running or waiting, does nothing, says why and exits 0:
 //! the next run goes on from where this one stopped. A run that refuses what it was offered, or
-//! could not do what it set out to, exits 1. The update a person runs keeps every exit it had.
+//! could not do what it set out to, exits 1, except that a failure with an exit of its own keeps
+//! it: 2 for a usage error and 3 for a local failure. The update a person runs keeps every exit it
+//! had.
 //! Each run appends one line to [`LOG_FILE`], which nothing reads back: the document, the store and
 //! the record decide what an update does.
 
