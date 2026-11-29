@@ -1969,9 +1969,9 @@ refusal in one; a
 refusal by a file's own permissions, or by a protection that no grant is known for, says so
 instead. `desktop_unavailable` is a desktop that is not
 there to act on, and a check that ran on a desktop that is there and did not get far enough says
-that instead. A capability the host holds no result of a check for says so, and that is an answer
-rather than a failure: it means nothing is known either way, which is different from knowing it
-cannot be done.
+that instead. A `not_tested` capability says that the host holds no result of a check for it, and
+that is an answer rather than a failure: it means nothing is known about it either way, which is
+different from knowing it cannot be done.
 
 One more answer belongs to the person rather than to the host. macOS gives a new grant to a process
 when that process starts, so an application that was already running when you granted something is
