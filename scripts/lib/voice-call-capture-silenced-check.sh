@@ -37,8 +37,8 @@ lock_control() { return 0; }
 sleep() { :; }
 
 # The stand-in: the application operation's mode is the word in `mode`; a set with a mode other than
-# ignore is refused when `refuse` exists; `unreadable`, `package-only` and `not-installed` change what
-# a read prints; `hang` makes every command wait.
+# ignore is refused when `refuse` exists, and a set to ignore when `refuse-ignore` exists; `unreadable`
+# and `package-only` change what a read prints; `hang` makes every command wait.
 cat >"$work/adb" <<'STUB'
 #!/usr/bin/env bash
 state="${STUB_STATE:?}"
@@ -49,13 +49,13 @@ case "$*" in
     "shell cmd appops get "*)
         if [ -e "$state/unreadable" ]; then exit 0; fi
         if [ -e "$state/package-only" ]; then echo "RECORD_AUDIO: allow"; exit 0; fi
-        if [ -e "$state/not-installed" ]; then echo "Error: No UID for to.kala.reach in user 0"; exit 0; fi
         echo "Uid mode: RECORD_AUDIO: $(cat "$state/mode")"
         echo "RECORD_AUDIO: allow"
         ;;
     "shell cmd appops set --uid "*)
         for word; do :; done
         if [ -e "$state/refuse" ] && [ "$word" != ignore ]; then exit 0; fi
+        if [ -e "$state/refuse-ignore" ] && [ "$word" = ignore ]; then exit 0; fi
         echo "$word" >"$state/mode"
         ;;
     "shell dumpsys audio")
@@ -103,6 +103,8 @@ leg() { capture_silenced_leg >/dev/null 2>&1; }
 applied="check=the system action is applied ok=0"
 # 1 when the check "the system action is applied" is red and says that no change was made.
 says_no_change() { if grep "$applied" "$harness/script-checks.txt" 2>/dev/null | grep -q "no change is made"; then echo 1; else echo 0; fi; }
+# 1 when the check "the system action is applied" is red and says that the mode did not read ignore after the change was sent.
+says_after_sent() { if grep "$applied" "$harness/script-checks.txt" 2>/dev/null | grep -q "after the change was sent"; then echo 1; else echo 0; fi; }
 shows_action() { grep 'the system action is applied' "$harness/script-checks.txt" 2>/dev/null | head -1; }
 
 # A leg whose first read cannot be given back makes no change: no set reaches the device and the leg's
@@ -158,6 +160,16 @@ leg
 check "a refused give-back: the mode still reads ignore" "$(mode_is ignore)" "the mode is $(cat "$cdir/state/mode")"
 check "a refused give-back: the check fails" "$(has "$harness/script-checks.txt" "check=the application operation is put back as the leg found it ok=0")" "the check is not red"
 
+# A refused action: the set to ignore is sent and the system does not take it, so the mode does not read ignore
+# after the change was sent.
+new_case
+touch "$cdir/state/refuse-ignore"
+leg
+check "a refused action: the set to ignore reached the device once" "$(if [ "$(grep -c 'appops set --uid to.kala.reach RECORD_AUDIO ignore' "$cdir/state/calls")" = 1 ]; then echo 1; else echo 0; fi)" "$(grep 'appops set' "$cdir/state/calls" | tr '\n' '|')"
+check "a refused action: the check of the action fails and says that the mode did not read ignore after the change was sent" "$(says_after_sent)" "$(shows_action)"
+check "a refused action: the mode is the one the leg found" "$(mode_is foreground)" "the mode is $(cat "$cdir/state/mode")"
+check "a refused action: the check of the undoing is ok" "$(has "$harness/script-checks.txt" "check=the application operation is put back as the leg found it ok=1")" "$(grep 'put back' "$harness/script-checks.txt" 2>/dev/null | head -1)"
+
 # The bound ends a command that does not answer by a signal to the process it started, so this case runs
 # only where KR_LEG_NAMESPACE=1 says that the process table is the job's own.
 if [ "${KR_LEG_NAMESPACE:-0}" = 1 ]; then
@@ -168,7 +180,8 @@ if [ "${KR_LEG_NAMESPACE:-0}" = 1 ]; then
     lock_device shell dumpsys audio >/dev/null 2>&1
     lock_rc=$?
     took=$((SECONDS - started))
-    check "a device that does not answer: a command of the leg ends at its bound with status 124" "$(if [ "$lock_rc" = 124 ] && [ "$took" -lt 10 ]; then echo 1; else echo 0; fi)" "status $lock_rc after $took seconds"
+    check "a device that does not answer: a command of the leg ends with status 124" "$(if [ "$lock_rc" = 124 ]; then echo 1; else echo 0; fi)" "status $lock_rc"
+    check "a device that does not answer: a command of the leg ends inside 10 s, at its bound of 2 s" "$(if [ "$took" -lt 10 ]; then echo 1; else echo 0; fi)" "ended after $took seconds"
     kr_android_bound=30
 else
     echo "skip a device that does not answer: it signals, so it runs only with KR_LEG_NAMESPACE=1"
