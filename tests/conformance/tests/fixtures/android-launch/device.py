@@ -34,6 +34,11 @@ The device's state is a directory, named by the environment variable KR_FAKE_DEV
              HH:MM:SS on 2026-11-28, or as YYYY-MM-DD HH:MM:SS (12:00:00 on 2026-11-28 when absent);
              the device's clock moves with that clock, through midnight, the end of a month and the
              end of a year, on the calendar of its year
+             The device started at 00:00:00 on 2026-11-28: `/proc/uptime` counts the seconds of the
+             case's own clock since then, however the device's clock is set.
+  clock-step `<look> <seconds>`: from that look at the device on, the device's clock reads that many
+             seconds more (a negative number sets it back) while its uptime goes on as before; the
+             lines it logs from then on carry the new reading
   meminfo    what `/proc/meminfo` holds (a device with 2.3 GiB to spare when absent)
   kills-at-install
              when present, the system logs a low-memory kill at the moment the package is installed
@@ -116,15 +121,33 @@ def count(name):
     return int(read(name, "0").strip() or 0)
 
 
-def device_moment():
-    """The device's date and time (UTC): the one the case gave it, moved on by the seconds the case's
-    own clock has moved since its first reading."""
+BOOT = datetime.datetime(2026, 11, 28, 0, 0, 0)
+
+
+def running_moment():
+    """The date and time (UTC) the device would show with no step of its clock: the one the case gave
+    it, moved on by the seconds the case's own clock has moved since its first reading."""
     given = read("device-time", "12:00:00").strip()
     if " " not in given:
         given = "2026-11-28 " + given
     start = datetime.datetime.strptime(given, "%Y-%m-%d %H:%M:%S")
     moved = int(read("clock", "1000000").strip() or 1000000) - 1000000
     return start + datetime.timedelta(seconds=moved)
+
+
+def device_moment():
+    """The device's date and time (UTC): the running moment, and the step of its clock once the look
+    that the case named has been made."""
+    moment = running_moment()
+    step = read("clock-step").split()
+    if len(step) == 2 and count("calls-look") >= int(step[0]):
+        moment += datetime.timedelta(seconds=int(step[1]))
+    return moment
+
+
+def device_uptime():
+    """The seconds since the device started, which no step of its clock moves."""
+    return (running_moment() - BOOT).total_seconds()
 
 
 def device_seconds():
@@ -191,6 +214,8 @@ def look(words, out):
             if os.path.exists(state_file("hangs-after-the-first-look")) and looks > 1:
                 out.flush()
                 time.sleep(300)
+        elif command == "cat /proc/uptime":
+            out.write(("%.2f %.2f\n" % (device_uptime(), 4 * device_uptime())).encode())
         elif command == "cat /proc/meminfo":
             out.write(read("meminfo", MEMINFO).encode())
         elif command == "logcat -v epoch -d -b all":
