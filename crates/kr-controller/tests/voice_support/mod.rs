@@ -208,9 +208,7 @@ fn plain_count(digits: &str) -> bool {
     !digits.is_empty()
         && digits.bytes().all(|byte| byte.is_ascii_digit())
         && (digits == "0" || !digits.starts_with('0'))
-        && digits
-            .parse::<u64>()
-            .is_ok_and(|count| count <= (1 << 53) - 1)
+        && digits.parse::<u64>().is_ok_and(|count| count < (1 << 53))
 }
 
 /// What the service's reader makes of a creation: the accepted figures when it carries them, or the
