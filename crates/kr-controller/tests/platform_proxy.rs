@@ -1787,6 +1787,51 @@ async fn the_report_names_the_proxy_a_host_follows_as_it_stood_when_the_host_sta
         let row = origin_row(&controller).await;
         assert!(row.is_none(), "{row:?}");
     }
+
+    // A paired device reads the report in its withheld form: the origin row is held to its class and
+    // its length, no word of the report carries the proxy's address, and the checks say where the
+    // proxy was read from.
+    let owner = kr_crypto::keys::DeviceKeys::generate().expect("owner keys");
+    let host = kr_controller::testing::with_platform_settings(
+        ScriptedSettings::https_proxy("127.0.0.1", 31287),
+        net_support::Host::start_with_document(&owner, &following_at(1)),
+    )
+    .await;
+    let (_device, session) = net_support::paired_device(
+        &host,
+        &owner,
+        &[kr_protocol::rights::ActionRight::SessionView],
+    )
+    .await;
+    let doctor: kr_protocol::hostinfo::HostDoctorResult = session
+        .read(Method::HostDoctor, &())
+        .await
+        .expect("host.doctor is served to the device");
+    let proxy: kr_transport::config::ProxyUrl = "http://127.0.0.1:31287".parse().expect("a proxy");
+    let remote = doctor
+        .configuration
+        .values
+        .iter()
+        .find(|row| row.key == "network.platform_proxy.origin")
+        .expect("a paired device reads the row of the followed proxy");
+    assert_eq!(remote.class(), ContentClass::Location);
+    assert_eq!(
+        remote.value(),
+        kr_protocol::hostinfo::export::withheld(ContentClass::Location, &proxy.to_string())
+    );
+    let sent = serde_json::to_string(&doctor).expect("the answer serialises");
+    assert!(
+        !sent.contains("31287"),
+        "the proxy's address reached a paired device: {sent}"
+    );
+    let check = check_named(&doctor.checks, kr_controller::config::PROXY_CHECK_ID);
+    assert!(
+        check.detail().contains("this Mac's network settings"),
+        "{}",
+        check.detail()
+    );
+    session.close();
+    host.stop().await;
 }
 
 /// What a daemon that follows a proxy its machine names, over a document that selects a storage
