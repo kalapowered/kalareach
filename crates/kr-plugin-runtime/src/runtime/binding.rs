@@ -686,6 +686,8 @@ impl Runtime {
             self.config.fuel_rate,
             FaultCounter::new(Arc::clone(&self.config.clock)),
             events,
+            #[cfg(feature = "testing")]
+            crate::runtime::host::DecodeGate::of(&self.config.cache_root, binding_id.to_string()),
         )?;
         let handle = Arc::new(handle);
         if let Err(error) = handle.ready(within).await {
@@ -1078,6 +1080,7 @@ impl core::fmt::Debug for BindingHandle {
 
 impl BindingHandle {
     /// Starts the binding's thread, which instantiates the component and binds it.
+    #[cfg_attr(feature = "testing", allow(clippy::too_many_arguments))]
     fn start(
         request: BindingRequest,
         incarnation: Incarnation,
@@ -1086,6 +1089,7 @@ impl BindingHandle {
         fuel_rate: u64,
         faults: FaultCounter,
         events: tokio::sync::mpsc::Sender<BindingEvent>,
+        #[cfg(feature = "testing")] decode_gate: Option<crate::runtime::host::DecodeGate>,
     ) -> RuntimeResult<Self> {
         let (commands, inbox) = mpsc::channel();
         let (ready, readiness) = tokio::sync::oneshot::channel();
@@ -1113,6 +1117,8 @@ impl BindingHandle {
             facts: request.facts.clone(),
             fuel_rate,
             target,
+            #[cfg(feature = "testing")]
+            decode_gate,
         };
         let worker = BindingWorker {
             instance: None,
@@ -1671,6 +1677,8 @@ struct WorkerSetup {
     facts: BindingFacts,
     fuel_rate: u64,
     target: WireBinding,
+    #[cfg(feature = "testing")]
+    decode_gate: Option<crate::runtime::host::DecodeGate>,
 }
 
 struct BindingWorker {
@@ -1739,6 +1747,10 @@ impl BindingWorker {
         );
         let outcome = match started {
             Ok(mut instance) => {
+                #[cfg(feature = "testing")]
+                if let Some(gate) = setup.decode_gate {
+                    instance.hold_decodes_at(gate);
+                }
                 let bound = instance.bind(setup.target);
                 let nodes = bound.nodes;
                 match bound.result {

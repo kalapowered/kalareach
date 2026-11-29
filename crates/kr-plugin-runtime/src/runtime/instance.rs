@@ -241,6 +241,9 @@ pub struct Instance {
     target: Option<WireBinding>,
     faulted: bool,
     replacements: u64,
+    /// Where this instance's decodes are held.
+    #[cfg(feature = "testing")]
+    decode_gate: Option<crate::runtime::host::DecodeGate>,
 }
 
 impl core::fmt::Debug for Instance {
@@ -299,7 +302,16 @@ impl Instance {
             target: None,
             faulted: false,
             replacements: 0,
+            #[cfg(feature = "testing")]
+            decode_gate: None,
         })
+    }
+
+    /// Holds this instance's decodes at `gate`, inside the component, for as long as the gate's
+    /// file exists.
+    #[cfg(feature = "testing")]
+    pub fn hold_decodes_at(&mut self, gate: crate::runtime::host::DecodeGate) {
+        self.decode_gate = Some(gate);
     }
 
     fn instantiate(
@@ -462,11 +474,18 @@ impl Instance {
     /// Calls `decode-request` with one scoped event.
     pub fn decode_request(&mut self, event: ScopedSourceEvent) -> CallOutcome<DecodedRequest> {
         let handle = event.handle.as_str().to_owned();
-        self.call(CallKind::DecodeRequest, vec![event], |world, store| {
+        #[cfg(feature = "testing")]
+        self.store
+            .data_mut()
+            .hold_reads_at(self.decode_gate.clone());
+        let outcome = self.call(CallKind::DecodeRequest, vec![event], |world, store| {
             world
                 .kalareach_plugin_adapter()
                 .call_decode_request(store, &handle)
-        })
+        });
+        #[cfg(feature = "testing")]
+        self.store.data_mut().hold_reads_at(None);
+        outcome
     }
 
     /// Calls `encode-response` with the broker's own snapshot of the pending request.

@@ -34,6 +34,73 @@ use kr_plugin_service::vocabulary::{
 use crate::runtime::bindings::{Activity, Attachment, BindingState, Node, Provenance, SourceEvent};
 use crate::runtime::limits::InstanceLimiter;
 
+/// The file, in the state directory beside the compiled-code cache, that holds every component's
+/// decode of a request, inside the decode, for as long as it exists. A host built without the
+/// `testing` feature reads no such file.
+#[cfg(feature = "testing")]
+const DECODE_GATE: &str = "hold-decodes";
+
+/// The file a host makes beside [`DECODE_GATE`] when a decode has reached the gate while it is
+/// closed. It names the host's process, the binding and the native request, one to a line.
+#[cfg(feature = "testing")]
+const DECODE_GATE_REACHED: &str = "hold-decodes.reached";
+
+/// The longest a decode waits at the gate, so that a gate nobody opens does not hold a binding's
+/// thread for ever.
+#[cfg(feature = "testing")]
+const DECODE_GATE_BOUND: core::time::Duration = core::time::Duration::from_secs(30);
+
+/// Where a binding's decodes are held, for the case that shows what happens to a request whose
+/// component is inside its decode when the host ends.
+///
+/// The hold is in the host import that a decode reads the request through, so the component has
+/// begun its decode and has been given the request, and a call into the component is what waits.
+#[cfg(feature = "testing")]
+#[derive(Clone, Debug)]
+pub struct DecodeGate {
+    directory: std::path::PathBuf,
+    binding: String,
+}
+
+#[cfg(feature = "testing")]
+impl DecodeGate {
+    /// The gate of the binding `binding`, in the state directory that holds the compiled-code
+    /// cache `cache_root`, where the cache has a directory above it.
+    #[must_use]
+    pub fn of(cache_root: &std::path::Path, binding: String) -> Option<Self> {
+        Some(Self {
+            directory: cache_root.parent()?.to_path_buf(),
+            binding,
+        })
+    }
+
+    /// Waits while the gate is closed, after marking that a decode of `request` has reached it.
+    fn hold(&self, request: Option<&str>) {
+        let gate = self.directory.join(DECODE_GATE);
+        if !gate.exists() {
+            return;
+        }
+        // Written whole and then named, so that a reader of the mark never reads half of it.
+        let mark = self.directory.join(DECODE_GATE_REACHED);
+        let partial = self
+            .directory
+            .join(format!("{DECODE_GATE_REACHED}.partial"));
+        let text = format!(
+            "host={}\nbinding={}\nrequest={}\n",
+            std::process::id(),
+            self.binding,
+            request.unwrap_or_default()
+        );
+        if std::fs::write(&partial, text).is_ok() {
+            let _ = std::fs::rename(&partial, &mark);
+        }
+        let until = std::time::Instant::now() + DECODE_GATE_BOUND;
+        while gate.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(core::time::Duration::from_millis(20));
+        }
+    }
+}
+
 /// How many document nodes one call may emit.
 ///
 /// The output budget and the per-node cost already bound this arithmetically. Stating it as well
@@ -234,6 +301,9 @@ pub struct HostState {
     attachments: Vec<AttachmentFact>,
     document: DocumentSink,
     limiter: InstanceLimiter,
+    /// Where the decode in hand is held, for the length of that decode.
+    #[cfg(feature = "testing")]
+    decode_gate: Option<DecodeGate>,
 }
 
 impl HostState {
@@ -246,7 +316,15 @@ impl HostState {
             attachments: Vec::new(),
             document: DocumentSink::new(),
             limiter,
+            #[cfg(feature = "testing")]
+            decode_gate: None,
         }
+    }
+
+    /// Holds the reads of the call that follows at `gate`, or at none.
+    #[cfg(feature = "testing")]
+    pub fn hold_reads_at(&mut self, gate: Option<DecodeGate>) {
+        self.decode_gate = gate;
     }
 
     /// Returns the resource limiter, for the store to borrow.
@@ -328,10 +406,15 @@ impl crate::runtime::bindings::kalareach::plugin::types::Host for HostState {}
 
 impl crate::runtime::bindings::kalareach::plugin::source_events::Host for HostState {
     fn read(&mut self, handle: String) -> Option<SourceEvent> {
-        self.scoped
+        let found = self
+            .scoped
             .iter()
-            .find(|event| event.handle.as_str() == handle)
-            .map(source_event_of)
+            .find(|event| event.handle.as_str() == handle);
+        #[cfg(feature = "testing")]
+        if let (Some(gate), Some(event)) = (&self.decode_gate, found) {
+            gate.hold(event.request_id.as_deref());
+        }
+        found.map(source_event_of)
     }
 }
 
