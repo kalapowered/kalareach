@@ -28,13 +28,13 @@ use kr_client::pairing::candidate::{AttemptState, CandidateRoom};
 use kr_client::pairing::clock::DeviceClock;
 use kr_client::pairing::failure::FailureKind;
 use kr_client::pairing::owner::{Ceremony, CeremonyKind, CeremonyOutcome, ReviewOutcome};
-use kr_client::pairing::paired::{PairedHosts, Resumable};
+use kr_client::pairing::paired::{PairedHost, PairedHosts, PendingAttempt, Resumable};
 use kr_client::pairing::room::{RoomError, RoomSocket};
 use kr_crypto::keys::DeviceKeys;
 use kr_crypto::store::{MemoryStore, SecretStore};
 use kr_protocol::confirmation::ConfirmationSubject;
 use kr_protocol::error::ErrorCode;
-use kr_protocol::ids::{EnvironmentId, InvitationId};
+use kr_protocol::ids::{DeviceId, DeviceKeyRevision, EnvironmentId, GrantId, InvitationId};
 use kr_protocol::invitation::PairingApproval;
 use kr_protocol::invitation::{
     InviteEntry, InviteGrantKind, InviteMode, InviteModeKind, PairInviteParams, PairInviteResult,
@@ -2199,6 +2199,96 @@ async fn a_launch_with_no_stop_takes_the_unmarked_attempt_up_and_dials_its_host(
         .expect("the stop ends the first attempt");
 }
 
+/// The record of the host that `pending` answers, as a pairing that the host committed before the
+/// attempt was stopped leaves it: it names the attempt's host and endpoint, so a launch that takes
+/// the attempt up connects to it as a paired host.
+fn recorded_before(pending: &PendingAttempt) -> PairedHost {
+    PairedHost {
+        host_device_id: pending.host_device_id,
+        host_key_revision: pending.host_key_revision,
+        host_keys: pending.host_keys,
+        host_endpoint_id: pending.host_endpoint_id,
+        network_config: pending.network_config.clone(),
+        device_id: DeviceId::new(Uuid::from_bytes([7; 16])),
+        grant_id: GrantId::new(Uuid::from_bytes([8; 16])),
+        proposed_grant: pending.proposed_grant.clone(),
+        name: None,
+        paired_at_ms: 1,
+        device_key_revision: DeviceKeyRevision::new(1),
+    }
+}
+
+/// A launch that ends a marked stop keeps a pairing recorded before the mark: the record is the
+/// pairing's, the stop ended only the attempt, and the launch does not ask the paired host for a
+/// connection, as it would to take the attempt up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launch_after_the_stops_mark_keeps_a_pairing_recorded_before_it() {
+    let data = tempfile::tempdir().expect("a directory");
+    let real = real_attempt(data.path()).await;
+    let hosts = &real.device.pairing().hosts;
+    let Ok(Some(pending)) = hosts.waiting_attempt() else {
+        panic!("the attempt waits for its owner");
+    };
+    hosts
+        .record(recorded_before(&pending))
+        .expect("the host is recorded");
+    hosts.mark_stopped().expect("the attempt is marked");
+
+    let (second, control) = relaunched(data.path(), &real);
+    tokio::time::sleep(SETTLE).await;
+    assert!(
+        matches!(hosts.waiting_attempt(), Ok(None)),
+        "the launch removed the marked file"
+    );
+    assert_eq!(control.dialled(), 0, "the launch dialled no host");
+    assert_eq!(
+        control.asked(),
+        0,
+        "the launch asked the paired host for no connection"
+    );
+    assert!(
+        matches!(second.view().state, AttemptState::Idle),
+        "the launch took nothing up"
+    );
+    let recorded = hosts.list().expect("readable");
+    assert_eq!(recorded.len(), 1, "the record stays");
+    assert_eq!(recorded[0].host_device_id, pending.host_device_id);
+    stopped(&real.device)
+        .await
+        .expect("the stop ends the first attempt");
+}
+
+/// The control of the case above: the same record with an unmarked file, and the launch takes the
+/// attempt up through the branch that asks the paired host for a connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launch_with_no_stop_asks_the_host_recorded_before_the_attempt_was_kept() {
+    let data = tempfile::tempdir().expect("a directory");
+    let real = real_attempt(data.path()).await;
+    let hosts = &real.device.pairing().hosts;
+    let Ok(Some(pending)) = hosts.waiting_attempt() else {
+        panic!("the attempt waits for its owner");
+    };
+    hosts
+        .record(recorded_before(&pending))
+        .expect("the host is recorded");
+
+    let (second, control) = relaunched(data.path(), &real);
+    tokio::time::timeout(WATCHDOG, async {
+        while control.asked() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the launch asks the paired host for a connection");
+    assert!(control.asked() >= 1, "the launch asked the paired host");
+    stopped(&second)
+        .await
+        .expect("the stop ends the resumed attempt");
+    stopped(&real.device)
+        .await
+        .expect("the stop ends the first attempt");
+}
+
 /// A stop whose clear the store refused leaves the file marked, so the next launch ends it and
 /// does not take the attempt up again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2443,6 +2533,89 @@ async fn a_second_start_does_not_end_an_attempt_that_runs_over_a_marked_file() {
         "its file stands"
     );
     stopped(device).await.expect("the stop ends the attempt");
+}
+
+/// The same when the attempt that the command started has already ended: its task is finished, but
+/// it is still the command's, and a launch that read a marked file before the command started it
+/// ends nothing. The file that the attempt left stands, and the screen stays at the attempt's end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_start_does_not_end_a_marked_file_over_a_finished_attempt() {
+    let data = tempfile::tempdir().expect("a directory");
+    let real = real_attempt(data.path()).await;
+    let Ok(Some(pending)) = real.device.pairing().hosts.waiting_attempt() else {
+        panic!("the attempt waits for its owner");
+    };
+    stopped(&real.device).await.expect("the first attempt ends");
+
+    let (second, _control) = relaunched(data.path(), &real);
+    second
+        .start_code(ANOTHER_CODE)
+        .expect("a command starts an attempt");
+    let AttemptState::Ended { .. } = reached(&second, |_| false).await else {
+        panic!("the attempt ends");
+    };
+    tokio::time::sleep(SETTLE).await;
+    let hosts = &second.pairing().hosts;
+    hosts
+        .keep_attempt(&pending)
+        .expect("the file of an earlier run is kept");
+    hosts.mark_stopped().expect("and marked as stopped");
+    assert!(matches!(hosts.resumable_attempt(), Resumable::Stopped));
+
+    second.start();
+    tokio::time::sleep(SETTLE).await;
+    assert!(
+        matches!(hosts.resumable_attempt(), Resumable::Stopped),
+        "the launch ended nothing: its file stands"
+    );
+    let state = second.view().state;
+    assert!(
+        matches!(state, AttemptState::Ended { .. }),
+        "the screen stays at the end of the attempt: {state:?}"
+    );
+}
+
+/// A start of the device again, while the owner of a stop waits for the aborted task over the
+/// marked file, ends nothing: a second owner would clear the file and release the hold on starts
+/// before the task had ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_start_does_not_end_a_stop_that_waits_for_its_task() {
+    let _holding = holding().await;
+    workers();
+    let data = tempfile::tempdir().expect("a directory");
+    let (real, held) = stored_attempt(data.path()).await;
+    let device = &real.device;
+
+    let mut stop = waiting(device);
+    tokio::time::sleep(SETTLE).await;
+    assert!(
+        matches!(
+            device.pairing().hosts.resumable_attempt(),
+            Resumable::Stopped
+        ),
+        "the stop marked the attempt"
+    );
+
+    device.start();
+    tokio::time::sleep(SETTLE).await;
+    assert!(
+        matches!(
+            device.pairing().hosts.resumable_attempt(),
+            Resumable::Stopped
+        ),
+        "the second start left the marked file to the owner that waits"
+    );
+    let refusal = device
+        .start_held()
+        .expect_err("no invitation is held, so nothing starts");
+    assert!(
+        refusal.message.contains(NOT_ENDED),
+        "the hold on starts stands while the task has not ended: {}",
+        refusal.message
+    );
+
+    held.release();
+    assert_eq!(ended(&mut stop).await, Ok(()));
 }
 
 /// A stop waits for the task that it aborted, and an attempt started in that time is the new
