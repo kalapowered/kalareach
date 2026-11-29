@@ -312,32 +312,20 @@ impl Server {
 
 impl Tree for Server {
     async fn root_running(&self) -> bool {
-        // A process that cannot be asked about is taken to run: its input is closed, and its job
-        // is read and ended all the same.
-        !matches!(
-            self.process
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .try_wait(),
-            Ok(Some(_))
-        )
+        still_running(&self.process)
     }
 
     async fn root_ended_within(&self, within: Duration) -> bool {
+        // The moment is taken here, before the wait is handed to the blocking pool, which can
+        // start it late: the wait is cut at the moment and not at a length of time from when it
+        // starts.
+        let deadline = std::time::Instant::now() + within;
         let process = Arc::clone(&self.process);
         // The wait is the system's own wait on the process, which returns the moment it ends; the
         // blocking pool takes it so that the runtime does not wait with it.
-        tokio::task::spawn_blocking(move || {
-            matches!(
-                process
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .wait_for(within),
-                Ok(Some(_))
-            )
-        })
-        .await
-        .unwrap_or(false)
+        tokio::task::spawn_blocking(move || ended_by(&process, deadline))
+            .await
+            .unwrap_or(false)
     }
 
     fn close_input(&self) {
@@ -369,6 +357,30 @@ impl Tree for Server {
             .map_err(|error| format!("the job could not be ended: {error}"))?
             .map_err(|error| error.to_string())
     }
+}
+
+/// Whether the server's own process still runs. A process that cannot be asked about is taken to
+/// run: its input is closed, and its job is read and ended all the same. So is one that a wait is
+/// holding the lock for, which has not ended or the wait would have returned: the check does not
+/// wait for a wait that the ending has already given up on.
+fn still_running(process: &Mutex<Child>) -> bool {
+    let mut child = match process.try_lock() {
+        Ok(child) => child,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return true,
+    };
+    !matches!(child.try_wait(), Ok(Some(_)))
+}
+
+/// Waits for the server's own process to end until `deadline`, and says whether it did. A moment
+/// that has passed by the time the wait starts, or by the time the lock is held, is a wait of no
+/// length: the lock is never held beyond the moment.
+fn ended_by(process: &Mutex<Child>, deadline: std::time::Instant) -> bool {
+    let mut child = process.lock().unwrap_or_else(PoisonError::into_inner);
+    matches!(
+        child.wait_for(deadline.saturating_duration_since(std::time::Instant::now())),
+        Ok(Some(_))
+    )
 }
 
 /// How the ending names one listed process after it was asked about: every one is named, and one
@@ -419,6 +431,102 @@ mod tests {
         assert_eq!(
             named(MemberReading::Unreadable("denied".to_owned())),
             Member::Unreadable("denied".to_owned())
+        );
+    }
+
+    /// Ends the job a case made, whether the case passed or not.
+    struct EndsWithCase(AgentJob);
+
+    impl Drop for EndsWithCase {
+        fn drop(&mut self) {
+            let _ = self.0.terminate(1);
+        }
+    }
+
+    /// A program that waits far longer than any case takes, started in `job`.
+    fn waiting(job: &AgentJob) -> Child {
+        let system = std::env::var_os("SystemRoot").expect("a system variable");
+        let program = std::path::Path::new(&system)
+            .join("System32")
+            .join("ping.exe");
+        let environment = Environment::from_pairs(&["PATH", "SystemRoot", "windir"].map(|name| {
+            (
+                std::ffi::OsString::from(name),
+                std::env::var_os(name).expect("a system variable"),
+            )
+        }))
+        .expect("an environment");
+        let arguments = ["-n", "120", "127.0.0.1"].map(str::to_owned);
+        start(&Spec {
+            program: &program,
+            arguments: &arguments,
+            directory: std::path::Path::new(&system),
+            environment: &environment,
+            session: None,
+            agent: job,
+            stdin: Stdio::Null,
+            stdout: Stdio::Null,
+            stderr: Stdio::Null,
+        })
+        .expect("the program starts")
+    }
+
+    /// The wait for the server's process is cut at a moment, not at a length of time from when it
+    /// starts: a moment that has passed is a wait of no length, and a process that ends before the
+    /// moment is found ended.
+    #[test]
+    fn kr_req_07_53_a_wait_for_the_server_is_cut_at_a_moment_and_not_at_a_length() {
+        let job = EndsWithCase(AgentJob::create().expect("a job"));
+        let process = Mutex::new(waiting(&job.0));
+        assert!(!ended_by(&process, std::time::Instant::now()));
+        assert!(
+            still_running(&process),
+            "the wait that was not made ended nothing"
+        );
+
+        job.0.terminate(1).expect("the job ends");
+        let far = std::time::Instant::now() + Duration::from_secs(60);
+        assert!(
+            ended_by(&process, far),
+            "a process that ended is found ended"
+        );
+        assert!(!still_running(&process));
+    }
+
+    /// The check of whether the server's process runs does not wait for a wait that the ending
+    /// gave up on and that still holds the process: the wait runs on the blocking pool after its
+    /// future is dropped, and the check is the next thing the ending does.
+    #[test]
+    fn kr_req_07_53_the_check_of_the_server_does_not_wait_for_a_wait_in_progress() {
+        let job = EndsWithCase(AgentJob::create().expect("a job"));
+        let process = Arc::new(Mutex::new(waiting(&job.0)));
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let process = Arc::clone(&process);
+            std::thread::spawn(move || {
+                let _guard = process.lock().unwrap_or_else(PoisonError::into_inner);
+                held.send(()).expect("the case is waiting");
+                let _ = released.recv();
+            })
+        };
+        is_held.recv().expect("the lock is held");
+        // On a thread of its own, so that a check that waits fails the case and does not hang it.
+        let (answer, answered) = std::sync::mpsc::channel();
+        let checker = {
+            let process = Arc::clone(&process);
+            std::thread::spawn(move || {
+                let _ = answer.send(still_running(&process));
+            })
+        };
+        let answered = answered.recv_timeout(Duration::from_secs(60));
+        release.send(()).expect("the holder is waiting");
+        holder.join().expect("the holder ends");
+        checker.join().expect("the check ends");
+        assert_eq!(
+            answered,
+            Ok(true),
+            "a process that a wait holds is taken to run, without waiting for the wait"
         );
     }
 }
