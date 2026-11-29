@@ -4,7 +4,8 @@
 //! when the request offers it once with the kind `allow_once`, for a tool kind the connector's table
 //! lists. A persistent option is never selectable and no mode id is ever sent. A decline selects
 //! `cancel` when the request offers it once with the kind `reject_once`, and is otherwise the
-//! outcome `cancelled`.
+//! outcome `cancelled`; a request that offers a mode id is always answered `cancelled`. Every way
+//! to pick an option holds to the same rules.
 
 use kr_plugin_sdk::acp::AcpMember;
 use serde_json::{Value, json};
@@ -90,6 +91,7 @@ pub struct Permission {
     kind: String,
     offers: Vec<Offer>,
     can_accept: bool,
+    offers_mode: bool,
 }
 
 impl Permission {
@@ -112,13 +114,14 @@ impl Permission {
             kind: kind.to_owned(),
             offers,
             can_accept: false,
+            offers_mode: false,
         };
-        let offers_mode = permission
+        permission.offers_mode = permission
             .offers
             .iter()
             .any(|offer| MODES.contains(&offer.id.as_str()));
         permission.can_accept = member.allows_kind(kind)
-            && !offers_mode
+            && !permission.offers_mode
             && permission.count(ALLOW_ONCE, Some("allow_once")) == 1;
         Some(permission)
     }
@@ -152,6 +155,7 @@ impl Permission {
         match decision {
             Decision::Accept if self.can_accept => self.choose(ALLOW_ONCE),
             Decision::Accept => Err(Refused::DeclineOnly),
+            Decision::Decline if self.offers_mode => Ok(Answer::Cancelled),
             Decision::Decline if self.count(REJECT_ONCE, Some("reject_once")) == 1 => {
                 self.choose(REJECT_ONCE)
             }
@@ -160,7 +164,8 @@ impl Permission {
     }
 
     /// Selects the option `id`, which the request must offer exactly once and which is neither
-    /// persistent nor a mode.
+    /// persistent nor a mode. No id is selectable on a request that offers a mode id, and an
+    /// option that allows the call is selectable only when [`Permission::can_accept`] holds.
     ///
     /// # Errors
     ///
@@ -173,13 +178,21 @@ impl Permission {
         if persistent {
             return Err(Refused::Persistent);
         }
-        if MODES.contains(&id) {
+        if self.offers_mode || MODES.contains(&id) {
             return Err(Refused::Mode);
         }
         match self.count(id, None) {
-            0 => Err(Refused::Unknown),
-            1 => Ok(Answer::Selected(id.to_owned())),
-            _ => Err(Refused::Duplicate),
+            0 => return Err(Refused::Unknown),
+            1 => {}
+            _ => return Err(Refused::Duplicate),
         }
+        let allows_the_call = self
+            .offers
+            .iter()
+            .any(|offer| offer.id == id && offer.kind == "allow_once");
+        if allows_the_call && !self.can_accept {
+            return Err(Refused::DeclineOnly);
+        }
+        Ok(Answer::Selected(id.to_owned()))
     }
 }
