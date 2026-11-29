@@ -430,15 +430,16 @@ async fn a_setting_the_host_cannot_follow_closes_the_route_and_nothing_goes_dire
             refused.contains("route to services closed"),
             "{what}: {refused}"
         );
-        assert!(
-            nothing_reached(&repository_listener),
-            "{what}: the repository was reached"
-        );
-        for listener in [&relay, &publisher, &resolver] {
-            assert!(nothing_reached(listener), "{what}: the network was reached");
+        assert_unreached(&repository_listener, "repository", &what);
+        for (name, listener) in [
+            ("relay", &relay),
+            ("publisher", &publisher),
+            ("resolver", &resolver),
+        ] {
+            assert_unreached(listener, name, &what);
         }
         for (_, _, listener) in &services {
-            assert!(nothing_reached(listener), "{what}: a service was reached");
+            assert_unreached(listener, "service", &what);
         }
         drop(controller);
     }
@@ -560,7 +561,34 @@ fn listening() -> std::net::TcpListener {
 /// It is asked once the request has ended. A connection the client opened for it is complete by
 /// then and waits to be accepted, so nothing is left to arrive.
 fn nothing_reached(listener: &std::net::TcpListener) -> bool {
-    matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    reached(listener).is_none()
+}
+
+/// What `accept` says of a listener that nothing should have reached: nothing when it would
+/// block, the peer's address when a connection stands in its queue, and the error kind (with
+/// the operating system's words) when `accept` fails with no connection, which is not a
+/// connection and is told apart from one.
+fn reached(listener: &std::net::TcpListener) -> Option<String> {
+    match listener.accept() {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
+        Ok((_, peer)) => Some(format!("a connection from {peer}")),
+        Err(error) => Some(format!(
+            "an accept error and no connection: {:?} ({error})",
+            error.kind()
+        )),
+    }
+}
+
+/// Fails the case `what` when anything reached `listener`, and says which listener (`name`),
+/// its port and what `accept` said (see [`reached`]).
+#[track_caller]
+fn assert_unreached(listener: &std::net::TcpListener, name: &str, what: &str) {
+    if let Some(said) = reached(listener) {
+        panic!(
+            "{what}: the {name} listener at port {} was reached: {said}",
+            port_of(listener)
+        );
+    }
 }
 
 /// Writes the configuration document the daemon reads when it starts.
