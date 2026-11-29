@@ -3908,3 +3908,101 @@ async fn a_worker_that_cannot_hold_a_program_outside_a_job_refuses_the_request_b
     drop(proxy);
     wired.close();
 }
+
+/// KR-REQ-07.63: a caller the worker's own reading places inside the session is refused a program
+/// outside its job, before the request is read, and no line is written.
+///
+/// The caller is this test process, which the broker is told is an application instance it found
+/// running, so the worker's reading of the connection's caller, the one the dispatch takes before
+/// the session is held, says the caller is inside. The control comes first: the same request from
+/// the same process, before it is placed, reaches the check of the request and is refused there by
+/// name. The caller's check comes before the platform's, so the case runs alike on every platform,
+/// and a request that the caller's check let through would be refused as unsupported instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_caller_the_worker_finds_inside_the_session_is_refused_a_program_outside_its_job() {
+    let wired = wired("sleep 120").await;
+    let params = kr_protocol::session_external::SessionExternalStartParams {
+        session_id: wired.session_id,
+        program: if cfg!(windows) {
+            r"C:\Windows\System32\notepad.exe"
+        } else {
+            "/bin/ls"
+        }
+        .to_owned(),
+        arguments: Vec::new(),
+    };
+    let ask = |mut window: LocalClient| {
+        let params = params.clone();
+        let target = wired.target();
+        async move {
+            within(
+                "the request for a program outside the job",
+                window.mutate(
+                    Method::SessionExternalStart,
+                    ActionId::new(kr_ipc::new_uuid()),
+                    target,
+                    &params,
+                ),
+            )
+            .await
+            .expect("the call reaches the worker")
+            .expect_err("no program is started")
+        }
+    };
+
+    let outside = ask(wired.window().await).await;
+    assert_eq!(
+        outside.code,
+        ErrorCode::UnsupportedCapability,
+        "control: a caller outside the session reaches the check of the request: {outside:?}"
+    );
+
+    let profile = kr_protocol::broker::LaunchProfile {
+        profile_id: kr_protocol::ids::LaunchProfileId::new("lp-external-caller").expect("valid"),
+        environment_id: wired.environment_id,
+        binary: kr_protocol::broker::BinaryIdentity {
+            resolved_path: "/usr/local/bin/agent".to_owned(),
+            digest: Digest256::from_bytes([3; 32]),
+            version: "1".to_owned(),
+            distribution: "build".to_owned(),
+        },
+        arguments: Vec::new(),
+        authentication: kr_protocol::broker::AuthenticationState::Authenticated,
+        mode: kr_protocol::broker::IntegrationMode::NativeTerminal,
+        ownership: kr_protocol::broker::AgentOwnership::Full,
+        vendor_mode: Nullable::null(),
+        resolved_at: TimestampMs::new(1),
+    };
+    wired
+        .service
+        .broker()
+        .adopt_instance(
+            profile,
+            kr_protocol::ids::ApplicationInstanceId::new(Uuid::from_bytes([7; 16])),
+            kr_ipc::identity::current_process_start_identity().expect("a process identity"),
+            None,
+        )
+        .expect("the broker takes this process for an application it found running");
+
+    let inside = ask(wired.window().await).await;
+    assert_eq!(
+        inside.code,
+        ErrorCode::PermissionDenied,
+        "a caller the worker finds inside the session is refused: {inside:?}"
+    );
+
+    let journal = kr_worker::journal::Journal::open(
+        wired._temp.environment().journal_database(wired.session_id),
+    )
+    .expect("opens the journal");
+    let stored = journal
+        .read_owned(wired.session_id)
+        .expect("reads the record");
+    assert!(
+        stored.is_none_or(|record| !record
+            .limits
+            .contains(&kr_worker::ownership::EXTERNAL_START_LIMIT.to_owned())),
+        "no record says a program was started"
+    );
+    wired.close();
+}
