@@ -242,18 +242,23 @@ async fn kr_req_07_64_an_exited_server_root_with_a_running_grandchild_survives_r
     );
     end_root(&server);
 
-    // The record holds more rows than its bound: each is a process that has ended, of a server
-    // whose retirement is recorded.
+    // The record holds more rows than its bound: each is a server whose process has ended and
+    // whose retirement is recorded. All are added before any is retired, so that the adding of one
+    // does not trim the others away: a server stays until its retirement is recorded.
     {
         let mut owned = wired.owned();
-        for number in 0..u32::try_from(MAX_RECORDED_PROCESSES).expect("a count") {
-            let filler = ended_process_identity(FILLERS + 4 * number);
+        let fillers: Vec<_> = (0..u32::try_from(MAX_RECORDED_PROCESSES).expect("a count"))
+            .map(|number| ended_process_identity(FILLERS + 4 * number))
+            .collect();
+        for filler in &fillers {
             owned.add_backend(filler.clone(), true, None);
-            owned.retire_backend(&filler, Emptiness::Empty);
+        }
+        for filler in &fillers {
+            owned.retire_backend(filler, Emptiness::Empty);
         }
     }
-    // A program the full record has no room for is started in the server's job: recording it
-    // trims the record, which keeps the exited server and what runs below it.
+    // A program the full record has no room for is started in the server's job: observing it
+    // trims the record, which drops the fillers and keeps the exited server and what runs below it.
     let late = waiting_in(server.job(), Some(&session));
     wired.owned().observe();
     {
