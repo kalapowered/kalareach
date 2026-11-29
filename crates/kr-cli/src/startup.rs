@@ -1139,8 +1139,9 @@ fn roots_refusal(
 }
 
 /// Adds one line to the environment's `controller.log` through the checked append, when its state
-/// directory is there: a refusal never makes the directory or the file for an environment, and a
-/// log that cannot be used leaves the words to the command's own failure.
+/// directory is there: a refusal never makes that directory, but the append makes the file where
+/// the directory is and the file is not, and a log that cannot be used leaves the words to the
+/// command's own failure.
 #[cfg(windows)]
 fn note_in_the_log(environment: &EnvironmentPaths, line: &str) {
     use std::io::Write as _;

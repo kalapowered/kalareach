@@ -230,7 +230,8 @@ async fn run(cli: Cli) -> Result<Completion> {
         match kr_cli::update::admit::admit(&tree, installer).await? {}
     }
     // A system with no writer for the login item refuses before any path or variable is read. The
-    // start command is not the writer's: a system that has none refuses it by itself.
+    // start command is not the writer's: macOS and Linux refuse it in `login_item::run`, and Windows,
+    // which has no writer, runs it.
     if matches!(
         &cli.command,
         Command::Host(kr_cli::cli::HostArguments {

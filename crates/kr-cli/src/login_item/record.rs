@@ -1,8 +1,9 @@
 //! The record of the login item kr wrote, and what it names before a step makes a path.
 //!
 //! A record is refused, and left as it is with the file untouched, when it is not this build's:
-//! a later version, a field it does not know, text that is not JSON, or a path that is not the
-//! shape this login item writes, so a record cannot point a deletion at another file.
+//! a version it does not read (it writes version 1 and reads version 2 as version 1), a field or a
+//! kind it does not know, text that is not JSON, or a path that is not the shape this login item
+//! writes, so a record cannot point a deletion at another file.
 
 use std::path::{Path, PathBuf};
 
@@ -13,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use super::READS_THROUGH;
 use super::render::Kind;
 
-/// The version of the record this build writes and reads.
+/// The version of the record this build writes, and the one it reads a record at [`READS_THROUGH`]
+/// as.
 pub(super) const VERSION: u32 = 1;
 
 /// The largest record or file this build reads: far more than it ever writes.
