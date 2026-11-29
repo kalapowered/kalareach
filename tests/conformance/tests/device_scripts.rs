@@ -154,6 +154,13 @@ struct Setup<'a> {
     emulator_starts_late: bool,
     /// None of the screenshot variables is set, as when a person runs a script by hand.
     default_shots: bool,
+    /// How the push script's gateway driver answers its `start` and `stop` steps: the shell that
+    /// runs for each, with the state folder it was given in `$state`.
+    driver: Option<(&'a str, &'a str)>,
+    /// The application is still on the device after it is asked to go.
+    package_stays: bool,
+    /// The emulator does not end when it is asked to stop.
+    emulator_stays: bool,
 }
 
 impl Run {
@@ -486,6 +493,12 @@ fn run_with(
     if setup.installs_fail {
         fs::write(root.join("installs-fail"), "").expect("a flag");
     }
+    if setup.package_stays {
+        fs::write(root.join("package-stays"), "").expect("a flag");
+    }
+    if setup.emulator_stays {
+        fs::write(root.join("emulator-stays"), "").expect("a flag");
+    }
     if setup.readable_outputs {
         let folder = root.join("scratch/artefacts/pairing-device-android");
         fs::create_dir_all(&folder).expect("a directory");
@@ -549,12 +562,14 @@ fn run_with(
         &record,
         &format!(
             "case \"$*\" in\n\
-             *'emu kill'*) : >\"{stopped}\" ;;\n\
+             *'emu kill'*) [ -f \"{emulator_stays}\" ] || : >\"{stopped}\" ;;\n\
              *install*) [ -f \"{installs_fail}\" ] && exit 1 ;;\n\
+             *get-state*) echo device ;;\n\
+             *'pm path'*) [ -f \"{package_stays}\" ] && {{ echo package:/data/app/to.kala.reach/base.apk; exit 0; }}; exit 1 ;;\n\
              *'emu avd name'*) [ -f \"{running_avd}\" ] && {{ cat \"{running_avd}\"; echo OK; }} ;;\n\
              *getprop*sys.boot_completed*) [ -f \"{booted}\" ] || exit 0; serial=; previous=; for each in \"$@\"; do [ \"$previous\" = -s ] && serial=$each; previous=$each; done; up=; if [ -n \"$serial\" ]; then cut -f1 \"{running}\" 2>/dev/null | grep -qx \"$serial\" && up=1; [ -f \"{emulator_started}-${{serial#emulator-}}\" ] && up=1; else [ -f \"{running}\" ] && up=1; for each in \"{emulator_started}\"-*; do [ -e \"$each\" ] && up=1; done; fi; [ -n \"$up\" ] && {{ echo \"boot-answer $serial\" >>\"{record}\"; echo 1; }} ;;\n\
              *getprop*) echo stand-in ;;\n\
-             devices*) echo 'List of devices attached'; [ -f \"{running}\" ] && cat \"{running}\"; [ -f \"{started}\" ] && cat \"{started}\" ;;\n\
+             devices*) echo 'List of devices attached'; [ -f \"{running}\" ] && cat \"{running}\"; [ -f \"{started}\" ] && [ ! -f \"{stopped}\" ] && cat \"{started}\" ;;\n\
              esac\nexit 0",
             running_avd = root.join("running-avd.txt").display(),
             booted = root.join("booted").display(),
@@ -563,6 +578,8 @@ fn run_with(
             record = record.display(),
             started = root.join("started.txt").display(),
             installs_fail = root.join("installs-fail").display(),
+            package_stays = root.join("package-stays").display(),
+            emulator_stays = root.join("emulator-stays").display(),
             stopped = stopped.display(),
         ),
     );
@@ -613,11 +630,23 @@ fn run_with(
     );
     // The store script's checker only filters the text it is given, and its device run reads three
     // fields of the record of a bundle that holds.
+    // The push script's driver: what it does for `start` and `stop` is the case's.
+    let driver = match setup.driver {
+        Some((start, stop)) => format!(
+            "case \"$1\" in */local-restore.mjs)\n\
+             state=; previous=; for each in \"$@\"; do [ \"$previous\" = --state ] && state=$each; previous=$each; done\n\
+             case \"$2\" in start) {start} ;; stop) {stop} ;; esac ;;\n\
+             esac\n"
+        ),
+        None => String::new(),
+    };
     stand_in(
         &tools,
         "node",
         &record,
-        "case \"$1\" in\n\
+        &format!(
+            "{driver}{}",
+            "case \"$1\" in\n\
          -e) case \"$2\" in\n\
          *.holds*) printf true; exit 0 ;;\n\
          *.versionCode*) printf 39850; exit 0 ;;\n\
@@ -626,7 +655,8 @@ fn run_with(
          esac\n\
          case \"$*\" in *--redact*) cat; exit 0 ;; esac\n\
          if [ \"$1\" = scripts/preview-harness.mjs ]; then\n\
-         while kill -0 \"$3\" 2>/dev/null; do sleep 0.2; done\nexit 0\nfi\nexit 1",
+         while kill -0 \"$3\" 2>/dev/null; do sleep 0.2; done\nexit 0\nfi\nexit 1"
+        ),
     );
     // The bundle tool makes the set of packages that holds the universal one; the access a file is
     // kept with is read the way macOS reads it.
@@ -2436,4 +2466,274 @@ fn the_files_leg_starts_its_emulator_read_only_and_marks_it_for_the_driver() {
             other.calls.join("\n")
         );
     }
+}
+
+// ---- The push script's run folder, its scan and the end of its device ------------------------------
+
+fn push_script() -> &'static Script {
+    SCRIPTS
+        .iter()
+        .find(|script| script.path == "scripts/e2e-push-device.sh")
+        .expect("the push script")
+}
+
+/// The driver's `start` makes the state folder and answers; its `stop` ends everything.
+const DRIVER_STARTS: &str = r#"mkdir -p "$state"; echo '{"step":"start"}'; exit 0"#;
+const DRIVER_STOPS: &str = r#"echo '{"step":"stop","stopped":["push"]}'; exit 0"#;
+
+/// A run of the push script on a machine that has KalaReach's device, which boots, takes the
+/// package and gets as far as the host, which the stand-in does not start.
+fn push_run(setup: Setup) -> Run {
+    run_with(
+        push_script(),
+        &[KALAREACH],
+        None,
+        &[],
+        &Setup {
+            boots_as: Some(KALAREACH),
+            ..setup
+        },
+    )
+}
+
+/// The run folders a push script run left in the case's own temporary folder.
+fn kept_run_folders(run: &Run) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = fs::read_dir(run.directory.path().join("scratch"))
+        .expect("the case's temporary folder")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("kr-push-device."))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn push_artefacts(run: &Run) -> PathBuf {
+    run.directory
+        .path()
+        .join("scratch/artefacts/push-device-android")
+}
+
+fn adb_calls_containing(run: &Run, word: &str) -> usize {
+    run.calls
+        .iter()
+        .filter(|call| call.starts_with("adb ") && call.contains(word))
+        .count()
+}
+
+#[test]
+fn a_run_that_ended_early_stops_the_gateway_then_scans_then_ends_the_device_and_leaves_no_folder() {
+    let run = push_run(Setup {
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert_eq!(run.status, Some(2), "{}", run.output);
+    let stop = run
+        .calls
+        .iter()
+        .position(|call| {
+            call.starts_with("node ") && call.contains("local-restore.mjs stop --state")
+        })
+        .expect("the gateway was stopped");
+    let scan = run
+        .calls
+        .iter()
+        .position(|call| call.starts_with("python3 ") && call.contains("push-scan.py"))
+        .expect("the scan ran");
+    let uninstall = run
+        .calls
+        .iter()
+        .rposition(|call| call.starts_with("adb ") && call.contains(" uninstall "))
+        .expect("the application was uninstalled");
+    let kill = run
+        .calls
+        .iter()
+        .position(|call| call.starts_with("adb ") && call.contains("emu kill"))
+        .expect("the emulator was asked to stop");
+    assert!(
+        stop < scan && scan < uninstall && uninstall < kill,
+        "the order of the calls: {:?}",
+        run.calls
+    );
+    assert!(
+        run.calls.iter().all(|call| !call.contains("-wipe-data")),
+        "no device is wiped: {:?}",
+        run.calls
+    );
+    assert!(
+        kept_run_folders(&run).is_empty(),
+        "a run that ended everything leaves no folder: {:?}\n{}",
+        kept_run_folders(&run),
+        run.output
+    );
+}
+
+#[test]
+fn a_gateway_that_does_not_stop_keeps_the_run_folder_and_the_script_says_where_and_fails() {
+    let run = push_run(Setup {
+        driver: Some((
+            DRIVER_STARTS,
+            r#"echo '{"step":"stop","running":[{"name":"push","group":4242,"why":"members-remain"}]}'; exit 1"#,
+        )),
+        ..Setup::default()
+    });
+    let kept = kept_run_folders(&run);
+    assert_eq!(kept.len(), 1, "the folder stays: {kept:?}\n{}", run.output);
+    assert!(
+        matches!(run.status, Some(code) if code != 0),
+        "{:?}\n{}",
+        run.status,
+        run.output
+    );
+    assert!(
+        run.output.contains(&kept[0].display().to_string()),
+        "the folder's path is said:\n{}",
+        run.output
+    );
+    assert!(run.output.contains("members-remain"), "{}", run.output);
+}
+
+#[test]
+fn the_gateways_stop_is_tried_whenever_its_state_folder_exists_and_not_when_it_does_not() {
+    let made = push_run(Setup {
+        driver: Some((r#"mkdir -p "$state"; exit 1"#, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert!(
+        made.calls.iter().any(
+            |call| call.starts_with("node ") && call.contains("local-restore.mjs stop --state")
+        ),
+        "a gateway that failed to start after it made its state is still stopped: {:?}",
+        made.calls
+    );
+    let none = push_run(Setup {
+        driver: Some(("exit 1", DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert!(
+        !none
+            .calls
+            .iter()
+            .any(|call| call.contains("local-restore.mjs stop")),
+        "no state folder, nothing to stop: {:?}",
+        none.calls
+    );
+}
+
+#[test]
+fn a_file_with_a_mark_is_not_copied_to_the_artefacts_and_keeps_the_run_folder() {
+    let word = format!("{}:{}", "a".repeat(20), "B".repeat(120));
+    let marked = push_run(Setup {
+        driver: Some((
+            &format!("echo registration_token={word}; exit 1"),
+            DRIVER_STOPS,
+        )),
+        ..Setup::default()
+    });
+    assert!(
+        matches!(marked.status, Some(code) if code != 0),
+        "{:?}\n{}",
+        marked.status,
+        marked.output
+    );
+    assert!(
+        marked
+            .output
+            .contains("scan hit file=gateway-start.json kind=token-shape"),
+        "{}",
+        marked.output
+    );
+    assert!(
+        !marked.output.contains(&"B".repeat(120)),
+        "no value is printed"
+    );
+    assert!(push_artefacts(&marked).join("run.log").exists());
+    assert!(!push_artefacts(&marked).join("gateway-start.json").exists());
+    assert_eq!(kept_run_folders(&marked).len(), 1, "{}", marked.output);
+
+    let clean = push_run(Setup {
+        driver: Some(("echo nothing; exit 1", DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert!(
+        push_artefacts(&clean).join("gateway-start.json").exists(),
+        "a clean file is copied:\n{}",
+        clean.output
+    );
+    assert!(kept_run_folders(&clean).is_empty(), "{}", clean.output);
+}
+
+#[test]
+fn only_an_application_this_run_installed_is_uninstalled_and_its_absence_is_read() {
+    let refused = push_run(Setup {
+        installs_fail: true,
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert_eq!(
+        adb_calls_containing(&refused, " uninstall "),
+        1,
+        "only the one before the install: {:?}",
+        refused.calls
+    );
+    let installed = push_run(Setup {
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert_eq!(
+        adb_calls_containing(&installed, " uninstall "),
+        2,
+        "{:?}",
+        installed.calls
+    );
+    assert!(
+        adb_calls_containing(&installed, "pm path") >= 1,
+        "{:?}",
+        installed.calls
+    );
+    let stays = push_run(Setup {
+        package_stays: true,
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert_eq!(kept_run_folders(&stays).len(), 1, "{}", stays.output);
+    assert!(
+        matches!(stays.status, Some(code) if code != 0) && stays.output.contains("is still on"),
+        "{:?}\n{}",
+        stays.status,
+        stays.output
+    );
+}
+
+#[test]
+fn an_emulator_that_is_still_up_after_it_was_asked_to_stop_keeps_the_run_folder() {
+    let run = push_run(Setup {
+        emulator_stays: true,
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert_eq!(kept_run_folders(&run).len(), 1, "{}", run.output);
+    assert!(
+        matches!(run.status, Some(code) if code != 0) && run.output.contains("has not ended"),
+        "{:?}\n{}",
+        run.status,
+        run.output
+    );
+}
+
+#[test]
+fn the_scans_own_cases_pass() {
+    let done = Command::new("/usr/bin/python3")
+        .args(["-I", "scripts/lib/push-scan-check.py"])
+        .current_dir(repository())
+        .output()
+        .expect("python3 runs");
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
 }

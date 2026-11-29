@@ -59,6 +59,13 @@
 # which has to stay on the internal disk. A run that passes removes it; a run that fails keeps it,
 # and the next run that drives the test replaces it. KR_KEEP_XCRESULT=1 keeps it after a pass too.
 #
+# What a run writes goes to a folder inside its own run folder, and nothing of it reaches the
+# artefacts until `scripts/lib/push-scan.py` has read it for the marks of a credential (the scan lists
+# what it reads): a file with a mark is not copied. The host ends and the gateway's `stop` runs before
+# that scan, and the device is ended after it. The run folder is removed only when the stop ended every
+# deployment, the scan copied every file and the device is gone; otherwise it stays, its path is said,
+# and the exit status is not 0.
+#
 # Exit codes: 0 every check passed, 2 bad usage or a failed check, 3 the device is not available.
 set -uo pipefail
 
@@ -91,12 +98,16 @@ mkdir -p "${artefacts:?}" "${shots:?}" "${cache:?}"
 app_id=to.kala.reach
 log="$artefacts/run.log"
 : >"${log:?}"
+# What the harness and the gateway hold lives on the internal disk, for this run. Every raw output of
+# the run is written to `$raw` and nowhere else: only a scan of that folder (and of the gateway's
+# logs and local folders) lets a file into the artefacts, which `run.log` alone is written to directly.
+harness="$(mktemp -d "${TMPDIR:-/tmp}/kr-push-device.XXXXXX")"
+raw="$harness/raw"
+mkdir -p "${raw:?}"
 # The messages' outcomes are this run's alone: the judge keeps the last line of each message, and a
 # message this run never sent must not be judged on an earlier run's.
-: >"${artefacts:?}/challenge-outcomes.txt"
-: >"${artefacts:?}/delivery-outcomes.txt"
-# What the harness and the gateway hold lives on the internal disk, for this run.
-harness="$(mktemp -d "${TMPDIR:-/tmp}/kr-push-device.XXXXXX")"
+: >"${raw:?}/challenge-outcomes.txt"
+: >"${raw:?}/delivery-outcomes.txt"
 gateway_state="$harness/gateway"
 run="r$(uuidgen | tr -d - | tr 'A-F' 'a-f' | cut -c1-10)"
 token="kr-device-run-$(uuidgen | tr 'A-F' 'a-f')"
@@ -104,13 +115,24 @@ harness_pid=""
 pump_pid=""
 steps_pid=""
 log_pid=""
-gateway_started=""
+processes_ended=""
+stop_ok=""
+scan_done=""
+scan_ok=""
+app_installed=""
+# `standin` is the only mode this script runs in; the real provider's mode sets `real`, which takes
+# the leg's own virtual device, waits for the phone's whole run (pairing, connection and
+# notifications, 90 + 60 + 480 seconds) and reads the phone's token for the scan.
+mode=standin
+phone_wait=600
+# The sender's account file, once a gateway is started with one: the scan looks for its key.
+sender_file=""
 emulator_pid=""
 emulator_serial=""
 emulator_adb=""
 # Whether the device on the serial was shown to be KalaReach's virtual device. Until it is, nothing is
-# installed into it, changed in it or stopped through it, and only this script's own emulator process
-# is ended, by its pid.
+# installed into it, changed in it or stopped through it, and its emulator process is left alone
+# and named.
 emulator_checked=0
 simulator_made=""
 xcconfig="$companion/src-tauri/gen/apple/Local.xcconfig"
@@ -130,12 +152,14 @@ gateway_port="$(free_port)"
 fcm_port="$(free_port)"
 gateway_origin="http://127.0.0.1:$gateway_port"
 
-# Ends what this script started and removes what it made: the host is asked to finish and ended by
-# its pid only when it does not, the gateway by its own `stop`, the emulator (once its device was shown to
-# be KalaReach's) through its serial and by its pid when it does not stop, or by its pid alone when it
-# was not shown to be, the simulator this script made is shut down and deleted, and
-# the two files of the iOS build are put back as they were.
-finish() {
+# Ends the host and the gateway, once, and keeps what the gateway's `stop` said. The driver's `stop`
+# ends the send gate first and then every deployment of the state folder, and refuses to end a
+# process group whose leader it cannot prove is the one it started: a refusal, or a state folder it
+# could not read, leaves the run's folder where it is. It is tried whenever the state folder exists,
+# whether or not the gateway said it started.
+end_processes() {
+    [ -z "$processes_ended" ] || return 0
+    processes_ended=1
     touch "$harness/finish" 2>/dev/null
     for pid in "$pump_pid" "$steps_pid" "$harness_pid"; do
         [ -n "$pid" ] || continue
@@ -147,25 +171,88 @@ finish() {
         kill -0 "$pid" 2>/dev/null && kill "$pid" 2>/dev/null
     done
     [ -z "$log_pid" ] || kill "$log_pid" 2>/dev/null
-    if [ -n "$gateway_started" ]; then
-        cp "$gateway_state/push.log" "$artefacts/gateway.log" 2>/dev/null
-        node "$web/infra/scripts/testing/local-restore.mjs" stop --state "$gateway_state" >/dev/null 2>&1
-    fi
-    if [ -n "$emulator_pid" ] && kill -0 "$emulator_pid" 2>/dev/null; then
-        if [ "$emulator_checked" = 1 ]; then
-            "$emulator_adb" -s "$emulator_serial" reverse --remove-all >/dev/null 2>&1
-            "$emulator_adb" -s "$emulator_serial" uninstall "$app_id" >/dev/null 2>&1
-            "$emulator_adb" -s "$emulator_serial" emu kill >/dev/null 2>&1
-        else
-            kill "$emulator_pid" 2>/dev/null
+    stop_ok=1
+    if [ -d "$gateway_state" ]; then
+        if ! node "$web/infra/scripts/testing/local-restore.mjs" stop --state "$gateway_state" >"$raw/gateway-stop.json" 2>&1; then
+            stop_ok=""
+            say "the gateway did not stop: $(head -c 400 "$raw/gateway-stop.json")"
         fi
+    fi
+    return 0
+}
+
+# The one scan of everything the run kept, after the processes have ended (`push-scan.py` says what
+# it reads). With `token` and in the real mode it also reads the phone's registration token through
+# `adb`: the stand-in mode's token is a made-up word that the run's own files hold by design. A
+# file that holds a mark is not copied, and neither is any file when the token was asked for and
+# could not be read.
+scan_run() { # [token]
+    [ -z "$scan_done" ] || return 0
+    scan_done=1
+    mkdir -p "$raw/recorded"
+    cp "$harness"/inject-*.json "$raw/recorded/" 2>/dev/null
+    local arguments=(--raw "$raw" --out "$artefacts" --state "$gateway_state" --in-place "$log") answer line status=0
+    [ -z "$sender_file" ] || arguments+=(--sender "$sender_file")
+    if [ "${1:-}" = token ] && [ "$mode" = real ]; then
+        arguments+=(--adb "$emulator_adb" --serial "$emulator_serial" --app "$app_id")
+    fi
+    answer="$(python3 "$here/scripts/lib/push-scan.py" "${arguments[@]}")" || status=$?
+    while IFS= read -r line; do
+        [ -z "$line" ] || say "$line"
+    done <<<"$answer"
+    [ "$status" != 0 ] || scan_ok=1
+    return 0
+}
+
+# Whether the application is gone from the device: the device answers before and after, and its
+# package list holds no entry for it. A read that fails to reach the device is not an absent package.
+package_gone() { # <adb> <serial>
+    local found
+    [ "$("$1" -s "$2" get-state 2>/dev/null)" = device ] || return 1
+    if found="$("$1" -s "$2" shell pm path "$app_id" 2>/dev/null)"; then
+        return 1
+    fi
+    [ -z "$found" ] && [ "$("$1" -s "$2" get-state 2>/dev/null)" = device ]
+}
+
+# Ends the emulator this script started. Once its device was shown to be KalaReach's, it is asked to
+# stop through its serial, and what this run installed on it is taken off first; its process is only
+# looked at afterwards, as evidence that it ended: no process is signalled by a number kept in a
+# variable. Succeeds only when the application is gone (when this run installed it), the serial is no
+# longer listed and the process has ended.
+end_device() {
+    local ended=1
+    if [ "$emulator_checked" = 1 ]; then
+        "$emulator_adb" -s "$emulator_serial" reverse --remove-all >/dev/null 2>&1
+        if [ -n "$app_installed" ]; then
+            "$emulator_adb" -s "$emulator_serial" uninstall "$app_id" >/dev/null 2>&1
+            package_gone "$emulator_adb" "$emulator_serial" \
+                || { say "the application is still on $emulator_serial, or its absence could not be read"; ended=""; }
+        fi
+        "$emulator_adb" -s "$emulator_serial" emu kill >/dev/null 2>&1
         local stopped=0
         while kill -0 "$emulator_pid" 2>/dev/null && [ "$stopped" -lt 30 ]; do
             sleep 1
             stopped=$((stopped + 1))
         done
-        kill -0 "$emulator_pid" 2>/dev/null && kill "$emulator_pid" 2>/dev/null
     fi
+    if kill -0 "$emulator_pid" 2>/dev/null || "$emulator_adb" devices 2>/dev/null | awk '{print $1}' | grep -qx "$emulator_serial"; then
+        say "the emulator on $emulator_serial has not ended (its process is $emulator_pid)"
+        ended=""
+    fi
+    [ -n "$ended" ]
+}
+
+# Ends what this script started and removes what it made: the host and the gateway (`end_processes`),
+# the scan, the emulator (`end_device`), the simulator this script made is shut down and deleted, and
+# the two files of the iOS build are put back as they were. The run's folder is removed only when the
+# gateway's stop said every deployment ended, the scan copied every file and the device is gone;
+# otherwise it stays, its path is said, and the exit status is not 0.
+finish() {
+    local status=$? device_ok=1
+    end_processes
+    scan_run
+    [ -z "$emulator_pid" ] || end_device || device_ok=""
     if [ -n "$simulator_made" ]; then
         xcrun simctl shutdown "$simulator_made" >/dev/null 2>&1
         xcrun simctl delete "$simulator_made" >/dev/null 2>&1
@@ -176,11 +263,13 @@ finish() {
         /bin/rm -f "${xcconfig:?}"
     fi
     [ -z "$plist_saved" ] || cp "$plist_saved" "$plist" 2>/dev/null
-    # The messages the provider stand-in recorded, as the phone was handed them, are kept with the
-    # run: they are the real examples the receivers' decode cases are recorded from.
-    mkdir -p "${artefacts:?}/recorded"
-    cp "$harness"/inject-*.json "$artefacts/recorded/" 2>/dev/null
-    /bin/rm -rf "${harness:?}"
+    if [ "$stop_ok" = 1 ] && [ "$scan_ok" = 1 ] && [ "$device_ok" = 1 ]; then
+        /bin/rm -rf "${harness:?}"
+    else
+        say "the run's folder is kept: $harness (gateway stopped: ${stop_ok:-no}, scan clean: ${scan_ok:-no}, device ended: ${device_ok:-no})"
+        [ "$status" != 0 ] || status=2
+    fi
+    exit "$status"
 }
 trap finish EXIT
 
@@ -189,23 +278,21 @@ trap finish EXIT
 start_gateway() {
     say "starting the gateway at $gateway_origin, with the provider stand-in on port $fcm_port"
     node "$web/infra/scripts/testing/local-restore.mjs" start --state "$gateway_state" --name push \
-        --port "$gateway_port" --fcm-stand-in "http://127.0.0.1:$fcm_port" >"$artefacts/gateway-start.json" 2>&1 \
+        --port "$gateway_port" --fcm-stand-in "http://127.0.0.1:$fcm_port" >"$raw/gateway-start.json" 2>&1 \
         || {
-            cp "$gateway_state/push.log" "$artefacts/gateway.log" 2>/dev/null
-            say "the gateway did not start: $(head -c 300 "$artefacts/gateway-start.json")"
+            say "the gateway did not start; its answer is kept in $artefacts/gateway-start.json once the scan passes it"
             return 2
         }
-    gateway_started=1
 }
 
 # Builds the host once, copies its executable to the internal disk, and says where it is.
 build_harness() {
     say "building the host and the provider stand-in"
     cargo test --manifest-path "$here/Cargo.toml" -p kr-controller --test push_device --no-run \
-        --message-format=json >"$artefacts/harness-build.json" 2>"$artefacts/harness-build.log" \
+        --message-format=json >"$raw/harness-build.json" 2>"$raw/harness-build.log" \
         || { say "the harness did not build; see $artefacts/harness-build.log"; return 2; }
     local built
-    built="$(python3 - "$artefacts/harness-build.json" <<'PY'
+    built="$(python3 - "$raw/harness-build.json" <<'PY'
 import json
 import sys
 
@@ -236,7 +323,7 @@ start_harness() { # <peer>
     KR_HARNESS_DIR="$harness" KR_HARNESS_PEER="$1" KR_HARNESS_SECONDS=1500 KR_PUSH_ANDROID_STATES="$states" \
         KR_PUSH_GATEWAY="$gateway_origin" KR_PUSH_FCM_PORT="$fcm_port" KR_PUSH_TOKEN="$token" \
         host_start "$harness_exe" --ignored --exact a_phone_registers_with_a_gateway_and_is_delivered_to_through_it --nocapture \
-        >"$artefacts/harness.log" 2>&1 &
+        >"$raw/harness.log" 2>&1 &
     harness_pid=$!
     local waited=0
     while [ ! -s "$harness/ready.json" ]; do
@@ -277,10 +364,10 @@ wait_for_report() {
 # ---- What the run must have shown ------------------------------------------------------------
 
 # Decides the run from the lines the phone reported and the host's report, and says each check.
-# Needs the files `$artefacts/phone-register.txt`, `phone-pending.json`, `phone-push.json` and
+# Needs the files `$raw/phone-register.txt`, `phone-pending.json`, `phone-push.json` and
 # `phone-limited.txt` which the platform's run leaves.
 judge() {
-    python3 - "$harness/report.json" "$artefacts" "$platform" "$run" <<'PY'
+    python3 - "$harness/report.json" "$raw" "$platform" "$run" <<'PY'
 import json
 import os
 import re
@@ -662,7 +749,7 @@ pump_android() { # <adb> <serial>
             done
             "$adb" -s "$serial" shell input keyevent KEYCODE_HOME >/dev/null 2>&1
             "$adb" -s "$serial" shell am force-stop "$app_id" >/dev/null 2>&1
-            echo "pid before the message: '$("$adb" -s "$serial" shell pidof "$app_id" | tr -d '\r')'" >"$artefacts/cold-start.txt"
+            echo "pid before the message: '$("$adb" -s "$serial" shell pidof "$app_id" | tr -d '\r')'" >"$raw/cold-start.txt"
         fi
         local clock_before="" state_before=""
         if python3 "$here/scripts/lib/push-inject.py" kind "$file" | grep -q '^delivery$'; then
@@ -677,12 +764,12 @@ pump_android() { # <adb> <serial>
             [ "$waited" -lt 40 ] || break
             sleep 1
         done
-        python3 "$here/scripts/lib/push-inject.py" note "$file" >>"$artefacts/injected.txt"
-        [ ! -e "$artefacts/cold-start.txt" ] || grep -q 'after' "$artefacts/cold-start.txt" || echo "pid after the message: '$("$adb" -s "$serial" shell pidof "$app_id" | tr -d '\r')'" >>"$artefacts/cold-start.txt"
+        python3 "$here/scripts/lib/push-inject.py" note "$file" >>"$raw/injected.txt"
+        [ ! -e "$raw/cold-start.txt" ] || grep -q 'after' "$raw/cold-start.txt" || echo "pid after the message: '$("$adb" -s "$serial" shell pidof "$app_id" | tr -d '\r')'" >>"$raw/cold-start.txt"
         outcome="$("$adb" -s "$serial" logcat -d -s KalaReachPush:I 2>/dev/null | tail -n 1 | sed 's/^.*KalaReachPush: //')"
         say "message $n: $(python3 "$here/scripts/lib/push-inject.py" note "$file") -> $outcome"
         if python3 "$here/scripts/lib/push-inject.py" kind "$file" | grep -q '^delivery$'; then
-            printf '%s|%s\n' "$n" "$outcome" >>"$artefacts/delivery-outcomes.txt"
+            printf '%s|%s\n' "$n" "$outcome" >>"$raw/delivery-outcomes.txt"
             check_android_notification "$adb" "$serial" "$n" "$clock_before"
             # The phone's state around the delivery, and its clock when the message was handed over and
             # when its notification was first seen posted.
@@ -693,9 +780,9 @@ pump_android() { # <adb> <serial>
                 echo "clock_before=$clock_before"
                 echo "before $state_before"
                 echo "after $(python3 "$here/scripts/lib/android-doze.py" read "$adb" "$serial")"
-            } >"$artefacts/delivery-state-$n.txt"
+            } >"$raw/delivery-state-$n.txt"
         else
-            printf '%s|%s\n' "$n" "$outcome" >>"$artefacts/challenge-outcomes.txt"
+            printf '%s|%s\n' "$n" "$outcome" >>"$raw/challenge-outcomes.txt"
         fi
         : >"$harness/injected-$n"
         n=$((n + 1))
@@ -710,14 +797,14 @@ check_android_notification() { # <adb> <serial> <n> <the phone's clock when the 
     posted_seen_ms=""
     while :; do
         dump="$("$adb" -s "$serial" shell dumpsys notification --noredact 2>/dev/null)"
-        printf '%s\n' "$dump" >"$artefacts/notifications-$n.txt"
+        printf '%s\n' "$dump" >"$raw/notifications-$n.txt"
         # The posted list comes before the enqueued one: a record of the application there, made at or
         # after the message, is a notification that is up.
         if awk -v before="${before:-0}" '
             /Enqueued Notification List/ { exit }
             /pkg=to\.kala\.reach / { seen = 1 }
             seen && match($0, /when=[0-9]+/) && substr($0, RSTART + 5, RLENGTH - 5) + 0 >= before + 0 { found = 1 }
-            END { exit !found }' "$artefacts/notifications-$n.txt"; then
+            END { exit !found }' "$raw/notifications-$n.txt"; then
             posted_seen_ms="$("$adb" -s "$serial" shell date +%s%3N | tr -d '\r')"
             break
         fi
@@ -729,8 +816,8 @@ check_android_notification() { # <adb> <serial> <n> <the phone's clock when the 
     # script that sets pipefail takes for a failure.
     local alert
     alert="$(python3 "$here/scripts/lib/push-inject.py" alert "$harness/inject-$n.json")"
-    if [ -n "$posted_seen_ms" ] && grep -q "pkg=$app_id" "$artefacts/notifications-$n.txt" && grep -q -F "$alert" "$artefacts/notifications-$n.txt" \
-        && ! grep -q 'kr-marker-4f1c9a' "$artefacts/notifications-$n.txt"; then
+    if [ -n "$posted_seen_ms" ] && grep -q "pkg=$app_id" "$raw/notifications-$n.txt" && grep -q -F "$alert" "$raw/notifications-$n.txt" \
+        && ! grep -q 'kr-marker-4f1c9a' "$raw/notifications-$n.txt"; then
         : >"$harness/shown-$n"
     fi
 }
@@ -750,14 +837,14 @@ android_launch() { # <adb> <serial> <name> <json fields>
     # A request is read when the process starts, so a process that is running is ended first.
     "$adb" -s "$serial" shell am force-stop "$app_id"
     "$adb" -s "$serial" shell am start -n "$app_id/.MainActivity" >/dev/null
-    local text="" until=$((SECONDS + 600))
+    local text="" until=$((SECONDS + phone_wait))
     while :; do
         text="$("$adb" -s "$serial" shell run-as "$app_id" cat "kr-probe/push-result-$name.txt" 2>/dev/null | tr -d '\r')"
         case "$text" in *done=1*) break ;; esac
         sleep 2
         [ "$SECONDS" -lt "$until" ] || break
     done
-    printf '%s\n' "$text" >"$artefacts/phone-$name.txt"
+    printf '%s\n' "$text" >"$raw/phone-$name.txt"
 }
 
 # Taps the notification the host's generic alert is on, opens the question on the Attention screen
@@ -853,7 +940,7 @@ steps_android() { # <adb> <serial>
         if [ -e "$harness/step-newtoken.json" ] && [ ! -e "$harness/started-newtoken" ]; then
             : >"$harness/started-newtoken"
             android_launch "$adb" "$serial" newtoken "{\"token\": \"$token-replaced\", \"enable\": true}"
-            grep -c 'ok=1' "$artefacts/phone-newtoken.txt" >"$harness/done-newtoken" 2>/dev/null
+            grep -c 'ok=1' "$raw/phone-newtoken.txt" >"$harness/done-newtoken" 2>/dev/null
         fi
         for choice in off on; do
             if [ -e "$harness/step-previews-$choice.json" ] && [ ! -e "$harness/started-previews-$choice" ]; then
@@ -861,7 +948,7 @@ steps_android() { # <adb> <serial>
                 local flag=false
                 [ "$choice" = on ] && flag=true
                 android_launch "$adb" "$serial" "previews-$choice" "{\"token\": \"$token-replaced\", \"previews\": $flag}"
-                grep -c 'ok=1' "$artefacts/phone-previews-$choice.txt" >"$harness/done-previews-$choice" 2>/dev/null
+                grep -c 'ok=1' "$raw/phone-previews-$choice.txt" >"$harness/done-previews-$choice" 2>/dev/null
             fi
         done
         sleep 1
@@ -880,7 +967,7 @@ run_android() {
 
     if [ -z "$apk" ]; then
         say "building the application for the emulator"
-        ( cd "$companion" && pnpm android --debug --target aarch64 ) >"$artefacts/build.log" 2>&1 \
+        ( cd "$companion" && pnpm android --debug --target aarch64 ) >"$raw/build.log" 2>&1 \
             || { say "the build failed; see $artefacts/build.log"; return 2; }
         apk="$companion/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk"
     fi
@@ -893,7 +980,7 @@ run_android() {
     fi
     say "starting the emulator $avd"
     "$sdk/emulator/emulator" -avd "$avd" -port "$serial_port" -no-snapshot-save -no-boot-anim \
-        -no-window -no-audio -no-metrics -gpu swiftshader_indirect >"$artefacts/emulator.log" 2>&1 &
+        -no-window -no-audio -no-metrics -gpu swiftshader_indirect >"$raw/emulator.log" 2>&1 &
     emulator_pid=$!
     emulator_serial=$serial
     emulator_adb=$adb
@@ -917,6 +1004,7 @@ run_android() {
 
     "$adb" -s "$serial" uninstall "$app_id" >/dev/null 2>&1
     "$adb" -s "$serial" install -r "$apk" >/dev/null || { say "the package did not install"; return 2; }
+    app_installed=1
     # The person's answer to the system's question is given up front: this run is about what
     # follows it, and the permission dialog is the system's own.
     "$adb" -s "$serial" shell pm grant "$app_id" android.permission.POST_NOTIFICATIONS 2>/dev/null
@@ -944,15 +1032,18 @@ run_android() {
     "$adb" -s "$serial" logcat -c
     android_launch "$adb" "$serial" register "$(python3 -c 'import json,sys; print(json.dumps({"invitation": open(sys.argv[1]).read().strip(), "enable": True}))' "$harness/invitation.txt")"
     wait_for_report || return 2
-    "$adb" -s "$serial" shell run-as "$app_id" cat no_backup/push-pending.json >"$artefacts/phone-pending.json" 2>/dev/null
-    "$adb" -s "$serial" shell run-as "$app_id" cat push/push.json >"$artefacts/phone-push.json" 2>/dev/null
-    "$adb" -s "$serial" shell run-as "$app_id" ls no_backup/limited-keys 2>/dev/null | tr -d '\r' >"$artefacts/phone-limited.txt"
-    "$adb" -s "$serial" logcat -d -b all 2>/dev/null | grep -v -E 'CompositionEngine|AccessibilityNodeInfoDumper|s_gl|HWUI|RustStdoutStderr: s_' | tail -40000 >"$artefacts/logcat.log"
-    "$adb" -s "$serial" logcat -d -b crash >"$artefacts/crash.log" 2>&1
+    "$adb" -s "$serial" shell run-as "$app_id" cat no_backup/push-pending.json >"$raw/phone-pending.json" 2>/dev/null
+    "$adb" -s "$serial" shell run-as "$app_id" cat push/push.json >"$raw/phone-push.json" 2>/dev/null
+    "$adb" -s "$serial" shell run-as "$app_id" ls no_backup/limited-keys 2>/dev/null | tr -d '\r' >"$raw/phone-limited.txt"
+    "$adb" -s "$serial" logcat -d -b all 2>/dev/null | grep -v -E 'CompositionEngine|AccessibilityNodeInfoDumper|s_gl|HWUI|RustStdoutStderr: s_' | tail -40000 >"$raw/logcat.log"
+    "$adb" -s "$serial" logcat -d -b crash >"$raw/crash.log" 2>&1
     # A crash or a stop of the application that the run does not expect is kept with its trace.
-    "$adb" -s "$serial" shell dumpsys dropbox --print data_app_native_crash data_app_crash data_app_anr >"$artefacts/dropbox.log" 2>&1
+    "$adb" -s "$serial" shell dumpsys dropbox --print data_app_native_crash data_app_crash data_app_anr >"$raw/dropbox.log" 2>&1
     touch "$harness/finish"
-    cat "$harness/report.json" >"$artefacts/report.json"
+    cat "$harness/report.json" >"$raw/report.json"
+    # The host ends and the gateway stops before the judge reads and the scan runs, and the stop's
+    # status counts beside the judge's.
+    end_processes
     # The judge's own status counts beside its lines: a judge that ends in error after a passing line
     # leaves no failed check to read.
     local status=0 line judged judge_status
@@ -963,6 +1054,9 @@ run_android() {
         case "$line" in *" ok=0"*) status=2 ;; esac
     done <<<"$judged"
     [ "$judge_status" = 0 ] || { say "the judge ended with status $judge_status"; status=2; }
+    [ "$stop_ok" = 1 ] || status=2
+    scan_run token
+    [ "$scan_ok" = 1 ] || { say "the scan kept files back: nothing of them is in $artefacts"; status=2; }
     [ "$status" = 0 ] || return 2
 }
 
@@ -1028,10 +1122,10 @@ pump_ios() { # <udid>
                     waited=$((waited + 1))
                     sleep 1
                 done
-                echo "simctl push of the challenge: the delegate was called $(grep -c 'handed the delegate a push' "$harness/ios.log" 2>/dev/null) time(s)" >>"$artefacts/ios-push-variants.txt"
+                echo "simctl push of the challenge: the delegate was called $(grep -c 'handed the delegate a push' "$harness/ios.log" 2>/dev/null) time(s)" >>"$raw/ios-push-variants.txt"
                 xcrun simctl spawn "$udid" log show --last 5m --style compact \
                     --predicate 'process == "usernoted" OR process == "SpringBoard" OR process == "apsd" OR process == "KalaReach"' 2>/dev/null \
-                    | grep -i -E 'to\.kala\.reach|kalareach' | grep -v -i 'sandbox extension' | tail -120 >"$artefacts/ios-push-system-log.txt"
+                    | grep -i -E 'to\.kala\.reach|kalareach' | grep -v -i 'sandbox extension' | tail -120 >"$raw/ios-push-system-log.txt"
             fi
             # The message reaches the application's delegate method the way the system would call it:
             # the simulator will not make the call, so a debug build is handed the data and makes it.
@@ -1049,7 +1143,7 @@ pump_ios() { # <udid>
             done
             outcome="$(grep 'a registration challenge' "$harness/ios.log" 2>/dev/null | tail -n 1 | sed 's/^.*KalaReach: //')"
             say "message $n: $(python3 "$here/scripts/lib/push-inject.py" note "$file") -> $outcome"
-            printf '%s|%s\n' "$n" "$outcome" >>"$artefacts/challenge-outcomes.txt"
+            printf '%s|%s\n' "$n" "$outcome" >>"$raw/challenge-outcomes.txt"
         else
             # A delivery is shown by the system while the application is in the background: the
             # person's acts bring it to the front, so it is asked to go every time.
@@ -1087,7 +1181,7 @@ pump_ios() { # <udid>
                 waited=$((waited + 1))
                 [ "$waited" -lt 90 ] || break
             done
-            cp "$harness/banner-$n.txt" "$artefacts/banner-$n.txt" 2>/dev/null
+            cp "$harness/banner-$n.txt" "$raw/banner-$n.txt" 2>/dev/null
             if [ -e "$harness/tap-$n" ]; then
                 # The tap brought the application to the front, where the person's acts are.
                 until [ -s "$harness/tapped-$n" ]; do
@@ -1095,13 +1189,13 @@ pump_ios() { # <udid>
                     waited=$((waited + 1))
                     [ "$waited" -lt 150 ] || break
                 done
-                cp "$harness/tapped-$n" "$artefacts/tapped-$n.txt" 2>/dev/null
+                cp "$harness/tapped-$n" "$raw/tapped-$n.txt" 2>/dev/null
                 if [ -e "$harness/cold-$n" ]; then
-                    cp "$harness/tapped-$n" "$artefacts/tapped-cold.txt" 2>/dev/null
-                    cp "$harness/cold-ended-$n" "$artefacts/cold-ended.txt" 2>/dev/null
-                    cp "$harness/cold-pid-before-$n" "$artefacts/cold-pid-before.txt" 2>/dev/null
-                    cp "$harness/cold-labels-$n" "$artefacts/cold-labels.txt" 2>/dev/null
-                    app_pid "$udid" >"$artefacts/cold-pid-after.txt"
+                    cp "$harness/tapped-$n" "$raw/tapped-cold.txt" 2>/dev/null
+                    cp "$harness/cold-ended-$n" "$raw/cold-ended.txt" 2>/dev/null
+                    cp "$harness/cold-pid-before-$n" "$raw/cold-pid-before.txt" 2>/dev/null
+                    cp "$harness/cold-labels-$n" "$raw/cold-labels.txt" 2>/dev/null
+                    app_pid "$udid" >"$raw/cold-pid-after.txt"
                 fi
                 want_ios foreground && place=foreground
             fi
@@ -1111,7 +1205,7 @@ pump_ios() { # <udid>
                 : >"$harness/shown-$n"
             fi
         fi
-        python3 "$here/scripts/lib/push-inject.py" note "$file" >>"$artefacts/injected.txt"
+        python3 "$here/scripts/lib/push-inject.py" note "$file" >>"$raw/injected.txt"
         : >"$harness/injected-$n"
         n=$((n + 1))
     done
@@ -1176,7 +1270,7 @@ steps_ios() { # <udid>
         if [ -e "$harness/step-newtoken.json" ] && [ ! -e "$harness/started-newtoken" ]; then
             : >"$harness/started-newtoken"
             ios_launch "$udid" newtoken "{\"token\": \"$token-replaced\", \"enable\": true}"
-            grep -c 'ok=1' "$artefacts/phone-newtoken.txt" >"$harness/done-newtoken" 2>/dev/null
+            grep -c 'ok=1' "$raw/phone-newtoken.txt" >"$harness/done-newtoken" 2>/dev/null
         fi
         for choice in off on; do
             if [ -e "$harness/step-previews-$choice.json" ] && [ ! -e "$harness/started-previews-$choice" ]; then
@@ -1184,7 +1278,7 @@ steps_ios() { # <udid>
                 local flag=false
                 [ "$choice" = on ] && flag=true
                 ios_launch "$udid" "previews-$choice" "{\"token\": \"$token-replaced\", \"previews\": $flag}"
-                grep -c 'ok=1' "$artefacts/phone-previews-$choice.txt" >"$harness/done-previews-$choice" 2>/dev/null
+                grep -c 'ok=1' "$raw/phone-previews-$choice.txt" >"$harness/done-previews-$choice" 2>/dev/null
             fi
         done
         sleep 1
@@ -1207,7 +1301,7 @@ ios_launch() { # <udid> <name> <json fields>
         sleep 2
         [ "$SECONDS" -lt "$until" ] || break
     done
-    printf '%s\n' "$text" >"$artefacts/phone-$name.txt"
+    printf '%s\n' "$text" >"$raw/phone-$name.txt"
 }
 
 run_ios() {
@@ -1231,7 +1325,7 @@ run_ios() {
         cp "$plist" "$plist_saved"
         printf 'KR_GOOGLE_SERVICE_INFO =\n' >"$xcconfig"
         /bin/rm -rf "${companion:?}/src-tauri/gen/apple/build"
-        ( cd "$companion" && pnpm ios build --debug --ci --target aarch64-sim ) >"$artefacts/build.log" 2>&1 \
+        ( cd "$companion" && pnpm ios build --debug --ci --target aarch64-sim ) >"$raw/build.log" 2>&1 \
             || { say "the build failed; see $artefacts/build.log"; return 2; }
         cp "$plist_saved" "$plist"
         app="$companion/src-tauri/gen/apple/build/arm64-sim/KalaReach.app"
@@ -1243,8 +1337,8 @@ run_ios() {
     kr_shared_packages || { say "the folder that KR_IOS_PACKAGES names cannot be used"; return 2; }
     ( cd "$companion/src-tauri/gen/apple" && kr_with_packages_lock xcodebuild build-for-testing -project companion-tauri.xcodeproj \
         -scheme KalaReachUITests -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-        -derivedDataPath "$derived" ${kr_package_options[@]+"${kr_package_options[@]}"} ) >"$artefacts/build-tests.log" 2>&1 \
-        || { tail -20 "$artefacts/build-tests.log"; say "the tests did not build"; return 2; }
+        -derivedDataPath "$derived" ${kr_package_options[@]+"${kr_package_options[@]}"} ) >"$raw/build-tests.log" 2>&1 \
+        || { tail -20 "$raw/build-tests.log"; say "the tests did not build"; return 2; }
     local plan
     plan="$(ls "$derived"/Build/Products/*.xctestrun 2>/dev/null | head -1)"
     [ -f "$plan" ] || { say "the test build left no plan"; return 2; }
@@ -1296,7 +1390,7 @@ run_ios() {
     write_request "$support/kr-probe/push-request.json" "$run" \
         "$(python3 -c 'import json,sys; print(json.dumps({"invitation": open(sys.argv[1]).read().strip(), "enable": True}))' "$harness/invitation.txt")"
     say "driving the application, run $run"
-    local out="$artefacts/xcodebuild.log" test_status=0 result_bundle="$artefacts/driving-test.xcresult"
+    local out="$raw/xcodebuild.log" test_status=0 result_bundle="$artefacts/driving-test.xcresult"
     # xcodebuild refuses a result bundle that is already there.
     /bin/rm -rf "${result_bundle:?}"
     ( TEST_RUNNER_KR_PUSH_DIR="$harness" xcodebuild test-without-building -xctestrun "$plan" \
@@ -1312,14 +1406,14 @@ run_ios() {
         sleep 2
         [ "$SECONDS" -lt "$until" ] || break
     done
-    printf '%s\n' "$text" >"$artefacts/phone-register.txt"
+    printf '%s\n' "$text" >"$raw/phone-register.txt"
     wait_for_report || return 2
-    cp "$support/../push-pending.json" "$artefacts/phone-pending.json" 2>/dev/null
-    cp "$support/push/push.json" "$artefacts/phone-push.json" 2>/dev/null
-    : >"$artefacts/phone-limited.txt"
-    cp "$harness/test-notes.txt" "$artefacts/test-notes.txt" 2>/dev/null
+    cp "$support/../push-pending.json" "$raw/phone-pending.json" 2>/dev/null
+    cp "$support/push/push.json" "$raw/phone-push.json" 2>/dev/null
+    : >"$raw/phone-limited.txt"
+    cp "$harness/test-notes.txt" "$raw/test-notes.txt" 2>/dev/null
     touch "$harness/finish"
-    cp "$harness/report.json" "$artefacts/report.json"
+    cp "$harness/report.json" "$raw/report.json"
     # The test ends when the script says finish; its own verdict is part of the run.
     waited=0
     while [ ! -e "$harness/test-status" ] && [ "$waited" -lt 60 ]; do
@@ -1328,7 +1422,7 @@ run_ios() {
     done
     grep -E "Test Case .* (passed|failed)|error:|XCTAssert|KR-" "$out" | sed 's/^/    /' | tee -a "$log"
     [ "$(cat "$harness/test-status" 2>/dev/null)" = 0 ] || { say "check=the driving test passed ok=0"; test_status=2; }
-    cp "$harness/ios.log" "$artefacts/application.log" 2>/dev/null
+    cp "$harness/ios.log" "$raw/application.log" 2>/dev/null
     search_ios_log "$udid" || test_status=2
     local status=$test_status line
     while IFS= read -r line; do
@@ -1348,11 +1442,11 @@ run_ios() {
 search_ios_log() { # <udid>
     local bad=0
     xcrun simctl spawn "$1" log show --last 40m --style compact --predicate 'process == "KalaReach"' \
-        >"$artefacts/application-log-whole.txt" 2>/dev/null
-    if [ ! -s "$artefacts/application-log-whole.txt" ]; then
+        >"$raw/application-log-whole.txt" 2>/dev/null
+    if [ ! -s "$raw/application-log-whole.txt" ]; then
         say "check=no Google host is named in the application's log ok=0 detail=the log could not be read"
         bad=2
-    elif grep -q -i -E 'googleapis|firebaseinstallations|firebase\.google' "$artefacts/application-log-whole.txt"; then
+    elif grep -q -i -E 'googleapis|firebaseinstallations|firebase\.google' "$raw/application-log-whole.txt"; then
         say "check=no Google host is named in the application's log ok=0"
         bad=2
     else
@@ -1366,9 +1460,9 @@ search_ios_log() { # <udid>
     # extension is kept for whoever reads the run.
     xcrun simctl spawn "$1" log show --last 40m --style compact \
         --predicate 'process == "KalaReachNotificationService"' \
-        >"$artefacts/extension-log.txt" 2>/dev/null
-    if grep -v 'log run noninteractively' "$artefacts/extension-log.txt" | grep -q 'KalaReachExtension: ran'; then
-        say "check=the notification service extension ran for a delivery (16.02) ok=1 detail=$(grep -o 'KalaReachExtension: ran, .*' "$artefacts/extension-log.txt" | sort -u | head -3 | tr '\n' ';')"
+        >"$raw/extension-log.txt" 2>/dev/null
+    if grep -v 'log run noninteractively' "$raw/extension-log.txt" | grep -q 'KalaReachExtension: ran'; then
+        say "check=the notification service extension ran for a delivery (16.02) ok=1 detail=$(grep -o 'KalaReachExtension: ran, .*' "$raw/extension-log.txt" | sort -u | head -3 | tr '\n' ';')"
     else
         say "note=the simulator did not start the notification service extension for a delivery: only a device shows that it runs (16.02)"
     fi
