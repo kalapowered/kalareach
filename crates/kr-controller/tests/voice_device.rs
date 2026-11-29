@@ -1304,12 +1304,9 @@ impl std::fmt::Debug for Evidence {
 /// Puts the guard in front of the host's voice service and returns it. The host's own sign-in at the
 /// service is the token the terms hold: it is not the host owner's own browser sign-in, which this
 /// case does not show. The service behind the guard is the one the daemon builds from its
-/// document, built the same way.
-async fn attach_the_guard(
-    host: &Host,
-    clocks: &Clocks,
-    terms: &LiveTerms,
-) -> Result<Arc<Observing>, Failure> {
+/// document, built the same way and on the daemon's own clock: a start's send limit is set on that
+/// clock, so a broker that read another one would read another time.
+async fn attach_the_guard(host: &Host, terms: &LiveTerms) -> Result<Arc<Observing>, Failure> {
     let account = host.controller().host_account();
     account
         .keep_for_test(voice_support::grant_for_token(&terms.token))
@@ -1324,7 +1321,7 @@ async fn attach_the_guard(
         &terms.origin,
         transport,
         account.tokens_for(&terms.origin),
-        Arc::clone(&clocks.continuous),
+        host.controller().continuous_clock(),
     )
     .map_err(|error| Failure::Start(format!("no service could be built: {error}")))?;
     let observing = Arc::new(Observing::new(inner, terms));
@@ -1360,7 +1357,7 @@ async fn guard_the_host(host: &Host, stand_in: &StandIn) -> Guarded {
         balance_after_file: PathBuf::new(),
         from_environment: false,
     };
-    let observing = attach_the_guard(host, &Clocks::system(), &terms)
+    let observing = attach_the_guard(host, &terms)
         .await
         .unwrap_or_else(|failure| panic!("{failure}"));
     observing
@@ -1414,10 +1411,9 @@ impl Guarded {
 async fn make_the_call(
     host: &Host,
     owner: &DeviceKeys,
-    clocks: &Clocks,
     terms: &LiveTerms,
 ) -> Result<Evidence, Failure> {
-    let observing = attach_the_guard(host, clocks, terms).await?;
+    let observing = attach_the_guard(host, terms).await?;
 
     let (_device, session) = net_support::paired_device(
         host,
@@ -1677,11 +1673,8 @@ where
 {
     terms.local_controls().map_err(Failure::Control)?;
     let owner = DeviceKeys::generate().expect("owner keys");
-    let clocks = Clocks::system();
-    let host =
-        Host::start_with_document_clocks(&owner, &document_naming(&terms.origin), clocks.clone())
-            .await;
-    let call = make_the_call(&host, &owner, &clocks, terms).await;
+    let host = Host::start_with_document(&owner, &document_naming(&terms.origin)).await;
+    let call = make_the_call(&host, &owner, terms).await;
     host.stop().await;
     let evidence = call?;
     let after = balance_after(evidence.stopped_at)
@@ -3942,6 +3935,47 @@ mod tests {
             evidence_of(&seen, &guarded.quote, SystemTime::now()),
             Err(Failure::Call(Assertion::CloseNotConfirmed))
         ));
+    }
+
+    /// Red 37: the guard's service is built the way the daemon's is, on the host's own clock: a
+    /// start's send limit is set on the controller's clock, so a broker that reads another clock
+    /// reads another time, and sends a creation after the limit. A start whose limit the host's
+    /// clock has passed is not sent, though a clock of its own that started later reads less.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_guards_service_reads_a_starts_send_limit_on_the_hosts_own_clock() {
+        let stand_in = StandIn::start().await;
+        let continuous = kr_transport::clock::ManualClock::new();
+        let owner = DeviceKeys::generate().expect("owner keys");
+        let host = Host::start_with_document_clocks(
+            &owner,
+            &document_naming(stand_in.origin()),
+            Clocks {
+                continuous: Arc::new(continuous.clone()),
+                ..Clocks::system()
+            },
+        )
+        .await;
+        let guarded = guard_the_host(&host, &stand_in).await;
+        // The limit lies half an hour after the host's clock read zero, and the host's clock has
+        // read an hour since. A clock that started a moment ago reads well before that limit.
+        let limit = kr_transport::clock::ContinuousClock::now(&continuous)
+            .checked_add(Duration::from_secs(30 * 60))
+            .expect("a limit");
+        continuous.advance(Duration::from_secs(60 * 60));
+        let mut request = start_request(60, "2026-09");
+        request.send_by = Some(limit);
+
+        let answer = guarded
+            .observing
+            .dispatch(StartAttempt::none(), &request)
+            .await;
+        host.stop().await;
+
+        assert!(
+            answer.is_err(),
+            "a start past its limit is not sent: {answer:?}"
+        );
+        assert_eq!(stand_in.held(), None, "nothing was created");
     }
 
     /// Red 24: an origin that is not on this machine fails the leg at the named local control, before
