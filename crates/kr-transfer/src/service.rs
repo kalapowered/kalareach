@@ -387,12 +387,17 @@ fn recorded_with<T: serde::de::DeserializeOwned + serde::Serialize>(
         )),
         // The failure this action produced, under the code it produced. A repeat is owed what
         // happened, not a fresh refusal in a different category.
-        (None, Some(code)) => Err(TransferError::Retained {
-            code: code.parse().unwrap_or(ErrorCode::OutcomeUnknown),
-            detail: record
-                .error_detail
-                .unwrap_or_else(|| format!("action {} was recorded as {code}", action.action_id)),
-        }),
+        (None, Some(code)) => {
+            let failure = kr_protocol::error::KeptFailure::read(&code, |shown| {
+                record.error_detail.unwrap_or_else(|| {
+                    format!("action {} was recorded as {shown}", action.action_id)
+                })
+            });
+            Err(TransferError::Retained {
+                code: failure.code,
+                detail: failure.detail,
+            })
+        }
         (None, None) => Ok(Recorded::Claimed),
     }
 }
@@ -3558,10 +3563,15 @@ impl TransferService {
         }
         Ok(match (record.result, record.error_code) {
             (Some(result), _) => Some(RetainedOutcome::Ok(result)),
-            (None, Some(code)) => Some(RetainedOutcome::Error {
-                code: code.parse().unwrap_or(ErrorCode::OutcomeUnknown),
-                detail: record.error_detail.unwrap_or_default(),
-            }),
+            (None, Some(code)) => {
+                let failure = kr_protocol::error::KeptFailure::read(&code, |_| {
+                    record.error_detail.unwrap_or_default()
+                });
+                Some(RetainedOutcome::Error {
+                    code: failure.code,
+                    detail: failure.detail,
+                })
+            }
             // Claimed and not settled. This is *not* an answer: the request goes through to the
             // service, which finishes the effect its claim started and records what it produced.
             // Answering `OUTCOME_UNKNOWN` here would leave a caller with no way to learn the
@@ -3771,6 +3781,15 @@ impl TransferService {
             Ok(result) => Ok(result),
             // A reused identifier is what it is whatever this request would have failed for.
             Err(conflict @ TransferError::IdConflict { .. }) => Err(conflict),
+            // A record of an outcome that is not known, which includes one kept under a code word
+            // this build does not define, is the answer this action is owed. A fresh refusal
+            // would state a definite code for an action whose outcome nobody established.
+            Err(
+                unknown @ TransferError::Retained {
+                    code: ErrorCode::OutcomeUnknown,
+                    ..
+                },
+            ) => Err(unknown),
             Err(_) => Err(refusal),
         }
     }
@@ -3811,11 +3830,14 @@ impl TransferService {
         }
         // The failure the action ended in is its answer, under the code it was given.
         if let (None, Some(code)) = (&record.result, &record.error_code) {
+            let failure = kr_protocol::error::KeptFailure::read(code, |shown| {
+                record.error_detail.unwrap_or_else(|| {
+                    format!("action {} was recorded as {shown}", action.action_id)
+                })
+            });
             return Err(TransferError::Retained {
-                code: code.parse().unwrap_or(ErrorCode::OutcomeUnknown),
-                detail: record.error_detail.unwrap_or_else(|| {
-                    format!("action {} was recorded as {code}", action.action_id)
-                }),
+                code: failure.code,
+                detail: failure.detail,
             });
         }
         let result = record.result.ok_or_else(|| {
