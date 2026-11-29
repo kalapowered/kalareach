@@ -302,9 +302,10 @@ mod tests {
                 3,
             ),
             (
-                CliError::Ipc(kr_ipc::IpcError::Socket {
-                    operation: "connecting to the control daemon",
-                    source: std::io::Error::other("it is not there"),
+                CliError::Ipc(kr_ipc::IpcError::SocketPathTooLong {
+                    path: std::path::PathBuf::from("/a/very/long/path/to/the/socket"),
+                    len: 104,
+                    limit: 103,
                 }),
                 3,
             ),
