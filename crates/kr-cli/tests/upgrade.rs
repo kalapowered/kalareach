@@ -5282,16 +5282,35 @@ async fn a_workflow_mutation<P: serde::Serialize + ?Sized>(
         .expect("the call reaches the daemon")
 }
 
+/// One `workflow.read` over the daemon's own socket, as the person at the host reads.
+async fn a_workflow_read(
+    endpoint: &kr_ipc::paths::Endpoint,
+    params: &kr_protocol::automation::WorkflowReadParams,
+) -> kr_protocol::automation::WorkflowReadResult {
+    let mut client = LocalClient::connect(endpoint, LocalClientKind::Cli, build())
+        .await
+        .expect("reaches the daemon");
+    client
+        .request(Method::WorkflowRead, params)
+        .await
+        .expect("the call reaches the daemon")
+        .expect("workflow.read succeeds")
+        .to_typed()
+        .expect("a read result")
+}
+
 /// KR-REQ-25.13, KR-REQ-26.10, KR-REQ-26.08: a definition the release before stored, with apply
 /// nodes, is held when this release first opens its journal. A run of it answers that the
-/// revision is paused until the owner at the host enables it, and then a run of it starts and
-/// returns a run, never a refusal that names a node. The workflows journal is raised past what the
+/// revision is paused until the owner at the host enables it. Once the owner has, the host
+/// dispatches the stored nodes as this release carries them out: the nodes that name a reference
+/// or a preflight fail by their destination, and the node that names a proposal reaches the check
+/// of the version it names, which this host does not hold, so the run is paused there and the
+/// call answers that refusal. Nothing is applied. The workflows journal is raised past what the
 /// release before reads, so a rollback to it is refused, naming the workflows store.
 ///
 /// A stored apply node is decoded again at every run's admission, and the release before decodes
 /// it in the shape it stored. A node this release lets a reference move to an object with is not a
-/// node a stored one can be, and a stored one that names none must stay admitted. The apply nodes
-/// themselves fail by their destination when the run reaches them.
+/// node a stored one can be, and a stored one that names none must stay admitted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stored_apply_node_is_held_across_an_update_and_the_rollback_is_refused() {
     use kr_protocol::automation::{
@@ -5382,15 +5401,73 @@ async fn a_stored_apply_node_is_held_across_an_update_and_the_rollback_is_refuse
     enable()
         .await
         .expect("the owner at the host enables the held revision");
-    let _: WorkflowRunResult = run("evt-after-the-enable")
-        .await
-        .unwrap_or_else(|refusal| {
-            panic!(
-                "a run of the stored definition is admitted once the owner enabled it: {refusal:?}"
-            )
-        })
-        .to_typed()
-        .expect("a run result");
+    // The owner's enable lets the run through to its nodes. The two nodes that name a reference
+    // and a preflight fail by their destination, and the node that names a proposal reaches the
+    // check of the version it names, which this host does not hold: that refusal pauses the run
+    // and is what the call answers. Nothing is applied.
+    let change_set =
+        kr_protocol::ids::ChangeSetId::new(kr_protocol::scalars::Uuid::from_bytes([0x33; 16]));
+    let reached = run("evt-after-the-enable").await;
+    assert!(
+        reached.is_err(),
+        "the stored proposal node names a version this host does not hold: {reached:?}"
+    );
+    let refusal = reached.expect_err("checked above");
+    assert_eq!(
+        refusal.code,
+        kr_protocol::error::ErrorCode::PermissionDenied,
+        "{refusal:?}"
+    );
+    assert!(
+        refusal.message.contains(&change_set.to_string()),
+        "the refusal names the change set the node names: {refusal:?}"
+    );
+    let read = a_workflow_read(
+        &endpoint,
+        &kr_protocol::automation::WorkflowReadParams {
+            workflow_id: Nullable::some(document.workflow_id),
+            revision: Nullable::some(document.revision),
+            run_id: Nullable::null(),
+            causal_root_id: Nullable::null(),
+        },
+    )
+    .await;
+    let run_after_the_enable = read
+        .runs
+        .iter()
+        .find(|summary| summary.trigger_event_id == "evt-after-the-enable")
+        .expect("the run the owner's enable let through is recorded");
+    assert_eq!(
+        run_after_the_enable.status,
+        kr_protocol::automation::WorkflowRunStatus::Paused,
+        "the refusal paused the run: {run_after_the_enable:?}"
+    );
+    let node_status = |node: &str| {
+        read.node_receipts
+            .iter()
+            .find(|receipt| {
+                receipt.run_id == run_after_the_enable.run_id && receipt.node_id == node
+            })
+            .map(|receipt| receipt.status)
+    };
+    assert_eq!(
+        node_status("move"),
+        Some(kr_protocol::automation::NodeStatus::Failed)
+    );
+    assert_eq!(
+        node_status("preflight"),
+        Some(kr_protocol::automation::NodeStatus::Failed)
+    );
+    assert_eq!(
+        node_status("proposal"),
+        Some(kr_protocol::automation::NodeStatus::Paused)
+    );
+    assert!(
+        read.node_receipts
+            .iter()
+            .all(|receipt| receipt.output.0.is_none()),
+        "no node produced anything: nothing was applied"
+    );
 
     // Only the workflows journal is left above what the release before reads.
     updated.puts_the_stores_back_for_the_release_before();
