@@ -1563,7 +1563,7 @@ mod platform {
     use kr_protocol::identity::ProcessStartIdentity;
 
     use super::super::launch_instance::{
-        self, Ended, Facts, Mark, Processes, Request, Seen, end_marked_with,
+        self, Facts, Found, Mark, Processes, Seen, find_instance_with,
     };
     use super::{
         Check, ContentClass, Deadline, Exit, Operation, Outcome, Plan, Program, Ran, Sentence,
@@ -1845,8 +1845,8 @@ mod platform {
         // The launcher accepting the request is not the application having started, and a launcher
         // that did not answer may still have started something. The instance is looked for on every
         // path, and what is found is said on every path.
-        let ended = end_marked(&text, application, plan, deadline);
-        let outcome = launch_instance::outcome(application, &mark, ran.exit, &ended);
+        let found = find_instance(&text, application, plan, deadline);
+        let outcome = launch_instance::outcome(application, &mark, ran.exit, &found);
         Ran {
             check,
             facility: ran.facility,
@@ -1855,9 +1855,9 @@ mod platform {
         }
     }
 
-    /// Looks for the instance the launch check started, and asks it to end.
-    fn end_marked(mark: &str, application: &str, plan: &Plan, deadline: &Deadline) -> Ended {
-        end_marked_with(
+    /// Looks for the instance the launch check started, and reads what became of it.
+    fn find_instance(mark: &str, application: &str, plan: &Plan, deadline: &Deadline) -> Found {
+        find_instance_with(
             mark,
             application,
             &mut Machine {
@@ -1907,11 +1907,6 @@ mod platform {
                 executable: said("comm=")?,
                 arguments: said("args=")?,
             })
-        }
-
-        fn request_to_end(&mut self, _: &ProcessStartIdentity) -> Request {
-            // This build has no request to make, so the instance stays open and the answer names it.
-            Request::NotMade
         }
 
         fn state(&mut self, instance: &ProcessStartIdentity) -> ProcessState {
