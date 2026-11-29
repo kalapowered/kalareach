@@ -1326,7 +1326,8 @@ jobs:
       #     `transport`, `broker`, `gateway`, `live_ownership`, `agent_service`, `windows_inheritance`,
       #     `windows_environment`, `windows_pipes`, `connectors`, `launch_probe`, `command_backends`, `windows` (a real pseudo-console, a real PowerShell
       #     and a real job object), `question_bindings`, `questions_answer`, `authority`,
-      #     `persistence`, `snapshot`, `terminal`, `session`, `local_owner`, `input_lease`, `fence`,
+      #     `persistence`, `snapshot`, `terminal`, `session`, `local_owner`, `external_resources`,
+      #     `input_lease`, `fence`,
       #     `desktop`, `performance` and `host`, whose daemons start each worker as the shipping
       #     daemon does, through the environment's scheduled task;
       #   - the local endpoint, descriptors and process identity the host rests on: `kr-ipc`'s
@@ -2189,6 +2190,12 @@ jobs:
       - name: Test the local owner suite
         if: ${{ !cancelled() && matrix.part == 'second' }}
         run: cargo test --locked -p kr-worker --test local_owner
+
+      # The bounds of a program started outside the session's job, the closure's list of it and the
+      # worker's own refusals, where its desktop-bound branch is the one that admits.
+      - name: Test the external program suite
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test external_resources
 
       - name: Test the input lease suite
         if: ${{ !cancelled() && matrix.part == 'second' }}
