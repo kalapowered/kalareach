@@ -2970,18 +2970,20 @@ mod shutdown_tests {
             }
         }
 
-        /// Ends the shell by its identity and waits until it has ended. Its input is closed as
-        /// well, so that it ends of its own accord if the system will not signal it.
+        /// Ends the shell by its identity and waits until it has ended, without collecting it: it
+        /// is collected when this is dropped. Its input is closed as well, so that it ends of its
+        /// own accord if the system will not signal it.
         fn end(&mut self) {
+            use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
             let _ = kr_ipc::identity::stop_process(&self.identity, kr_ipc::identity::Stop::Kill);
             drop(self.child.stdin.take());
-            if let Some(pid) = i32::try_from(self.child.id())
-                .ok()
-                .and_then(rustix::process::Pid::from_raw)
-            {
-                let _ = rustix::process::waitid(
-                    rustix::process::WaitId::Pid(pid),
-                    rustix::process::WaitIdOptions::EXITED,
+            // Not collected: the process stays in the table, ended, and keeps its number and its
+            // group's until the guard is dropped, so that nothing can take the number while the
+            // table is read.
+            if let Some(pid) = i32::try_from(self.child.id()).ok().and_then(Pid::from_raw) {
+                let _ = waitid(
+                    WaitId::Pid(pid),
+                    WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
                 );
             }
         }
