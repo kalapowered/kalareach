@@ -39,10 +39,13 @@
 //! as one section of the run's evidence; it asserts no value.
 //!
 //! The case that names a live service (`a_phone_runs_a_live_call_through_the_managed_voice_service`)
-//! is the one case here that can spend an account's money, and it does so only when a person sets
-//! the variables that name the service, the account and the limits (see that case). It checks its
-//! limits before it creates anything, and a stand-in run of the same code shows each check and each
-//! assertion refusing what it must. No other test here makes a live provider call.
+//! reads the variables that name the service, the account and the limits (see that case), and
+//! refuses to create a call from them until a phone makes the call: a run from the environment
+//! stops at a named control before any request. The code that holds the limits and the assertions
+//! runs in this suite against a stand-in on this machine, where the reds show the controls that
+//! stop a call before it is created, and the assertions on its hold, its settled balance and its
+//! close. A pass here is a stand-in's pass: it shows nothing of a provider, a real account or a
+//! phone. No test here makes a live provider call.
 
 #![cfg(unix)]
 
@@ -60,6 +63,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kr_client::error::ClientError;
 use kr_client::services::ServiceFuture;
 use kr_client::services::voice::{
     ManagedVoiceService, VoiceClosure, VoiceMetadata, VoiceRefusal, VoiceRefusalReason,
@@ -70,6 +74,7 @@ use kr_controller::service::Clocks;
 use kr_controller::voice::VoiceModule;
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::envelope::ActionTarget;
+use kr_protocol::error::ErrorCode;
 use kr_protocol::hostinfo::configuration::ConfigurationDocument;
 use kr_protocol::ids::{EnvironmentId, SessionId};
 use kr_protocol::invitation::InviteGrantKind;
@@ -80,7 +85,7 @@ use kr_protocol::scalars::{CanonicalSet, Nullable};
 use kr_protocol::service::GatewayOrigin;
 use kr_protocol::voice::{
     VoiceGrantParams, VoicePrepareParams, VoicePrepareResult, VoiceStartOutcome, VoiceStartParams,
-    VoiceStopParams,
+    VoiceStopParams, VoiceStopResult,
 };
 use net_support::pairing::{self as calls, Signer};
 use net_support::{Host, proposal};
@@ -325,7 +330,8 @@ async fn read_figures(peer: &AudioPeer, since: Instant) -> serde_json::Value {
 ///
 /// It does not show the provider's own answer, the live model, a production broker origin, or what
 /// a phone's audio session does to a call. The peer that answers the offer is the application's own,
-/// marked as the provider's. No test here makes a live provider call or holds a provider key.
+/// marked as the provider's. It holds no provider key and makes no live provider call, and the one
+/// other case here that names a service refuses, from the environment, to create a call at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "started by scripts/e2e-voice-call-device.sh beside a simulator or an emulator"]
 async fn a_phone_is_paired_and_runs_a_call_against_a_real_host() {
@@ -599,10 +605,9 @@ const SECONDS_VARIABLE: &str = "KR_LIVE_VOICE_SECONDS";
 const RATE_VERSION_VARIABLE: &str = "KR_LIVE_VOICE_RATE_VERSION";
 const MAX_UNITS_VARIABLE: &str = "KR_LIVE_VOICE_MAX_UNITS";
 const BALANCE_BEFORE_VARIABLE: &str = "KR_LIVE_VOICE_BALANCE_BEFORE";
-/// The balance after the call, when it is known by then. A running process cannot be handed a
-/// variable it was not started with, so the balance read after the call may instead be written to
-/// the file this variable names, which the case waits for.
-const BALANCE_AFTER_VARIABLE: &str = "KR_LIVE_VOICE_BALANCE_AFTER";
+/// The file the balance after the call is written to, once the call is over. A running process
+/// cannot be handed a variable it was not started with, so the balance read after the call comes
+/// from a file that does not exist when the run starts, and that the case then waits for.
 const BALANCE_AFTER_FILE_VARIABLE: &str = "KR_LIVE_VOICE_BALANCE_AFTER_FILE";
 
 /// How long the case waits for the file that holds the balance after the call.
@@ -613,7 +618,7 @@ const LIVE_MINIMUM_SECONDS: u32 = 60;
 
 /// What a live run may spend and under which terms. Every value is named by the person who starts
 /// the run: there is no default and no shipped setting.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct LiveTerms {
     /// The service's origin.
     origin: String,
@@ -628,7 +633,30 @@ struct LiveTerms {
     max_units: u64,
     /// The account's settled balance before the call, read by the person.
     balance_before: u64,
+    /// The file the balance after the call is written to. It did not exist when the terms were
+    /// read, so a result in it was written for this call.
+    balance_after_file: PathBuf,
+    /// Whether the terms were read from the environment, which names a service that this case
+    /// does not make a call to until a phone makes it.
+    from_environment: bool,
 }
+
+impl std::fmt::Debug for LiveTerms {
+    /// The terms without the access token, which this case never renders.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LiveTerms")
+            .field("origin", &self.origin)
+            .field("seconds", &self.seconds)
+            .field("rate_version", &self.rate_version)
+            .field("max_units", &self.max_units)
+            .field("balance_before", &self.balance_before)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where the terms' variables are read from.
+type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 /// A limit that was not kept, or a term that was not given, found before anything is created. It is
 /// local: no request has been made when one of these is returned, so none of them says anything of
@@ -639,13 +667,21 @@ enum Control {
     NotGiven(&'static str),
     /// A variable that names a number does not hold one.
     NotANumber(&'static str),
+    /// The account's file is not there.
+    AccountFileMissing,
     /// The account's file is not a regular file that only its owner can read and write.
     AccountFileNotPrivate,
     /// The account's file holds no token.
     AccountFileEmpty,
+    /// The file the balance after the call is written to exists already, so what it holds could be
+    /// from another call.
+    BalanceAfterFileExists,
+    /// The terms were read from the environment, and this case creates no call from them until a
+    /// phone makes it.
+    CreationNeedsAPhone,
     /// The authorised seconds are fewer than the service accepts.
     SecondsBelowMinimum { seconds: u32 },
-    /// The call would be made with a synthetic offer, which only a stand-in on this machine takes.
+    /// The call would be made with a synthetic offer, and the origin is not plainly this machine's.
     OfferNeedsAPhone { origin: String },
     /// The host read no quote from the service.
     NoQuote { why: String },
@@ -667,6 +703,9 @@ enum Settled {
     /// The call was metered to the end and the charge is not the metered seconds, or the minimum,
     /// at the quoted rate, capped at the hold.
     OffTheRate { charged: u64, expected: u64 },
+    /// The service answered the close with the metering it last saw, not a final one, so the exact
+    /// charge cannot be shown.
+    NotFinal { usage_seconds: u64 },
 }
 
 /// What a call must show once it has been made.
@@ -678,7 +717,10 @@ enum Assertion {
     HoldCeiling { held: String, expected: u64 },
     /// The call runs under a version of the rate other than the quote's.
     RateVersion { answered: String, quoted: String },
-    /// The balance after the call was not given.
+    /// The service gave no answer to the close, because it refused it or did not answer in time.
+    /// The call may still be open and metering.
+    CloseNotConfirmed,
+    /// The balance after the call was not given, or is not a number.
     NoBalanceAfter,
     /// The settled balance is not what the call must leave.
     Settled(Settled),
@@ -694,6 +736,11 @@ enum Failure {
     /// The service refused the start. A refusal is an answer, whatever its reason: it says what the
     /// service decided, and nothing about what a call would cost.
     Refused(String),
+    /// The host or the connection answered the start with an error, by its code. The service
+    /// decided nothing, and the error says nothing of what it would have decided.
+    Client { code: ErrorCode, said: String },
+    /// The start's outcome is not known: the service may have created and held a call.
+    Unknown(String),
     /// The start answered something other than a running call, or the call could not be stopped.
     Start(String),
     /// The call ran and did not show what it must.
@@ -712,6 +759,15 @@ impl std::fmt::Display for Failure {
                 "the start was stopped on this machine and never sent: {why}"
             ),
             Self::Refused(why) => write!(formatter, "the service refused the start: {why}"),
+            Self::Client { code, said } => write!(
+                formatter,
+                "the start ended in a client error ({code:?}), not in an answer of the service: {said}"
+            ),
+            Self::Unknown(why) => write!(
+                formatter,
+                "the outcome of the start is not known, and the service may have created and held a \
+                 call: check the account before anything else: {why}"
+            ),
             Self::Start(why) => write!(formatter, "the call did not run: {why}"),
             Self::Call(assertion) => write!(formatter, "the call did not show: {assertion:?}"),
         }
@@ -719,24 +775,34 @@ impl std::fmt::Display for Failure {
 }
 
 /// A variable the run needs, or the control that says it is missing.
-fn given(name: &'static str) -> Result<String, Control> {
-    std::env::var(name)
-        .ok()
+fn given(lookup: Lookup<'_>, name: &'static str) -> Result<String, Control> {
+    lookup(name)
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         .ok_or(Control::NotGiven(name))
 }
 
 /// A variable the run needs, as a number.
-fn given_number<T: std::str::FromStr>(name: &'static str) -> Result<T, Control> {
-    given(name)?.parse().map_err(|_| Control::NotANumber(name))
+fn given_number<T: std::str::FromStr>(
+    lookup: Lookup<'_>,
+    name: &'static str,
+) -> Result<T, Control> {
+    given(lookup, name)?
+        .parse()
+        .map_err(|_| Control::NotANumber(name))
 }
 
 /// The access token an account's file holds. The file is the only place the token is named: it is
 /// never an argument, a variable or a line of output, and the case refuses a file that others can
 /// read.
 fn token_in(file: &Path) -> Result<String, Control> {
-    let metadata = std::fs::metadata(file).map_err(|_| Control::AccountFileNotPrivate)?;
+    let metadata = std::fs::metadata(file).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Control::AccountFileMissing
+        } else {
+            Control::AccountFileNotPrivate
+        }
+    })?;
     if !metadata.is_file() || metadata.permissions().mode() & 0o777 != 0o600 {
         return Err(Control::AccountFileNotPrivate);
     }
@@ -750,8 +816,14 @@ fn token_in(file: &Path) -> Result<String, Control> {
     Ok(token)
 }
 
-/// Whether `origin` names this machine's own loopback interface.
+/// Whether `origin` is one the host's transport accepts, and names this machine's own loopback
+/// interface. The transport's own parser reads it first, so that this control and the transport
+/// read one origin the same way. That the host would reach a stand-in there is not shown: a local
+/// broker or a reverse proxy answers on a loopback address too.
 fn on_this_machine(origin: &str) -> bool {
+    if GatewayOrigin::new(origin).is_err() {
+        return false;
+    }
     let authority = origin
         .split_once("://")
         .map_or(origin, |(_, rest)| rest)
@@ -781,28 +853,47 @@ struct Quote {
 }
 
 impl LiveTerms {
-    /// The terms a person gave, or the first one that is missing or unusable.
+    /// The terms a person gave in the environment, or the first one that is missing or unusable.
     fn from_env() -> Result<Self, Control> {
+        Self::from_lookup(&|name| std::env::var(name).ok())
+    }
+
+    /// The terms `lookup` gives, or the first one that is missing or unusable. The file the balance
+    /// after the call is written to is checked here, before any request: it must be named, and it
+    /// must not exist, since a result already in it is not one of this call.
+    fn from_lookup(lookup: Lookup<'_>) -> Result<Self, Control> {
+        let balance_after_file = PathBuf::from(given(lookup, BALANCE_AFTER_FILE_VARIABLE)?);
+        if std::fs::symlink_metadata(&balance_after_file).is_ok() {
+            return Err(Control::BalanceAfterFileExists);
+        }
         Ok(Self {
-            seconds: given_number(SECONDS_VARIABLE)?,
-            origin: given(ORIGIN_VARIABLE)?,
-            token: token_in(Path::new(&given(ACCOUNT_FILE_VARIABLE)?))?,
-            rate_version: given(RATE_VERSION_VARIABLE)?,
-            max_units: given_number(MAX_UNITS_VARIABLE)?,
-            balance_before: given_number(BALANCE_BEFORE_VARIABLE)?,
+            seconds: given_number(lookup, SECONDS_VARIABLE)?,
+            origin: given(lookup, ORIGIN_VARIABLE)?,
+            token: token_in(Path::new(&given(lookup, ACCOUNT_FILE_VARIABLE)?))?,
+            rate_version: given(lookup, RATE_VERSION_VARIABLE)?,
+            max_units: given_number(lookup, MAX_UNITS_VARIABLE)?,
+            balance_before: given_number(lookup, BALANCE_BEFORE_VARIABLE)?,
+            balance_after_file,
+            from_environment: true,
         })
     }
 
     /// The controls that need nothing from the service.
     fn local_controls(&self) -> Result<(), Control> {
+        // A service the environment names may be a real one, and the call this case makes would
+        // carry an offer that no connection stands behind. Nothing is created from such terms until
+        // a phone makes the call.
+        if self.from_environment {
+            return Err(Control::CreationNeedsAPhone);
+        }
         if self.seconds < LIVE_MINIMUM_SECONDS {
             return Err(Control::SecondsBelowMinimum {
                 seconds: self.seconds,
             });
         }
-        // This revision makes the call itself, with an offer that is not a real connection's, so it
-        // reaches nothing but a stand-in on this machine. A phone's own offer is what a provider
-        // answers.
+        // The call is made here, with an offer that is not a real connection's. An origin that is
+        // not plainly this machine's is refused. An origin that is plainly local can still be a
+        // broker that forwards to a service, so this is a second line and not the first.
         if !on_this_machine(&self.origin) {
             return Err(Control::OfferNeedsAPhone {
                 origin: self.origin.clone(),
@@ -844,7 +935,10 @@ impl LiveTerms {
 
 /// What the live case's host saw its managed service do: the managed service the daemon builds from
 /// its configuration document, which this stands in front of so that the answers of a start and a
-/// close can be read. It sends a start on only when the start asks for what the run allows.
+/// close can be read. It sends a start on only when the start asks for what the run allows, under
+/// the terms the run accepted: it reads the service's rate again right before the start, and the
+/// start goes on only if the rate is the one accepted and the whole duration at it is within the
+/// most the run allows.
 struct Observing {
     /// The service the daemon itself would have built.
     inner: Arc<dyn ManagedVoiceService>,
@@ -852,6 +946,10 @@ struct Observing {
     most_seconds: u32,
     /// The version of the rate a start must name.
     rate_version: String,
+    /// The most the hold of a call may be, in minor units.
+    max_units: u64,
+    /// The quote the run accepted, once it passed its controls. No start goes on before it.
+    accepted: Mutex<Option<Quote>>,
     seen: Mutex<Observed>,
 }
 
@@ -880,8 +978,15 @@ impl Observing {
             inner,
             most_seconds: terms.seconds,
             rate_version: terms.rate_version.clone(),
+            max_units: terms.max_units,
+            accepted: Mutex::new(None),
             seen: Mutex::new(Observed::default()),
         }
+    }
+
+    /// Takes `quote` as the terms a start must still find when it is made.
+    fn accept(&self, quote: Quote) {
+        *self.accepted.lock().expect("the accepted quote") = Some(quote);
     }
 
     fn seen(&self) -> std::sync::MutexGuard<'_, Observed> {
@@ -907,6 +1012,50 @@ impl Observing {
         }
         None
     }
+
+    /// Why a start may not be sent on when the rate it would run under is not the one accepted. The
+    /// rate is read again here, and only the service's own answer to that read counts: the version
+    /// alone does not bind the price.
+    async fn stops_for_the_rate(&self, request: &VoiceSessionRequest) -> Option<String> {
+        let accepted = self.accepted.lock().expect("the accepted quote").clone();
+        let Some(accepted) = accepted else {
+            return Some("no quote was accepted before the start".to_owned());
+        };
+        let now = match self.inner.metadata().await {
+            Ok(Some(metadata)) => metadata.rate,
+            Ok(None) => return Some("the service publishes no terms now".to_owned()),
+            Err(error) => {
+                return Some(format!(
+                    "the rate could not be read again before the start: {error:?}"
+                ));
+            }
+        };
+        let Some(price) = now.amount_per_second() else {
+            return Some("the rate read again is not one that can be shown".to_owned());
+        };
+        if now.version != accepted.version {
+            return Some(format!(
+                "the rate table moved after it was accepted: it was version {} and is now version {}",
+                accepted.version, now.version
+            ));
+        }
+        let units = u64::from(request.duration_seconds).checked_mul(price);
+        if units.is_none_or(|units| units > self.max_units) {
+            return Some(format!(
+                "{} seconds at the {price} per second now quoted are more than the {} units this \
+                 run may spend",
+                request.duration_seconds, self.max_units
+            ));
+        }
+        if price != accepted.minor_units_per_second {
+            return Some(format!(
+                "the price moved under version {} after it was accepted: it was {} per second and \
+                 is now {price}",
+                accepted.version, accepted.minor_units_per_second
+            ));
+        }
+        None
+    }
 }
 
 impl ManagedVoiceService for Observing {
@@ -916,7 +1065,11 @@ impl ManagedVoiceService for Observing {
 
     fn start<'a>(&'a self, request: &'a VoiceSessionRequest) -> ServiceFuture<'a, VoiceStart> {
         Box::pin(async move {
-            if let Some(why) = self.stops(request) {
+            let stopped = match self.stops(request) {
+                Some(why) => Some(why),
+                None => self.stops_for_the_rate(request).await,
+            };
+            if let Some(why) = stopped {
                 self.seen().blocked.push(why.clone());
                 return Ok(VoiceStart::Refused(Box::new(VoiceRefusal {
                     reason: VoiceRefusalReason::InvalidRequest,
@@ -983,8 +1136,8 @@ struct Evidence {
     requested_seconds: u32,
     /// The most the account could be charged: the hold's ceiling.
     ceiling: u64,
-    /// What the close was answered with, when the host closed the call.
-    closure: Option<VoiceClosure>,
+    /// What the service answered the host's close with.
+    closure: VoiceClosure,
 }
 
 impl std::fmt::Debug for Evidence {
@@ -994,10 +1147,7 @@ impl std::fmt::Debug for Evidence {
             .field("quote", &self.quote)
             .field("requested_seconds", &self.requested_seconds)
             .field("ceiling", &self.ceiling)
-            .field(
-                "metered_seconds",
-                &self.closure.as_ref().map(|closure| closure.usage_seconds),
-            )
+            .field("metered_seconds", &self.closure.usage_seconds)
             .finish_non_exhaustive()
     }
 }
@@ -1081,6 +1231,7 @@ async fn make_the_call(
         .await
         .map_err(|error| Failure::Start(format!("no preparation: {error:?}")))?;
     let quote = terms.quote_controls(&prepared).map_err(Failure::Control)?;
+    observing.accept(quote.clone());
     eprintln!(
         "live quote: rate version {}, {} per second, request minimum {} s, billing minimum {} s",
         quote.version,
@@ -1107,16 +1258,19 @@ async fn make_the_call(
         return Err(Failure::Blocked(why.clone()));
     }
     let outcome = started
-        .map_err(|error| Failure::Refused(format!("{error:?}")))?
+        .map_err(|error| start_failure(&error))?
         .to_typed::<kr_protocol::voice::VoiceStartResult>()
         .map_err(|error| Failure::Start(format!("an unreadable start result: {error:?}")))?
         .outcome;
     let call = match outcome {
         VoiceStartOutcome::Started { session } => session,
         VoiceStartOutcome::Unavailable { reason, .. } => return Err(Failure::Refused(reason)),
+        VoiceStartOutcome::CreationUnknown { message, .. } => {
+            return Err(Failure::Unknown(message));
+        }
         other => return Err(Failure::Start(format!("{other:?}"))),
     };
-    mutate_voice(
+    let stopped = mutate_voice(
         &session,
         environment_id,
         Method::VoiceStop,
@@ -1125,7 +1279,14 @@ async fn make_the_call(
         },
     )
     .await
-    .map_err(|error| Failure::Start(format!("the call did not stop: {error:?}")))?;
+    .map_err(|error| Failure::Start(format!("the call did not stop: {error:?}")))?
+    .to_typed::<VoiceStopResult>()
+    .map_err(|error| Failure::Start(format!("an unreadable stop result: {error:?}")))?;
+    // A close the service refused or did not answer leaves the call possibly open and metering,
+    // which is the finding, and a balance read after it would show nothing of the call's charge.
+    if !stopped.broker_notified {
+        return Err(Failure::Call(Assertion::CloseNotConfirmed));
+    }
 
     let seen = observing.seen();
     let (Some(VoiceStart::Started(answer)), Some(requested_seconds)) =
@@ -1133,18 +1294,41 @@ async fn make_the_call(
     else {
         return Err(Failure::Call(Assertion::NoCall));
     };
+    // A close the host was told was confirmed was answered, and the answer was recorded before
+    // the host was told.
+    let Some(closure) = seen.closures.last().cloned() else {
+        return Err(Failure::Start(
+            "the host reports a confirmed close and no answer to it was recorded".to_owned(),
+        ));
+    };
     Ok(assert_the_answer(answer, *requested_seconds, &quote)?.with(
         quote.clone(),
         *requested_seconds,
-        seen.closures.last().cloned(),
+        closure,
     ))
+}
+
+/// What a start's error from the host or the connection is. A refusal that the service itself
+/// typed is the service's answer; an error whose code says the outcome is unknown is called
+/// unknown, since the service may have created and held a call; anything else is a client error,
+/// reported by its code, since it says nothing of what the service decided.
+fn start_failure(error: &ClientError) -> Failure {
+    let said = format!("{error:?}");
+    match error {
+        ClientError::Refused { .. } => Failure::Refused(said),
+        _ if error.code() == ErrorCode::OutcomeUnknown => Failure::Unknown(said),
+        _ => Failure::Client {
+            code: error.code(),
+            said,
+        },
+    }
 }
 
 /// The hold of a call's answer, once it is shown to be what the quote says it must be.
 struct Held(u64);
 
 impl Held {
-    fn with(self, quote: Quote, requested_seconds: u32, closure: Option<VoiceClosure>) -> Evidence {
+    fn with(self, quote: Quote, requested_seconds: u32, closure: VoiceClosure) -> Evidence {
         Evidence {
             quote,
             requested_seconds,
@@ -1179,9 +1363,11 @@ fn assert_the_answer(
 }
 
 /// The assertions of the settled balance: the account was charged at least the provider's minimum at
-/// the quoted rate and at most the hold, and, once the service finalised the call's metering,
-/// exactly the larger of the metered seconds and that minimum at the quoted rate, capped at the
+/// the quoted rate and at most the hold, the service finalised the call's metering, and the charge
+/// is exactly the larger of the metered seconds and that minimum at the quoted rate, capped at the
 /// hold. A call stopped at 15 seconds is charged no more than 15 units only if the minimum is 15.
+/// A close answered with metering that is not final fails here: without a final figure the exact
+/// charge cannot be shown, and a pass on the bounds alone would be a pass without it.
 fn assert_the_settlement(
     terms: &LiveTerms,
     evidence: &Evidence,
@@ -1202,18 +1388,18 @@ fn assert_the_settlement(
             ceiling: evidence.ceiling,
         });
     }
-    if let Some(closure) = evidence
-        .closure
-        .as_ref()
-        .filter(|closure| !closure.usage_provisional)
-    {
-        let billed = closure
-            .usage_seconds
-            .max(u64::from(evidence.quote.billing_minimum_seconds));
-        let expected = (billed * rate).min(evidence.ceiling);
-        if charged != expected {
-            return Err(Settled::OffTheRate { charged, expected });
-        }
+    let closure = &evidence.closure;
+    if closure.usage_provisional {
+        return Err(Settled::NotFinal {
+            usage_seconds: closure.usage_seconds,
+        });
+    }
+    let billed = closure
+        .usage_seconds
+        .max(u64::from(evidence.quote.billing_minimum_seconds));
+    let expected = (billed * rate).min(evidence.ceiling);
+    if charged != expected {
+        return Err(Settled::OffTheRate { charged, expected });
     }
     Ok(())
 }
@@ -1242,13 +1428,16 @@ where
     Ok(evidence)
 }
 
-/// The balance after the call, which the person reads once it is over: from the variable if it was
-/// known when the case started, or from the file the variable names, which the case waits for.
-async fn balance_read_after_the_call() -> Option<u64> {
-    if let Ok(after) = given_number::<u64>(BALANCE_AFTER_VARIABLE) {
-        return Some(after);
-    }
-    let file = PathBuf::from(given(BALANCE_AFTER_FILE_VARIABLE).ok()?);
+/// The balance after the call, which the person reads once it is over and writes to the file the
+/// terms name. The file did not exist when the terms were read, so a number in it was written for
+/// this call. The wait starts after the call is over and the host is down, and the file is named
+/// first, since the run's output shows it only with `--nocapture`.
+async fn balance_read_after_the_call(file: PathBuf) -> Option<u64> {
+    eprintln!(
+        "waiting up to {} s for the balance after the call in {}",
+        BALANCE_WAIT.as_secs(),
+        file.display()
+    );
     if !appears(&file, BALANCE_WAIT).await {
         return None;
     }
@@ -1264,56 +1453,66 @@ async fn balance_read_after_the_call() -> Option<u64> {
 /// (`KR_LIVE_VOICE_SECONDS`, at least the service's minimum of 60), the version of the rate they
 /// approved (`KR_LIVE_VOICE_RATE_VERSION`), the most the hold may be in minor units
 /// (`KR_LIVE_VOICE_MAX_UNITS`) and the account's settled balance before the call
-/// (`KR_LIVE_VOICE_BALANCE_BEFORE`); the balance after the call is read from
-/// `KR_LIVE_VOICE_BALANCE_AFTER`, or from the file `KR_LIVE_VOICE_BALANCE_AFTER_FILE` names. No
-/// stand-in is started: the host's own sign-in is the token the file holds, which is not the
-/// owner's own browser sign-in, and which this case does not show.
+/// (`KR_LIVE_VOICE_BALANCE_BEFORE`) and the file the balance after the call is written to
+/// (`KR_LIVE_VOICE_BALANCE_AFTER_FILE`, which must not exist when the run starts, so that a number
+/// in it was written for this call, and which the person writes whole once the call is over; the
+/// run names it only with `--nocapture`). No stand-in is started: the host's own sign-in is the
+/// token the file holds, which is not the owner's own browser sign-in, and which this case does
+/// not show.
 ///
-/// Every control that needs nothing from the service is checked first, and the quote the host reads
-/// (it creates nothing) is checked next: its rate version is the approved one, and the whole
-/// authorised duration at its rate is within the most allowed. Only then is a call started. The
-/// start is sent on only if it asks for seconds within the run's limits and names the approved rate
-/// version. The assertions are that the service holds exactly the authorised seconds at the quoted
-/// rate before it answers, that the answer names the quote's rate version, and that the balance
-/// fell by at least the provider's minimum at the quoted rate and at most the hold, and, once the
-/// service says the metering is final, by exactly the larger of the seconds metered and that
-/// minimum, at the quoted rate, capped at the hold. A refusal of the start fails the case: it says
-/// what the service decided, and nothing about the cost of a call.
+/// In this revision a run from the environment stops at a named control, `CreationNeedsAPhone`,
+/// before any request: the call would be made by the host's paired device in this process, with an
+/// offer that no connection stands behind, and nothing is created from terms that name a service
+/// until a phone makes the call. What a pass means here is what the same code shows against a
+/// stand-in on this machine, in the reds of this suite.
 ///
-/// In this revision the host's paired device makes the call in this process, with an offer that is
-/// no connection's, so the case refuses any origin but one on this machine: a provider answers only
-/// a phone's own offer. It does not show a delegation by the model, a real phone, or a shipped
-/// default origin.
+/// The code the case runs, against a stand-in, checks every control that needs nothing from the
+/// service first, and then the quote the host reads (it creates nothing): its rate version is the
+/// approved one, and the whole authorised duration at its rate is within the most allowed. Only
+/// then is a call started. Right before the start the rate is read again, and the start is sent on
+/// only if it asks for seconds within the run's limits, names the approved rate version, and finds
+/// the version and the price that were accepted, with the whole duration at that price within the
+/// most allowed. The assertions are that the service holds exactly the authorised seconds at the
+/// quoted rate before it answers, that the answer names the quote's rate version, that the service
+/// confirmed the host's close with final metering, and that the balance fell by at least the
+/// provider's minimum at the quoted rate and at most the hold, and by exactly the larger of the
+/// seconds metered and that minimum, at the quoted rate, capped at the hold. A refusal of the start
+/// fails the case: it says what the service decided, and nothing about the cost of a call.
+///
+/// It does not show the provider's session and its model, the media, the phone's own stop, the
+/// revocation of the call's grant, or the service's confirmation of the close under a real
+/// account; those need the phone's call. It does not show a delegation by the model, a real phone,
+/// or a shipped default origin. The reds show the controls on the terms, the guards on a start, and
+/// the assertions on the hold, the settlement and the close; they do not show the assertion that the
+/// answer names the quote's rate version.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "names a managed voice service and an account by variables, and is run by hand"]
 async fn a_phone_runs_a_live_call_through_the_managed_voice_service() {
     let terms = LiveTerms::from_env()
         .map_err(Failure::Control)
         .unwrap_or_else(|failure| panic!("{failure}"));
-    let evidence = live_leg(&terms, balance_read_after_the_call)
+    let after = terms.balance_after_file.clone();
+    let evidence = live_leg(&terms, || balance_read_after_the_call(after))
         .await
         .unwrap_or_else(|failure| panic!("{failure}"));
     eprintln!(
-        "live call: {} s asked for, hold {} units, closure {}",
+        "live call at {}: {} s asked for, hold {} units, closure {} s metered, {}",
+        terms.origin,
         evidence.requested_seconds,
         evidence.ceiling,
-        evidence
-            .closure
-            .as_ref()
-            .map_or("none".to_owned(), |closure| format!(
-                "{} s metered, {}",
-                closure.usage_seconds,
-                if closure.usage_provisional {
-                    "provisional"
-                } else {
-                    "final"
-                }
-            ))
+        evidence.closure.usage_seconds,
+        if evidence.closure.usage_provisional {
+            "provisional"
+        } else {
+            "final"
+        }
     );
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     fn conditions() -> record::Conditions {
@@ -1379,6 +1578,8 @@ mod tests {
             rate_version: "2026-09".to_owned(),
             max_units: 60,
             balance_before: 1_000,
+            balance_after_file: PathBuf::from("balance-after"),
+            from_environment: false,
         }
     }
 
@@ -1389,6 +1590,56 @@ mod tests {
             Some(stand_in.balance().unwrap_or(terms.balance_before))
         })
         .await
+    }
+
+    /// The environment of a run: every term, naming `origin`, and a private account file and a
+    /// balance file that does not exist in `directory`.
+    fn environment(directory: &Path, origin: &str) -> HashMap<&'static str, String> {
+        let account = directory.join("account");
+        write_private(&account, "an-access-token\n");
+        HashMap::from([
+            (ORIGIN_VARIABLE, origin.to_owned()),
+            (ACCOUNT_FILE_VARIABLE, account.display().to_string()),
+            (SECONDS_VARIABLE, "60".to_owned()),
+            (RATE_VERSION_VARIABLE, "2026-09".to_owned()),
+            (MAX_UNITS_VARIABLE, "60".to_owned()),
+            (BALANCE_BEFORE_VARIABLE, "1000".to_owned()),
+            (
+                BALANCE_AFTER_FILE_VARIABLE,
+                directory.join("after").display().to_string(),
+            ),
+        ])
+    }
+
+    /// The terms `variables` give.
+    fn terms_from(variables: &HashMap<&'static str, String>) -> Result<LiveTerms, Control> {
+        LiveTerms::from_lookup(&|name| variables.get(name).cloned())
+    }
+
+    /// One HTTP POST to the stand-in with the host's token, and the whole answer.
+    async fn post(origin: &str, path: &str, body: &str) -> String {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let address = origin.strip_prefix("http://").expect("an http origin");
+        let mut stream = tokio::net::TcpStream::connect(address)
+            .await
+            .expect("the stand-in answers");
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nhost: {address}\r\nauthorization: Bearer {}\r\n\
+             content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            voice_support::HOST_TOKEN,
+            body.len()
+        );
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("the request is written");
+        let mut answer = String::new();
+        stream
+            .read_to_string(&mut answer)
+            .await
+            .expect("the answer is read");
+        answer
     }
 
     /// The control of the live leg: against a stand-in that holds, meters and settles as the quote
@@ -1417,6 +1668,11 @@ mod tests {
         );
         assert_eq!(evidence.requested_seconds, 60);
         assert_eq!(evidence.ceiling, 60);
+        assert_eq!(evidence.closure.usage_seconds, 20);
+        assert!(
+            !evidence.closure.usage_provisional,
+            "the close was answered with final metering"
+        );
         assert_eq!(stand_in.balance(), Some(980));
         assert_eq!(stand_in.count("/api/voice/sessions"), 1);
     }
@@ -1561,6 +1817,404 @@ mod tests {
         );
     }
 
+    /// Red 7: terms read from the environment create no call from the case until a phone makes it:
+    /// the leg stops at a named control, though every term is valid and the origin is a stand-in
+    /// on this machine that would have answered, and nothing is asked of the service.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn terms_read_from_the_environment_create_no_call_until_a_phone_makes_it() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        let directory = tempfile::tempdir().expect("a directory");
+        let terms = terms_from(&environment(directory.path(), stand_in.origin()))
+            .expect("terms every variable of which is valid");
+
+        let failure = leg(&terms, &stand_in)
+            .await
+            .expect_err("no call is created");
+
+        assert_eq!(failure, Failure::Control(Control::CreationNeedsAPhone));
+        assert!(
+            stand_in.seen().is_empty(),
+            "nothing was asked of the service"
+        );
+    }
+
+    /// Red 8: the file the balance after the call is written to is named, and does not exist, before
+    /// any request; the variable form of that balance is not read.
+    #[test]
+    fn the_file_for_the_balance_after_the_call_is_required_and_must_not_exist() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let mut variables = environment(directory.path(), "http://127.0.0.1:8787");
+
+        variables.remove(BALANCE_AFTER_FILE_VARIABLE);
+        variables.insert("KR_LIVE_VOICE_BALANCE_AFTER", "980".to_owned());
+        assert_eq!(
+            terms_from(&variables).expect_err("no file is named"),
+            Control::NotGiven(BALANCE_AFTER_FILE_VARIABLE)
+        );
+
+        let existing = directory.path().join("existing");
+        write_private(&existing, "980");
+        variables.insert(BALANCE_AFTER_FILE_VARIABLE, existing.display().to_string());
+        assert_eq!(
+            terms_from(&variables).expect_err("a result is there already"),
+            Control::BalanceAfterFileExists
+        );
+
+        let link = directory.path().join("link");
+        std::os::unix::fs::symlink(directory.path().join("nowhere"), &link)
+            .expect("a link to nothing");
+        variables.insert(BALANCE_AFTER_FILE_VARIABLE, link.display().to_string());
+        assert_eq!(
+            terms_from(&variables).expect_err("a link is a path that exists"),
+            Control::BalanceAfterFileExists
+        );
+    }
+
+    /// Red 9: the terms' own rendering never holds the account's token.
+    #[test]
+    fn the_terms_do_not_render_the_accounts_token() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let terms = terms_from(&environment(directory.path(), "http://127.0.0.1:8787"))
+            .expect("terms every variable of which is valid");
+
+        let rendered = format!("{terms:?}");
+
+        assert!(rendered.contains("LiveTerms"), "{rendered}");
+        assert!(!rendered.contains("an-access-token"), "{rendered}");
+    }
+
+    /// Red 10: a service that publishes no quote the host can read fails at a control, before any
+    /// start, here because the account's token is not one it accepts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_service_that_gives_no_quote_fails_at_a_control_before_a_start() {
+        let stand_in = StandIn::start().await;
+        let mut terms = terms_for(&stand_in);
+        terms.token = "a-token-nobody-issued".to_owned();
+
+        let failure = leg(&terms, &stand_in).await.expect_err("no quote");
+
+        assert!(
+            matches!(failure, Failure::Control(Control::NoQuote { .. })),
+            "{failure}"
+        );
+        assert_eq!(
+            stand_in.count("/api/voice/sessions"),
+            0,
+            "no start was sent"
+        );
+    }
+
+    /// Red 11: a price that moves under the accepted version between the quote and the start, to
+    /// more than the person allows, stops the start on this machine. The service is not asked to
+    /// create anything and holds nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_price_that_rises_above_the_ceiling_before_the_start_stops_it_on_this_machine() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        stand_in.move_the_rate_after_rate_reads(1, "2026-09", 2);
+        let terms = terms_for(&stand_in);
+
+        let failure = leg(&terms, &stand_in).await.expect_err("the price moved");
+
+        let Failure::Blocked(why) = &failure else {
+            panic!("the start is stopped here: {failure}");
+        };
+        assert!(why.contains("this run may spend"), "{why}");
+        assert_eq!(stand_in.count("/api/voice/sessions"), 0, "no creation");
+        assert_eq!(stand_in.held(), None, "nothing is held");
+        assert_eq!(stand_in.balance(), Some(1_000));
+    }
+
+    /// Red 12: a price that moves under the accepted version to one the person's ceiling would
+    /// still cover is not the price that was accepted, and stops the start all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_price_that_moves_within_the_ceiling_before_the_start_stops_it_on_this_machine() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        stand_in.move_the_rate_after_rate_reads(1, "2026-09", 2);
+        let mut terms = terms_for(&stand_in);
+        terms.max_units = 200;
+
+        let failure = leg(&terms, &stand_in).await.expect_err("the price moved");
+
+        let Failure::Blocked(why) = &failure else {
+            panic!("the start is stopped here: {failure}");
+        };
+        assert!(why.contains("the price moved under version"), "{why}");
+        assert_eq!(stand_in.count("/api/voice/sessions"), 0, "no creation");
+        assert_eq!(stand_in.held(), None, "nothing is held");
+    }
+
+    /// Red 13: a rate table that is replaced between the quote and the start, at the same price,
+    /// stops the start on this machine.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_rate_table_replaced_before_the_start_stops_it_on_this_machine() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        stand_in.move_the_rate_after_rate_reads(1, "2026-10", 1);
+        let terms = terms_for(&stand_in);
+
+        let failure = leg(&terms, &stand_in).await.expect_err("the table moved");
+
+        let Failure::Blocked(why) = &failure else {
+            panic!("the start is stopped here: {failure}");
+        };
+        assert!(why.contains("the rate table moved"), "{why}");
+        assert_eq!(stand_in.count("/api/voice/sessions"), 0, "no creation");
+        assert_eq!(stand_in.held(), None, "nothing is held");
+    }
+
+    /// Red 14: the stand-in's creation compares the version a request names with the rate it quotes
+    /// before it holds anything, as the service does: another version is answered with the quote as
+    /// it is and nothing is held, and the version it quotes is created and held.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_stand_ins_creation_refuses_another_rate_version_before_it_holds_anything() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        let create = |version: &'static str| {
+            let origin = stand_in.origin().to_owned();
+            async move {
+                post(
+                    &origin,
+                    "/api/voice/sessions",
+                    &serde_json::json!({
+                        "offerSdp": "v=0\r\n",
+                        "durationSeconds": 60,
+                        "expectedRateVersion": version,
+                    })
+                    .to_string(),
+                )
+                .await
+            }
+        };
+
+        let stale = create("2026-08").await;
+        assert!(stale.starts_with("HTTP/1.1 409"), "{stale}");
+        assert!(stale.contains("rate_changed"), "{stale}");
+        assert!(stale.contains("2026-09"), "the quote as it is: {stale}");
+        assert_eq!(stand_in.held(), None, "a refused creation holds nothing");
+
+        let current = create("2026-09").await;
+        assert!(current.starts_with("HTTP/1.1 200"), "{current}");
+        assert_eq!(stand_in.held(), Some(60), "a creation holds the ceiling");
+    }
+
+    /// Red 15: a close the service refuses fails the leg on the close, at once: the call may still be
+    /// open and metering, and no balance is read for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_close_the_service_refuses_fails_the_leg_on_the_close() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        stand_in.refuse_the_hosts_closes();
+        let terms = terms_for(&stand_in);
+
+        let failure = leg(&terms, &stand_in).await.expect_err("a refused close");
+
+        assert_eq!(failure, Failure::Call(Assertion::CloseNotConfirmed));
+        assert_eq!(
+            stand_in.count("/api/voice/sessions/call-1/close"),
+            1,
+            "the close was sent"
+        );
+        assert_eq!(stand_in.balance(), Some(1_000), "nothing settled");
+    }
+
+    /// Red 16: a close the service does not answer in time fails the leg on the close, as a refused
+    /// one does. The stand-in lets the held close go once the host has given up on it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_close_the_service_does_not_answer_in_time_fails_the_leg_on_the_close() {
+        let stand_in = Arc::new(StandIn::start().await);
+        stand_in.keep_a_ledger(1_000, 20);
+        stand_in.hold_closes();
+        let release = tokio::spawn({
+            let stand_in = Arc::clone(&stand_in);
+            async move {
+                tokio::time::sleep(Duration::from_secs(11)).await;
+                stand_in.release_closes();
+            }
+        });
+        let terms = terms_for(&stand_in);
+
+        let failure = leg(&terms, &stand_in)
+            .await
+            .expect_err("an unanswered close");
+        stand_in.release_closes();
+        release.abort();
+
+        assert_eq!(failure, Failure::Call(Assertion::CloseNotConfirmed));
+        assert_eq!(
+            stand_in.count("/api/voice/sessions/call-1/close"),
+            1,
+            "the close was sent"
+        );
+    }
+
+    /// Red 17: a close answered with metering that is not final fails the leg on that, though the
+    /// balance is within the bounds: without a final figure the exact charge is not shown.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_close_answered_with_metering_that_is_not_final_fails_the_leg_on_it() {
+        let stand_in = StandIn::start().await;
+        let terms = terms_for(&stand_in);
+
+        let failure = live_leg(&terms, || async { Some(980) })
+            .await
+            .expect_err("metering that is not final");
+
+        assert_eq!(
+            failure,
+            Failure::Call(Assertion::Settled(Settled::NotFinal { usage_seconds: 0 }))
+        );
+    }
+
+    /// Red 18: a service that settles the whole hold whatever was metered fails the leg on the exact
+    /// charge. The charge of 60 is within the bounds, so only the equality stops it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_service_that_settles_the_whole_hold_fails_the_leg_on_the_exact_charge() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        stand_in.settle_the_whole_hold();
+        let terms = terms_for(&stand_in);
+
+        let failure = leg(&terms, &stand_in)
+            .await
+            .expect_err("an off-rate charge");
+
+        assert_eq!(
+            failure,
+            Failure::Call(Assertion::Settled(Settled::OffTheRate {
+                charged: 60,
+                expected: 20
+            }))
+        );
+    }
+
+    /// Red 19: a balance that rose, and one that fell by more than the hold, each fail the leg on
+    /// the balance.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_balance_that_rose_or_fell_by_more_than_the_hold_fails_the_leg() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        let terms = terms_for(&stand_in);
+
+        let rose = live_leg(&terms, || async { Some(1_001) })
+            .await
+            .expect_err("a rise");
+        assert_eq!(
+            rose,
+            Failure::Call(Assertion::Settled(Settled::Rose {
+                before: 1_000,
+                after: 1_001
+            }))
+        );
+
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        let terms = terms_for(&stand_in);
+        let too_much = live_leg(&terms, || async { Some(939) })
+            .await
+            .expect_err("more than the hold");
+        assert_eq!(
+            too_much,
+            Failure::Call(Assertion::Settled(Settled::AboveCeiling {
+                charged: 61,
+                ceiling: 60
+            }))
+        );
+    }
+
+    /// Red 20: a start whose answer is lost on the way back is an unknown outcome, said so: the
+    /// service may have created and held a call.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_start_whose_answer_is_lost_is_reported_as_an_unknown_outcome() {
+        let stand_in = StandIn::start().await;
+        stand_in.lose_creation_answers(true);
+        let terms = terms_for(&stand_in);
+
+        let failure = leg(&terms, &stand_in)
+            .await
+            .expect_err("an unknown outcome");
+
+        assert!(matches!(failure, Failure::Unknown(_)), "{failure}");
+        assert!(failure.to_string().contains("not known"), "{failure}");
+        assert_eq!(
+            stand_in.count("/api/voice/sessions"),
+            1,
+            "the creation reached the service"
+        );
+    }
+
+    /// Red 21: an error of the host or the connection is reported with its code, and not as an
+    /// answer of the service; the service's own typed refusal stays a refusal.
+    #[test]
+    fn a_client_error_is_reported_by_its_code_and_not_as_a_refusal_of_the_service() {
+        let failure = start_failure(&ClientError::ConnectionEnded);
+
+        let Failure::Client { code, .. } = &failure else {
+            panic!("a client error is not a refusal of the service: {failure}");
+        };
+        assert_eq!(*code, ErrorCode::ResourceUnavailable);
+        assert!(!matches!(failure, Failure::Refused(_)));
+    }
+
+    /// A service that is asked nothing a start may depend on: every call is an error.
+    #[derive(Debug)]
+    struct Unasked;
+
+    impl ManagedVoiceService for Unasked {
+        fn metadata(&self) -> ServiceFuture<'_, Option<VoiceMetadata>> {
+            Box::pin(async { Err(ClientError::ConnectionEnded) })
+        }
+
+        fn start<'a>(&'a self, _: &'a VoiceSessionRequest) -> ServiceFuture<'a, VoiceStart> {
+            Box::pin(async { Err(ClientError::ConnectionEnded) })
+        }
+
+        fn close<'a>(&'a self, _: &'a str) -> ServiceFuture<'a, VoiceClosure> {
+            Box::pin(async { Err(ClientError::ConnectionEnded) })
+        }
+
+        fn call_is_open<'a>(&'a self, _: &'a str) -> ServiceFuture<'a, bool> {
+            Box::pin(async { Err(ClientError::ConnectionEnded) })
+        }
+
+        fn provider(&self) -> String {
+            "unasked".to_owned()
+        }
+    }
+
+    /// Red 22: a start made before any quote was accepted is stopped on this machine, and the
+    /// service behind it is not asked to start anything.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_start_before_any_quote_was_accepted_is_stopped_on_this_machine() {
+        let stand_in = StandIn::start().await;
+        let observing = Observing::new(Arc::new(Unasked), &terms_for(&stand_in));
+        let request = VoiceSessionRequest {
+            offer_sdp: "v=0\r\n".to_owned(),
+            host_id: "host".to_owned(),
+            duration_seconds: 60,
+            reasoning_budget_minor: None,
+            device_id: None,
+            expected_rate_version: Some("2026-09".to_owned()),
+            send_by: None,
+        };
+
+        let answer = observing.start(&request).await;
+
+        assert!(
+            matches!(answer, Ok(VoiceStart::Refused(_))),
+            "a refusal is an answer: {answer:?}"
+        );
+        let seen = observing.seen();
+        assert_eq!(seen.blocked.len(), 1);
+        assert!(
+            seen.blocked[0].contains("no quote was accepted"),
+            "{}",
+            seen.blocked[0]
+        );
+        assert!(seen.requested.is_empty(), "no start was sent on");
+    }
+
     /// An account's file that others can read is refused, and the token of one only its owner
     /// reads is the file's text without its newline.
     #[test]
@@ -1579,15 +2233,22 @@ mod tests {
             .expect("the mode is set");
         write_private(&file, "\n");
         assert_eq!(token_in(&file), Err(Control::AccountFileEmpty));
+
+        assert_eq!(
+            token_in(&directory.path().join("absent")),
+            Err(Control::AccountFileMissing)
+        );
     }
 
-    /// Only an origin on this machine takes the synthetic offer this revision makes.
+    /// Only an origin that the host's transport reads, and that names this machine's loopback
+    /// interface, is taken as this machine's. The control is a second line: it does not show that
+    /// what answers there is a stand-in.
     #[test]
     fn only_an_origin_on_this_machine_takes_the_synthetic_offer() {
         for origin in [
             "http://127.0.0.1:8787",
-            "http://localhost:3000/",
-            "http://[::1]:80",
+            "http://localhost:3000",
+            "http://[::1]:8080",
         ] {
             assert!(on_this_machine(origin), "{origin}");
         }
@@ -1595,6 +2256,8 @@ mod tests {
             "https://voice.example",
             "https://127.0.0.1.example",
             "http://127.0.0.1@elsewhere.example",
+            "http://127.0.0.1:1@voice.example",
+            "http://localhost:3000/",
         ] {
             assert!(!on_this_machine(origin), "{origin}");
         }
