@@ -351,25 +351,16 @@ fn launcher_words(launcher: Exit) -> Sentence {
 
 /// What the launch check answers, from the launcher's answer and what became of the instance.
 ///
-/// An instance that stays, or that could not be told from another process, is not a launch that
-/// worked: the answer says what was left, and it says so on every path, whether the launcher
-/// answered, failed or did not finish in time.
+/// This check does not end the instance it starts, so no answer of it is a launch that worked and
+/// ended: an instance that stays, one that is gone when the check looks again and one that could
+/// not be told from another process are all said as what was found, on every path, whether the
+/// launcher answered, failed or did not finish in time.
 pub(super) fn outcome(
     application: &'static str,
     mark: &Mark,
     launcher: Exit,
     found: &Found,
 ) -> Outcome {
-    if let (Exit::Succeeded(_), Found::Gone { instance }) = (&launcher, found) {
-        return Outcome::Performed {
-            detail: Sentence::new()
-                .stated("it started a new hidden instance of ")
-                .stated(application)
-                .stated(", which had ended when the check looked again (")
-                .sentence(&named(instance, mark))
-                .stated("); this check did not end it"),
-        };
-    }
     let Some(found_said) = found_words(found, mark) else {
         return match launcher {
             Exit::Succeeded(_) => Outcome::NotAttempted {
@@ -802,13 +793,13 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_that_started_and_ended_is_the_only_one_that_worked() {
-        let gone = Found::Gone {
-            instance: identity(7, LATER),
-        };
-        let answer = outcome(APPLICATION, &mark(), Exit::Succeeded(String::new()), &gone);
-        assert!(matches!(answer, Outcome::Performed { .. }), "{answer:?}");
+    fn no_answer_of_the_launch_check_reads_as_a_launch_that_worked() {
+        // This check does not end its instance, so an instance that is gone when it looks again is
+        // not a launch and an end that it made: the answer establishes nothing.
         for found in [
+            Found::Gone {
+                instance: identity(7, LATER),
+            },
             Found::NeverAppeared,
             Found::Unreadable,
             Found::Several(2),
@@ -822,6 +813,29 @@ mod tests {
                 matches!(answer, Outcome::NotAttempted { .. }),
                 "{found:?} gave {answer:?}"
             );
+        }
+    }
+
+    #[test]
+    fn an_instance_found_gone_is_named_and_the_words_say_the_check_did_not_end_it() {
+        let gone = Found::Gone {
+            instance: identity(7, LATER),
+        };
+        for launcher in [
+            Exit::Succeeded(String::new()),
+            Exit::Failed("it broke".to_owned()),
+            Exit::Unfinished(Outcome::TimedOut),
+        ] {
+            let answer = outcome(APPLICATION, &mark(), launcher, &gone);
+            assert!(matches!(answer, Outcome::NotAttempted { .. }), "{answer:?}");
+            let words = said(&answer);
+            assert!(words.contains("process 7, started at "), "{words}");
+            assert!(words.contains(&mark().text()), "{words}");
+            assert!(
+                words.contains("had ended when the check looked again"),
+                "{words}"
+            );
+            assert!(words.contains("this check did not end it"), "{words}");
         }
     }
 
