@@ -15,7 +15,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kr_plugin_sdk::connector::{
-    ConditionValue, ConnectorManifest, FieldPath, FieldSegment, RequestCondition, TemplateHole,
+    AttachmentRoute, ConditionValue, ConnectorManifest, FieldPath, FieldSegment, RequestCondition,
+    TemplateHole,
 };
 use kr_protocol::broker::{ActionProvenance, OfferedDecision};
 use kr_protocol::gateway::{NativeMethodClass, RichMethodEntry, RichOperation};
@@ -143,6 +144,8 @@ pub struct OperationTemplate {
     pub params: serde_json::Value,
     /// Where the reply names the turn the operation started, from the root of the reply.
     pub reply_turn: Option<FieldPath>,
+    /// Where the files of a prompt go in the parameters, where the table says it.
+    pub attachments: Option<AttachmentRoute>,
 }
 
 /// What the core has to put into the holes of an operation's template.
@@ -154,6 +157,8 @@ pub struct Fill<'a> {
     pub turn: Option<&'a str>,
     /// The text the operation carries.
     pub text: Option<&'a str>,
+    /// The path of each file the operation carries, in the order the person attached them.
+    pub attachments: &'a [&'a str],
 }
 
 impl OperationTemplate {
@@ -174,6 +179,7 @@ fn fill_in(value: &serde_json::Value, fill: Fill<'_>) -> Result<serde_json::Valu
             TemplateHole::ThreadId => fill.thread,
             TemplateHole::TurnId => fill.turn,
             TemplateHole::Text => fill.text,
+            TemplateHole::AttachmentPath => None,
         };
         return given
             .map(|text| serde_json::Value::String(text.to_owned()))
@@ -278,6 +284,7 @@ impl Reading {
                             method,
                             params: route.params.clone(),
                             reply_turn: route.reply_turn.clone(),
+                            attachments: route.attachments.clone(),
                         },
                     );
                 }
@@ -348,6 +355,7 @@ impl Reading {
                             })
                             .collect(),
                     }),
+                    attachments: None,
                 },
             );
         }

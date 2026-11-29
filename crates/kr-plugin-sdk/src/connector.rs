@@ -372,6 +372,8 @@ pub enum TemplateHole {
     TurnId,
     /// The text the operation carries.
     Text,
+    /// The path of one attachment the operation carries, inside an attachment route's item.
+    AttachmentPath,
 }
 
 impl TemplateHole {
@@ -385,15 +387,21 @@ impl TemplateHole {
             Self::ThreadId => "thread_id",
             Self::TurnId => "turn_id",
             Self::Text => "text",
+            Self::AttachmentPath => "attachment_path",
         }
     }
 
     /// Reads a hole's name.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::ThreadId, Self::TurnId, Self::Text]
-            .into_iter()
-            .find(|hole| hole.as_str() == name)
+        [
+            Self::ThreadId,
+            Self::TurnId,
+            Self::Text,
+            Self::AttachmentPath,
+        ]
+        .into_iter()
+        .find(|hole| hole.as_str() == name)
     }
 
     /// Returns the hole a value is, where it is one: an object whose one member is
@@ -420,7 +428,9 @@ impl TemplateHole {
 /// not qualify.
 ///
 /// A hole is a whole value, `{"$": "thread_id"}`, `{"$": "turn_id"}` or `{"$": "text"}`, and the
-/// core fills it with a JSON string. Everything else in the template is written as it is.
+/// core fills it with a JSON string. Everything else in the template is written as it is. A hole
+/// that names `attachment_path` is the one exception: it belongs to the item of an attachment route
+/// and nowhere else.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct OperationRoute {
@@ -433,6 +443,31 @@ pub struct OperationRoute {
     /// names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_turn: Option<FieldPath>,
+    /// Where the files a prompt carries go in the request, where the application takes them in
+    /// its prompt. Only a prompt submission can state it. An operation that states none is
+    /// written as before, and a prompt that carries files is refused by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<AttachmentRoute>,
+}
+
+/// Where the files of a prompt go in the request, and what each one is written as.
+///
+/// The core appends one value to the array named by `into` for each file the prompt carries, in
+/// the order the person attached them, each value being `item` with its `attachment_path` hole
+/// filled with the path of the file as the core's grant names it. Nothing else about a file
+/// reaches the application: not its name, its type or its bytes. An array that already holds
+/// values keeps them, and the files follow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub struct AttachmentRoute {
+    /// The array of the request's parameters the files are appended to, as member names from the
+    /// root of `params`. It has no index segment, and the array is one the operation's `params`
+    /// already holds, empty or not.
+    pub into: FieldPath,
+    /// What one file is written as: an object that holds the hole `{"$": "attachment_path"}`
+    /// exactly once and no other hole. It is counted against the template's depth and size where
+    /// it lands, one level below the array.
+    pub item: serde_json::Value,
 }
 
 /// The core's operations, as the application's protocol spells them.

@@ -399,6 +399,7 @@ impl Acting {
                         "turnId": hole("turn_id"),
                     }),
                     reply_turn: None,
+                    attachments: None,
                 },
             );
             (table, reading)

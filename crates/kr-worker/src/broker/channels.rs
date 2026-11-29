@@ -496,6 +496,7 @@ impl UpstreamDispatch for ChannelDispatch {
                 draft_id,
                 text,
                 sender,
+                ..
             } => self.admit_message(
                 request.operation,
                 draft_id.is_some(),
@@ -1070,6 +1071,7 @@ mod tests {
                     device_id: None,
                     grant_id: None,
                 },
+                attachments: Vec::new(),
             },
         )
     }
@@ -1184,6 +1186,49 @@ mod tests {
         );
     }
 
+    /// KR-REQ-12.29: a channel carries a message's text and nothing else, so a queued prompt that
+    /// carries files is refused with the reason a draft is, and nothing is queued for it; the same
+    /// message without files is carried.
+    #[test]
+    fn kr_req_12_29_a_message_with_files_is_refused_on_a_channel() {
+        let package = crate::broker::channel_fixture::Package::laid_out();
+        let (queue, mut outgoing) = tokio::sync::mpsc::channel(MAX_QUEUED_ANSWERS);
+        let channel = ChannelDispatch {
+            connection: GatewayConnectionId::new(7),
+            queue: Mutex::new(Some(queue)),
+            counted: None,
+            shape: ChannelEventShape::of(&package.connector).map(Arc::new),
+            prompts: Arc::new(AtomicUsize::new(0)),
+        };
+        let mut with_files = a_message("hello");
+        if let UpstreamBody::Prompt { attachments, .. } = &mut with_files.body {
+            attachments.push(crate::broker::ClaimedAttachment {
+                transfer_id: kr_protocol::ids::TransferId::new(Uuid::from_bytes([6; 16])),
+                media_type: "image/png".to_owned(),
+                byte_len: kr_protocol::scalars::U64::new(10),
+                content_digest: kr_protocol::scalars::Digest256::from_bytes([6; 32]),
+                path: "/grants/a.png".to_owned(),
+                expires_at_ms: kr_protocol::scalars::TimestampMs::new(1_700_000_000_000),
+                environment_id: kr_protocol::ids::EnvironmentId::new(Uuid::NIL),
+            });
+        }
+        let Err(refusal) = channel.admit(&with_files) else {
+            panic!("a message with a file is refused on a channel");
+        };
+        assert_eq!(refusal.code(), ErrorCode::UnsupportedCapability);
+        assert!(refusal.to_string().contains(TEXT_ONLY), "{refusal}");
+        assert!(
+            channel
+                .submit_gated(&with_files, &crate::broker::SubmitGate::default())
+                .is_err(),
+            "and it is not submitted either"
+        );
+        assert!(outgoing.try_recv().is_err(), "nothing was queued for it");
+        channel
+            .admit(&a_message("hello"))
+            .expect("the same message without files is carried");
+    }
+
     /// A submit into the session, a steer, a cancellation and a package's action are refused on
     /// a channel, each with its own reason, and nothing is queued for any of them. The channel has
     /// a whole event shape, so a submit is refused for being a submit and not for the lack of a
@@ -1212,6 +1257,7 @@ mod tests {
                         device_id: None,
                         grant_id: None,
                     },
+                    attachments: Vec::new(),
                 },
                 "Use Queue to send a message through this channel.",
             ),

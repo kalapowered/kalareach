@@ -42,7 +42,7 @@ fn fixtures_root() -> PathBuf {
 fn the_contract_lists_the_members_that_arrived_inside_a_level() {
     let contract = package_contract();
     assert_eq!(contract["sdk_version"], SDK_VERSION);
-    assert_eq!(SDK_VERSION, "0.1.11");
+    assert_eq!(SDK_VERSION, "0.1.12");
     assert_eq!(
         contract["arrivals"],
         json!([
@@ -66,19 +66,59 @@ fn the_contract_lists_the_members_that_arrived_inside_a_level() {
                 "member": "launch_variables",
                 "sdk_version": "0.1.10",
             },
+            {
+                "definition": "OperationRoute",
+                "member": "attachments",
+                "sdk_version": "0.1.12",
+            },
         ])
     );
 }
 
-/// The ACP launch of `plugin.json` is no entry of the table, so its arrival is tied to the SDK
-/// version here: while the launch is the newest member, the version it arrived at is the SDK's own,
-/// and the package contract states it. A renumber of the SDK must move the launch's arrival with
-/// it, and a later SDK version that adds another member moves this case to the literal
-/// `"0.1.11"`.
+/// The ACP launch of `plugin.json` is no entry of the table, so its arrival is tied to a literal
+/// here: the launch arrived at SDK `"0.1.11"`, and a later SDK version that adds another member
+/// leaves it there. The package contract states it.
 #[test]
 fn the_launch_arrived_at_the_sdk_version_and_the_contract_states_it() {
-    assert_eq!(kr_plugin_sdk::acp_launch::ARRIVAL, SDK_VERSION);
-    assert_eq!(package_contract()["acp_launch"]["sdk_version"], SDK_VERSION);
+    assert_eq!(kr_plugin_sdk::acp_launch::ARRIVAL, "0.1.11");
+    assert_eq!(package_contract()["acp_launch"]["sdk_version"], "0.1.11");
+}
+
+/// The files of a prompt arrive above the launch variables, at the SDK that added them, and a
+/// table carries the member when any of its operations states it.
+#[test]
+fn the_route_of_a_prompts_files_arrives_at_the_sdk_that_added_it() {
+    let entry = ARRIVALS
+        .iter()
+        .find(|arrival| arrival.definition == "OperationRoute" && arrival.member == "attachments")
+        .expect("OperationRoute.attachments is in the arrival table");
+    assert_eq!(entry.sdk_version, "0.1.12");
+    let item = json!({ "type": "localImage", "path": { "$": "attachment_path" } });
+    let route = |attachments: Option<Value>| {
+        let mut route = json!({ "method": "turn.start", "params": { "input": [] } });
+        if let Some(attachments) = attachments {
+            route["attachments"] = attachments;
+        }
+        route
+    };
+    let files = json!({
+        "into": { "segments": [{ "type": "member", "name": "input" }] },
+        "item": item,
+    });
+    let carried = json!({ "operations": { "prompt_submit": route(Some(files.clone())) } });
+    assert!((entry.carried_by)(&carried), "a prompt that routes files");
+    // Any operation that states it carries the member, so the range is held to it wherever it is.
+    let elsewhere = json!({ "operations": {
+        "prompt_submit": route(None),
+        "turn_steer": route(Some(files)),
+    } });
+    assert!((entry.carried_by)(&elsewhere), "any operation");
+    let without = json!({ "operations": { "prompt_submit": route(None) } });
+    assert!(!(entry.carried_by)(&without), "a route with none");
+    assert!(
+        !(entry.carried_by)(&json!({})),
+        "a table with no operations"
+    );
 }
 
 /// The member arrives at an SDK version above the one before it in the table, and not above the

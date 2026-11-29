@@ -1776,7 +1776,7 @@ impl Dispatch {
                 ),
             }
         })?;
-        let text = match &request.body {
+        let (text, files) = match &request.body {
             UpstreamBody::Prompt {
                 draft_id: Some(_), ..
             } => {
@@ -1785,9 +1785,17 @@ impl Dispatch {
                      prompt's text, and the draft's content would be left out",
                 ));
             }
-            UpstreamBody::Prompt { text, .. } => text.as_deref(),
-            UpstreamBody::Steer { text } => Some(text.as_str()),
-            _ => None,
+            UpstreamBody::Prompt {
+                text, attachments, ..
+            } => (
+                text.as_deref(),
+                attachments
+                    .iter()
+                    .map(|attachment| attachment.path.as_str())
+                    .collect::<Vec<_>>(),
+            ),
+            UpstreamBody::Steer { text } => (Some(text.as_str()), Vec::new()),
+            _ => (None, Vec::new()),
         };
         let params = template
             .expand(crate::broker::reading::Fill {
@@ -1800,6 +1808,7 @@ impl Dispatch {
                     .as_ref()
                     .map(kr_protocol::ids::AgentTurnId::as_str),
                 text,
+                attachments: &files,
             })
             .map_err(|hole| BrokerError::PreconditionFailed {
                 detail: format!(
@@ -4128,6 +4137,216 @@ mod tests {
         assert!(
             matches!(outstanding.claim(&ids[1]), LateClaim::Refused),
             "and takes none afterwards"
+        );
+    }
+
+    /// The reading of a server whose prompt takes files appended to its `input`, with the route
+    /// the table states for them or without it.
+    fn prompt_reading(with_files: bool) -> Arc<crate::broker::reading::Reading> {
+        use kr_plugin_sdk::connector::{AttachmentRoute, FieldPath, FieldSegment};
+        let into = |names: &[&str]| FieldPath {
+            segments: names
+                .iter()
+                .map(|name| FieldSegment::Member {
+                    name: (*name).to_owned(),
+                })
+                .collect(),
+        };
+        let template = crate::broker::reading::OperationTemplate {
+            method: kr_protocol::ids::UpstreamMethod::new("prompt.send").expect("valid"),
+            params: serde_json::json!({
+                "threadId": { "$": "thread_id" },
+                "input": [{ "type": "text", "text": { "$": "text" } }],
+            }),
+            reply_turn: None,
+            attachments: with_files.then(|| AttachmentRoute {
+                into: into(&["input"]),
+                item: serde_json::json!({
+                    "type": "localImage",
+                    "path": { "$": "attachment_path" },
+                }),
+            }),
+        };
+        let mut reading = crate::broker::reading::Reading::default();
+        reading
+            .operations
+            .insert(kr_protocol::gateway::RichOperation::PromptSubmit, template);
+        Arc::new(reading)
+    }
+
+    /// The production transport over a stream nothing reads, spelling the prompt as
+    /// [`prompt_reading`] says and carrying a body of at most `declared` bytes.
+    fn prompt_dispatch(
+        reading: Arc<crate::broker::reading::Reading>,
+        declared: usize,
+    ) -> (Dispatch, impl std::future::Future<Output = ()> + Send) {
+        let (upstream, _client) = tokio::io::duplex(64 * 1024);
+        let (sink, writes) = sink(
+            Framing::within(kr_protocol::gateway::NativeFraming::JsonLines, declared),
+            upstream,
+            stopping(),
+            no_peer(),
+        );
+        (
+            Dispatch {
+                connection: GatewayConnectionId::new(1),
+                upstream: sink,
+                outstanding: Arc::new(Outstanding::default()),
+                rich: named_rich_table(),
+                reading,
+                params_field: "params".to_owned(),
+                request_id_field: "id".to_owned(),
+                method_field: "method".to_owned(),
+                counted: None,
+            },
+            writes,
+        )
+    }
+
+    /// One prompt of the host's own account that carries the files at `paths`.
+    fn prompt_with_files(paths: &[&str]) -> UpstreamRequest {
+        let claimed = |(number, path): (usize, &&str)| {
+            let byte = u8::try_from(number).unwrap_or(u8::MAX);
+            crate::broker::ClaimedAttachment {
+                transfer_id: kr_protocol::ids::TransferId::new(
+                    kr_protocol::scalars::Uuid::from_bytes([byte; 16]),
+                ),
+                media_type: "image/png".to_owned(),
+                byte_len: kr_protocol::scalars::U64::new(10),
+                content_digest: kr_protocol::scalars::Digest256::from_bytes([byte; 32]),
+                path: (*path).to_owned(),
+                expires_at_ms: kr_protocol::scalars::TimestampMs::new(1_700_000_000_000),
+                environment_id: kr_protocol::ids::EnvironmentId::new(
+                    kr_protocol::scalars::Uuid::NIL,
+                ),
+            }
+        };
+        UpstreamRequest {
+            admitted: crate::broker::methods::Admitted::new(),
+            application_instance_id: ApplicationInstanceId::new(
+                kr_protocol::scalars::Uuid::from_bytes([2; 16]),
+            ),
+            binding_revision: kr_protocol::ids::AgentBindingRevision::new(1),
+            operation: kr_protocol::gateway::RichOperation::PromptSubmit,
+            thread_id: Some(kr_protocol::ids::AgentThreadId::new("thread-1").expect("valid")),
+            turn_id: None,
+            body: UpstreamBody::Prompt {
+                draft_id: None,
+                text: Some("look at these".to_owned()),
+                sender: crate::broker::channel_prompt::PromptSender {
+                    actor_id: kr_protocol::ids::ActorId::new("local:501").expect("an actor"),
+                    ingress: kr_protocol::actor::ActorIngress::LocalIpc,
+                    device_id: None,
+                    grant_id: None,
+                },
+                attachments: paths.iter().enumerate().map(claimed).collect(),
+            },
+        }
+    }
+
+    /// KR-REQ-12.29: the files of a prompt are written where the table says, one value for each,
+    /// in the order the person attached them, after what the array already held; a prompt that
+    /// carries none is written as it was.
+    #[test]
+    fn kr_req_12_29_the_files_of_a_prompt_are_written_into_the_request_in_order() {
+        let (dispatch, _writes) = prompt_dispatch(prompt_reading(true), 64 * 1024);
+        let planned = dispatch
+            .planned(&prompt_with_files(&["/grants/b.png", "/grants/a.png"]))
+            .expect("a prompt with files is written");
+        assert_eq!(
+            planned.params,
+            serde_json::json!({
+                "threadId": "thread-1",
+                "input": [
+                    { "type": "text", "text": "look at these" },
+                    { "type": "localImage", "path": "/grants/b.png" },
+                    { "type": "localImage", "path": "/grants/a.png" },
+                ],
+            })
+        );
+        let none = dispatch
+            .planned(&prompt_with_files(&[]))
+            .expect("a prompt with no file is written");
+        assert_eq!(
+            none.params,
+            serde_json::json!({
+                "threadId": "thread-1",
+                "input": [{ "type": "text", "text": "look at these" }],
+            })
+        );
+    }
+
+    /// KR-REQ-12.29: a prompt that carries files is refused where the table says no place for them,
+    /// and its files are not dropped from a prompt that goes; the same table takes a prompt with
+    /// none.
+    #[test]
+    fn kr_req_12_29_a_prompt_with_files_is_refused_where_the_table_has_no_place_for_them() {
+        let (dispatch, _writes) = prompt_dispatch(prompt_reading(false), 64 * 1024);
+        let request = prompt_with_files(&["/grants/a.png"]);
+        let refusal = dispatch
+            .admit(&request)
+            .expect_err("the files have nowhere to go");
+        assert_eq!(
+            refusal.code(),
+            kr_protocol::error::ErrorCode::UnsupportedCapability,
+            "{refusal}"
+        );
+        assert!(
+            dispatch.submit(&request).is_err(),
+            "and nothing is written for it"
+        );
+        assert_eq!(dispatch.upstream.queued_bytes(), 0);
+        dispatch
+            .admit(&prompt_with_files(&[]))
+            .expect("a prompt with no file goes as before");
+    }
+
+    /// KR-REQ-12.29: the array the files go into is one of what the host wrote. A table whose
+    /// route names none is refused when a prompt carries files, and the files are not dropped.
+    #[test]
+    fn kr_req_12_29_files_are_not_dropped_when_the_array_for_them_is_not_there() {
+        let mut reading = (*prompt_reading(true)).clone();
+        let template = reading
+            .operations
+            .get_mut(&kr_protocol::gateway::RichOperation::PromptSubmit)
+            .expect("the prompt is spelled");
+        template.attachments.as_mut().expect("a route").into =
+            kr_plugin_sdk::connector::FieldPath {
+                segments: vec![kr_plugin_sdk::connector::FieldSegment::Member {
+                    name: "files".to_owned(),
+                }],
+            };
+        let (dispatch, _writes) = prompt_dispatch(Arc::new(reading), 64 * 1024);
+        let Err(refusal) = dispatch.planned(&prompt_with_files(&["/grants/a.png"])) else {
+            panic!("no array holds the files, so the prompt is refused");
+        };
+        assert_eq!(
+            refusal.code(),
+            kr_protocol::error::ErrorCode::InvalidArgument,
+            "{refusal}"
+        );
+        assert!(refusal.to_string().contains("files"), "{refusal}");
+        dispatch
+            .planned(&prompt_with_files(&[]))
+            .expect("a prompt with none needs no array");
+    }
+
+    /// KR-REQ-12.29: the request with its files is held to what the connection carries, before
+    /// anything is marked: a prompt whose files make the frame larger than the connection's body
+    /// is refused where the operation is admitted, and the same prompt with fewer files is not.
+    #[test]
+    fn kr_req_12_29_a_request_with_its_files_is_held_to_what_the_connection_carries() {
+        let (dispatch, _writes) = prompt_dispatch(prompt_reading(true), 400);
+        dispatch
+            .admit(&prompt_with_files(&["/grants/a.png"]))
+            .expect("one file fits");
+        let many = ["/grants/0123456789012345678901234567890123456789.png"; 20];
+        let refusal = dispatch
+            .admit(&prompt_with_files(&many))
+            .expect_err("twenty files do not fit in 400 bytes");
+        assert!(
+            refusal.to_string().contains("this operation is"),
+            "{refusal}"
         );
     }
 }

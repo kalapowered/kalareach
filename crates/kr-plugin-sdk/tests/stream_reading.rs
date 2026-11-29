@@ -11,17 +11,20 @@
 
 use kr_plugin_sdk::capability::PluginCapability;
 use kr_plugin_sdk::connector::{
-    ConditionValue, ConnectorManifest, DecisionResponse, DecisionValue, FieldPath, FieldSegment,
-    LeaveRoute, MAX_REQUEST_CONDITIONS, MessageMembers, MethodClass, MethodClassification,
-    Observation, OperationRoute, Operations, RequestCondition, ResolvedRoute, ResponseCorrelation,
-    Route, RouteDirection, SelectionRoute, TurnRoute,
+    AttachmentRoute, ConditionValue, ConnectorManifest, DecisionResponse, DecisionValue, FieldPath,
+    FieldSegment, LeaveRoute, MAX_REQUEST_CONDITIONS, MessageMembers, MethodClass,
+    MethodClassification, Observation, OperationRoute, Operations, RequestCondition, ResolvedRoute,
+    ResponseCorrelation, Route, RouteDirection, SelectionRoute, TurnRoute,
 };
+use kr_plugin_sdk::effect::{AttachmentContribution, AttachmentInsertion, EffectClass};
 use kr_plugin_sdk::example;
-use kr_plugin_sdk::ids::{MethodName, ParameterName};
+use kr_plugin_sdk::ids::{ActionName, MethodName, ParameterName};
 use kr_plugin_sdk::package::{CONNECTOR_FILE, MANIFEST_FILE, PRESENTATION_FILE};
 use kr_plugin_sdk::plugin::{PayloadRole, PluginManifest};
+use kr_plugin_sdk::scalars::{Count, U64};
 use kr_plugin_sdk::text::Summary;
 use kr_plugin_sdk::validate::{FindingCode, Report, validate_package_directory};
+use kr_plugin_sdk::version::VersionRange;
 use kr_protocol::scalars::Nullable;
 
 fn method(text: &str) -> MethodName {
@@ -164,6 +167,7 @@ fn server_table() -> ConnectorManifest {
                 "input": [{ "type": "text", "text": { "$": "text" } }],
             }),
             reply_turn: Some(path(&["result", "turn", "id"])),
+            attachments: None,
         }),
         prompt_queue: None,
         turn_steer: Some(OperationRoute {
@@ -174,6 +178,7 @@ fn server_table() -> ConnectorManifest {
                 "input": [{ "type": "text", "text": { "$": "text" } }],
             }),
             reply_turn: Some(path(&["result", "turnId"])),
+            attachments: None,
         }),
         turn_cancel: Some(OperationRoute {
             method: method("turn.cancel"),
@@ -182,6 +187,7 @@ fn server_table() -> ConnectorManifest {
                 "turnId": { "$": "turn_id" },
             }),
             reply_turn: None,
+            attachments: None,
         }),
     });
     table
@@ -693,4 +699,490 @@ fn kr_req_12_12_an_operation_is_a_routed_mutation_with_a_template_that_fits_it()
     no_messages.decision_response = None;
     no_messages.observation = None;
     refused(&no_messages, "operations are written as requests");
+}
+
+/// The range a package states when it contributes files, which is the first SDK that sends them.
+const SENDS_FILES: &str = ">=0.1.12, <0.2.0";
+
+fn hole(name: &str) -> serde_json::Value {
+    serde_json::json!({ "$": name })
+}
+
+/// What one file is written as in a prompt's `input`.
+fn image_item() -> serde_json::Value {
+    serde_json::json!({ "type": "localImage", "path": hole("attachment_path") })
+}
+
+fn files_into(names: &[&str]) -> AttachmentRoute {
+    AttachmentRoute {
+        into: path(names),
+        item: image_item(),
+    }
+}
+
+fn submit(table: &mut ConnectorManifest) -> &mut OperationRoute {
+    operations(table)
+        .prompt_submit
+        .as_mut()
+        .expect("a submission")
+}
+
+/// The server table with a prompt submission that appends the prompt's files to its `input`.
+fn attaching_table() -> ConnectorManifest {
+    let mut table = server_table();
+    submit(&mut table).attachments = Some(files_into(&["input"]));
+    table
+}
+
+/// A table that routes the queue as well, so every operation that could carry files is declared.
+fn queueing_table() -> ConnectorManifest {
+    let mut table = server_table();
+    table.routes.push(route(
+        "turn.queue",
+        "turn/queue",
+        RouteDirection::HostToUpstream,
+    ));
+    table
+        .methods
+        .push(classified("turn.queue", MethodClass::Mutation));
+    let queued = OperationRoute {
+        method: method("turn.queue"),
+        ..submit(&mut table).clone()
+    };
+    operations(&mut table).prompt_queue = Some(queued);
+    table
+}
+
+fn contribution(insertion: AttachmentInsertion) -> AttachmentContribution {
+    AttachmentContribution {
+        accepted_media_types: vec!["image/png".to_owned()],
+        max_bytes: U64::new(1024 * 1024),
+        max_count: Count::new(4),
+        insertion,
+        external_destination: Nullable::null(),
+    }
+}
+
+/// Validates `table` in a package whose range is `range`, with the manifest's contribution of
+/// files as given.
+fn validated_in(
+    table: &ConnectorManifest,
+    range: &str,
+    contributes: Option<AttachmentInsertion>,
+) -> Report {
+    validate_with(table, |manifest| {
+        manifest.sdk_range = VersionRange::parse(range).expect("a range");
+        manifest.attachments = contributes
+            .map(contribution)
+            .map_or_else(Nullable::null, Nullable::some);
+    })
+}
+
+/// A table in a package that states the range that sends files and contributes none.
+fn attached(table: &ConnectorManifest) -> Report {
+    validated_in(table, SENDS_FILES, None)
+}
+
+fn attached_refused(table: &ConnectorManifest, says: &str) {
+    includes(&attached(table), FindingCode::ConnectorTableInvalid, says);
+}
+
+/// KR-REQ-12.29: a table says where the files of a prompt go, as an array of the prompt's own
+/// parameters and one value to write for each file, and a table that says it validates and reads
+/// back as written.
+#[test]
+fn kr_req_12_29_a_table_that_routes_a_prompts_files_validates_and_reads_back_as_written() {
+    let table = attaching_table();
+    let report = attached(&table);
+    assert!(report.is_valid(), "{:?}", report.findings);
+    let written = serde_json::to_value(&table).expect("the table serialises");
+    assert_eq!(
+        written["operations"]["prompt_submit"]["attachments"]["item"],
+        image_item()
+    );
+    let back: ConnectorManifest = serde_json::from_value(written).expect("it reads back");
+    assert_eq!(back, table);
+    // A route that carries no files is written with the bytes it had before the member existed.
+    assert!(
+        serde_json::to_value(server_table()).expect("the table serialises")["operations"]
+            ["prompt_submit"]
+            .get("attachments")
+            .is_none(),
+        "the member is left out when absent"
+    );
+    assert_eq!(
+        serde_json::to_value(&*submit(&mut server_table())).expect("the route serialises"),
+        serde_json::json!({
+            "method": "turn.start",
+            "params": {
+                "threadId": { "$": "thread_id" },
+                "input": [{ "type": "text", "text": { "$": "text" } }],
+            },
+            "reply_turn": { "segments": [
+                { "type": "member", "name": "result" },
+                { "type": "member", "name": "turn" },
+                { "type": "member", "name": "id" },
+            ] },
+        })
+    );
+}
+
+/// KR-REQ-12.29: the array the files go into is one the operation's parameters hold, named by
+/// member names from their root and by no index.
+#[test]
+fn kr_req_12_29_the_files_go_into_an_array_the_parameters_hold() {
+    let mut absent = attaching_table();
+    submit(&mut absent).attachments = Some(files_into(&["files"]));
+    attached_refused(&absent, "which its parameters do not hold");
+
+    let mut a_hole = attaching_table();
+    submit(&mut a_hole).attachments = Some(files_into(&["threadId"]));
+    attached_refused(&a_hole, "which is not an array");
+
+    let mut an_object = attaching_table();
+    submit(&mut an_object).params = serde_json::json!({
+        "threadId": hole("thread_id"),
+        "text": hole("text"),
+        "input": {},
+    });
+    attached_refused(&an_object, "which is not an array");
+
+    let mut indexed = attaching_table();
+    submit(&mut indexed).attachments = Some(AttachmentRoute {
+        into: FieldPath {
+            segments: vec![
+                FieldSegment::Member {
+                    name: "input".to_owned(),
+                },
+                FieldSegment::Index { index: 0 },
+            ],
+        },
+        item: image_item(),
+    });
+    attached_refused(&indexed, "an index segment");
+
+    // A member without a name is not one, even where the parameters hold an array under that name.
+    let mut unnamed = attaching_table();
+    submit(&mut unnamed).params = serde_json::json!({
+        "threadId": hole("thread_id"),
+        "text": hole("text"),
+        "": [],
+    });
+    submit(&mut unnamed).attachments = Some(files_into(&[""]));
+    attached_refused(&unnamed, "an unnamed member");
+
+    let mut none = attaching_table();
+    submit(&mut none).attachments = Some(files_into(&[]));
+    attached_refused(&none, "the range is 1 to 8");
+    let mut too_long = attaching_table();
+    submit(&mut too_long).attachments = Some(files_into(&["a"; 9]));
+    attached_refused(&too_long, "the range is 1 to 8");
+}
+
+/// KR-REQ-12.29: what one file is written as is an object that holds the path hole once and no
+/// other hole.
+#[test]
+fn kr_req_12_29_a_file_is_written_as_an_object_with_the_path_hole_once() {
+    let mut no_hole = attaching_table();
+    submit(&mut no_hole)
+        .attachments
+        .as_mut()
+        .expect("files")
+        .item = serde_json::json!({ "type": "localImage" });
+    attached_refused(&no_hole, "holds attachment_path 0 times");
+
+    let mut two_holes = attaching_table();
+    submit(&mut two_holes)
+        .attachments
+        .as_mut()
+        .expect("files")
+        .item =
+        serde_json::json!({ "path": hole("attachment_path"), "again": hole("attachment_path") });
+    attached_refused(&two_holes, "holds attachment_path 2 times");
+
+    let mut another_hole = attaching_table();
+    submit(&mut another_hole)
+        .attachments
+        .as_mut()
+        .expect("files")
+        .item = serde_json::json!({ "path": hole("attachment_path"), "thread": hole("thread_id") });
+    attached_refused(&another_hole, "no other hole");
+
+    // A list that holds exactly one valid hole is still not an object.
+    let mut a_list = attaching_table();
+    submit(&mut a_list)
+        .attachments
+        .as_mut()
+        .expect("files")
+        .item = serde_json::json!([hole("attachment_path")]);
+    attached_refused(&a_list, "attachments item is not an object");
+    let mut a_text = attaching_table();
+    submit(&mut a_text)
+        .attachments
+        .as_mut()
+        .expect("files")
+        .item = serde_json::json!("x");
+    attached_refused(&a_text, "attachments item is not an object");
+
+    // The hole is not the item: the item is an object that holds it.
+    let mut the_hole = attaching_table();
+    submit(&mut the_hole)
+        .attachments
+        .as_mut()
+        .expect("files")
+        .item = hole("attachment_path");
+    attached_refused(&the_hole, "attachments item is the hole itself");
+}
+
+/// KR-REQ-12.29: the path hole belongs to the item of a file and nowhere else, so it is not one
+/// a template needs and a template that holds it elsewhere has no value to write there.
+#[test]
+fn kr_req_12_29_the_path_hole_is_the_items_alone() {
+    let mut in_the_parameters = attaching_table();
+    submit(&mut in_the_parameters).params = serde_json::json!({
+        "threadId": hole("thread_id"),
+        "input": [{ "type": "text", "text": { "$": "text" } }, hole("attachment_path")],
+    });
+    attached_refused(
+        &in_the_parameters,
+        "fills in attachment_path, which it has no value for",
+    );
+
+    let mut in_a_cancellation = attaching_table();
+    operations(&mut in_a_cancellation)
+        .turn_cancel
+        .as_mut()
+        .expect("a cancel")
+        .params = serde_json::json!({
+        "threadId": hole("thread_id"),
+        "turnId": hole("turn_id"),
+        "path": hole("attachment_path"),
+    });
+    attached_refused(
+        &in_a_cancellation,
+        "fills in attachment_path, which it has no value for",
+    );
+
+    // Without the member a template that holds the hole is refused the same way.
+    let mut without_a_route = server_table();
+    submit(&mut without_a_route).params = serde_json::json!({
+        "threadId": hole("thread_id"),
+        "input": [{ "type": "text", "text": { "$": "text" } }, hole("attachment_path")],
+    });
+    refused(
+        &without_a_route,
+        "fills in attachment_path, which it has no value for",
+    );
+}
+
+/// KR-REQ-12.29: a file's value is counted where it lands: one level below the array it is
+/// appended to, so the path to the array and the value together stay inside the template's depth.
+#[test]
+fn kr_req_12_29_a_file_is_counted_at_the_depth_where_it_lands() {
+    let nested = |levels: usize| {
+        let mut array = serde_json::json!([]);
+        for _ in 0..levels {
+            array = serde_json::json!({ "m": array });
+        }
+        let mut table = server_table();
+        submit(&mut table).params = serde_json::json!({
+            "threadId": hole("thread_id"),
+            "text": hole("text"),
+            "m": array["m"],
+        });
+        submit(&mut table).attachments = Some(files_into(&vec!["m"; levels]));
+        table
+    };
+    // Six members to the array: the array is at depth 6, the value at 7, and its path at 8.
+    let report = attached(&nested(6));
+    assert!(report.is_valid(), "{:?}", report.findings);
+    // Seven: the value is at 8 and what it holds at 9, which the template does not reach.
+    attached_refused(
+        &nested(7),
+        "attachments item: the template nests deeper than 8 levels",
+    );
+}
+
+/// KR-REQ-12.29: what a file is written as counts toward the template's size with the rest of
+/// the operation's template.
+#[test]
+fn kr_req_12_29_a_file_counts_toward_the_templates_values() {
+    let padded = |zeros: usize| {
+        let mut table = attaching_table();
+        submit(&mut table).params = serde_json::json!({
+            "threadId": hole("thread_id"),
+            "input": [{ "type": "text", "text": { "$": "text" } }],
+            "pad": vec![0_u8; zeros],
+        });
+        table
+    };
+    // The template holds 6 values and the padding's list and its zeros; the file's value adds 3.
+    let report = attached(&padded(54));
+    assert!(report.is_valid(), "{:?}", report.findings);
+    attached_refused(&padded(55), "with its attachments item holds");
+    // The padding alone is within the bound at that size, so the file's value is what tips it.
+    let mut alone = server_table();
+    submit(&mut alone).params = serde_json::json!({
+        "threadId": hole("thread_id"),
+        "input": [{ "type": "text", "text": { "$": "text" } }],
+        "pad": vec![0_u8; 55],
+    });
+    assert!(attached(&alone).is_valid());
+    // Its literals are bounded like the rest of the template's.
+    let mut long = attaching_table();
+    submit(&mut long).attachments.as_mut().expect("files").item = serde_json::json!({
+        "type": "x".repeat(300),
+        "path": hole("attachment_path"),
+    });
+    attached_refused(&long, "over 256 bytes");
+}
+
+/// KR-REQ-12.29: only the prompt's submission carries files; a queue, a steer and a cancellation
+/// are refused a route for them.
+#[test]
+fn kr_req_12_29_only_a_prompt_submission_routes_files() {
+    let mut queue = queueing_table();
+    operations(&mut queue)
+        .prompt_queue
+        .as_mut()
+        .expect("a queue")
+        .attachments = Some(files_into(&["input"]));
+    attached_refused(&queue, "which only prompt_submit carries");
+
+    let mut steer = server_table();
+    operations(&mut steer)
+        .turn_steer
+        .as_mut()
+        .expect("a steer")
+        .attachments = Some(files_into(&["input"]));
+    attached_refused(&steer, "which only prompt_submit carries");
+
+    let mut cancel = server_table();
+    let cancelling = operations(&mut cancel)
+        .turn_cancel
+        .as_mut()
+        .expect("a cancel");
+    cancelling.params = serde_json::json!({
+        "threadId": hole("thread_id"),
+        "turnId": hole("turn_id"),
+        "input": [],
+    });
+    cancelling.attachments = Some(files_into(&["input"]));
+    attached_refused(&cancel, "which only prompt_submit carries");
+}
+
+/// KR-REQ-12.29: a package that contributes files states a range that starts at the first SDK that
+/// sends them. The manifest is held to it whether or not its table routes them, so a table without
+/// the route is what shows this check and not the table's.
+#[test]
+fn kr_req_12_29_a_package_that_contributes_files_needs_an_sdk_that_sends_them() {
+    let table = server_table();
+    for contributes in [
+        AttachmentInsertion::NativeComposer,
+        AttachmentInsertion::TerminalDraftPath,
+    ] {
+        for range in [
+            ">=0.1.1, <0.2.0",
+            ">=0.1.7, <0.2.0",
+            ">=0.1.10, <0.2.0",
+            ">=0.1.11, <0.2.0",
+        ] {
+            let report = validated_in(&table, range, Some(contributes));
+            includes(
+                &report,
+                FindingCode::AttachmentWithoutCapability,
+                "admits an SDK version below it",
+            );
+        }
+        let prerelease = validated_in(&table, ">=0.1.12-alpha, <0.2.0", Some(contributes));
+        includes(
+            &prerelease,
+            FindingCode::AttachmentWithoutCapability,
+            "has a prerelease part",
+        );
+        let report = validated_in(&table, SENDS_FILES, Some(contributes));
+        assert!(!holds_the_range_finding(&report), "{:?}", report.findings);
+    }
+    // A package that contributes no files is not held to it.
+    let none = validated_in(&table, ">=0.1.7, <0.2.0", None);
+    assert!(!holds_the_range_finding(&none), "{:?}", none.findings);
+}
+
+/// Whether a report holds the finding about the range of a package that contributes files.
+fn holds_the_range_finding(report: &Report) -> bool {
+    report.findings.iter().any(|finding| {
+        finding.code == FindingCode::AttachmentWithoutCapability
+            && finding.detail.contains("sdk_range")
+    })
+}
+
+/// KR-REQ-12.29: a table that routes files is held to the same range on its own, whether or not
+/// the manifest contributes any.
+#[test]
+fn kr_req_12_29_a_table_that_routes_files_needs_an_sdk_that_sends_them() {
+    let table = attaching_table();
+    for range in [
+        ">=0.1.1, <0.2.0",
+        ">=0.1.7, <0.2.0",
+        ">=0.1.10, <0.2.0",
+        ">=0.1.11, <0.2.0",
+    ] {
+        includes(
+            &validated_in(&table, range, None),
+            FindingCode::ConnectorTableInvalid,
+            "OperationRoute.attachments, which arrived at SDK 0.1.12",
+        );
+    }
+    includes(
+        &validated_in(&table, ">=0.1.12-alpha, <0.2.0", None),
+        FindingCode::ConnectorTableInvalid,
+        "has a prerelease part",
+    );
+    assert!(validated_in(&table, SENDS_FILES, None).is_valid());
+    // A table that routes none is not held to it.
+    assert!(
+        !validated_in(&server_table(), ">=0.1.7, <0.2.0", None)
+            .findings
+            .iter()
+            .any(|finding| finding.detail.contains("OperationRoute.attachments"))
+    );
+}
+
+/// KR-REQ-12.29: a manifest that declares an upload to the upstream has a table whose prompt
+/// carries the files, since the host sends no other route. An action of the attachment class is
+/// not one: the host refuses a declarative action's attachment.
+#[test]
+fn kr_req_12_29_an_upload_to_the_upstream_has_a_route_in_the_table() {
+    let says = "routes none";
+    let upload = Some(AttachmentInsertion::UpstreamUpload);
+    includes(
+        &validated_in(&server_table(), SENDS_FILES, upload),
+        FindingCode::ConnectorTableInvalid,
+        says,
+    );
+    // The table that routes the files satisfies it.
+    let routed = validated_in(&attaching_table(), SENDS_FILES, upload);
+    assert!(routed.is_valid(), "{:?}", routed.findings);
+    // An action of the attachment class does not.
+    let with_action = validate_with(&server_table(), |manifest| {
+        manifest.sdk_range = VersionRange::parse(SENDS_FILES).expect("a range");
+        manifest.attachments = Nullable::some(contribution(AttachmentInsertion::UpstreamUpload));
+        let mut action = manifest.actions[0].clone();
+        action.id = ActionName::new("draft.attach").expect("an action name");
+        action.effect = EffectClass::UpstreamAttachment;
+        manifest.actions.push(action);
+    });
+    includes(&with_action, FindingCode::ConnectorTableInvalid, says);
+    // The other two ways to reach a draft state no route here.
+    for other in [
+        AttachmentInsertion::NativeComposer,
+        AttachmentInsertion::TerminalDraftPath,
+    ] {
+        assert!(
+            !validated_in(&server_table(), SENDS_FILES, Some(other))
+                .findings
+                .iter()
+                .any(|finding| finding.detail.contains(says))
+        );
+    }
 }

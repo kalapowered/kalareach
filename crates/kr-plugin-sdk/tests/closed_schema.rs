@@ -4,12 +4,15 @@
 //! variant that is defined. The second matters as much as the first. A manifest that carries a
 //! member the host silently ignores reads, to a reviewer, as a manifest that does something.
 
-use kr_plugin_sdk::connector::{FieldSegment, Framing, ResponseCorrelation};
+use kr_plugin_sdk::connector::{
+    AttachmentRoute, FieldSegment, Framing, OperationRoute, ResponseCorrelation,
+};
 use kr_plugin_sdk::effect::{ArgumentValue, ParameterKind};
 use kr_plugin_sdk::matching::DistributionMatch;
 use kr_plugin_sdk::plugin::{BridgeStep, PluginManifest};
 use kr_plugin_sdk::predicate::Predicate;
 use kr_plugin_sdk::presentation::{NodeBody, PresentationManifest, ProgressState};
+use kr_plugin_sdk::schema::sdk_schema;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -84,4 +87,48 @@ fn the_example_still_round_trips() {
     let text = serde_json::to_string(&presentation).expect("serialisable");
     let parsed: PresentationManifest = serde_json::from_str(&text).expect("deserialisable");
     assert_eq!(presentation, parsed);
+}
+
+/// The route of a prompt's files is closed by the schema itself, before any check of a table reads
+/// it: a member nobody defined and a member of the wrong type are refused where the table is read,
+/// whether the route is read alone or inside an operation.
+#[test]
+fn the_route_of_a_prompts_files_is_closed() {
+    let into = json!({ "segments": [{ "type": "member", "name": "input" }] });
+    let item = json!({ "type": "localImage", "path": { "$": "attachment_path" } });
+    let route = json!({ "into": into, "item": item });
+    assert!(
+        serde_json::from_value::<AttachmentRoute>(route.clone()).is_ok(),
+        "the route itself reads"
+    );
+    rejects::<AttachmentRoute>(
+        json!({ "into": into, "item": item, "limit": 4 }),
+        "AttachmentRoute",
+    );
+    rejects::<AttachmentRoute>(json!({ "into": "input", "item": item }), "AttachmentRoute");
+    rejects::<AttachmentRoute>(json!({ "item": item }), "AttachmentRoute");
+    rejects::<AttachmentRoute>(json!({ "into": into }), "AttachmentRoute");
+    let operation = |attachments: Value| json!({ "method": "turn.start", "params": {}, "attachments": attachments });
+    assert!(
+        serde_json::from_value::<OperationRoute>(operation(route.clone())).is_ok(),
+        "the operation that holds it reads"
+    );
+    rejects::<OperationRoute>(
+        operation(json!({ "into": into, "item": item, "limit": 4 })),
+        "OperationRoute",
+    );
+    rejects::<OperationRoute>(
+        operation(json!({ "into": "input", "item": item })),
+        "OperationRoute",
+    );
+    // The schema a package author reads says the same.
+    let schema = sdk_schema();
+    assert_eq!(
+        schema["$defs"]["AttachmentRoute"]["additionalProperties"],
+        json!(false)
+    );
+    assert_eq!(
+        schema["$defs"]["AttachmentRoute"]["required"],
+        json!(["into", "item"])
+    );
 }

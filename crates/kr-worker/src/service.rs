@@ -16100,6 +16100,7 @@ mod tests {
                     device_id: None,
                     grant_id: None,
                 },
+                attachments: Vec::new(),
             },
         }
     }

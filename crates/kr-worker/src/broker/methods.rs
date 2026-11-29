@@ -100,6 +100,10 @@ pub enum UpstreamBody {
         text: Option<String>,
         /// Who sent it, as the host verified it.
         sender: crate::broker::channel_prompt::PromptSender,
+        /// The files the prompt carries, each with the read grant its path names, in the order
+        /// the person attached them. A connector whose table states no place for files refuses
+        /// a prompt that carries any, and a channel carries none.
+        attachments: Vec<crate::broker::ClaimedAttachment>,
     },
     /// Steering text for the turn the request names.
     Steer {
@@ -1705,6 +1709,7 @@ impl Broker {
                 draft_id: params.draft_id.as_ref().copied(),
                 text: params.text.as_ref().map(|text| text.as_str().to_owned()),
                 sender: crate::broker::channel_prompt::PromptSender::of(caller),
+                attachments: Vec::new(),
             },
             now,
         )?;
