@@ -13,7 +13,11 @@
 //! identifier the agent's own server gives its turn, which no script knows. The case reads it from
 //! two sources that are not the review: the turn the host started, and the turns the agent's own
 //! record names, and the judge ([`gateway_turn`]) requires the agent to have run exactly the one turn
-//! the host started. No turn's identifier is printed or recorded.
+//! the host started. No turn's identifier is recorded. The case's own waits and failure texts print
+//! no thread and no turn: a wait that gives up says which wait it was, and a refused request says
+//! the code the host refused with and not the host's message, which names the turn (on a real
+//! route the binding names Codex's thread and turn). The helpers the case shares with other cases
+//! (the start of the agent, the page read, the terminal's screen) print their own failure texts.
 //!
 //! The first statement of the case, on either route, is that the host installed the bundled Codex
 //! package: the manifest's digest is the bundle index's and the lock's, and every file is the
@@ -43,12 +47,21 @@ fn arm(ctx: &Context) -> &'static str {
     }
 }
 
-/// What the case's failure text says of a request the host did not carry out.
+/// What the case's failure text says of a request the host did not carry out: the code the host
+/// refused with, or that no refusal came, and never the host's message, which names the subject of
+/// the request (for a turn's review, the turn).
 fn request_failure(why: &RequestError) -> String {
-    why.to_string()
+    match why {
+        RequestError::Unanswered(_) => "nothing answered in time".to_owned(),
+        RequestError::Client(_) => match why.refusal() {
+            Some(code) => format!("the host refused with {}", code.as_str()),
+            None => "the client failed before the host answered".to_owned(),
+        },
+    }
 }
 
-/// What one read of the binding means to a wait of the case.
+/// What one read of the binding means to a wait of the case. A wait says which wait it was and what
+/// failed, and never the binding, which on a real route names Codex's thread and turn.
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
     /// The read counts: the wait is over.
@@ -71,13 +84,19 @@ fn read_until(
 ) -> Result<AgentBindingState, String> {
     let started = Instant::now();
     loop {
-        let binding =
-            read().map_err(|failed| format!("{why}: the binding is not read: {failed}"))?;
+        let binding = read().map_err(|failed| {
+            format!(
+                "{why}: the binding is not read: {}",
+                request_failure(&failed)
+            )
+        })?;
         match step(&binding) {
             Step::Done => return Ok(binding),
             Step::Failed(what) => return Err(format!("{why}: {what}")),
             Step::Again if started.elapsed() >= bound => {
-                return Err(format!("{why}: the binding is {binding:?}"));
+                return Err(format!(
+                    "{why}: the binding did not come to that state within {bound:?}"
+                ));
             }
             Step::Again => std::thread::sleep(Duration::from_millis(100)),
         }
@@ -94,8 +113,12 @@ fn read_for(
 ) -> Result<(), String> {
     let until = Instant::now() + span;
     while Instant::now() < until {
-        let binding =
-            read().map_err(|failed| format!("{why}: the binding is not read: {failed}"))?;
+        let binding = read().map_err(|failed| {
+            format!(
+                "{why}: the binding is not read: {}",
+                request_failure(&failed)
+            )
+        })?;
         if let Step::Failed(what) = step(&binding) {
             return Err(format!("{why}: {what}"));
         }
@@ -106,13 +129,25 @@ fn read_for(
 
 /// The step of a wait that stays on the conversation `thread`: a read is [`Step::Done`] where rich
 /// work is available on that thread, [`Step::Again`] while rich work is held for a request in
-/// flight within its bound, and fails on any other read.
+/// flight within its bound, and fails on any other read. The failure names neither thread: the
+/// thread is checked here, and not by the watch, whose text for another thread names both.
 fn on_thread(thread: &str) -> impl Fn(&AgentBindingState) -> Step {
-    let watch = InFlightWatch::new(Some(thread));
-    move |binding| match watch.judge(binding, Instant::now()) {
-        Verdict::Open => Step::Done,
-        Verdict::Waiting => Step::Again,
-        Verdict::Failed(what) => Step::Failed(format!("{what}: {binding:?}")),
+    let watch = InFlightWatch::new(None);
+    let thread = thread.to_owned();
+    move |binding| {
+        if thread_of(binding).as_deref() != Some(thread.as_str()) {
+            return Step::Failed(
+                "the binding names a thread other than the conversation's".to_owned(),
+            );
+        }
+        match watch.judge(binding, Instant::now()) {
+            Verdict::Open => Step::Done,
+            Verdict::Waiting => Step::Again,
+            Verdict::Failed(_) => Step::Failed(
+                "rich work is suspended, or was held for a request in flight past its bound"
+                    .to_owned(),
+            ),
+        }
     }
 }
 
@@ -121,11 +156,46 @@ fn on_thread(thread: &str) -> impl Fn(&AgentBindingState) -> Step {
 fn kept_on(thread: &str) -> impl Fn(&AgentBindingState) -> Step {
     let on = on_thread(thread);
     move |binding| match on(binding) {
-        Step::Done if binding.turn_id.0.is_some() => {
-            Step::Failed(format!("a turn runs: {binding:?}"))
-        }
+        Step::Done if binding.turn_id.0.is_some() => Step::Failed("a turn runs".to_owned()),
         other => other,
     }
+}
+
+/// Reads the binding until `holds`, and stops the case at once where the wait fails.
+fn binding_until(
+    read: Read<'_>,
+    why: &str,
+    holds: impl Fn(&AgentBindingState) -> bool,
+) -> AgentBindingState {
+    read_until(read, why, LIVENESS, |binding| {
+        if holds(binding) {
+            Step::Done
+        } else {
+            Step::Again
+        }
+    })
+    .unwrap_or_else(|failure| panic!("{failure}"))
+}
+
+/// As [`binding_until`], on the conversation `thread`, with rich work available.
+fn binding_settled_until(
+    read: Read<'_>,
+    why: &str,
+    thread: &str,
+    holds: impl Fn(&AgentBindingState) -> bool,
+) -> AgentBindingState {
+    let on = on_thread(thread);
+    read_until(read, why, LIVENESS, |binding| match on(binding) {
+        Step::Done if !holds(binding) => Step::Again,
+        other => other,
+    })
+    .unwrap_or_else(|failure| panic!("{failure}"))
+}
+
+/// Reads the binding for [`HELPER_FLOW`] and fails on any read that does not name `thread` with no
+/// turn and rich work available, or held for a request in flight within its bound.
+fn binding_stays_on(read: Read<'_>, why: &str, thread: &str) {
+    read_for(read, why, HELPER_FLOW, kept_on(thread)).unwrap_or_else(|failure| panic!("{failure}"));
 }
 
 /// Part 14.35g: a turn that ends in the bundled Codex, behind the gateway.
@@ -163,12 +233,18 @@ fn gateway_a_turn_that_ends_in_the_bundled_codex_is_one_review_one_item_and_one_
             );
 
             let instance = session.starts_the_agent(&[], None, &[]);
+            // The case's own waits read the binding through this, and say nothing of it when they
+            // fail: on a real route it names Codex's thread and turn.
+            let read = || {
+                ctx.requests_capabilities(remote, session_id, instance)
+                    .map(|capabilities| capabilities.binding)
+            };
             // `started` is the host's own reading of the turn it started, from the binding and not
             // from the review; `record` is the turns the agent's own record names.
             let (thread, started, record, charged) = match &ctx.route {
                 Route::StandIn => {
-                    let running = session.binding_until(
-                        instance,
+                    let running = binding_until(
+                        &read,
                         "the stream names the conversation's thread and the turn that runs",
                         |binding| {
                             thread_of(binding).as_deref() == Some("thread-1")
@@ -178,22 +254,19 @@ fn gateway_a_turn_that_ends_in_the_bundled_codex_is_one_review_one_item_and_one_
                     );
                     let started = text_of(&running.turn_id).expect("the binding names the turn");
                     releases(ctx);
-                    let _ = session.binding_until(instance, "the turn ends", |binding| {
+                    let _ = binding_until(&read, "the turn ends", |binding| {
                         names(binding, "thread-1", None)
                     });
                     // The stand-in names its one turn itself.
                     ("thread-1".to_owned(), started, vec!["turn-1".to_owned()], 0)
                 }
                 Route::Real(real) => {
-                    let idle = session.binding_until(
-                        instance,
-                        "the stream names a thread and no turn",
-                        |binding| {
+                    let idle =
+                        binding_until(&read, "the stream names a thread and no turn", |binding| {
                             binding.thread_id.0.is_some()
                                 && binding.turn_id.0.is_none()
                                 && unsuspended(binding)
-                        },
-                    );
+                        });
                     let thread = thread_of(&idle).expect("the idle binding names a thread");
                     // The agent's record before the charge: what it gains is the turn the device's
                     // prompt starts.
@@ -225,7 +298,8 @@ fn gateway_a_turn_that_ends_in_the_bundled_codex_is_one_review_one_item_and_one_
                         )
                         .unwrap_or_else(|why| {
                             panic!(
-                                "the device's prompt is carried: {why:?}\n{}",
+                                "the device's prompt is carried: {}\n{}",
+                                request_failure(&why),
                                 session.diagnosis()
                             )
                         });
@@ -236,10 +310,10 @@ fn gateway_a_turn_that_ends_in_the_bundled_codex_is_one_review_one_item_and_one_
                         &before,
                         "the terminal shows the turn the host started",
                     );
-                    let _ = session.binding_settled_until(
-                        instance,
+                    let _ = binding_settled_until(
+                        &read,
                         "the host's turn ends on the thread it ran on",
-                        Some(&thread),
+                        &thread,
                         |binding| binding.turn_id.0.is_none(),
                     );
                     turns_as_planned(turns.charged, turns.submitted, 1)
@@ -265,8 +339,8 @@ fn gateway_a_turn_that_ends_in_the_bundled_codex_is_one_review_one_item_and_one_
             };
             // What the terminal does on a thread of its own for the conversation's title has ended
             // before the page is read, so that a review of its turn would be on the page.
-            session.binding_stays_on(
-                instance,
+            binding_stays_on(
+                &read,
                 "the terminal's own helper thread leaves the conversation as it was",
                 &thread,
             );
@@ -303,7 +377,7 @@ fn gateway_a_turn_that_ends_in_the_bundled_codex_is_one_review_one_item_and_one_
                         version: review.current_version,
                     },
                 ))
-                .unwrap_or_else(|why| panic!("review.acknowledge: {why}"));
+                .unwrap_or_else(|why| panic!("review.acknowledge: {}", request_failure(&why)));
             assert!(
                 !acknowledgement.review.outstanding,
                 "the acknowledged version leaves nothing outstanding"
@@ -316,7 +390,15 @@ fn gateway_a_turn_that_ends_in_the_bundled_codex_is_one_review_one_item_and_one_
                 acknowledged_read.is_ok(),
                 "the acknowledgement: {acknowledged_read:?}"
             );
-            serde_json::json!({
+            // What the case read of the agent's record: on the stand-in route nothing, since the
+            // stand-in names its own turn, and on a real route the turns the record gained.
+            let record_read = match &ctx.route {
+                Route::StandIn => {
+                    serde_json::json!({ "read": false, "turn": "named by the stand-in itself" })
+                }
+                Route::Real(_) => serde_json::json!({ "read": true, "new_turns": record.len() }),
+            };
+            let mut outcome = serde_json::json!({
                 "arm": arm(ctx),
                 "route": "the bundled Codex package behind the gateway",
                 "package": {
@@ -324,8 +406,7 @@ fn gateway_a_turn_that_ends_in_the_bundled_codex_is_one_review_one_item_and_one_
                     "manifest_digest": bundle.manifest_digest(),
                     "same_bytes": same.is_ok(),
                 },
-                "record": { "new_turns": record.len() },
-                "started_is_the_record_turn": record == [started.clone()],
+                "record": record_read,
                 "started_is_the_review_turn": review_is_the_start,
                 "reviews": page.reviews.len(),
                 "items": page.items.len(),
@@ -338,7 +419,11 @@ fn gateway_a_turn_that_ends_in_the_bundled_codex_is_one_review_one_item_and_one_
                     .0
                     .map(|version| version.get()),
                 "turns": { "charged": charged, "submitted": charged },
-            })
+            });
+            if matches!(ctx.route, Route::Real(_)) {
+                outcome["started_is_the_record_turn"] = (record == [started.clone()]).into();
+            }
+            outcome
         },
     );
 }
