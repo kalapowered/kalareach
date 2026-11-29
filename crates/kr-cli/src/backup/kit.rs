@@ -266,9 +266,7 @@ fn read_line_through(
                 }
             }
             Err(_) if stopped.load(Ordering::SeqCst) => return Ok(None),
-            Err(error) if error.raw_os_error() == Some(OPERATION_ABORTED) => {
-                return Err(interrupt::stopped());
-            }
+            Err(error) if error.raw_os_error() == Some(OPERATION_ABORTED) => break,
             Err(error)
                 if matches!(
                     error.kind(),
