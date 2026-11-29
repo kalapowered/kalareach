@@ -192,7 +192,7 @@ pub async fn ask_line(question: &Shown) -> Result<Option<String>> {
     if let Ok(console) = crate::platform::ControllingTerminal::open() {
         // What was typed before the question was shown is not its answer. A console that refuses
         // is not a reason to stop: the dialogue's own guard says so when it puts the console back.
-        let _ = console.discard_input();
+        let _ = console;
     }
     crate::report::say(question);
     let (answer, arrives) = tokio::sync::oneshot::channel();
