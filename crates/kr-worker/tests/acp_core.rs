@@ -220,7 +220,7 @@ fn an_update_or_a_request_for_another_session_is_not_taken() {
 }
 
 #[test]
-fn an_option_that_is_duplicate_unknown_persistent_or_a_mode_is_not_sent() {
+fn an_answer_is_proceed_once_or_cancel_and_never_a_duplicate_a_persistent_a_mode_or_another_id() {
     let member = member(AcpDialect::Qoder);
     let offered = |options: &[(&str, &str)]| {
         Permission::parse(&permission_params("read", options), &member).expect("a request")
@@ -229,16 +229,23 @@ fn an_option_that_is_duplicate_unknown_persistent_or_a_mode_is_not_sent() {
         ("proceed_once", "allow_once"),
         ("proceed_once", "allow_once"),
     ]);
-    assert_eq!(twice.choose("proceed_once"), Err(Refused::Duplicate));
     assert_eq!(twice.answer(Decision::Accept), Err(Refused::DeclineOnly));
+    let persistent_only = offered(&[
+        ("proceed_always", "allow_always"),
+        ("cancel", "reject_once"),
+    ]);
+    assert_eq!(
+        persistent_only.answer(Decision::Accept),
+        Err(Refused::DeclineOnly)
+    );
+    let other_id = offered(&[("run", "allow_once"), ("cancel", "reject_once")]);
+    assert!(!other_id.can_accept());
+    assert_eq!(
+        other_id.answer(Decision::Accept),
+        Err(Refused::DeclineOnly),
+        "an allow-once option of another id is no accept"
+    );
     let request = offered(&once_and_cancel());
-    assert_eq!(request.choose("something_else"), Err(Refused::Unknown));
-    for persistent in ["proceed_always", "proceed_always_and_save"] {
-        assert_eq!(request.choose(persistent), Err(Refused::Persistent));
-    }
-    for mode in ["default", "acceptEdits", "yolo", "plan"] {
-        assert_eq!(request.choose(mode), Err(Refused::Mode));
-    }
     let with_mode = offered(&[("proceed_once", "allow_once"), ("plan", "allow_once")]);
     assert_eq!(
         with_mode.answer(Decision::Accept),
@@ -262,6 +269,11 @@ fn a_tool_kind_outside_the_table_can_only_be_declined() {
         .expect("a request");
     assert!(!think.can_accept());
     assert_eq!(think.answer(Decision::Accept), Err(Refused::DeclineOnly));
+    assert_eq!(
+        think.answer(Decision::Decline),
+        Ok(Answer::Selected("cancel".to_owned())),
+        "a decline of the request is still sent"
+    );
     assert_eq!(think.tool_kind(), "think");
 }
 
@@ -657,29 +669,6 @@ fn with_a_mode() -> Vec<(&'static str, &'static str)> {
 }
 
 #[test]
-fn a_selection_by_id_is_held_to_the_policy_of_an_answer() {
-    let think = offered("think", &once_and_cancel());
-    assert_eq!(think.choose("proceed_once"), Err(Refused::DeclineOnly));
-    assert_eq!(
-        think.choose("cancel"),
-        Ok(Answer::Selected("cancel".to_owned())),
-        "a decline of the request is still sent"
-    );
-    let other_id = offered("read", &[("run", "allow_once"), ("cancel", "reject_once")]);
-    assert!(!other_id.can_accept());
-    assert_eq!(other_id.choose("run"), Err(Refused::DeclineOnly));
-    let with_mode = offered("read", &with_a_mode());
-    for id in ["proceed_once", "cancel"] {
-        assert_eq!(with_mode.choose(id), Err(Refused::Mode), "{id}");
-    }
-    let plain = offered("read", &once_and_cancel());
-    assert_eq!(
-        plain.choose("proceed_once"),
-        Ok(Answer::Selected("proceed_once".to_owned()))
-    );
-}
-
-#[test]
 fn a_decline_of_a_request_that_offers_a_mode_is_the_outcome_cancelled_even_with_cancel_offered() {
     let with_mode = offered("read", &with_a_mode());
     assert_eq!(with_mode.answer(Decision::Decline), Ok(Answer::Cancelled));
@@ -941,4 +930,52 @@ fn the_command_prefixes_are_refused_whatever_the_members_list_holds() {
         );
     }
     assert!(agent.frames().is_empty());
+}
+
+#[test]
+fn an_option_id_that_is_offered_twice_under_any_kinds_is_never_selected() {
+    let twice_allowed = offered(
+        "read",
+        &[
+            ("proceed_once", "allow_once"),
+            ("proceed_once", "allow_always"),
+            ("cancel", "reject_once"),
+        ],
+    );
+    assert!(
+        !twice_allowed.can_accept(),
+        "an accept would name an id that is offered twice"
+    );
+    assert_eq!(
+        twice_allowed.answer(Decision::Accept),
+        Err(Refused::DeclineOnly)
+    );
+    assert_eq!(
+        twice_allowed.answer(Decision::Decline),
+        Ok(Answer::Selected("cancel".to_owned()))
+    );
+    for second in ["reject_once", "reject_always", "allow_always", "other"] {
+        let twice_rejected = offered(
+            "read",
+            &[
+                ("proceed_once", "allow_once"),
+                ("cancel", "reject_once"),
+                ("cancel", second),
+            ],
+        );
+        assert_eq!(
+            twice_rejected.answer(Decision::Decline),
+            Ok(Answer::Cancelled),
+            "cancel offered twice, the second as {second}"
+        );
+        let mut agent = open(AcpDialect::Qoder);
+        assert_eq!(
+            agent.core.decide(5, &twice_rejected, Decision::Decline),
+            Ok(()),
+            "{second}: the decline is sent"
+        );
+        let frames = agent.frames();
+        assert_eq!(frames.len(), 1, "{second}: the agent is not left waiting");
+        assert_eq!(frames[0]["result"]["outcome"]["outcome"], "cancelled");
+    }
 }
