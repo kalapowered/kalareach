@@ -415,6 +415,12 @@ describe('files picked on the phone, when the account changes before their turn'
           said: null
         }
       ])
+      // The refused row follows the application's list: it is the published file now, with its handle.
+      await waitFor(() => {
+        expect([...uploads.snapshot().values()].map((row) => [row.key, row.phase.kind, row.handle?.transfer_id])).toEqual([
+          [first, 'kept', '11111111-1111-4111-8111-000000000001']
+        ])
+      })
       const add = await screen.findByRole('button', { name: 'Add to draft' })
       await person.click(add)
       await waitFor(() => {
