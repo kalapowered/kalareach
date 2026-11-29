@@ -123,10 +123,15 @@ pub(super) enum Found {
     Left(Left),
     /// No process that is the instance this check started appeared.
     NeverAppeared,
-    /// A listing or a process could not be read, and nothing else was found.
-    Unreadable,
-    /// More than one process was accepted as the instance, so none is taken for it.
-    Several(usize),
+    /// A listing or a process could not be read, and nothing else was found as the instance.
+    Unreadable {
+        /// The processes the last look that had any read as matching the rule, beside the one
+        /// that could not be read. None of them is taken for the instance.
+        observed: Vec<ProcessStartIdentity>,
+    },
+    /// More than one process was accepted as the instance, so none is taken for it. These are the
+    /// processes read as matching the rule.
+    Several(Vec<ProcessStartIdentity>),
 }
 
 /// Whether a process started no earlier than the instant its mark was made.
@@ -226,6 +231,7 @@ pub(super) fn find_instance_with(
         return Found::NeverAppeared;
     };
     let mut unreadable = false;
+    let mut observed = Vec::new();
     while !processes.expired() {
         match processes.listed() {
             None => unreadable = true,
@@ -245,8 +251,13 @@ pub(super) fn find_instance_with(
                             return settle(processes, instance);
                         }
                     }
-                    (several, _) if several > 1 => return Found::Several(several),
-                    (_, true) => unreadable = true,
+                    (several, _) if several > 1 => return Found::Several(instances),
+                    (_, true) => {
+                        unreadable = true;
+                        if !instances.is_empty() {
+                            observed = instances;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -254,7 +265,7 @@ pub(super) fn find_instance_with(
         processes.pause();
     }
     if unreadable {
-        Found::Unreadable
+        Found::Unreadable { observed }
     } else {
         Found::NeverAppeared
     }
@@ -287,6 +298,18 @@ fn named(instance: &ProcessStartIdentity, mark: &Mark) -> Sentence {
         .sentence(&mark.said())
 }
 
+/// Every one of several processes, each named as one instance is.
+fn named_all(instances: &[ProcessStartIdentity], mark: &Mark) -> Sentence {
+    let mut words = Sentence::new();
+    for (index, instance) in instances.iter().enumerate() {
+        if index > 0 {
+            words = words.stated("; ");
+        }
+        words = words.sentence(&named(instance, mark));
+    }
+    words
+}
+
 /// What the instance's standing is, where it was left.
 fn left_words(left: &Left, mark: &Mark) -> Sentence {
     let mut words = Sentence::new()
@@ -316,16 +339,29 @@ fn found_words(found: &Found, mark: &Mark) -> Option<Sentence> {
                 .stated("); this check did not end it"),
         ),
         Found::Left(left) => Some(left_words(left, mark)),
-        Found::Unreadable => Some(Sentence::new().stated(
-            "a process or a listing that could carry this check's mark could not be read, so \
-             nothing was asked to end and nothing was signalled",
-        )),
-        Found::Several(count) => Some(
+        Found::Unreadable { observed } => {
+            let mut words = Sentence::new().stated(
+                "a process or a listing that could carry this check's mark could not be read",
+            );
+            if !observed.is_empty() {
+                words = words
+                    .stated(", and these were read as matching the rule (")
+                    .sentence(&named_all(observed, mark))
+                    .stated(")");
+            }
+            Some(words.stated(
+                ": none is taken for the instance this check started, so nothing was asked to \
+                 end and nothing was signalled",
+            ))
+        }
+        Found::Several(several) => Some(
             Sentence::new()
-                .number(u64::try_from(*count).unwrap_or(u64::MAX))
+                .number(u64::try_from(several.len()).unwrap_or(u64::MAX))
+                .stated(" processes were read as matching the rule (")
+                .sentence(&named_all(several, mark))
                 .stated(
-                    " processes were taken for the instance it started, so none was asked to \
-                     end and nothing was signalled",
+                    "): none is taken for the instance this check started, so nothing was asked \
+                     to end and nothing was signalled",
                 ),
         ),
     }
@@ -336,10 +372,15 @@ fn launcher_words(launcher: Exit) -> Sentence {
     match launcher {
         Exit::Succeeded(_) => Sentence::new().stated("the launcher accepted the request"),
         Exit::Failed(said) => failed(&said),
-        Exit::Unfinished(Outcome::NotAnswered { waited, .. }) => Sentence::new()
+        Exit::Unfinished(Outcome::NotAnswered { waited, stopped }) => Sentence::new()
             .stated("the launcher had not answered after ")
             .number(waited.as_secs())
-            .stated(" seconds"),
+            .stated(" seconds, so it was asked to stop")
+            .stated(if stopped {
+                " and it did"
+            } else {
+                ", which it had not done when this check answered"
+            }),
         Exit::Unfinished(Outcome::TimedOut) => {
             Sentence::new().stated("the check did not finish within its time limit")
         }
@@ -544,6 +585,13 @@ mod tests {
 
         fn pause(&mut self) {
             self.events.push("pause".to_owned());
+        }
+    }
+
+    /// Nothing could be read, and nothing was read as matching the rule.
+    fn unreadable() -> Found {
+        Found::Unreadable {
+            observed: Vec::new(),
         }
     }
 
@@ -781,22 +829,36 @@ mod tests {
     }
 
     #[test]
-    fn two_accepted_instances_take_none() {
+    fn two_accepted_instances_are_all_named_and_none_is_taken() {
         let mut recorder = Recorder::new(4)
             .lists(Some(vec![7, 8]))
             .reads(7, vec![Seen::Present(identity(7, LATER))])
             .runs(7, Some(calculator()))
             .reads(8, vec![Seen::Present(identity(8, LATER + 5))])
             .runs(8, Some(calculator()));
-        assert_eq!(run(&mut recorder), Found::Several(2));
+        let found = run(&mut recorder);
+        assert_eq!(
+            found,
+            Found::Several(vec![identity(7, LATER), identity(8, LATER + 5)])
+        );
         assert!(
             !recorder.events.contains(&"state".to_owned()),
             "no state is read of an instance that is not taken"
         );
+        let answer = outcome(APPLICATION, &mark(), Exit::Succeeded(String::new()), &found);
+        assert!(matches!(answer, Outcome::NotAttempted { .. }), "{answer:?}");
+        let words = said(&answer);
+        assert!(words.contains("process 7, started at "), "{words}");
+        assert!(words.contains("process 8, started at "), "{words}");
+        assert!(words.contains(&mark().text()), "{words}");
+        assert!(
+            words.contains("none is taken for the instance this check started"),
+            "{words}"
+        );
     }
 
     #[test]
-    fn an_unreadable_candidate_beside_an_accepted_one_takes_none() {
+    fn an_unreadable_candidate_beside_an_accepted_one_keeps_what_was_read() {
         let mut recorder = Recorder::new(3)
             .lists(Some(vec![7, 8]))
             .reads(7, vec![Seen::Present(identity(7, LATER))])
@@ -805,14 +867,28 @@ mod tests {
                 8,
                 vec![Seen::Unknown("the platform did not answer".to_owned())],
             );
-        assert_eq!(run(&mut recorder), Found::Unreadable);
+        let found = run(&mut recorder);
+        assert_eq!(
+            found,
+            Found::Unreadable {
+                observed: vec![identity(7, LATER)]
+            }
+        );
         assert!(!recorder.events.contains(&"state".to_owned()));
+        let answer = outcome(APPLICATION, &mark(), Exit::Succeeded(String::new()), &found);
+        let words = said(&answer);
+        assert!(words.contains("process 7, started at "), "{words}");
+        assert!(words.contains(&mark().text()), "{words}");
+        assert!(
+            words.contains("none is taken for the instance this check started"),
+            "{words}"
+        );
     }
 
     #[test]
     fn a_listing_that_could_not_be_taken_is_not_a_listing_that_came_back_empty() {
         let mut recorder = Recorder::new(3).lists(None);
-        assert_eq!(run(&mut recorder), Found::Unreadable);
+        assert_eq!(run(&mut recorder), unreadable());
         let mut recorder = Recorder::new(3).lists(Some(Vec::new()));
         assert_eq!(run(&mut recorder), Found::NeverAppeared);
     }
@@ -830,7 +906,7 @@ mod tests {
                 .runs(7, None),
         ] {
             let mut recorder = recorder;
-            assert_eq!(run(&mut recorder), Found::Unreadable);
+            assert_eq!(run(&mut recorder), unreadable());
             assert!(!recorder.events.contains(&"state".to_owned()));
         }
     }
@@ -888,8 +964,8 @@ mod tests {
                 instance: identity(7, LATER),
             },
             Found::NeverAppeared,
-            Found::Unreadable,
-            Found::Several(2),
+            unreadable(),
+            Found::Several(vec![identity(7, LATER), identity(8, LATER)]),
             Found::Left(Left {
                 instance: identity(7, LATER),
                 unread: None,
@@ -962,11 +1038,26 @@ mod tests {
             &left,
         ));
         assert!(words.contains("9 seconds"), "{words}");
+        for (stopped, said_so) in [
+            (true, "asked to stop and it did"),
+            (false, "which it had not done when this check answered"),
+        ] {
+            let words = said(&outcome(
+                APPLICATION,
+                &mark(),
+                Exit::Unfinished(Outcome::NotAnswered {
+                    waited: Duration::from_secs(9),
+                    stopped,
+                }),
+                &left,
+            ));
+            assert!(words.contains(said_so), "{words}");
+        }
         let words = said(&outcome(
             APPLICATION,
             &mark(),
             Exit::Failed("it broke".to_owned()),
-            &Found::Unreadable,
+            &unreadable(),
         ));
         assert!(words.contains("nothing was asked to end"), "{words}");
     }
