@@ -1386,8 +1386,10 @@ impl OwnedProcesses {
     /// is in `batch`: a walk writes a place before [`Self::take`] gives its process a row, and the
     /// one trim `take` makes for room is the only one that may read such a place as holding the
     /// server of a process it is about to admit. A place that no `take` admitted, because the
-    /// record had no room for its process and a copy was out when the walk cleaned up, holds
-    /// nothing from the next trim on.
+    /// record had no room for its process and a copy was out when the walk cleaned up, goes at
+    /// the first trim with no copy out whose batch does not name the process, or at a cleanup of
+    /// places with no copy out. A later `take` that names the process again keeps the place
+    /// through its own trim, and has read the process by then.
     fn drop_ended(
         &mut self,
         read_the_kernel: bool,
