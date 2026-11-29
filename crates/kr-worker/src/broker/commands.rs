@@ -3094,6 +3094,33 @@ async fn finish_binding(
     Ok(registration)
 }
 
+/// Pins the connector's table, compiled for the executable that runs, for the backend's instance,
+/// keeps it in `slot` for the gateway to interpret frames with, and withholds the conversation.
+///
+/// A table no signed record qualifies for this executable is a launch that fails here, and the
+/// program runs as typed.
+#[cfg(unix)]
+fn pin_tables(
+    broker: &Broker,
+    backend: &Backend,
+    identity: &ExecutableIdentity,
+    slot: &Mutex<Option<crate::broker::connectors::NativeTables>>,
+) -> Result<()> {
+    let tables = broker.pin_compiled(
+        backend.application_instance_id,
+        &backend.connector,
+        &identity.hashed.digest,
+    )?;
+    *slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tables);
+    // Until a reply the server sends names the conversation the terminal selected, nothing
+    // vouches for it, and a table that says nothing about where it is named never lifts that.
+    // Section 12 has rich mutations suspended until the binding is verified, the terminal
+    // available meanwhile.
+    broker.withhold_thread(backend.application_instance_id)
+}
+
 /// Records the launch, registers its instance by its reservation, publishes the registration and
 /// answers `admitted`, all for a backend this admission claimed.
 #[cfg(not(windows))]
@@ -3145,24 +3172,10 @@ async fn admit_claimed<'a>(
         },
         kr_ipc::now_ms(),
     )?;
-    // A backend that runs a server has the connector's table compiled for the executable that
-    // runs, pinned for the instance. A table no signed record qualifies for this executable is
-    // a launch that fails here, and the program runs as typed.
+    // A backend that runs a server has the connector's table pinned for the instance.
     #[cfg(unix)]
     if let Some(run) = backend.gateway_run.as_ref() {
-        let tables = broker.pin_compiled(
-            backend.application_instance_id,
-            &backend.connector,
-            &identity.hashed.digest,
-        )?;
-        *run.tables
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tables);
-        // Until a reply the server sends names the conversation the terminal selected, nothing
-        // vouches for it, and a table that says nothing about where it is named never lifts that.
-        // Section 12 has rich mutations suspended until the binding is verified, the terminal
-        // available meanwhile.
-        broker.withhold_thread(backend.application_instance_id)?;
+        pin_tables(broker, backend, identity, &run.tables)?;
     }
     // The directory the invocation was resolved in, for reading only and confined to its own
     // mount. The grant is the instance's, so it goes with the instance: a launch given back takes
