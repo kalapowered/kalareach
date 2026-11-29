@@ -17,7 +17,7 @@ use kr_transport::clock::ContinuousInstant;
 use serde_json::{Value, json};
 
 use crate::acp::approval::{Answer, Decision, Permission, Refused};
-use crate::acp::oversize::{Oversize, classify};
+use crate::acp::oversize::{Oversize, read_oversized_prefix};
 use crate::acp::text::{TextRefusal, admit};
 
 /// How long the agent has to answer `initialize`, and then `session/new`.
@@ -28,6 +28,12 @@ pub const MAX_APPROVAL_BYTES: usize = 512 * 1024;
 
 /// How many lines in a row may be no JSON-RPC before the agent is ended.
 pub const MAX_UNREADABLE_IN_A_ROW: u32 = 20;
+
+/// The shortest time between two notices the person is shown.
+pub const NOTICE_SPACING: Duration = Duration::from_secs(1);
+
+/// The most notices the person is shown in one turn.
+pub const MAX_NOTICES_A_TURN: u32 = 20;
 
 /// The longest session identifier the core accepts.
 const MAX_SESSION_ID_BYTES: usize = 256;
@@ -66,6 +72,8 @@ pub enum Event {
     },
     /// Something the person is told, and no more than that.
     Notice(&'static str),
+    /// How many notices were not shown, because of the bound on notices, since the last count.
+    NoticesSkipped(u32),
     /// The agent is to be ended, for this reason.
     Ended(&'static str),
 }
@@ -98,6 +106,14 @@ enum Phase {
     Ended,
 }
 
+/// How many notices have been shown and how many were not, since the last count.
+#[derive(Debug, Default)]
+struct NoticeBudget {
+    last_shown: Option<ContinuousInstant>,
+    shown: u32,
+    skipped: u32,
+}
+
 /// What the core is started with.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -122,6 +138,8 @@ pub struct Core {
     prompt: Option<u64>,
     largest_seen: Option<u64>,
     unreadable_in_a_row: u32,
+    now: ContinuousInstant,
+    notices: NoticeBudget,
     agent: Option<Event>,
     frames: Vec<Vec<u8>>,
     events: VecDeque<Event>,
@@ -141,6 +159,8 @@ impl Core {
             prompt: None,
             largest_seen: None,
             unreadable_in_a_row: 0,
+            now,
+            notices: NoticeBudget::default(),
             agent: None,
             frames: Vec::new(),
             events: VecDeque::new(),
@@ -197,12 +217,35 @@ impl Core {
         }));
     }
 
+    /// Tells the person something, unless a notice was shown in the last second or twenty were
+    /// shown in this turn: then it is counted and the count is given when the turn ends.
     fn notice(&mut self, text: &'static str) {
-        self.events.push_back(Event::Notice(text));
+        let spaced = self
+            .notices
+            .last_shown
+            .is_none_or(|last| self.now.saturating_duration_since(last) >= NOTICE_SPACING);
+        if spaced && self.notices.shown < MAX_NOTICES_A_TURN {
+            self.notices.last_shown = Some(self.now);
+            self.notices.shown += 1;
+            self.events.push_back(Event::Notice(text));
+        } else {
+            self.notices.skipped += 1;
+        }
+    }
+
+    /// Gives the count of the notices that were not shown, and starts the next turn's twenty.
+    fn close_notices(&mut self) {
+        if self.notices.skipped > 0 {
+            self.events
+                .push_back(Event::NoticesSkipped(self.notices.skipped));
+        }
+        self.notices.shown = 0;
+        self.notices.skipped = 0;
     }
 
     fn end(&mut self, reason: &'static str) {
         if !self.is_ended() {
+            self.close_notices();
             self.phase = Phase::Ended;
             self.events.push_back(Event::Ended(reason));
         }
@@ -233,11 +276,12 @@ impl Core {
     }
 
     /// Takes a line of the agent's that is over the frame bound, from its kept prefix.
-    pub fn oversized(&mut self, prefix: &[u8]) {
+    pub fn oversized(&mut self, prefix: &[u8], now: ContinuousInstant) {
         if self.is_ended() {
             return;
         }
-        match classify(prefix, self.largest_seen) {
+        self.now = now;
+        match read_oversized_prefix(prefix, self.largest_seen) {
             Oversize::Approval(id) => {
                 self.largest_seen = Some(id);
                 self.respond(&json!(id), &Answer::Cancelled.result());
@@ -254,6 +298,7 @@ impl Core {
         if self.is_ended() {
             return;
         }
+        self.now = now;
         let frame = serde_json::from_slice::<Value>(line)
             .ok()
             .filter(|frame| frame["jsonrpc"] == "2.0" && frame.is_object());
@@ -329,6 +374,7 @@ impl Core {
             self.on_session_opened(frame, failed);
         } else if number.is_some() && number == self.prompt {
             self.prompt = None;
+            self.close_notices();
             let stop_reason = frame["result"]["stopReason"].as_str().map(str::to_owned);
             self.events.push_back(Event::PromptReply {
                 id: number.unwrap_or_default(),
@@ -408,6 +454,7 @@ impl Core {
         if self.prompt.is_some() {
             return Err(Refusal::TurnRunning);
         }
+        self.close_notices();
         let id = self.request(
             "session/prompt",
             &json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] }),

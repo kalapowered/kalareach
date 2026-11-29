@@ -11,9 +11,9 @@ use std::time::Duration;
 use kr_plugin_sdk::acp::{AcpDialect, AcpMember, AcpToolKind};
 use kr_transport::clock::{ContinuousClock, ManualClock};
 use kr_worker::acp::approval::{Answer, Decision, Permission, Refused};
-use kr_worker::acp::core::{Config, Core, Event, HANDSHAKE_DEADLINE, Refusal};
+use kr_worker::acp::core::{Config, Core, Event, HANDSHAKE_DEADLINE, MAX_APPROVAL_BYTES, Refusal};
 use kr_worker::acp::frame::{Line, LineReader, MAX_LINE_BYTES};
-use kr_worker::acp::text::TextRefusal;
+use kr_worker::acp::text::{MAX_PROMPT_BYTES, TextRefusal};
 use serde_json::{Value, json};
 
 const SESSION: &str = "session-1";
@@ -39,6 +39,10 @@ impl Harness {
             .receive(frame.to_string().as_bytes(), self.clock.now());
     }
 
+    fn oversized(&mut self, prefix: &[u8]) {
+        self.core.oversized(prefix, self.clock.now());
+    }
+
     fn frames(&mut self) -> Vec<Value> {
         self.core
             .take_frames()
@@ -57,6 +61,18 @@ impl Harness {
             _ => None,
         })
     }
+
+    /// A notification of a kind the client does not know: it is dropped with a notice.
+    fn unknown_notification(&mut self) {
+        self.feed(&json!({"jsonrpc": "2.0", "method": "x/unknown"}));
+    }
+}
+
+fn notices(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|event| matches!(event, Event::Notice(_)))
+        .count()
 }
 
 fn start(dialect: AcpDialect, expected_version: Option<&str>) -> Harness {
@@ -312,13 +328,13 @@ fn approval_prefix(id: &str) -> Vec<u8> {
 #[test]
 fn an_oversized_approval_is_answered_cancelled_and_the_turn_is_cancelled() {
     let mut agent = open(AcpDialect::Gemini);
-    agent.core.oversized(&approval_prefix("0"));
+    agent.oversized(&approval_prefix("0"));
     let frames = agent.frames();
     assert_eq!(frames[0]["id"], 0);
     assert_eq!(frames[0]["result"]["outcome"]["outcome"], "cancelled");
     assert_eq!(frames[1]["method"], "session/cancel");
     assert_eq!(agent.ended(), None);
-    agent.core.oversized(&approval_prefix("1"));
+    agent.oversized(&approval_prefix("1"));
     assert_eq!(
         agent.ended(),
         None,
@@ -330,9 +346,9 @@ fn an_oversized_approval_is_answered_cancelled_and_the_turn_is_cancelled() {
 fn an_oversized_approval_whose_id_fails_a_check_ends_the_agent() {
     let repeated = |id: &str| {
         let mut agent = open(AcpDialect::Qoder);
-        agent.core.oversized(&approval_prefix("0"));
+        agent.oversized(&approval_prefix("0"));
         agent.frames();
-        agent.core.oversized(&approval_prefix(id));
+        agent.oversized(&approval_prefix(id));
         (agent.ended(), agent.frames())
     };
     assert_eq!(
@@ -341,15 +357,15 @@ fn an_oversized_approval_whose_id_fails_a_check_ends_the_agent() {
         "a repeated 0"
     );
     let mut agent = open(AcpDialect::Qoder);
-    agent.core.oversized(&approval_prefix("07"));
+    agent.oversized(&approval_prefix("07"));
     assert_eq!(agent.ended(), Some(ENDED_OVERSIZE), "a leading zero");
     let mut agent = open(AcpDialect::Qoder);
-    agent.core.oversized(&approval_prefix("1234567890123456"));
+    agent.oversized(&approval_prefix("1234567890123456"));
     assert_eq!(agent.ended(), Some(ENDED_OVERSIZE), "sixteen digits");
     let mut agent = open(AcpDialect::Qoder);
     agent.feed(&json!({"jsonrpc": "2.0", "id": 5, "method": "x/unknown"}));
     agent.frames();
-    agent.core.oversized(&approval_prefix("3"));
+    agent.oversized(&approval_prefix("3"));
     assert_eq!(
         agent.ended(),
         Some(ENDED_OVERSIZE),
@@ -360,9 +376,7 @@ fn an_oversized_approval_whose_id_fails_a_check_ends_the_agent() {
 #[test]
 fn an_oversized_update_is_skipped_and_every_other_oversized_line_ends_the_agent() {
     let mut agent = open(AcpDialect::Gemini);
-    agent
-        .core
-        .oversized(br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s"#);
+    agent.oversized(br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s"#);
     assert_eq!(agent.ended(), None, "an oversized update is skipped");
     for prefix in [
         &br#"{"jsonrpc":"2.0","id":5,"method":"x/other","params":{"#[..],
@@ -371,7 +385,7 @@ fn an_oversized_update_is_skipped_and_every_other_oversized_line_ends_the_agent(
         &b"not json at all"[..],
     ] {
         let mut agent = open(AcpDialect::Gemini);
-        agent.core.oversized(prefix);
+        agent.oversized(prefix);
         assert_eq!(
             agent.ended(),
             Some(ENDED_OVERSIZE),
@@ -454,4 +468,165 @@ async fn a_line_over_the_bound_is_read_to_its_newline_and_the_next_line_is_read(
         matches!(reader.next().await.expect("a read"), Line::Frame(line) if line.len() == MAX_LINE_BYTES)
     );
     assert_eq!(reader.next().await.expect("a read"), Line::End);
+}
+
+/// A permission request of this session under `id`, padded to exactly `bytes` bytes.
+fn approval_of(id: u64, bytes: usize) -> Vec<u8> {
+    let request = |padding: &str| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": SESSION,
+            "toolCall": {"toolCallId": "c1", "kind": "read"},
+            "options": [
+                {"optionId": "proceed_once", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "cancel", "name": "Reject", "kind": "reject_once"},
+            ],
+            "padding": padding,
+        }})
+        .to_string()
+    };
+    let bare = request("").len();
+    let line = request(&"x".repeat(bytes - bare));
+    assert_eq!(line.len(), bytes);
+    line.into_bytes()
+}
+
+#[test]
+fn an_approval_over_512_kib_is_answered_cancelled_with_a_notice_and_one_at_the_bound_is_shown() {
+    let mut agent = open(AcpDialect::Gemini);
+    agent
+        .core
+        .receive(&approval_of(3, MAX_APPROVAL_BYTES), agent.clock.now());
+    assert!(
+        matches!(agent.events().as_slice(), [Event::Approval { .. }]),
+        "an approval of 512 KiB is shown"
+    );
+    assert!(agent.frames().is_empty(), "and waits for the person");
+    for (id, bytes) in [(4, MAX_APPROVAL_BYTES + 1), (5, MAX_LINE_BYTES)] {
+        agent.clock.advance(Duration::from_secs(1));
+        agent
+            .core
+            .receive(&approval_of(id, bytes), agent.clock.now());
+        let events = agent.events();
+        assert!(
+            matches!(events.as_slice(), [Event::Notice(_)]),
+            "{bytes} bytes: a notice and nothing the person could answer, not {events:?}"
+        );
+        let frames = agent.frames();
+        assert_eq!(frames.len(), 1, "{bytes} bytes");
+        assert_eq!(frames[0]["id"], id);
+        assert_eq!(frames[0]["result"]["outcome"]["outcome"], "cancelled");
+    }
+}
+
+#[test]
+fn a_text_over_64_kib_is_refused_by_both_methods_and_one_at_the_bound_is_sent() {
+    let mut agent = open(AcpDialect::Qoder);
+    let over = "a".repeat(MAX_PROMPT_BYTES + 1);
+    // The bound counts bytes: this text has half as many characters as the bound.
+    let wide = "\u{e9}".repeat(MAX_PROMPT_BYTES / 2 + 1);
+    for text in [&over, &wide] {
+        assert_eq!(
+            agent.core.queue(text),
+            Err(Refusal::Text(TextRefusal::TooLong))
+        );
+        assert_eq!(
+            agent.core.submit(text),
+            Err(Refusal::Text(TextRefusal::TooLong))
+        );
+    }
+    assert!(
+        agent.frames().is_empty(),
+        "no refused text reaches the agent"
+    );
+    let at_the_bound = "a".repeat(MAX_PROMPT_BYTES);
+    assert_eq!(agent.core.queue(&at_the_bound), Ok(()));
+    assert!(agent.core.submit(&at_the_bound).is_ok());
+    assert_eq!(agent.frames()[0]["method"], "session/prompt");
+}
+
+#[test]
+fn a_notice_is_shown_once_a_second() {
+    let mut agent = open(AcpDialect::Gemini);
+    for _ in 0..5 {
+        agent.unknown_notification();
+    }
+    assert_eq!(notices(&agent.events()), 1, "five in one instant show one");
+    agent.clock.advance(Duration::from_millis(999));
+    agent.unknown_notification();
+    assert_eq!(notices(&agent.events()), 0, "999 ms is within the second");
+    agent.clock.advance(Duration::from_millis(1));
+    agent.unknown_notification();
+    assert_eq!(notices(&agent.events()), 1, "a second later one is shown");
+    agent.clock.advance(Duration::from_secs(1));
+    agent.oversized(br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s"#);
+    assert_eq!(
+        notices(&agent.events()),
+        1,
+        "an oversized line reads the clock too"
+    );
+}
+
+#[test]
+fn twenty_notices_are_shown_in_a_turn_and_the_rest_are_counted_when_it_ends() {
+    let mut agent = open(AcpDialect::Qoder);
+    let prompt = agent.core.submit("go").expect("a prompt");
+    for _ in 0..25 {
+        agent.clock.advance(Duration::from_secs(1));
+        agent.unknown_notification();
+    }
+    let events = agent.events();
+    assert_eq!(notices(&events), 20, "twenty are shown");
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, Event::NoticesSkipped(_))),
+        "the count of the rest waits for the end of the turn"
+    );
+    agent.feed(&json!({"jsonrpc": "2.0", "id": prompt, "result": {"stopReason": "end_turn"}}));
+    assert!(
+        matches!(
+            agent.events().as_slice(),
+            [Event::NoticesSkipped(5), Event::PromptReply { .. }]
+        ),
+        "the five that were not shown are counted before the turn's end"
+    );
+    agent.core.submit("again").expect("a prompt");
+    agent.clock.advance(Duration::from_secs(1));
+    agent.unknown_notification();
+    assert!(
+        matches!(agent.events().as_slice(), [Event::Notice(_)]),
+        "the next turn has its own twenty, and the five are not counted twice"
+    );
+}
+
+#[test]
+fn the_count_of_notices_that_were_not_shown_comes_before_the_end_of_the_agent() {
+    let mut agent = open(AcpDialect::Gemini);
+    for _ in 0..22 {
+        agent.unknown_notification();
+    }
+    agent.core.agent_output_ended();
+    assert!(
+        matches!(
+            agent.events().as_slice(),
+            [Event::Notice(_), Event::NoticesSkipped(21), Event::Ended(_)]
+        ),
+        "one shown, 21 counted, then the end"
+    );
+}
+
+#[test]
+fn notices_between_turns_are_counted_when_the_next_turn_starts() {
+    let mut agent = open(AcpDialect::Qoder);
+    for _ in 0..5 {
+        agent.unknown_notification();
+    }
+    agent.core.submit("go").expect("a prompt");
+    assert!(
+        matches!(
+            agent.events().as_slice(),
+            [Event::Notice(_), Event::NoticesSkipped(4)]
+        ),
+        "one shown, four counted, before the turn starts"
+    );
 }
