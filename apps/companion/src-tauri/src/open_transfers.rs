@@ -411,9 +411,9 @@ impl Content for Shared {
     }
 }
 
-/// What an upload holds in place of its bytes while it is paused beside another account: the
-/// declared length and digest, and no bytes. The copy on disk is all the upload has, and every start
-/// reads it again before anything is sent.
+/// What an upload holds in place of its bytes while it is paused beside another account and meets
+/// the guards of `Registry::keep_for_its_account`: the declared length and digest, and no bytes. The
+/// copy on disk is all the upload has, and every start reads it again before anything is sent.
 struct Released {
     byte_len: u64,
     digest: Digest256,
@@ -567,9 +567,10 @@ struct Live {
     /// Whether the upload's content is [`Released`]: its bytes left memory at a pause beside another
     /// account, and its command was answered then that the file is kept for its account, unless it
     /// had an outcome already. Set, with the content, under the gate by
-    /// [`Registry::keep_for_its_account`], at every such pause while it is not set; cleared by the
-    /// reload of the sender in force, which reads the copy again. Every start of a released upload
-    /// reloads before it sends.
+    /// [`Registry::keep_for_its_account`], at every such pause that meets that function's guards
+    /// (an upload whose cancel is owed, whose copy is not placed or not kept, that is published or
+    /// that is sending keeps its bytes) while it is not set; cleared by the reload of the sender in
+    /// force, which reads the copy again. Every start of a released upload reloads before it sends.
     released: AtomicBool,
     /// Owned by a reload of the copy until its disk work ends, so that a second reload, of a later
     /// sender, waits for the first to finish with the disk.
