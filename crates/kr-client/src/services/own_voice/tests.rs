@@ -101,6 +101,7 @@ fn request(action: u8) -> VoiceSessionRequest {
         device_id: Some(device()),
         action_id: ActionId::new(Uuid::from_bytes([action; 16])),
         expected_rate_version: None,
+        accepted_rate: None,
         send_by: None,
     }
 }

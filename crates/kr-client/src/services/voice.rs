@@ -3147,7 +3147,10 @@ mod tests {
         let service = Scripted::answering([(200, created())]);
 
         let _ = broker(&service)
-            .start(&start_accepting(accepted(2, 15, "usd")))
+            .dispatch(
+                StartAttempt::none(),
+                &start_accepting(accepted(2, 15, "usd")),
+            )
             .await
             .expect("an answer");
 
@@ -3169,7 +3172,7 @@ mod tests {
         let service = Scripted::answering([(200, created())]);
 
         let _ = broker(&service)
-            .start(&start_request(Some("2026-09-a")))
+            .dispatch(StartAttempt::none(), &start_request(Some("2026-09-a")))
             .await
             .expect("an answer");
 
@@ -3210,7 +3213,10 @@ mod tests {
         for currency in ["", "us", "usdx"] {
             assert!(
                 client
-                    .start(&start_accepting(accepted(1, 15, currency)))
+                    .dispatch(
+                        StartAttempt::none(),
+                        &start_accepting(accepted(1, 15, currency))
+                    )
                     .await
                     .is_err(),
                 "{currency:?} is not a currency code"
@@ -3222,7 +3228,10 @@ mod tests {
         );
 
         let _ = client
-            .start(&start_accepting(accepted(1, 15, "USD")))
+            .dispatch(
+                StartAttempt::none(),
+                &start_accepting(accepted(1, 15, "USD")),
+            )
             .await
             .expect("an answer");
         let sent = service.sent();
@@ -3247,7 +3256,10 @@ mod tests {
         for currency in ["a\u{10000}b", "\u{10000}\u{10000}"] {
             assert!(
                 client
-                    .start(&start_accepting(accepted(1, 15, currency)))
+                    .dispatch(
+                        StartAttempt::none(),
+                        &start_accepting(accepted(1, 15, currency))
+                    )
                     .await
                     .is_err(),
                 "{currency:?} is four UTF-16 code units"
@@ -3261,7 +3273,10 @@ mod tests {
         // Two scalar values and three units; three scalar values and three units.
         for currency in ["\u{10000}a", "a\u{10000}", "\u{e9}a\u{20ac}"] {
             let _ = client
-                .start(&start_accepting(accepted(1, 15, currency)))
+                .dispatch(
+                    StartAttempt::none(),
+                    &start_accepting(accepted(1, 15, currency)),
+                )
                 .await
                 .expect("an answer");
         }
@@ -3287,7 +3302,10 @@ mod tests {
         for minimum in [1801, u32::MAX] {
             assert!(
                 client
-                    .start(&start_accepting(accepted(1, minimum, "usd")))
+                    .dispatch(
+                        StartAttempt::none(),
+                        &start_accepting(accepted(1, minimum, "usd"))
+                    )
                     .await
                     .is_err(),
                 "{minimum} seconds are more than any call lasts"
@@ -3300,7 +3318,10 @@ mod tests {
 
         for minimum in [0, 1800] {
             let _ = client
-                .start(&start_accepting(accepted(1, minimum, "usd")))
+                .dispatch(
+                    StartAttempt::none(),
+                    &start_accepting(accepted(1, minimum, "usd")),
+                )
                 .await
                 .expect("an answer");
         }
@@ -3328,7 +3349,10 @@ mod tests {
         )]);
 
         let start = broker(&service)
-            .start(&start_accepting(accepted(1, 15, "usd")))
+            .dispatch(
+                StartAttempt::none(),
+                &start_accepting(accepted(1, 15, "usd")),
+            )
             .await
             .expect("an answer");
 
@@ -3354,7 +3378,10 @@ mod tests {
         )]);
 
         let start = broker(&service)
-            .start(&start_accepting(accepted(1, 15, "usd")))
+            .dispatch(
+                StartAttempt::none(),
+                &start_accepting(accepted(1, 15, "usd")),
+            )
             .await
             .expect("an answer");
 
