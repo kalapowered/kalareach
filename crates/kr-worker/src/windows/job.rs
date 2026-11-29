@@ -226,6 +226,9 @@ pub struct AgentJob {
     /// Whether ending the job is refused, for a case of a job that will not end.
     #[cfg(feature = "testing")]
     unendable: std::sync::atomic::AtomicBool,
+    /// How many times ending the job was asked for, those that were refused included.
+    #[cfg(feature = "testing")]
+    terminations: std::sync::atomic::AtomicU32,
 }
 
 impl AgentJob {
@@ -250,6 +253,8 @@ impl AgentJob {
             unreadable: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "testing")]
             unendable: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            terminations: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -298,6 +303,8 @@ impl AgentJob {
             unreadable: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "testing")]
             unendable: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            terminations: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -439,6 +446,15 @@ impl AgentJob {
             .store(refuse, std::sync::atomic::Ordering::Release);
     }
 
+    /// Returns how many times ending the job was asked for, those that `refuse_to_end` refused
+    /// included, for a case that shows what did and did not try to end it.
+    ///
+    /// It is compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    pub fn terminations(&self) -> u32 {
+        self.terminations.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Returns how many processes the job has held in all, those that have ended included.
     ///
     /// # Errors
@@ -454,6 +470,9 @@ impl AgentJob {
     ///
     /// Returns the operating system's failure when the job will not be terminated.
     pub fn terminate(&self, code: u32) -> std::io::Result<()> {
+        #[cfg(feature = "testing")]
+        self.terminations
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         #[cfg(feature = "testing")]
         if self.unendable.load(std::sync::atomic::Ordering::Acquire) {
             return Err(std::io::Error::other(
@@ -845,9 +864,11 @@ pub fn holding(root: u32) -> Option<Arc<SessionJob>> {
 /// names the agent ends: the job of a launched agent is not kill-on-close, so keeping it keeps no
 /// process alive, and the broker asks about an agent only for as long as one of its instances
 /// lasts. The job of an application server is kill-on-close ([`AgentJob::create_owning`]): the
-/// kept reference is then one of the handles that hold what it started, and a server that was
-/// retired keeps it until the broker releases it. It costs one handle for each agent with a live
-/// instance.
+/// kept reference is then one of the handles that hold what it started. A server whose retirement
+/// found its job empty lets the reference go with [`release_agent`] at once; one whose retirement
+/// left something running, or could not tell, keeps it until this worker ends, because it is the
+/// handle that ends what is left. It costs one handle for each agent with a live instance, and for
+/// each server that was not retired empty.
 static AGENTS: OnceLock<Mutex<Vec<KeptAgent>>> = OnceLock::new();
 
 /// One launched agent and the job it was started in.
