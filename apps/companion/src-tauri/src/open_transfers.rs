@@ -411,9 +411,9 @@ impl Content for Shared {
     }
 }
 
-/// What an upload holds in place of its bytes once its command was answered that the file is kept
-/// for its account: the declared length and digest, and no bytes. The copy on disk is all the upload
-/// has, and every start reads it again before anything is sent.
+/// What an upload holds in place of its bytes while it is paused beside another account: the
+/// declared length and digest, and no bytes. The copy on disk is all the upload has, and every start
+/// reads it again before anything is sent.
 struct Released {
     byte_len: u64,
     digest: Digest256,
@@ -1374,7 +1374,7 @@ impl Drop for Stopped<'_> {
 /// `Live.published` and `Live.released`; then `sessions`, `verdicts` and `root`. No helper takes the
 /// gate again when its caller holds it: it is handed the guard. `Live.content` is taken under the
 /// gate by the answer that a file is kept for its account (`Registry::keep_for_its_account`), which
-/// drops the old bytes in that section before it writes the answer, and by the install of a reload;
+/// drops the old bytes in that section before it answers, and by the install of a reload;
 /// no code takes the gate while it holds `Live.content`. `Live.reading` is taken on a blocking
 /// thread, outside the gate, by a reload of a released upload's copy, and that thread takes no other
 /// lock while it holds it. `Live.file` is taken under the gate only by the write of a send's entry
@@ -3175,7 +3175,8 @@ impl Desk {
         }
         *locked(&live.phase) = Phase::Paused;
         // With the failure above written, the command already has its outcome and is not told that
-        // the file is kept: the journal's failure is this device's own.
+        // the file is kept: the journal's failure is this device's own. The bytes are let go all the
+        // same.
         registry.keep_for_its_account(live, newest.as_ref());
         match usable {
             Some(newest) if !owed => {
