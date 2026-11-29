@@ -3,11 +3,14 @@
 
 mod support;
 
+use std::io;
 use std::path::Path;
 #[cfg(unix)]
 use std::process::Command;
+use std::process::ExitStatus;
+use std::time::Duration;
 #[cfg(unix)]
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const PROGRAM: &str = r"C:\kala\codex\0.155.1\codex.exe";
 
@@ -98,4 +101,126 @@ fn a_call_that_does_not_end_with_success_is_refused_and_one_that_does_is_read() 
     echo.arg("said");
     let said = support::run_bounded(echo, Duration::from_secs(5)).expect("exit 0");
     assert_eq!(said.trim(), "said");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_process_that_ends_but_leaves_a_child_holding_its_output_is_refused_within_the_bound() {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "sleep 30 & echo said"]);
+    let started = Instant::now();
+    let why =
+        support::run_bounded(command, Duration::from_secs(5)).expect_err("the output never ends");
+    assert!(why.contains("output"), "{why}");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the output was waited for without a bound: {:?}",
+        started.elapsed()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_process_that_outlasts_its_bound_and_leaves_a_child_is_refused_within_the_bound() {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "sleep 30 & sleep 30"]);
+    let started = Instant::now();
+    let why = support::run_bounded(command, Duration::from_millis(300)).expect_err("too slow");
+    assert!(why.contains("did not finish"), "{why}");
+    assert!(
+        started.elapsed() < Duration::from_secs(12),
+        "the end was waited for without a bound: {:?}",
+        started.elapsed()
+    );
+}
+
+/// A child that cannot be ended or read, to show what is said when ending fails.
+struct Stubborn {
+    kill: bool,
+    wait: bool,
+    kills: u32,
+}
+
+impl support::Running for Stubborn {
+    fn kill(&mut self) -> io::Result<()> {
+        self.kills += 1;
+        if self.kill {
+            Err(io::Error::other("access denied"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        if self.wait {
+            Err(io::Error::other("no such process handle"))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+#[test]
+fn a_child_that_will_not_end_is_reported_after_a_bounded_wait() {
+    let mut child = Stubborn {
+        kill: false,
+        wait: false,
+        kills: 0,
+    };
+    let started = std::time::Instant::now();
+    let said = support::end_child(&mut child, Duration::from_millis(200));
+    assert!(said.contains("still running"), "{said}");
+    assert_eq!(child.kills, 1);
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn a_kill_that_is_refused_is_reported_and_not_taken_for_an_end() {
+    let mut child = Stubborn {
+        kill: true,
+        wait: false,
+        kills: 0,
+    };
+    let said = support::end_child(&mut child, Duration::from_millis(200));
+    assert!(
+        said.contains("kill refused") && said.contains("access denied"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_child_whose_state_cannot_be_read_is_ended_and_the_run_refused() {
+    let mut child = Stubborn {
+        kill: false,
+        wait: true,
+        kills: 0,
+    };
+    let why = support::watch(
+        &mut child,
+        Duration::from_secs(5),
+        Duration::from_millis(10),
+    )
+    .expect_err("unreadable");
+    assert!(why.contains("no such process handle"), "{why}");
+    assert_eq!(child.kills, 1, "it was not told to end");
+}
+
+#[test]
+fn a_child_that_outlasts_its_bound_is_told_to_end_once() {
+    let mut child = Stubborn {
+        kill: false,
+        wait: false,
+        kills: 0,
+    };
+    let why = support::watch(
+        &mut child,
+        Duration::from_millis(50),
+        Duration::from_millis(10),
+    )
+    .expect_err("too slow");
+    assert!(
+        why.contains("did not finish") && why.contains("still running"),
+        "{why}"
+    );
+    assert_eq!(child.kills, 1);
 }

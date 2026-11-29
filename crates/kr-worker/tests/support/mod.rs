@@ -27,10 +27,10 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::Read as _;
+use std::io::Read;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -212,40 +212,184 @@ impl Drop for Proxy {
 /// How long the host's firewall tool is given for one question.
 const FIREWALL_BOUND: Duration = Duration::from_secs(20);
 
-/// Runs `command` and returns what it printed on standard output, when it ends with success
-/// within `bound`.
+/// How long a process that was told to end is given to do so.
+const END_GRACE: Duration = Duration::from_secs(5);
+
+/// How long a process's output is given to end once the process has ended. A process it started
+/// can hold the pipe open for as long as it lives.
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
+
+/// What a bounded run needs of a child process.
+pub trait Running {
+    /// Tells the child to end.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the child could not be told to end.
+    fn kill(&mut self) -> std::io::Result<()>;
+
+    /// Reads whether the child has ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the child's state could not be read.
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>>;
+}
+
+impl Running for Child {
+    fn kill(&mut self) -> std::io::Result<()> {
+        Self::kill(self)
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        Self::try_wait(self)
+    }
+}
+
+/// Tells `child` to end and confirms it has, within `grace`. The answer says which: a kill that
+/// was refused, or a child that is still running, is never reported as an end.
+pub fn end_child(child: &mut impl Running, grace: Duration) -> String {
+    if let Err(why) = child.kill() {
+        return match child.try_wait() {
+            Ok(Some(_)) => "had already ended".to_owned(),
+            _ => format!("could not be ended: kill refused ({why})"),
+        };
+    }
+    let told = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return "was ended".to_owned(),
+            Ok(None) if told.elapsed() < grace => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => return format!("is still running {grace:?} after it was told to end"),
+            Err(why) => return format!("could not be confirmed ended: {why}"),
+        }
+    }
+}
+
+/// Waits for `child` to end, reading its state every `poll`, for at most `bound`.
 ///
 /// # Errors
 ///
-/// Returns why not: it could not start, did not finish within `bound` (it is ended), or its exit
-/// status was not success.
-pub fn run_bounded(mut command: Command, bound: Duration) -> Result<String, String> {
+/// Returns why not: the bound passed, or the child's state could not be read; the child is then
+/// told to end and the answer says whether it did.
+pub fn watch(
+    child: &mut impl Running,
+    bound: Duration,
+    poll: Duration,
+) -> Result<ExitStatus, String> {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {}
+            Err(why) => {
+                let ended = end_child(child, END_GRACE);
+                return Err(format!("its state could not be read ({why}); it {ended}"));
+            }
+        }
+        if started.elapsed() >= bound {
+            let ended = end_child(child, END_GRACE);
+            return Err(format!("did not finish within {bound:?}; it {ended}"));
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// What a child printed, read on a thread of its own that is never waited for without a bound.
+struct Collector {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    done: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Collector {
+    fn start(mut source: impl Read + Send + 'static) -> Self {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let done = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (bytes, done) = (Arc::clone(&bytes), Arc::clone(&done));
+            std::thread::spawn(move || {
+                let mut chunk = [0_u8; 4096];
+                while let Ok(got) = source.read(&mut chunk) {
+                    if got == 0 {
+                        break;
+                    }
+                    bytes
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .extend_from_slice(&chunk[..got]);
+                }
+                done.store(true, Ordering::Release);
+            })
+        };
+        Self {
+            bytes,
+            done,
+            thread: Some(thread),
+        }
+    }
+
+    /// What was read, and whether the output had ended; waits up to `grace` for it to end. A
+    /// reader that has not ended is left to end by itself when the pipe closes.
+    fn finish(mut self, grace: Duration) -> (Vec<u8>, bool) {
+        let waited = Instant::now();
+        while !self.done.load(Ordering::Acquire) && waited.elapsed() < grace {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let complete = self.done.load(Ordering::Acquire);
+        if complete && let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let bytes = self
+            .bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        (bytes, complete)
+    }
+}
+
+/// Runs `command` with no input and standard error discarded, and returns its exit status and
+/// everything it printed on standard output, when it ends within `bound` and its output ends
+/// within a short grace after it.
+///
+/// # Errors
+///
+/// Returns why not: it could not start, it did not finish within `bound` (it is told to end and
+/// the answer says whether it did), its state could not be read, or its output did not end.
+pub fn run_child(mut command: Command, bound: Duration) -> Result<(ExitStatus, Vec<u8>), String> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|why| format!("not started: {why}"))?;
-    let mut stdout = child.stdout.take().expect("its output");
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stdout.read_to_end(&mut bytes);
-        bytes
-    });
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|why| why.to_string())? {
-            break status;
-        }
-        if started.elapsed() >= bound {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = reader.join();
-            return Err(format!("did not finish within {bound:?}"));
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    let Some(output) = child.stdout.take() else {
+        let ended = end_child(&mut child, END_GRACE);
+        return Err(format!("it has no output pipe; it {ended}"));
     };
-    let text = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
+    let collector = Collector::start(output);
+    let outcome = watch(&mut child, bound, Duration::from_millis(20));
+    let (bytes, complete) = collector.finish(OUTPUT_GRACE);
+    let status = outcome?;
+    if complete {
+        Ok((status, bytes))
+    } else {
+        Err(format!(
+            "its output did not end within {OUTPUT_GRACE:?} after it ended (a process it started holds the pipe)"
+        ))
+    }
+}
+
+/// Runs `command` and returns what it printed on standard output, when it ends with success
+/// within `bound`.
+///
+/// # Errors
+///
+/// Returns why not: see [`run_child`], or its exit status was not success.
+pub fn run_bounded(command: Command, bound: Duration) -> Result<String, String> {
+    let (status, bytes) = run_child(command, bound)?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     if status.success() {
         Ok(text)
     } else {
@@ -531,33 +675,8 @@ impl Isolation {
             .args(arguments)
             .current_dir(&self.work)
             .env_clear()
-            .envs(self.environment())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = command
-            .spawn()
-            .map_err(|why| format!("not started: {why}"))?;
-        let mut stdout = child.stdout.take().expect("its output");
-        let reader = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = stdout.read_to_end(&mut bytes);
-            bytes
-        });
-        let started = Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait().map_err(|why| why.to_string())? {
-                break status;
-            }
-            if started.elapsed() >= bound {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
-                return Err(format!("did not finish within {bound:?}"));
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        let bytes = reader.join().unwrap_or_default();
+            .envs(self.environment());
+        let (status, bytes) = run_child(command, bound)?;
         self.evidence.note(format!(
             "vendor process ended: exit {:?}, {} bytes on standard output",
             status.code(),
