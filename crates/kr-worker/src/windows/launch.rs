@@ -1628,22 +1628,6 @@ mod platform {
         pub const fn id(&self) -> u32 {
             self.id
         }
-
-        /// Ends the program by the handle this host holds, for a caller that started it for a test
-        /// or has to take it back after a failure.
-        ///
-        /// # Errors
-        ///
-        /// Returns why the process could not be ended.
-        pub fn end(&self) -> std::io::Result<()> {
-            end_process(&self.process)
-        }
-
-        /// Returns the handle the process is held by, for as long as this value lives.
-        #[must_use]
-        pub fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
-            self.process.as_raw_handle()
-        }
     }
 
     /// Starts a program in no job of this host's: the standard streams are the null device, the
