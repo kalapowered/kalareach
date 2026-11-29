@@ -350,28 +350,53 @@ open_socket_paths='for fd in /proc/$1/fd/*; do
     esac
   done'
 
+# The rows of a compacted `kr --json list` document, one to a line: each object of its `sessions`
+# array, closed where its braces close, with a brace or a bracket inside a string left alone. A row
+# is cut by its structure and not by the key it begins with, so a key the product adds, or one that
+# sorts ahead of the rest, changes nothing here. A document with no `sessions` array, a row that
+# stops before its braces close and an array that is never closed each end in a failure.
+listing_rows() {
+  awk '
+    {
+      start = index($0, "\"sessions\":[")
+      if (start == 0) { exit 1 }
+      start += 12
+      depth = 0; quoted = 0; escaped = 0; row = ""
+      for (at = start; at <= length($0); at++) {
+        c = substr($0, at, 1)
+        if (quoted) {
+          if (escaped) { escaped = 0 }
+          else if (c == "\\") { escaped = 1 }
+          else if (c == "\"") { quoted = 0 }
+        } else if (c == "\"") { quoted = 1 }
+        else if (c == "{") { depth++ }
+        else if (c == "}") { depth-- }
+        else if (c == "]" && depth == 0) { exit 0 }
+        if (depth < 0) { exit 1 }
+        if (depth > 0 || c == "}") { row = row c }
+        if (depth == 0 && c == "}" && !quoted) { print row; row = "" }
+      }
+      exit 1
+    }'
+}
+
 # One session's row in a compacted `kr --json list --include-closed` document, when that row says
-# the session is closed and how, and nothing, with a failure, otherwise. A document is canonical,
-# so a row begins with its first key, `attachments`; the row is the one that carries the session's
-# identity, which no other row does (its own closure carries it too), and a row that is not closed
-# cannot be answered for by another that is.
+# the session is closed and how, and nothing, with a failure, otherwise. The row is the one that
+# carries the session's identity, which no other row does (its own closure carries it too), and a
+# row that is not closed cannot be answered for by another that is.
 closed_row_in() {
-  local rows="${1#*\"sessions\":\[}" session="$2" row
-  [ "$rows" != "$1" ] || return 1
-  while [ -n "$rows" ]; do
-    row="${rows%%\},\{\"attachments\":*}"
+  local rows row
+  rows="$(printf '%s' "$1" | listing_rows)" || return 1
+  while IFS= read -r row; do
     case "$row" in
-      *'"session_id":"'"$session"'"'*)
+      *'"session_id":"'"$2"'"'*)
         case "$row" in *'"state":"closed"'*) : ;; *) return 1 ;; esac
         case "$row" in *'"closure":{'*) : ;; *) return 1 ;; esac
         printf '%s' "$row"
         return 0
         ;;
     esac
-    [ "$row" != "$rows" ] || break
-    rows="${rows#"$row"}"
-    rows="${rows#\},\{\"attachments\":}"
-  done
+  done <<<"$rows"
   return 1
 }
 
