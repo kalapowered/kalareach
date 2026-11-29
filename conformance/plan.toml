@@ -2958,7 +2958,7 @@ target = '--test voice_device'
 cases = ['a_phone_runs_a_live_call_through_the_managed_voice_service']
 [ignored_run.runs]
 kind = 'by_hand'
-why = 'it names a managed voice service, an account and its limits by variables and can spend the money of that account, so a person runs it with those variables set; its controls and assertions run in this suite against the stand-in on every run'
+why = 'it reads the managed voice service, the account and the limits from variables, and a run from the environment stops at a named control before any request until a phone makes the call, so a person runs it only to see that control; the code that holds its controls and assertions runs in this suite against a stand-in on every run'
 
 [[ignored_run]]
 package = 'kr-controller'
