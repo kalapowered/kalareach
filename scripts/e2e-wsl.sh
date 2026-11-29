@@ -863,17 +863,29 @@ time.sleep(60)' "$d/link/linked.sock" >>"$d/said" 2>&1 &
   [ -z "$listed" ]
 }
 
+# One row as `kr --json list` writes it, compacted: every key of a session, in the order the document
+# sorts them, so a row begins with `application` (null while no program holds the foreground) and its
+# closure lies among the other keys. Arguments: the session's identity, its state, its attachment
+# count and its closure, or null.
+self_test_row() {
+  printf '{"application":null,"attachments":%s,"closure":%s,"created_at_ms":1,"cwd":"/root","desktop":{"desktop_session_id":null,"login_generation":null},"dimensions":{"columns":80,"rows":24},"display_number":1,"environment_id":"e-1","session_id":"%s","shell":"/bin/sh","shell_mode":"native_compat","state":"%s","worker_profile":"persistent"}' "$3" "$4" "$1" "$2"
+}
+
+# The closure of a session whose process name holds braces, and one that names little.
+self_test_gone_closure='{"closed_at_ms":99,"reason":"close_requested","session_id":"gone-2","terminated":[{"name":"a{brace}\"shell","pid":7}]}'
+self_test_odd_closure='{"closed_at_ms":5,"session_id":"odd-5"}'
+
 # A compacted listing of five sessions: one live, one closed with a closure whose process name holds
 # braces, one that is closing and has no closure yet, one marked closed that says nothing of how, and
 # one that carries a closure and is not marked closed.
-self_test_listing='{"sessions":[{"attachments":0,"closure":null,"created_at_ms":1,"session_id":"live-1","state":"running"},{"attachments":0,"closure":{"closed_at_ms":99,"reason":"close_requested","session_id":"gone-2","terminated":[{"name":"a{brace}\"shell","pid":7}]},"created_at_ms":2,"session_id":"gone-2","state":"closed"},{"attachments":1,"closure":null,"created_at_ms":3,"session_id":"closing-3","state":"closing"},{"attachments":0,"closure":null,"created_at_ms":4,"session_id":"unsaid-4","state":"closed"},{"attachments":0,"closure":{"closed_at_ms":5,"session_id":"odd-5"},"created_at_ms":5,"session_id":"odd-5","state":"running"}]}'
+self_test_listing="{\"sessions\":[$(self_test_row live-1 running 0 null),$(self_test_row gone-2 closed 0 "$self_test_gone_closure"),$(self_test_row closing-3 closing 1 null),$(self_test_row unsaid-4 closed 0 null),$(self_test_row odd-5 running 0 "$self_test_odd_closure")]}"
 
 # The row of a session that closed is found, and it is that session's alone.
 self_test_closed_row() {
   local row
   row="$(closed_row_in "$self_test_listing" gone-2)" || return 1
   case "$row" in
-    *'"session_id":"gone-2","state":"closed"'*) : ;;
+    *'"session_id":"gone-2"'*'"state":"closed"'*) : ;;
     *) return 1 ;;
   esac
   case "$row" in
@@ -894,6 +906,36 @@ self_test_open_row() {
   if closed_row_in "$self_test_listing" absent-6 >>"$d/said" 2>&1; then return 1; fi
   if closed_row_in '{"sessions":[]}' gone-2 >>"$d/said" 2>&1; then return 1; fi
   if closed_row_in 'not a listing' gone-2 >>"$d/said" 2>&1; then return 1; fi
+}
+
+# A row is cut out of a listing by its braces and not by a key it begins with. Wherever the closed
+# row lies, before the live one, after it, or in rows that all begin with a key the product added
+# ahead of the rest, it is the closed session's alone, the live session has no closed row beside it,
+# and a listing that stops inside a row answers for no session. A reader that took the whole listing
+# for one row gave the live session the closure of the session that had closed before it.
+self_test_row_order() {
+  local d="$self_test_work/${FUNCNAME[0]}" closed running ahead_closed ahead_running listing row
+  mkdir -p "$d" || return 1
+  closed="$(self_test_row gone-2 closed 0 "$self_test_gone_closure")"
+  running="$(self_test_row live-1 running 0 null)"
+  ahead_closed="{\"a_key_added_later\":{\"x\":[1,2]},${closed#\{}"
+  ahead_running="{\"a_key_added_later\":{\"x\":[1,2]},${running#\{}"
+  for listing in \
+    "{\"sessions\":[$closed,$running]}" \
+    "{\"sessions\":[$running,$closed]}" \
+    "{\"sessions\":[$ahead_closed,$ahead_running]}"; do
+    if closed_row_in "$listing" live-1 >>"$d/said" 2>&1; then return 1; fi
+    row="$(closed_row_in "$listing" gone-2)" || return 1
+    case "$row" in
+      *'"session_id":"gone-2"'*'"state":"closed"'*) : ;;
+      *) return 1 ;;
+    esac
+    case "$row" in
+      *live-1*) return 1 ;;
+    esac
+  done
+  if closed_row_in "{\"sessions\":[${closed%\}}" gone-2 >>"$d/said" 2>&1; then return 1; fi
+  if closed_row_in "{\"sessions\":[$closed,${running%\}}" gone-2 >>"$d/said" 2>&1; then return 1; fi
 }
 
 # The closure of a row and the closure in a refusal are the same text when they are the same record,
@@ -1051,6 +1093,8 @@ STAND_IN
     "a session that closed has its own closed row found in a listing"
   self_test_case self_test_open_row \
     "a session not recorded as closed has no closed row, whatever else the listing holds"
+  self_test_case self_test_row_order \
+    "a row is cut out of a listing by its braces, whichever key it begins with and wherever it lies"
   self_test_case self_test_closure_text \
     "a closure is the same text in a row and in a refusal, and another record is another text"
 
