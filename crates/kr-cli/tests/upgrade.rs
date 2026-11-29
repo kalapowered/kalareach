@@ -5955,12 +5955,28 @@ async fn a_stored_apply_node_is_held_across_an_update_and_the_rollback_is_refuse
         kr_protocol::automation::WorkflowRunStatus::Paused,
         "the refusal paused the run: {run_after_the_enable:?}"
     );
+    // The receipts of a run are read by naming the run.
+    let receipts = a_workflow_read(
+        &endpoint,
+        &kr_protocol::automation::WorkflowReadParams {
+            workflow_id: Nullable::some(document.workflow_id),
+            revision: Nullable::some(document.revision),
+            run_id: Nullable::some(run_after_the_enable.run_id),
+            causal_root_id: Nullable::null(),
+        },
+    )
+    .await;
+    assert_eq!(
+        receipts.node_receipts.len(),
+        3,
+        "the run holds one receipt for each of its three nodes: {:?}",
+        receipts.node_receipts
+    );
     let node_status = |node: &str| {
-        read.node_receipts
+        receipts
+            .node_receipts
             .iter()
-            .find(|receipt| {
-                receipt.run_id == run_after_the_enable.run_id && receipt.node_id == node
-            })
+            .find(|receipt| receipt.node_id == node)
             .map(|receipt| receipt.status)
     };
     assert_eq!(
@@ -5976,7 +5992,8 @@ async fn a_stored_apply_node_is_held_across_an_update_and_the_rollback_is_refuse
         Some(kr_protocol::automation::NodeStatus::Paused)
     );
     assert!(
-        read.node_receipts
+        receipts
+            .node_receipts
             .iter()
             .all(|receipt| receipt.output.0.is_none()),
         "no node produced anything: nothing was applied"
