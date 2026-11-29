@@ -718,19 +718,31 @@ pub const NARROWER: &[Narrower] = &[
             },
             Sender {
                 class: "the workflow and voice routes",
-                sends: "None of the six reaches a worker from these routes: `method_for` maps three voice actions to three of the six, but `voice_perform` answers `performed: false` for a method of a session's worker, `workflow_session_close` builds `SessionClose` only, with no instance and no revision, and `HostActions::execute` refuses the workflow actions that are none of its own.",
+                sends: "Of the six, only `agent.prompt.submit` reaches a worker from these routes, and it carries the instance and the binding revision: `voice_perform` (`kr-controller/src/service/voice_actions.rs:614`) sends it only through `voice_prompt` (`service/voice_prompt.rs:147`), which forwards the request `prompt_of` (`service/voice_prompt.rs:259`) builds with `application_instance_id` and `agent_binding_revision` both set (`Nullable::some`, lines 284 and 285) from the draft's `AgentMutationTarget`, the one live instance and its binding revision that `voice_compose` (`service/voice_prompt.rs:49`) read through `agent.capabilities`, so the check the worker makes of the envelope is met. `method_for` (`voice/submit.rs:54`) maps two more voice actions to two of the six, `agent.approval.respond` and `agent.turn.cancel`, but `voice_perform` answers `performed: false` for them (`service/voice_actions.rs:693`) and sends nothing; no voice action maps to `agent.prompt.queue`, `agent.turn.steer` or `plugin.action.invoke`. `workflow_session_close` builds `SessionClose` only, with no instance and no revision, and `HostActions::execute` refuses the workflow actions that are none of its own.",
                 evidence: Evidence::Builds {
                     items: &[
                         Item {
                             krate: "kr_controller",
                             name: "method_for",
-                            now: "7b3f742e790e6956856d00e1d035b35aa3c77b93084540469623d9fe2ce07224",
+                            now: "91f5e5dfc6900093a938ea44dd85a9424863878b0751c24bf4ab52acf426d973",
                             across: &[],
                         },
                         Item {
                             krate: "kr_controller",
                             name: "Controller::voice_perform",
-                            now: "550e4fbd32aa3e9cf5b01c821069fbb3cd4995ac8facda6f834fb9b1a967dec6",
+                            now: "77994ef6a29e668b78ca987b607890025c9eda556f35cc06b7e38137fc0489bf",
+                            across: &[],
+                        },
+                        Item {
+                            krate: "kr_controller",
+                            name: "Controller::voice_prompt",
+                            now: "189f8a790cdc5bf7974140d5eb4a5d2bda4419632ff85369208ba8b978dbb16c",
+                            across: &[],
+                        },
+                        Item {
+                            krate: "kr_controller",
+                            name: "prompt_of",
+                            now: "f4ee65ffc89e48c1601b39f091d66ebfdd80da7c57a72691e115f325bf89da47",
                             across: &[],
                         },
                         Item {
