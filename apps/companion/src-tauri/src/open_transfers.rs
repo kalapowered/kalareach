@@ -564,10 +564,12 @@ struct Live {
     /// A failed copy write leaves it set and no start takes the upload: the send's own end takes an
     /// `Admitted` upload out of the desk, and `copy_gone` or `kept` ends one that a cleanup holds.
     copy_pending: AtomicBool,
-    /// Whether the upload's content is [`Released`]: its command was answered that the file is kept
-    /// for its account, and its bytes left memory with the answer. Set, with the content, under the
-    /// gate by [`Registry::keep_for_its_account`]; cleared by the reload of the sender in force, which
-    /// reads the copy again. Every start of a released upload reloads before it sends.
+    /// Whether the upload's content is [`Released`]: its bytes left memory at a pause beside another
+    /// account, and its command was answered then that the file is kept for its account, unless it
+    /// had an outcome already. Set, with the content, under the gate by
+    /// [`Registry::keep_for_its_account`], at every such pause while it is not set; cleared by the
+    /// reload of the sender in force, which reads the copy again. Every start of a released upload
+    /// reloads before it sends.
     released: AtomicBool,
     /// Owned by a reload of the copy until its disk work ends, so that a second reload, of a later
     /// sender, waits for the first to finish with the disk.
@@ -1038,14 +1040,17 @@ impl Registry {
     ///
     /// It acts on an upload that this registry holds (by identity), whose entry keeps a copy that is
     /// placed (its send is not still writing it, and none failed) and not yet removed (the handle is
-    /// not published), that is `Paused`, whose cancel is not owed, and whose command has no outcome:
-    /// an outcome that is there already, a failure of this device's own journal above all, stands.
-    /// A connection of the upload's own account, as a lease stop leaves, answers nothing. The upload
-    /// stays held, paused, with its entry and its copy.
+    /// not published), that is `Paused`, whose cancel is not owed, and whose bytes are in memory (it
+    /// is not released yet). A connection of the upload's own account, as a lease stop leaves,
+    /// answers nothing and releases nothing. The upload stays held, paused, with its entry and its
+    /// copy.
     ///
-    /// The answer means the bytes are gone: the content in memory is replaced by [`Released`] and the
-    /// old content drops, here, before the answer is written, so that nothing of the file but its
-    /// copy is held while another account is signed in.
+    /// The bytes go whenever those hold: the content in memory is replaced by [`Released`] and the
+    /// old content drops, here, before the command is answered, so that nothing of the file but its
+    /// copy is held while another account is signed in. A pause beside another account releases
+    /// again after a start read the copy back in. The command is answered only when it has no
+    /// outcome: an outcome that is there already, a failure of this device's own journal above all,
+    /// stands, and the bytes are released all the same.
     fn keep_for_its_account(&self, live: &Arc<Live>, newest: Option<&Connection>) {
         let held = self
             .held
@@ -1061,7 +1066,7 @@ impl Registry {
             || live.copy_pending.load(Ordering::Acquire)
             || live.copy_gone.load(Ordering::Acquire)
             || live.published.load(Ordering::Acquire)
-            || live.outcome.borrow().is_some()
+            || live.released.load(Ordering::Acquire)
         {
             return;
         }
@@ -1075,10 +1080,13 @@ impl Registry {
         };
         live.released.store(true, Ordering::Release);
         drop(bytes);
-        live.outcome
-            .send_replace(Some(Outcome::Failed(CommandError::refused(
-                KEPT_FOR_ITS_ACCOUNT,
-            ))));
+        let unanswered = live.outcome.borrow().is_none();
+        if unanswered {
+            live.outcome
+                .send_replace(Some(Outcome::Failed(CommandError::refused(
+                    KEPT_FOR_ITS_ACCOUNT,
+                ))));
+        }
     }
 
     /// Records that the person cancelled `key`: from now on no sender is started for it.
@@ -4960,9 +4968,10 @@ mod tests {
     }
 
     /// KR-REQ-13.12: a failure of this device's own journal, and any outcome the command has already,
-    /// stand: the answer that the file is kept does not replace them.
+    /// stand: the answer that the file is kept does not replace them. The bytes are let go all the
+    /// same, since the copy is placed and every start reads it again.
     #[tokio::test]
-    async fn an_outcome_the_command_has_stands_against_the_kept_answer() {
+    async fn an_outcome_the_command_has_stands_and_the_bytes_are_let_go_all_the_same() {
         let (_dir, desk, live, _store) = held_for(
             Some("ab".repeat(32)),
             Some(TransferId::new(kr_ipc::new_uuid())),
@@ -4982,8 +4991,8 @@ mod tests {
             "the journal's failure: {words}"
         );
         assert!(
-            keeps_its_bytes(&live),
-            "the journal's failure keeps the bytes: the next start reads no copy"
+            !keeps_its_bytes(&live),
+            "the journal's failure stands, and the bytes are let go"
         );
 
         let (outcome, _, _, bytes) = settled_beside_another_account(|_, live| {
@@ -4994,7 +5003,45 @@ mod tests {
         })
         .await;
         assert_eq!(outcome.as_deref(), Some("an earlier word"));
-        assert!(bytes, "an outcome that stands keeps the bytes");
+        assert!(!bytes, "an outcome that stands does not keep the bytes");
+    }
+
+    /// KR-REQ-13.12: an upload that was answered, and whose copy a start read again when its own
+    /// account came back, lets go of the reloaded bytes at its next pause beside another account. The
+    /// answer it has stands, and a start reads the copy again.
+    #[tokio::test]
+    async fn a_second_pause_beside_another_account_lets_go_of_the_reloaded_bytes() {
+        let bytes = b"the file that the account kept".to_vec();
+        let (_dir, desk, live, _store) =
+            released_with(&bytes, Some(TransferId::new(kr_ipc::new_uuid()))).await;
+        assert!(
+            desk.is_the_content(&live, 0).await,
+            "the copy is read again"
+        );
+        assert!(keeps_its_bytes(&live), "the reload brought the bytes back");
+        assert_eq!(outcome_words(&live).as_deref(), Some(KEPT_FOR_ITS_ACCOUNT));
+        // The upload pauses again while another account's connection is the newest.
+        desk.settle_as(&live, 0, true, Err(ClientError::ConnectionEnded));
+        assert_eq!(*locked(&live.phase), Phase::Paused);
+        assert!(
+            live.released.load(Ordering::Acquire),
+            "the second pause marks the upload released"
+        );
+        assert!(
+            !keeps_its_bytes(&live),
+            "the reloaded bytes are let go at the second pause"
+        );
+        assert_eq!(
+            outcome_words(&live).as_deref(),
+            Some(KEPT_FOR_ITS_ACCOUNT),
+            "the answer is the first one"
+        );
+        assert!(locked(&desk.registry).held.contains_key(&live.key));
+        assert!(
+            desk.is_the_content(&live, 0).await,
+            "a start reads the copy again"
+        );
+        assert!(keeps_its_bytes(&live));
     }
 
     /// KR-REQ-13.12: an upload whose entry says the handle is published has no copy left, and one whose
