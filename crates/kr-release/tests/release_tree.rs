@@ -2715,13 +2715,18 @@ fn the_status_of_a_step_is_the_status_of_its_program() {
     }
 }
 
-/// A program that was collected before the runner could hold it is lost, and so is one that the
-/// kernel no longer has a descendant for: `ESRCH` and `EINVAL` at the open. The runner calls nothing
-/// on its number, sends no signal to its group, waits for the outputs and says that the program was
-/// collected before it could be held. The open is a stand-in that collects the program and then
-/// answers with the error. The program leaves a descendant that writes a file two seconds on, which a
-/// signal to the group would end. This case ends processes, so it runs only in a PID namespace other
-/// than the machine's first and elsewhere passes after a line that says it did not run.
+/// A program that was collected before the runner could hold it is lost, and so is a number that the
+/// kernel no longer gives to a thread-group leader. The open answers `ESRCH` (no task has the
+/// number; since Linux 6.16 also a reaped leader whose group lives on), `EINVAL` (before 6.16, a
+/// number whose group lives on without its leader) or `ENOENT` (since 6.16, a number that a thread of
+/// another process holds). None of them names the program, so the runner calls nothing on its number,
+/// sends no signal to its group, waits for the outputs and fails the step, saying that the program
+/// was collected before it could be held and that its group was not signalled. Three passes give the
+/// open as a stand-in that collects the program and then answers with the error. The fourth asks the
+/// kernel for the open after the collection, while a descendant keeps the group alive, and prints
+/// what the kernel answered. The program leaves a descendant that writes a file two seconds on, which
+/// a signal to the group would end. This case ends processes, so it runs only in a PID namespace
+/// other than the machine's first and elsewhere passes after a line that says it did not run.
 #[test]
 fn a_program_collected_before_it_could_be_held_is_not_ended_by_its_number() {
     const CASE: &str = "a_program_collected_before_it_could_be_held_is_not_ended_by_its_number";
@@ -2729,7 +2734,13 @@ fn a_program_collected_before_it_could_be_held_is_not_ended_by_its_number() {
         skipped(CASE);
         return;
     }
-    for refusal in [rustix::io::Errno::SRCH, rustix::io::Errno::INVAL] {
+    use rustix::io::Errno;
+    for (label, answer) in [
+        ("ESRCH", Some(Errno::SRCH)),
+        ("EINVAL", Some(Errno::INVAL)),
+        ("ENOENT", Some(Errno::NOENT)),
+        ("the kernel's own answer", None),
+    ] {
         let directory = tempfile::tempdir().expect("a directory");
         let late = directory.path().join("late");
         let mut command = Command::new("bash");
@@ -2750,7 +2761,20 @@ fn a_program_collected_before_it_could_be_held_is_not_ended_by_its_number() {
             move |program| {
                 wait_for_end(program);
                 collect_elsewhere(program);
-                Err(refusal)
+                answer.map_or_else(
+                    || {
+                        let opened = open_descriptor(program);
+                        match &opened {
+                            Ok(_) => eprintln!("the kernel opened a collected program"),
+                            Err(error) => eprintln!(
+                                "the kernel answered the open of a collected program whose group lives on with: {error} (errno {})",
+                                error.raw_os_error()
+                            ),
+                        }
+                        opened
+                    },
+                    Err,
+                )
             },
         );
         let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
@@ -2758,25 +2782,25 @@ fn a_program_collected_before_it_could_be_held_is_not_ended_by_its_number() {
         };
         assert!(
             run.is_err(),
-            "a step whose program was collected before it was held was reported as ended: {refusal}"
+            "a step whose program was collected before it was held was reported as ended: {label}"
         );
         let message = run.expect_err("a failure");
         assert!(
             message.contains("the unheld step")
                 && message.contains("collected by another wait before it could be held"),
-            "{refusal}: {message}"
+            "{label}: {message}"
         );
         assert!(
             message.contains("its group was not signalled"),
-            "{refusal}: {message}"
+            "{label}: {message}"
         );
         assert!(
             !message.contains("could not be ended") && !message.contains("could not be collected"),
-            "{refusal}: a call was made on the number of a program that was collected: {message}"
+            "{label}: a call was made on the number of a program that was collected: {message}"
         );
         assert!(
             appears(&late, Duration::from_secs(10)),
-            "{refusal}: the group of a program that was never held was signalled"
+            "{label}: the group of a program that was never held was signalled"
         );
     }
 }
