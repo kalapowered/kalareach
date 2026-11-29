@@ -452,6 +452,15 @@ the host passes it on as the service's `expectedRateVersion`. The service compar
 it would charge now. When the two differ it refuses before anything is held, and the host answers
 `rate_changed` with the rate as it is now; no voice session and no grant are written for that start.
 
+A client that holds the figures behind the version also sends them as the service's `acceptedRate`:
+the price per second, the minimum seconds and the currency of the quote the person was shown. The
+service then compares those figures too, so a price, a minimum or a currency that differs is refused
+the same way, as `rate_changed` with the rate as it is now, before anything is held. A start without
+the member is compared on the version alone. A service that predates the member refuses the whole
+request as malformed, and a client does not send that start again without the figures. The host's own
+`voice.start` carries the version only, so a call started through the device path binds the version
+and not the figures; nothing here shows that the figures bind that path.
+
 ## The account token
 
 Brokering a managed call spends an account's balance, so the host presents the account token of an

@@ -66,8 +66,8 @@ use std::time::{Duration, Instant};
 use kr_client::error::ClientError;
 use kr_client::services::ServiceFuture;
 use kr_client::services::voice::{
-    StartAttempt, VoiceClosure, VoiceProviderService, VoiceProviderTerms, VoiceRefusal,
-    VoiceRefusalReason, VoiceSession, VoiceSessionRequest, VoiceStart,
+    AcceptedRate, StartAttempt, VoiceClosure, VoiceProviderService, VoiceProviderTerms,
+    VoiceRefusal, VoiceRefusalReason, VoiceSession, VoiceSessionRequest, VoiceStart,
 };
 use kr_controller::managed_transport::{ManagedTransport, VOICE_DEADLINES};
 use kr_controller::service::Clocks;
@@ -84,8 +84,8 @@ use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{CanonicalSet, Nullable};
 use kr_protocol::service::GatewayOrigin;
 use kr_protocol::voice::{
-    VoiceGrantParams, VoicePrepareParams, VoicePrepareResult, VoiceStartOutcome, VoiceStartParams,
-    VoiceStopParams, VoiceStopResult,
+    VoiceGrantParams, VoicePrepareParams, VoicePrepareResult, VoiceRate, VoiceStartOutcome,
+    VoiceStartParams, VoiceStopParams, VoiceStopResult,
 };
 use net_support::pairing::{self as calls, Signer};
 use net_support::{Host, proposal};
@@ -741,6 +741,9 @@ enum Failure {
     Client { code: ErrorCode, said: String },
     /// The start's outcome is not known: the service may have created and held a call.
     Unknown(String),
+    /// The service refused the start because the rate it would run under is not the one this run
+    /// accepted, and answered with the rate as it is now. Nothing was held or charged.
+    RateMoved { rate: VoiceRate },
     /// The start answered something other than a running call, or the call could not be stopped.
     Start(String),
     /// The call ran and did not show what it must.
@@ -767,6 +770,11 @@ impl std::fmt::Display for Failure {
                 formatter,
                 "the outcome of the start is not known, and the service may have created and held a \
                  call: check the account before anything else: {why}"
+            ),
+            Self::RateMoved { rate } => write!(
+                formatter,
+                "the service refused the start, nothing was held: the rate it would run under is no \
+                 longer the one this run accepted, and is now {rate:?}"
             ),
             Self::Start(why) => write!(formatter, "the call did not run: {why}"),
             Self::Call(assertion) => write!(formatter, "the call did not show: {assertion:?}"),
@@ -850,6 +858,20 @@ struct Quote {
     request_minimum_seconds: u32,
     /// The shortest duration the provider bills, whatever the call did.
     billing_minimum_seconds: u32,
+    /// The currency the amounts are in, spelled as the service quoted it.
+    currency: String,
+}
+
+impl Quote {
+    /// The figures a start of this run asks the service to hold the call to: the quote's price, its
+    /// billing minimum and its currency, as the quote spelled them.
+    fn accepted_rate(&self) -> AcceptedRate {
+        AcceptedRate {
+            minor_units_per_second: self.minor_units_per_second,
+            minimum_seconds: self.billing_minimum_seconds,
+            currency: self.currency.clone(),
+        }
+    }
 }
 
 impl LiveTerms {
@@ -929,6 +951,7 @@ impl LiveTerms {
             minor_units_per_second: per_second,
             request_minimum_seconds: terms.minimum_request_seconds,
             billing_minimum_seconds: rate.minimum_seconds,
+            currency: rate.currency.clone(),
         })
     }
 }
@@ -938,8 +961,8 @@ impl LiveTerms {
 /// close can be read. It sends a start on only when the start asks for what the run allows, under
 /// the terms the run accepted: it reads the service's rate again right before the start, and the
 /// start goes on only if the rate is the one accepted and the whole duration at it is within the
-/// most the run allows. The interval between that read and the broker's creation is not closed
-/// here: see the named limit in the doc of the case.
+/// most the run allows. The interval between that read and the broker's creation is the service's to
+/// close: the start it sends on carries the figures the run accepted.
 struct Observing {
     /// The service the daemon itself would have built.
     inner: Arc<dyn VoiceProviderService>,
@@ -1055,6 +1078,19 @@ impl Observing {
                 accepted.version, accepted.minor_units_per_second
             ));
         }
+        if now.minimum_seconds != accepted.billing_minimum_seconds {
+            return Some(format!(
+                "the minimum moved under version {} after it was accepted: it was {} seconds and is \
+                 now {} seconds",
+                accepted.version, accepted.billing_minimum_seconds, now.minimum_seconds
+            ));
+        }
+        if now.currency != accepted.currency {
+            return Some(format!(
+                "the currency moved under version {} after it was accepted: it was {} and is now {}",
+                accepted.version, accepted.currency, now.currency
+            ));
+        }
         None
     }
 }
@@ -1097,7 +1133,20 @@ impl VoiceProviderService for Observing {
                 })));
             }
             self.seen().requested.push(request.duration_seconds);
-            let answer = self.inner.dispatch(attempt, request).await?;
+            // The service is asked to hold the call to the figures this run accepted. The guard above
+            // is the first line against a rate that moved; the service's own compare is the second,
+            // for a rate that moves after the guard's read.
+            let accepted = self
+                .accepted
+                .lock()
+                .expect("the accepted quote")
+                .clone()
+                .expect("a start that passed the guard has an accepted quote");
+            let accepting = VoiceSessionRequest {
+                accepted_rate: Some(accepted.accepted_rate()),
+                ..request.clone()
+            };
+            let answer = self.inner.dispatch(attempt, &accepting).await?;
             self.seen().starts.push(answer.clone());
             Ok(answer)
         })
@@ -1285,6 +1334,7 @@ async fn make_the_call(
         VoiceStartOutcome::CreationUnknown { message, .. } => {
             return Err(Failure::Unknown(message));
         }
+        VoiceStartOutcome::RateChanged { rate, .. } => return Err(Failure::RateMoved { rate }),
         other => return Err(Failure::Start(format!("{other:?}"))),
     };
     let stopped = mutate_voice(
@@ -1503,17 +1553,17 @@ async fn balance_read_after_the_call(file: PathBuf) -> Option<u64> {
 /// the assertions on the hold, the settlement and the close; they do not show the assertion that the
 /// answer names the quote's rate version.
 ///
-/// Named limit, the broker's: a price that changes under the same rate version after the guard's
-/// last read of the rate is not stopped before the call is created. The broker compares only the
-/// version that a creation names with the version it has, once, at creation, and it reads the
-/// version and the price as two separate settings, so a version does not name one price. A creation
-/// carries neither the price the run accepted nor a ceiling for the hold, so nothing the client
-/// sends binds the price. The assertion on the hold finds an excess only after the call has been
-/// stopped, and the charge can then pass `KR_LIVE_VOICE_MAX_UNITS` by up to the provider's billing
-/// minimum at the new price. The cure is in the broker and its contract: a creation carries the
-/// accepted ceiling and the broker refuses a hold above it. This case is not to be run against a
-/// real account before that change. The stand-in models the broker as it is and does not enforce a
-/// ceiling that a creation does not carry.
+/// The start carries the figures the run accepted (`acceptedRate`: the quote's price, billing minimum
+/// and currency, spelled as it spelled them), and a service that reads them refuses a start whose
+/// current price, minimum or currency differs, before it holds anything. So a rate that moves after
+/// the guard's last read ends the leg as `Failure::RateMoved` and nothing is held. Named limits: a
+/// service deployed before the member refuses the whole request as malformed
+/// (`Failure::Refused("invalid_request")`), and this case never sends the request again without it;
+/// the figures are echoed by this case from the quote it read, not shown to a person; and the
+/// device harness builds its host's provider without this wrapper, so a call started through the
+/// host's own device path binds the version only, and this case shows nothing about that path. This
+/// case is not to be run against a real account until the managed service that reads the accepted
+/// rate is deployed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "names a managed voice service and an account by variables, and is run by hand"]
 async fn a_phone_runs_a_live_call_through_the_managed_voice_service() {
@@ -1695,6 +1745,7 @@ mod tests {
                 minor_units_per_second: 1,
                 request_minimum_seconds: 60,
                 billing_minimum_seconds: 15,
+                currency: "usd".to_owned(),
             }
         );
         assert_eq!(evidence.requested_seconds, 60);
@@ -2405,6 +2456,182 @@ mod tests {
             Some(940),
             "no seconds were metered, so the call is charged its minimum of 30 seconds at 2"
         );
+    }
+
+    /// A leg whose creation waits at the stand-in until `change` has run: the start reaches the
+    /// service, `change` moves what the service quotes while that request waits, and then the
+    /// creation is let go.
+    async fn leg_moved_while_the_creation_waits(
+        terms: &LiveTerms,
+        stand_in: &StandIn,
+        change: impl FnOnce(&StandIn),
+    ) -> Result<Evidence, Failure> {
+        stand_in.hold_creations();
+        let (result, ()) = tokio::join!(leg(terms, stand_in), async {
+            stand_in.until_requests("/api/voice/sessions", 1).await;
+            change(stand_in);
+            stand_in.release_creations();
+        });
+        result
+    }
+
+    /// F1: a price that moves under the accepted version while the start waits at the service is
+    /// refused by the service for the figures the start carries: the leg ends as a moved rate that
+    /// says the new price, and nothing is held, closed or answered by a provider.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_price_that_moves_while_the_creation_waits_is_refused_by_the_service_before_it_holds()
+    {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        let answers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&answers);
+        stand_in.answer_offers_with(move |_offer| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { "v=0\r\n".to_owned() }
+        });
+        let terms = terms_for(&stand_in);
+
+        let failure = leg_moved_while_the_creation_waits(&terms, &stand_in, |service| {
+            service.quote_minor_units_per_second(2);
+        })
+        .await
+        .expect_err("the price moved");
+
+        let Failure::RateMoved { rate } = &failure else {
+            panic!("the service refuses the start for the moved rate: {failure}");
+        };
+        assert_eq!(rate.minor_units_per_second.get(), 2);
+        assert_eq!(rate.version, "2026-09");
+        assert_eq!(stand_in.held(), None, "nothing is held");
+        assert_eq!(stand_in.balance(), Some(1_000));
+        assert_eq!(stand_in.count("/api/voice/sessions"), 1);
+        assert_eq!(stand_in.count("/api/voice/sessions/call-1/close"), 0);
+        assert_eq!(
+            answers.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no provider answer"
+        );
+    }
+
+    /// F2: a minimum, or a currency, that moves while the start waits ends the leg the same way,
+    /// though neither enlarges the hold: the call would run under figures nobody accepted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_minimum_or_a_currency_that_moves_while_the_creation_waits_is_refused_by_the_service()
+    {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        let terms = terms_for(&stand_in);
+        let failure = leg_moved_while_the_creation_waits(&terms, &stand_in, |service| {
+            service.quote_minimum_seconds(60);
+        })
+        .await
+        .expect_err("the minimum moved");
+        let Failure::RateMoved { rate } = &failure else {
+            panic!("the service refuses the start for the moved minimum: {failure}");
+        };
+        assert_eq!(rate.minimum_seconds, 60);
+        assert_eq!(stand_in.held(), None, "nothing is held");
+
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        let terms = terms_for(&stand_in);
+        let failure = leg_moved_while_the_creation_waits(&terms, &stand_in, |service| {
+            service.quote_currency("eur");
+        })
+        .await
+        .expect_err("the currency moved");
+        let Failure::RateMoved { rate } = &failure else {
+            panic!("the service refuses the start for the moved currency: {failure}");
+        };
+        assert_eq!(rate.currency, "eur");
+        assert_eq!(stand_in.held(), None, "nothing is held");
+        assert_eq!(stand_in.balance(), Some(1_000));
+    }
+
+    /// F3: the creation of a leg within its terms carries the figures the run accepted, beside the
+    /// version, as the quote spelled them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_start_carries_the_figures_the_run_accepted() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        let terms = terms_for(&stand_in);
+
+        leg(&terms, &stand_in)
+            .await
+            .unwrap_or_else(|failure| panic!("{failure}"));
+
+        let creation = stand_in
+            .seen()
+            .into_iter()
+            .find(|request| request.path == "/api/voice/sessions")
+            .expect("a creation");
+        assert_eq!(creation.body["expectedRateVersion"], "2026-09");
+        assert_eq!(
+            creation.body["acceptedRate"],
+            serde_json::json!({
+                "minorUnitsPerSecond": "1", "minimumSeconds": 15, "currency": "usd"
+            })
+        );
+    }
+
+    /// F4: a service that predates the accepted rate refuses the start as malformed: the leg ends
+    /// on that refusal, nothing is held, and the start is not sent again without the figures.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_service_that_predates_the_accepted_rate_ends_the_leg_on_its_refusal_and_is_not_asked_again()
+     {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        stand_in.act_as_a_broker_without_accepted_rate();
+        let terms = terms_for(&stand_in);
+
+        let failure = leg(&terms, &stand_in).await.expect_err("a refused start");
+
+        assert_eq!(failure, Failure::Refused("invalid_request".to_owned()));
+        assert_eq!(stand_in.held(), None, "nothing is held");
+        assert_eq!(stand_in.balance(), Some(1_000));
+        assert_eq!(
+            stand_in.count("/api/voice/sessions"),
+            1,
+            "the start is not repeated"
+        );
+    }
+
+    /// G1: a minimum that moves between the quote and the start stops the start on this machine.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_minimum_that_moves_before_the_start_stops_it_on_this_machine() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        stand_in.move_the_minimum_after_rate_reads(1, 30);
+        let terms = terms_for(&stand_in);
+
+        let failure = leg(&terms, &stand_in).await.expect_err("the minimum moved");
+
+        let Failure::Blocked(why) = &failure else {
+            panic!("the start is stopped here: {failure}");
+        };
+        assert!(why.contains("the minimum moved"), "{why}");
+        assert_eq!(stand_in.count("/api/voice/sessions"), 0, "no creation");
+        assert_eq!(stand_in.held(), None, "nothing is held");
+    }
+
+    /// G2: a currency that moves between the quote and the start stops the start on this machine.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_currency_that_moves_before_the_start_stops_it_on_this_machine() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        stand_in.move_the_currency_after_rate_reads(1, "eur");
+        let terms = terms_for(&stand_in);
+
+        let failure = leg(&terms, &stand_in)
+            .await
+            .expect_err("the currency moved");
+
+        let Failure::Blocked(why) = &failure else {
+            panic!("the start is stopped here: {failure}");
+        };
+        assert!(why.contains("the currency moved"), "{why}");
+        assert_eq!(stand_in.count("/api/voice/sessions"), 0, "no creation");
+        assert_eq!(stand_in.held(), None, "nothing is held");
     }
 
     /// Red 15: a close the service refuses fails the leg on the close, at once: the call may still be
