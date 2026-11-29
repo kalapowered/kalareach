@@ -980,7 +980,9 @@ fn units_of(
                     } else {
                         root.join(listed)
                     };
-                    files.push(canonical(&full)?);
+                    files.push(canonical(&full).map_err(|error| {
+                        format!("the dependency file of the unit {name}: {error}")
+                    })?);
                 }
                 files.sort();
                 files.dedup();
@@ -2268,7 +2270,7 @@ fn known_of(scan: &Scan) -> Result<BTreeMap<PathBuf, bool>, String> {
 
 /// What the comparison of a record with the scan needs: the checkout, its targets, what the scan
 /// knows (canonical path to whether only a test build reads it), the family package's folder, the
-/// pinned list and the unbuilt list.
+/// pinned list, the unbuilt list and the symbolic links that the scan found on a source route.
 struct Gate<'a> {
     root: &'a Path,
     roots: &'a [Root],
@@ -2276,12 +2278,14 @@ struct Gate<'a> {
     family: &'a Path,
     pins: &'a [Pin],
     unbuilt: &'a [(&'a str, &'a str, &'a str)],
+    links: &'a [String],
 }
 
 /// Compares the records of the slices that `switch` names (a comma list of `host` and `windows`),
 /// each the file `<slice>.json` in `folder`: the line that the case prints and the problems. A
 /// slice with no readable record, an unfinished one, a wrong identity and every problem of the
-/// comparison are problems; an unknown slice name is one too.
+/// comparison are problems; an unknown slice name is one too. The links that the scan found on a
+/// source route are problems, and the line counts them.
 fn gate_problems(gate: &Gate, switch: &str, folder: &Path) -> (String, Vec<String>) {
     let mut problems = Vec::new();
     let mut compared = Vec::new();
@@ -2321,6 +2325,7 @@ fn gate_problems(gate: &Gate, switch: &str, folder: &Path) -> (String, Vec<Strin
     }
     let each: Vec<&Compared> = compared.iter().collect();
     problems.extend(pin_problems(gate.pins, &each));
+    problems.extend(gate.links.iter().cloned());
     let total = |count: fn(&Compared) -> usize| compared.iter().map(count).sum::<usize>();
     let line = format!(
         "compiled reach: slices={} units={}+{} files={} read_tokens={} pinned={} generated={} linter_inputs={} unread_in_tests={} problems={}",
@@ -2372,10 +2377,10 @@ fn every_file_that_the_compiler_lists_for_a_product_unit_is_read_by_the_scan() {
         family: &family,
         pins: &pins,
         unbuilt: &UNBUILT,
+        links: &scan.links,
     };
-    let (line, mut problems) = gate_problems(&gate, &switch, &folder);
+    let (line, problems) = gate_problems(&gate, &switch, &folder);
     println!("{line}");
-    problems.extend(scan.links.iter().cloned());
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
@@ -2393,6 +2398,10 @@ fn a_dependency_file_and_a_record_are_read_by_their_shapes() {
         ("a.d: x.rs\na.rmeta: y.rs\nx.rs:\n", "different lists"),
         (
             "a.d: x.rs\na.rmeta: x.rs\nx.rs:\nz.rs:\n",
+            "do not name its sources",
+        ),
+        (
+            "a.d: x.rs\na.rmeta: x.rs\nz.rs:\n",
             "do not name its sources",
         ),
         ("a.d: x.rs\nx.rs:\nwhat is this\n", "no known shape"),
@@ -2429,8 +2438,15 @@ fn a_dependency_file_and_a_record_are_read_by_their_shapes() {
         at("crates/a/build.rs"),
         at("crates/a/build.rs")
     );
+    let no_root_d = format!("x: {x}\n{x}:\n", x = at("crates/a/src/x.rs"));
+    let gone_d = format!(
+        "x: {l} crates/a/src/gone.rs\n\n{l}:\ncrates/a/src/gone.rs:\n",
+        l = at("crates/a/src/lib.rs")
+    );
     let read = |path: &Path| match path.to_string_lossy().rsplit('/').next() {
         Some("a-h1.d") => Some(lib_d.clone()),
+        Some("a-h3.d") => Some(no_root_d.clone()),
+        Some("a-h4.d") => Some(gone_d.clone()),
         Some("build_script_build-h2.d") => Some(script_d.clone()),
         _ => None,
     };
@@ -2526,6 +2542,33 @@ fn a_dependency_file_and_a_record_are_read_by_their_shapes() {
             .expect_err("no .d")
             .contains("0 dependency files")
     );
+    // A dependency file that does not list the unit's root file, and one that lists a path that
+    // does not resolve, are each an error, and the second names the unit.
+    let no_root = artifact(
+        "a",
+        "lib",
+        "crates/a/src/lib.rs",
+        false,
+        &format!("{deps}/liba-h3.rmeta"),
+    );
+    assert!(
+        record(&[&no_root, done])
+            .expect_err("no root file")
+            .contains("does not list its root file")
+    );
+    let gone = artifact(
+        "a",
+        "lib",
+        "crates/a/src/lib.rs",
+        false,
+        &format!("{deps}/liba-h4.rmeta"),
+    );
+    let error = record(&[&gone, done]).expect_err("an unresolved path");
+    assert!(
+        error.contains("the dependency file of the unit a")
+            && error.contains("gone.rs does not resolve"),
+        "{error}"
+    );
     let unit_test = artifact(
         "a",
         "lib",
@@ -2580,6 +2623,7 @@ fn a_dependency_file_and_a_record_are_read_by_their_shapes() {
             family,
             pins: &[],
             unbuilt: &[],
+            links: &[],
         };
         gate_problems(&gate, switch, &folder.join(name))
     };
@@ -2628,6 +2672,25 @@ fn a_dependency_file_and_a_record_are_read_by_their_shapes() {
             .any(|each| each.contains("no product unit of the family package")),
         "{problems:?}"
     );
+    // A link that the scan found is a problem, and the printed line counts it.
+    let found_links = [link_on_route(Path::new("shared/hop"))];
+    let gate = Gate {
+        root: &folder,
+        roots: &roots,
+        known: &scan,
+        family: &family,
+        pins: &[],
+        unbuilt: &[],
+        links: &found_links,
+    };
+    let (line, problems) = gate_problems(&gate, "host,windows", &folder.join("records"));
+    assert!(!line.contains("problems=0"), "{line}");
+    assert!(
+        problems
+            .iter()
+            .any(|each| each.contains("a symbolic link on a source route")),
+        "{problems:?}"
+    );
 }
 
 /// Each file that a unit lists is judged in the order of the rule: the linter's manifest, a file of
@@ -2644,17 +2707,29 @@ fn a_listed_file_is_product_code_until_it_has_been_read() {
         ("data/plain.json", "{\"a\": 1}"),
         ("data/skill.md", "---\nname: x\n---\n"),
         ("data/word.txt", "calls setsid() here"),
+        (
+            "data/cfgtest.inc",
+            "#[cfg(test)] fn t() { rustix::process::setsid(); }",
+        ),
+        (
+            "data/refused.inc",
+            "fn a() { rustix::process::setsid(/*ERROR*/); }",
+        ),
+        ("target/out/known.rs", ""),
         ("target/out/push.txt", "\u{1f}a\u{1f}\u{1f}"),
         ("target/out/gen.rs", call),
         ("Cargo.toml", "[package]\nname = \"x\n"),
         ("clippy.toml", "msrv = \"1.97.1\"\n"),
     ]);
     let (_other, outside) = tree(&[("live.inc", call), ("data.bin", "\"unended")]);
-    let scan: BTreeMap<PathBuf, bool> =
-        [("crates/a/src/lib.rs", false), ("crates/a/src/t.rs", true)]
-            .iter()
-            .map(|(name, only)| (folder.join(name), *only))
-            .collect();
+    let scan: BTreeMap<PathBuf, bool> = [
+        ("crates/a/src/lib.rs", false),
+        ("crates/a/src/t.rs", true),
+        ("target/out/known.rs", false),
+    ]
+    .iter()
+    .map(|(name, only)| (folder.join(name), *only))
+    .collect();
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
     let path_of = |name: &str| {
         if let Some(rest) = name.strip_prefix("outside/") {
@@ -2688,7 +2763,12 @@ fn a_listed_file_is_product_code_until_it_has_been_read() {
                 reason: String::new(),
             })
             .collect();
-        compiled_problems(&folder, &record, &scan, &pins, modified)
+        // A text that lexes and does not parse is read, never a panic of the reader.
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            compiled_problems(&folder, &record, &scan, &pins, modified)
+        }));
+        assert!(ended.is_ok(), "the reader panicked on a listed file");
+        ended.unwrap_or_default()
     };
     let hash = |name: &str| Some(sha256_hex(&std::fs::read(path_of(name)).expect("a file")));
     let has =
@@ -2700,6 +2780,8 @@ fn a_listed_file_is_product_code_until_it_has_been_read() {
         "data/call.inc",
         "data/plain.json",
         "data/skill.md",
+        "data/cfgtest.inc",
+        "data/refused.inc",
         "target/out/push.txt",
         "target/out/gen.rs",
         "Cargo.toml",
@@ -2712,6 +2794,8 @@ fn a_listed_file_is_product_code_until_it_has_been_read() {
         "crates/a/src/t.rs is compiled in a product build and read by the scan as test-only",
         "crates/a/src/stray.rs is compiled in a product build and not read by the scan",
         "data/call.inc: a product build reads it as code",
+        "data/cfgtest.inc: a product build reads it as code",
+        "data/refused.inc is compiled in a product build and cannot be read as code",
         "data/skill.md is compiled in a product build and cannot be read as code",
         "a member compiles a generated file: out:alpha/push.txt",
         "a member compiles a generated file: out:alpha/gen.rs",
@@ -2742,6 +2826,23 @@ fn a_listed_file_is_product_code_until_it_has_been_read() {
     assert!(has(&found, "gen.rs: a product build reads it as code"));
     assert!(!has(&found, "a member compiles a generated file"));
     assert_eq!(found.used.len(), 3);
+    // A pin on an ordinary file that reads does not stop the read: its call is still a site.
+    let found = run(
+        &[(false, everything)],
+        &[("data/call.inc", hash("data/call.inc"))],
+        later,
+    );
+    assert!(has(
+        &found,
+        "data/call.inc: a product build reads it as code"
+    ));
+    assert_eq!(found.used.len(), 1);
+    // A generated file that the scan knows is still a generated file, whatever the scan says of it.
+    let found = run(&[(false, &["target/out/known.rs"])], &[], later);
+    assert!(has(
+        &found,
+        "a member compiles a generated file: out:alpha/known.rs"
+    ));
     let wrong = [("data/skill.md", Some("00".to_owned()))];
     assert!(has(
         &run(&[(false, everything)], &wrong, later),
