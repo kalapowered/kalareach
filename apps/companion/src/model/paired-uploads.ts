@@ -108,9 +108,11 @@ const DRIVEN: ReadonlySet<PhaseKind> = new Set([
  * A refused row whose refusal is that the application keeps the file for the account it was picked
  * under. Nothing failed: the upload is still held, and goes on when that account reaches the host, so
  * a later list that names it moves the row, and the page asks for the list while the row stands.
- * The asking ends when a list names the upload or the store resets (an account change on a host with
- * an organisation). An upload that ends with no entry before a list names it leaves the row, with the
- * same words, and the asking, until the reset; a host with no organisation has no reset.
+ * A list that names the upload replaces the refusal state with the phase it lists, and the asking
+ * then follows the normal phase rules (a listed paused, sending or waiting upload keeps it going, a
+ * kept one lets it end). An upload that ends with no entry before a list names it leaves the
+ * row, with the same words, and the asking, until the store resets (an account change on a host with
+ * an organisation); a host with no organisation has no reset.
  */
 function keptForItsAccount(row: UploadRow): boolean {
   return row.phase.kind === 'refused' && row.phase.refusal.kind === 'held-for-account'
