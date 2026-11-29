@@ -192,9 +192,10 @@ become authority by arriving over a channel the host trusts for something else.
   change, is refused and nothing is held; the read-back is never cut or redacted. A prompt whose
   words read, said whole, as a confirmation to send ("send it to session 2") is refused as well,
   because the person could answer the read-back with the same words. A question mark anywhere in
-  the utterance refuses a composition, so a prompt whose own text is a question ("ask session 3
-  why the tests fail?") cannot be composed by voice. Every composition drops the draft before it,
-  and a composition that is not later than the newest one is refused. A prompt that is sent is the
+  the utterance refuses a composition, and so do the openings "can you", "could you" and "would
+  you", so a prompt whose own text is a question ("ask session 3 to find out why the tests
+  fail?") cannot be composed by voice. Every composition drops the draft before it, and a
+  composition that is not later than the newest one is refused. A prompt that is sent is the
   session's worker's from then on: the worker keeps it in its journal, as it keeps a prompt typed
   on a device.
 - Sending a prompt needs a clear spoken confirmation that names the destination session, such as
