@@ -2,7 +2,7 @@
 
   scan.py <folder>
 
-The scope is exactly this: every .sh, .py and .js file of the folder except this file and
+The scope is exactly this: every .sh, .py, .js, .cjs and .mjs file of the folder except this file and
 guards-check.sh (the check's own supervisor, which ends nothing). A line that is only a comment is
 skipped (a shebang line starts with a hash). A hit is printed as "file:line: reason"
 and the exit status is 1. The list is a tripwire for a mistake, not a sandbox: it cannot prove that
@@ -72,7 +72,7 @@ def main(argv):
         return 2
     problems = []
     for name in sorted(os.listdir(argv[1])):
-        if name.endswith((".sh", ".py", ".js")) and name not in EXEMPT:
+        if name.endswith((".sh", ".py", ".js", ".cjs", ".mjs")) and name not in EXEMPT:
             problems.extend(check_file(argv[1], name))
     for problem in problems:
         print(problem)

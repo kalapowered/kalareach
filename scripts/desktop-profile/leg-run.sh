@@ -9,7 +9,7 @@
 # session; 5 a browser is not complete. A failure keeps the FIRST status; a cleanup step that fails
 # changes the status only when the run had none.
 set -u
-DP_DIR=$(cd "$(dirname "$0")" && pwd)
+DP_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export DP_DIR
 . "$DP_DIR/programs.sh"
 . "$DP_DIR/leg-guards.sh"
@@ -56,9 +56,7 @@ cleanup() {
         if [ -n "$dpid" ]; then
             guard_end_daemon "$dpid" "$DAEMON" "$RUN" || note 6
         fi
-        "$PS" -axo pid=,ppid=,pgid=,command= | awk -v r="$RUN" 'index($0, r)' >"$EVID/processes-naming-the-run.txt" 2>&1
-        echo "== processes that still name the run folder (read, not ended):"
-        cat "$EVID/processes-naming-the-run.txt"
+        list_run_processes
     fi
     echo "== exit status $status"
     exit "$status"
@@ -139,9 +137,7 @@ main() {
         capture "$name" || verdicts=5
     done
     wait_file "$RUN/browsers-done" 180 || echo "the browsers script did not finish"
-    echo "== processes that name the profile folders after both browsers were closed:"
-    "$PS" -axo pid=,ppid=,pgid=,command= | awk -v p="$RUN/profiles" 'index($0, p)' | tee "$EVID/after-close-processes.txt"
-    [ -s "$EVID/after-close-processes.txt" ] && echo "BROWSER PROCESSES REMAIN (listed above; Playwright owns their end, the leg leaves them)"
+    report_remaining_browsers
     [ ! -f "$RUN/camoufox.txt" ] || cp "$RUN/camoufox.txt" "$EVID/camoufox.txt"
     cp "$RUN"/ready-* "$RUN"/closed-* "$EVID"/ 2>/dev/null
     report
@@ -154,20 +150,88 @@ wait_file() { # wait_file <file> <seconds>
     [ -e "$1" ]
 }
 
+# Waits for the page of the browser called $1 to load: true at its ready mark; false at the script's
+# mark for that browser, at the end of the script (it writes no mark after that) or after $2 seconds.
+wait_page() {
+    local end=$((SECONDS + $2))
+    while [ "$SECONDS" -lt "$end" ]; do
+        [ ! -e "$RUN/ready-$1" ] || return 0
+        [ ! -e "$RUN/failed-$1" ] || return 1  # guard:page-failed-mark
+        [ ! -e "$RUN/browsers-done" ] || return 1  # guard:script-ended
+        sleep 1
+    done
+    [ -e "$RUN/ready-$1" ]
+}
+
+# The browsers script's words when it ended: its exit status and the first line of its log that names
+# an error (the first line, when none does).
+script_words() {
+    local first
+    first=$(grep -m 1 'Error' "$EVID/browsers.log" 2>/dev/null | head -c 300)
+    [ -n "$first" ] || first=$(head -n 1 "$EVID/browsers.log" 2>/dev/null | head -c 300)
+    echo "the browsers script ended with status $(cat "$EVID/browsers.status" 2>/dev/null): $first"
+}
+
+# Why the page of the browser called $1 did not load, in the script's own words: its mark for the
+# browser or for itself, or, when it has ended, its status and error line.
+page_words() {
+    local words
+    words=$(head -c 300 "$RUN/failed-$1" 2>/dev/null | tr '\n' ' ')
+    [ -z "${words// /}" ] || { echo "$words"; return 0; }
+    words=$(head -c 300 "$RUN/failed-script" 2>/dev/null | tr '\n' ' ')
+    [ -z "${words// /}" ] || { echo "$words"; return 0; }
+    [ ! -e "$RUN/browsers-done" ] || { script_words; return 0; }  # guard:script-words
+    echo "no page within ${DP_PAGE_WAIT:-600} seconds"
+}
+
+# The processes whose command line names $1: pid, parent, group and command, one per line.
+# The table is read once. A line of awk is dropped from it: the leg's own readers name the folders
+# in their arguments, and no browser or worker is an awk.
+naming_processes() {
+    local table
+    table=$("$PS" -axo pid=,ppid=,pgid=,command=)
+    table=$(printf '%s\n' "$table" | awk '$4 !~ /(^|\/)awk$/')  # guard:own-awk
+    printf '%s\n' "$table" | awk -v p="$1" 'index($0, p)'
+}
+
+# Reads the table until nothing names the run folder, or $1 seconds have passed. A worker ends once
+# its shell has ended (15 seconds at most) and every attachment has the closure (5 more), so the
+# bound is longer than the sum; the leg only reads.
+wait_quiet() {
+    local end=$((SECONDS + $1))
+    while [ "$SECONDS" -lt "$end" ] && [ -n "$(naming_processes "$RUN")" ]; do sleep 1; done  # guard:wait-for-workers
+}
+
+# After the daemon has ended: the processes that still name the run folder, read and not ended.
+list_run_processes() {
+    wait_quiet "${DP_QUIET_WAIT:-30}"
+    naming_processes "$RUN" >"$EVID/processes-naming-the-run.txt" 2>&1
+    echo "== processes that still name the run folder (read, not ended):"
+    cat "$EVID/processes-naming-the-run.txt"
+}
+
+# After both browsers were closed: the processes that still name the profile folders.
+report_remaining_browsers() {
+    echo "== processes that name the profile folders after both browsers were closed:"
+    naming_processes "$RUN/profiles" | tee "$EVID/after-close-processes.txt"
+    [ -s "$EVID/after-close-processes.txt" ] && echo "BROWSER PROCESSES REMAIN (listed above; Playwright owns their end, the leg leaves them)"
+}
+
 # The main process of the browser called $1: its arguments name the profile folder, and it is not a
 # helper (a Chromium helper has --type= or is the crash handler, a Firefox one -contentproc).
 browser_main_pid() {
-    "$PS" -axo pid=,command= | awk -v p="$RUN/profiles/$1" 'index($0, p) && !index($0, "--type=") && !index($0, "-contentproc") && !index($0, "crashpad") {print $1; exit}'
+    naming_processes "$RUN/profiles/$1" | awk '!index($0, "--type=") && !index($0, "-contentproc") && !index($0, "crashpad") {print $1; exit}'
 }
 
 # Reads and pictures for one browser, from outside the session. Writes its verdict to the evidence.
 capture() {
-    local name=$1 pid why="" verdict
-    if ! wait_file "$RUN/ready-$name" 600; then
-        why="the page did not load ($(head -c 200 "$RUN/failed-$name" 2>/dev/null | tr '\n' ' '))"
+    local name=$1 pid why="" verdict loaded=no
+    if ! wait_page "$name" "${DP_PAGE_WAIT:-600}"; then
+        why="the page did not load: $(page_words "$name")"
     else
+        loaded=yes
         pid=$(browser_main_pid "$name")
-        "$PS" -axo pid=,ppid=,pgid=,command= | awk -v p="$RUN/profiles/$name" 'index($0, p)' >"$EVID/$name-processes.txt"
+        naming_processes "$RUN/profiles/$name" >"$EVID/$name-processes.txt"
         if [ -z "$pid" ]; then why="no process of the browser was found by its profile folder"; fi
         if [ -n "$pid" ]; then
             guard_chain "$pid" "$dpid" >"$EVID/$name-chain.txt" 2>&1 || why="$why; the browser's parents do not reach the daemon"
@@ -183,7 +247,8 @@ capture() {
         fi
     fi
     : >"$RUN/shot-$name"
-    wait_file "$RUN/closed-$name" 120 || why="$why; the browser did not close"
+    # A browser that never started has nothing to close.
+    [ "$loaded" = no ] || wait_file "$RUN/closed-$name" 120 || why="$why; the browser did not close"
     if [ -z "$why" ]; then verdict="COMPLETE yes"; else verdict="COMPLETE no ($why)"; fi
     echo "$name: $verdict" | tee "$EVID/$name-verdict.txt"
     [ -z "$why" ]
@@ -198,5 +263,8 @@ report() {
     } | tee "$EVID/report.txt"
 }
 
-main
-exit $?
+# Sourced by the check for its functions, the file runs nothing.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    main
+    exit $?
+fi

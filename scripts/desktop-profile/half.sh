@@ -17,7 +17,7 @@ wait_for() { # wait_for <file> <seconds>
     [ -e "$1" ]
 }
 wait_for "$run/go" 900 || exit 3
-"$PLAYWRIGHT_NODE" "$DP_DIR/browsers.js" "$run" >"$run/evidence/browsers.log" 2>&1
+"$PLAYWRIGHT_NODE" "$DP_DIR/browsers.cjs" "$run" >"$run/evidence/browsers.log" 2>&1
 echo $? >"$run/evidence/browsers.status"
 : >"$run/browsers-done"
 wait_for "$run/release" 1800
