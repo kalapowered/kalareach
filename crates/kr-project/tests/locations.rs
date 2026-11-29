@@ -5466,7 +5466,7 @@ fn an_action_kept_under_a_word_no_build_here_defines_is_answered_as_an_outcome_n
             .join(kr_project::store::STORE_FILE_NAME),
     )
     .expect("the journal opens");
-    let mut answer = |seed: u8, kept: &str| {
+    let answer = |seed: u8, kept: &str| {
         let action = Uuid::from_bytes([seed; 16]);
         service
             .record_action(
