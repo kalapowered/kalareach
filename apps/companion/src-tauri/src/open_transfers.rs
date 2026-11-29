@@ -1374,8 +1374,9 @@ impl Drop for Stopped<'_> {
 /// `Live.published` and `Live.released`; then `sessions`, `verdicts` and `root`. No helper takes the
 /// gate again when its caller holds it: it is handed the guard. `Live.content` is taken under the
 /// gate by the answer that a file is kept for its account (`Registry::keep_for_its_account`), which
-/// drops the old bytes in that section before it answers, and by the install of a reload;
-/// no code takes the gate while it holds `Live.content`. `Live.reading` is taken on a blocking
+/// drops the old bytes in that section before it answers, by the install of a reload, and by the
+/// install of the check of a file that is read from where it is (each checks the sender's generation
+/// in the same section); no code takes the gate while it holds `Live.content`. `Live.reading` is taken on a blocking
 /// thread, outside the gate, by a reload of a released upload's copy, and that thread takes no other
 /// lock while it holds it. `Live.file` is taken under the gate only by the write of a send's entry
 /// in `keep_and_start` and by the read of an upload's source in `lacks_its_copy`, and the gate is
@@ -1930,7 +1931,9 @@ impl Desk {
 
     /// Whether the content of an upload that resumes is the one declared; when it is not, the upload
     /// ends and its entry says it cannot resume. A released upload reads its copy again first,
-    /// whether or not it has a transfer.
+    /// whether or not it has a transfer. A file that is read from where it is installs its content
+    /// as a reload does, in a gate section that checks the generation: a sender that a stop took the
+    /// place of installs nothing.
     async fn is_the_content(&self, live: &Arc<Live>, generation: u64) -> bool {
         let file = live.file();
         if live.released.load(Ordering::Acquire) {
@@ -1943,6 +1946,12 @@ impl Desk {
             return true;
         };
         if let Some(content) = self.source_of(&store, &file).await {
+            #[cfg(feature = "testing")]
+            testing::pause(live.key, testing::Point::PathChecked);
+            let _gate = locked(&self.registry);
+            if live.generation.load(Ordering::Acquire) != generation {
+                return false;
+            }
             *locked(&live.content) = content;
             return true;
         }
@@ -3648,6 +3657,9 @@ pub mod testing {
         ReachObserved,
         /// A reload of a released upload has read its copy, still owning the read. Held.
         Reloading,
+        /// The check of a file that is read from where it is has found the file the one declared,
+        /// and has not yet taken the gate to install its content. Held.
+        PathChecked,
     }
 
     /// A place in the desk's code where an operation waits without blocking its thread, so that a
@@ -5491,6 +5503,74 @@ mod tests {
             Some(Verdict::CannotResume)
         ));
         assert_eq!(outcome_words(&gone).as_deref(), Some(CANNOT_RESUME));
+    }
+
+    /// KR-REQ-13.12: the check of a file that is read from where it is, which found the file the one
+    /// declared, installs the content in the gate section that checks the generation. A sender that a
+    /// stop took the place of while its check ended installs nothing, however late it takes the gate;
+    /// the sender in force installs.
+    #[cfg(feature = "testing")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stale_check_of_a_file_read_from_where_it_is_installs_nothing() {
+        let (dir, desk, live, _store) =
+            held(Some(TransferId::new(kr_ipc::new_uuid())), Reached::Begun);
+        let bytes = b"the file that is read from where it is".to_vec();
+        let path = dir.path().join("dropped.bin");
+        std::fs::write(&path, &bytes).expect("the file");
+        let declared = Held::new(bytes.clone());
+        let upload = Live::new(
+            UploadFile {
+                source: Source::Path { path },
+                byte_len: declared.byte_len(),
+                digest: declared.digest(),
+                ..live.file()
+            },
+            Arc::new(Held::new(vec![1; 4])),
+            true,
+        );
+        locked(&desk.registry)
+            .held
+            .insert(upload.key, Arc::clone(&upload));
+        let before = Arc::clone(&*locked(&upload.content));
+        let hold = testing::hold_at(upload.key, testing::Point::PathChecked);
+        let stale = {
+            let (desk, upload) = (Arc::clone(&desk), Arc::clone(&upload));
+            tokio::spawn(async move { desk.is_the_content(&upload, 0).await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), hold.until_passed(1))
+            .await
+            .expect("the check found the file");
+        {
+            // A stop holds the gate while the sender's check is let go: the install waits for the
+            // gate, and a stop that moves the generation on in that section leaves it nothing to install.
+            let gate = locked(&desk.registry);
+            hold.release();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(
+                Arc::ptr_eq(&before, &*locked(&upload.content)),
+                "the install waits for the gate"
+            );
+            upload.generation.fetch_add(1, Ordering::AcqRel);
+            drop(gate);
+        }
+        assert!(
+            !stale.await.expect("the check ended"),
+            "a check that a stop overtook goes no further"
+        );
+        assert!(
+            Arc::ptr_eq(&before, &*locked(&upload.content)),
+            "the stale check installed nothing"
+        );
+        assert!(locked(&desk.verdicts).get(&upload.key).is_none());
+        assert_eq!(outcome_words(&upload), None);
+        // The sender in force installs the file it found.
+        assert!(desk.is_the_content(&upload, 1).await);
+        let installed = Arc::clone(&*locked(&upload.content));
+        assert!(!Arc::ptr_eq(&before, &installed));
+        assert_eq!(
+            installed.read_at(0, bytes.len() as u64).expect("a read"),
+            bytes
+        );
     }
 
     /// KR-REQ-13.12: a refusal for good that a sender meets after a stop took its place writes no
