@@ -340,6 +340,30 @@ impl ScopedResources {
 /// started to be written: the writer's own wait for the journal, and a margin.
 const EXTERNAL_RECORD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Waits until `deadline` for the writer's answer to the record that says a program was started,
+/// and says whether the record is on disk in time.
+///
+/// An answer that is read after the deadline is not taken: the request is bounded, so what kept
+/// this thread from reading the answer sooner is not a reason to make a program after the bound.
+/// The line the record holds then stands with no program after it, as it does when the wait ends
+/// with no answer.
+fn record_is_on_disk(
+    mut written: tokio::sync::oneshot::Receiver<bool>,
+    deadline: std::time::Instant,
+) -> bool {
+    loop {
+        match written.try_recv() {
+            Ok(answer) => break answer && std::time::Instant::now() < deadline,
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                if std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(_) => break false,
+        }
+    }
+}
+
 /// One live session.
 pub struct Session {
     config: SessionConfig,
@@ -1686,22 +1710,8 @@ impl Session {
         // executor does not allow a blocking receive. The write waits at most as long as the
         // writer's own wait for the journal, and a write that comes after the bound is a line that
         // no program followed.
-        let mut written = written;
         let waited_until = std::time::Instant::now() + EXTERNAL_RECORD_WAIT;
-        let answer = crate::runtime::off_the_executor(|| {
-            loop {
-                match written.try_recv() {
-                    Ok(answer) => break Some(answer),
-                    Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-                        if std::time::Instant::now() < waited_until =>
-                    {
-                        std::thread::sleep(std::time::Duration::from_millis(1));
-                    }
-                    Err(_) => break None,
-                }
-            }
-        });
-        if answer == Some(true) {
+        if crate::runtime::off_the_executor(|| record_is_on_disk(written, waited_until)) {
             Ok(())
         } else {
             Err(unwritten())
@@ -6233,7 +6243,40 @@ pub struct OutputPassReport {
 mod tests {
     use kr_protocol::root::{CommandBypassReason, PromptGeneration};
 
-    use super::{Answered, StartTerms};
+    use super::{Answered, StartTerms, record_is_on_disk};
+
+    /// The request that makes room for a program waits for the record that says so only up to its
+    /// deadline: an answer that is read after the deadline is not taken, whatever kept the reader
+    /// from reading it sooner, because the request is bounded and a program is not made after the
+    /// bound. An answer that is read before it is taken, and one that says no, or none, is not.
+    #[test]
+    fn the_record_is_taken_only_before_its_deadline() {
+        let ahead = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let answered = |answer: bool| {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            sender.send(answer).expect("the receiver is held");
+            receiver
+        };
+        assert!(
+            record_is_on_disk(answered(true), ahead),
+            "control: an answer read in time is taken"
+        );
+        assert!(
+            !record_is_on_disk(answered(false), ahead),
+            "a record the writer could not write is not on disk"
+        );
+        let (sender, receiver) = tokio::sync::oneshot::channel::<bool>();
+        drop(sender);
+        assert!(
+            !record_is_on_disk(receiver, ahead),
+            "a writer that ended without answering did not write it"
+        );
+        let passed = std::time::Instant::now();
+        assert!(
+            !record_is_on_disk(answered(true), passed),
+            "an answer that is ready only after the deadline is not taken"
+        );
+    }
 
     /// An adoption is given the bypass its own line was answered with, and none of an earlier
     /// line's: a later line that asked nothing, such as a pipeline, inherits nothing.
