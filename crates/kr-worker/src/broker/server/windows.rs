@@ -349,11 +349,7 @@ impl Tree for Server {
                 .process_ids()
                 .map_err(|error| error.to_string())?
                 .into_iter()
-                .map(|pid| match job.member(pid) {
-                    MemberReading::Held(identity) => Member::Held(identity),
-                    MemberReading::NotHeld => Member::Gone,
-                    MemberReading::Unreadable(why) => Member::Unreadable(why),
-                })
+                .map(|pid| named(job.member(pid)))
                 .collect())
         })
         .await
@@ -369,6 +365,18 @@ impl Tree for Server {
     }
 }
 
+/// How the ending names one listed process after it was asked about: every one is named, and one
+/// that was not held when asked about is `Gone`, never left out. A listing is a moment older than
+/// the readings of its members, and a listing that dropped such a member would be empty beside the
+/// process that member started in the meantime.
+fn named(reading: MemberReading) -> Member {
+    match reading {
+        MemberReading::Held(identity) => Member::Held(identity),
+        MemberReading::NotHeld => Member::Gone,
+        MemberReading::Unreadable(why) => Member::Unreadable(why),
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         if !self.retired.load(Ordering::Acquire) {
@@ -378,5 +386,30 @@ impl Drop for Server {
             let _ = self.job.terminate(1);
             release_agent(&self.identity);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kr_protocol::identity::ProcessStartSource;
+
+    use super::*;
+
+    fn process(pid: u64) -> ProcessStartIdentity {
+        ProcessStartIdentity::new(pid, ProcessStartSource::WindowsProcessCreationTime, 1)
+    }
+
+    /// Every listed process is named, whatever its reading came to: one that was not held when it
+    /// was asked about is `Gone` and not left out, because a listing that dropped it would read as
+    /// empty beside the process it started in the meantime.
+    #[test]
+    fn kr_req_07_60_a_listed_process_that_was_not_held_when_read_is_named_gone() {
+        let held = process(8);
+        assert_eq!(named(MemberReading::Held(held.clone())), Member::Held(held));
+        assert_eq!(named(MemberReading::NotHeld), Member::Gone);
+        assert_eq!(
+            named(MemberReading::Unreadable("denied".to_owned())),
+            Member::Unreadable("denied".to_owned())
+        );
     }
 }
