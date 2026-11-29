@@ -1,17 +1,18 @@
 //! Section 24's owner of a session's live receipts, approvals and questions: the worker's own
-//! journal and its in-memory broker. They survive a restart of the control daemon and of a plugin,
-//! because neither holds any of them, and a worker's death ends their live authority and leaves
-//! what it dispatched without an answer `unknown`.
+//! journal and its in-memory broker. They survive a restart of the control daemon and of a plugin
+//! runtime, because neither holds any of them, and a worker's death ends their live authority and
+//! leaves what it dispatched without an answer `unknown`.
 //!
 //! Each event is driven as the worker meets it. A daemon restart is the daemon's connection ending
 //! with nothing said, and a replacement proving the next generation on the worker's real endpoint.
-//! The end of a plugin's connection settles the approval it relayed as cancelled; its receipt and
-//! question stay where they were. Nothing reopens a closed connection, so a fresh launch of the
-//! plugin, a process of its own, gets nothing of an earlier one. A plugin runtime that is killed
-//! ends no connection: kr-controller's `plugin_observation` suite shows it. A worker's
-//! death is a real one: this test binary is run again as a child process that writes its journal
-//! and its question ledger as the worker does and is killed (`SIGKILL`, or `TerminateProcess` on
-//! Windows), and the archive then takes the journal over and recovers it.
+//! The end of a plugin's connection settles the approval it relayed as cancelled when nobody
+//! answered it, and as uncertain when an answer went and nothing confirmed it; the owner's attach
+//! receipt and the agent's question stay where they were. Nothing reopens a closed connection, so
+//! a fresh launch of the plugin, a process of its own, gets nothing of an earlier one. A plugin
+//! runtime that is killed ends no gateway connection: kr-controller's `plugin_observation` suite
+//! shows it. A worker's death is a real one: this test binary is run again as a child process that
+//! writes its journal and its question ledger as the worker does and is killed (`SIGKILL`, or
+//! `TerminateProcess` on Windows), and the archive then takes the journal over and recovers it.
 
 use std::io::{BufRead as _, Write as _};
 use std::process::{Command, Stdio};
