@@ -66,8 +66,8 @@ use std::time::{Duration, Instant};
 use kr_client::error::ClientError;
 use kr_client::services::ServiceFuture;
 use kr_client::services::voice::{
-    ManagedVoiceService, VoiceClosure, VoiceMetadata, VoiceRefusal, VoiceRefusalReason,
-    VoiceSession, VoiceSessionRequest, VoiceStart,
+    StartAttempt, VoiceClosure, VoiceProviderService, VoiceProviderTerms, VoiceRefusal,
+    VoiceRefusalReason, VoiceSession, VoiceSessionRequest, VoiceStart,
 };
 use kr_controller::managed_transport::{ManagedTransport, VOICE_DEADLINES};
 use kr_controller::service::Clocks;
@@ -904,9 +904,9 @@ impl LiveTerms {
 
     /// The controls that need the quote, from the host's own read of it. Nothing has been created.
     fn quote_controls(&self, prepared: &VoicePrepareResult) -> Result<Quote, Control> {
-        let Some(terms) = prepared.managed.0.as_ref() else {
+        let Some(terms) = prepared.managed() else {
             return Err(Control::NoQuote {
-                why: prepared.managed_unavailable.0.clone().unwrap_or_default(),
+                why: prepared.unavailable().unwrap_or_default().to_owned(),
             });
         };
         let rate = &terms.rate;
@@ -942,7 +942,7 @@ impl LiveTerms {
 /// here: see the named limit in the doc of the case.
 struct Observing {
     /// The service the daemon itself would have built.
-    inner: Arc<dyn ManagedVoiceService>,
+    inner: Arc<dyn VoiceProviderService>,
     /// The most seconds a start may ask for.
     most_seconds: u32,
     /// The version of the rate a start must name.
@@ -974,7 +974,7 @@ impl std::fmt::Debug for Observing {
 }
 
 impl Observing {
-    fn new(inner: Arc<dyn ManagedVoiceService>, terms: &LiveTerms) -> Self {
+    fn new(inner: Arc<dyn VoiceProviderService>, terms: &LiveTerms) -> Self {
         Self {
             inner,
             most_seconds: terms.seconds,
@@ -1022,9 +1022,9 @@ impl Observing {
         let Some(accepted) = accepted else {
             return Some("no quote was accepted before the start".to_owned());
         };
-        let now = match self.inner.metadata().await {
-            Ok(Some(metadata)) => metadata.rate,
-            Ok(None) => return Some("the service publishes no terms now".to_owned()),
+        let now = match self.inner.terms().await {
+            Ok(VoiceProviderTerms::Managed(metadata)) => metadata.rate,
+            Ok(_) => return Some("the service publishes no terms now".to_owned()),
             Err(error) => {
                 return Some(format!(
                     "the rate could not be read again before the start: {error:?}"
@@ -1059,12 +1059,28 @@ impl Observing {
     }
 }
 
-impl ManagedVoiceService for Observing {
-    fn metadata(&self) -> ServiceFuture<'_, Option<VoiceMetadata>> {
-        self.inner.metadata()
+impl VoiceProviderService for Observing {
+    fn terms(&self) -> ServiceFuture<'_, VoiceProviderTerms> {
+        self.inner.terms()
     }
 
-    fn start<'a>(&'a self, request: &'a VoiceSessionRequest) -> ServiceFuture<'a, VoiceStart> {
+    fn account_bound(&self) -> bool {
+        self.inner.account_bound()
+    }
+
+    fn begin<'a>(&'a self, request: &'a VoiceSessionRequest) -> ServiceFuture<'a, StartAttempt> {
+        self.inner.begin(request)
+    }
+
+    fn abandon<'a>(&'a self, attempt: StartAttempt) -> ServiceFuture<'a, ()> {
+        self.inner.abandon(attempt)
+    }
+
+    fn dispatch<'a>(
+        &'a self,
+        attempt: StartAttempt,
+        request: &'a VoiceSessionRequest,
+    ) -> ServiceFuture<'a, VoiceStart> {
         Box::pin(async move {
             let stopped = match self.stops(request) {
                 Some(why) => Some(why),
@@ -1081,7 +1097,7 @@ impl ManagedVoiceService for Observing {
                 })));
             }
             self.seen().requested.push(request.duration_seconds);
-            let answer = self.inner.start(request).await?;
+            let answer = self.inner.dispatch(attempt, request).await?;
             self.seen().starts.push(answer.clone());
             Ok(answer)
         })
@@ -1184,7 +1200,7 @@ async fn make_the_call(
     let observing = Arc::new(Observing::new(inner, terms));
     host.controller()
         .voice()
-        .attach_provider(Some(Arc::clone(&observing) as Arc<dyn ManagedVoiceService>));
+        .attach_provider(Some(Arc::clone(&observing) as Arc<dyn VoiceProviderService>));
 
     let (_device, session) = net_support::paired_device(
         host,
@@ -2186,12 +2202,28 @@ mod tests {
     #[derive(Debug)]
     struct Unasked;
 
-    impl ManagedVoiceService for Unasked {
-        fn metadata(&self) -> ServiceFuture<'_, Option<VoiceMetadata>> {
+    impl VoiceProviderService for Unasked {
+        fn terms(&self) -> ServiceFuture<'_, VoiceProviderTerms> {
             Box::pin(async { Err(ClientError::ConnectionEnded) })
         }
 
-        fn start<'a>(&'a self, _: &'a VoiceSessionRequest) -> ServiceFuture<'a, VoiceStart> {
+        fn account_bound(&self) -> bool {
+            true
+        }
+
+        fn begin<'a>(&'a self, _: &'a VoiceSessionRequest) -> ServiceFuture<'a, StartAttempt> {
+            Box::pin(async { Err(ClientError::ConnectionEnded) })
+        }
+
+        fn abandon<'a>(&'a self, _: StartAttempt) -> ServiceFuture<'a, ()> {
+            Box::pin(async { Err(ClientError::ConnectionEnded) })
+        }
+
+        fn dispatch<'a>(
+            &'a self,
+            _: StartAttempt,
+            _: &'a VoiceSessionRequest,
+        ) -> ServiceFuture<'a, VoiceStart> {
             Box::pin(async { Err(ClientError::ConnectionEnded) })
         }
 
@@ -2216,6 +2248,7 @@ mod tests {
             duration_seconds: seconds,
             reasoning_budget_minor: None,
             device_id: None,
+            action_id: ActionId::new(kr_ipc::new_uuid()),
             expected_rate_version: Some(version.to_owned()),
             send_by: None,
         }
@@ -2229,7 +2262,7 @@ mod tests {
         let observing = Observing::new(Arc::new(Unasked), &terms_for(&stand_in));
         let request = start_request(60, "2026-09");
 
-        let answer = observing.start(&request).await;
+        let answer = observing.dispatch(StartAttempt::none(), &request).await;
 
         assert!(
             matches!(answer, Ok(VoiceStart::Refused(_))),
