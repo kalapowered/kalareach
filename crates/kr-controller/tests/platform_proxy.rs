@@ -1802,6 +1802,10 @@ struct LoginHeard {
     status: DoctorStatus,
     /// The detail of the network check.
     detail: String,
+    /// The daemon that started, which a request can be made through afterwards.
+    controller: std::sync::Arc<kr_controller::service::Controller>,
+    // Declared last: the directory is removed after the daemon has let go of its files.
+    _machine: TempHost,
 }
 
 /// Starts a daemon that follows the proxy `proxy`, with a login for `password` stored for the proxy
@@ -1847,6 +1851,8 @@ async fn what_a_followed_proxy_hears(
         logins: proxy.logins(),
         status: network.status,
         detail: network.detail().to_owned(),
+        controller,
+        _machine: machine,
     }
 }
 
@@ -1948,6 +1954,31 @@ async fn a_login_stored_for_the_proxy_a_machine_names_is_sent_to_that_proxy_and_
         DoctorStatus::Warning,
         "the check warns of a login the proxy refused: {}",
         heard.detail
+    );
+
+    // The refusal stands: a request made after it is stopped by the host with the refusal's words,
+    // and neither the proxy nor the address the request was for hears of it.
+    let before = (proxy.logins(), proxy.accepted(), proxy.calls().len());
+    let (repository, _, repository_listener) = unreached();
+    let stopped = fetch_error(
+        heard.controller.catalogue().transport(),
+        &format!("{repository}/1.root.json"),
+    )
+    .await
+    .expect_err("a proxy that refused the login is sent nothing more");
+    let clause = heard
+        .controller
+        .proxy_login_stop_clause()
+        .expect("the host kept the refusal");
+    assert!(stopped.contains(clause), "{stopped}");
+    assert!(
+        nothing_reached(&repository_listener),
+        "the request went round the proxy"
+    );
+    assert_eq!(
+        (proxy.logins(), proxy.accepted(), proxy.calls().len()),
+        before,
+        "the proxy heard nothing more after it refused the login"
     );
 }
 
