@@ -449,8 +449,8 @@ start_harness() { # <peer>
     fi
     KR_HARNESS_DIR="$harness" KR_HARNESS_PEER="$1" KR_HARNESS_SECONDS=900 \
         KR_HARNESS_AUDIO_PORT="$audio_port" KR_HARNESS_AUDIO_TOKEN="$audio_token" \
-        KR_HARNESS_SESSIONS="$sessions" KR_HARNESS_LEG="$harness_leg" \
-        KR_HARNESS_PLATFORM="$platform" KR_TEST_ARTIFACTS_DIR="$artefacts" KR_HARNESS_GUARD="$guard_call" \
+        KR_HARNESS_SESSIONS="$sessions" KR_HARNESS_LEG="$harness_leg" KR_HARNESS_GUARD="$guard_call" \
+        KR_HARNESS_PLATFORM="$platform" KR_TEST_ARTIFACTS_DIR="$artefacts" \
         host_start "$harness_exe" --ignored --exact a_phone_is_paired_and_runs_a_call_against_a_real_host --nocapture \
         >"$artefacts/harness.log" 2>&1 8>&- &
     harness_pid=$!
