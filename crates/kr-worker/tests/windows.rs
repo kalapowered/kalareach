@@ -29,6 +29,9 @@ use kr_worker::pty::{Pty, Room, RootShell};
 use kr_worker::testing::{powershell, powershell_command};
 
 mod common;
+mod ending;
+
+use ending::EndedOnDrop;
 
 /// How long a test waits for a shell to say something before it calls that a failure.
 ///
@@ -637,6 +640,8 @@ fn a_resource_started_outside_the_job_is_not_held_by_it() {
         .spawn()
         .expect("a resource outside the session");
     let external = outside.id();
+    // Declared after the handle it ends the process through, so it runs first.
+    let _ends = EndedOnDrop::of(external).expect("the system describes the resource");
 
     let held = job.process_ids().expect("the job's process list");
     assert!(
@@ -653,8 +658,6 @@ fn a_resource_started_outside_the_job_is_not_held_by_it() {
         outside.try_wait().expect("the external process").is_none(),
         "the external resource survived the session's closure"
     );
-    let _ = outside.kill();
-    let _ = outside.wait();
 }
 
 /// A program in the system directory, which every Windows machine has.
@@ -1839,6 +1842,9 @@ async fn a_program_started_outside_the_job_outlives_the_closure(temp: &kr_ipc::t
     };
     let started = kr_worker::external::start(&mut hosted.service.runtime().session(), &params)
         .expect("the worker starts the program");
+    // The one process this test makes, ended by the identity the answer names, which the kernel
+    // checks against the process's start, on any end of the case.
+    let _ends = EndedOnDrop::named(started.process.clone());
 
     let root = hosted
         .service
@@ -1895,10 +1901,6 @@ async fn a_program_started_outside_the_job_outlives_the_closure(temp: &kr_ipc::t
         kr_ipc::identity::ProcessState::Running,
         "the program survived the session's closure"
     );
-
-    // The test ends the one process it made, by the identity the kernel checks.
-    let ended = kr_ipc::identity::stop_process(&started.process, kr_ipc::identity::Stop::Kill);
-    assert_eq!(ended, kr_ipc::identity::Stopped::Signalled, "{ended:?}");
 }
 
 /// KR-REQ-07.63: the owner on a worker's pipe who is outside the session is refused by name when
@@ -1958,5 +1960,48 @@ async fn a_headless_worker_refuses_a_program_outside_its_job(temp: &kr_ipc::test
             .limits
             .contains(&kr_worker::ownership::EXTERNAL_START_LIMIT.to_owned())),
         "nothing recorded that a program was started"
+    );
+}
+
+/// A case that fails before its last line leaves no process of its own running: the guard ends each
+/// process the case made by its identity as the failed case unwinds. The process is shown running
+/// before the failure, so that its absence afterwards is the guard's doing.
+#[test]
+fn a_process_a_case_made_is_ended_by_its_guard_when_an_assertion_fails_before_the_end() {
+    let mut child = std::process::Command::new(system_program("ping.exe"))
+        .args(["-n", "600", "127.0.0.1"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("a process that waits starts");
+    let process = child.id();
+    let outcome = std::panic::catch_unwind(|| {
+        let ends = EndedOnDrop::of(process).expect("the system describes the process");
+        assert_eq!(
+            kr_ipc::identity::process_state(ends.identity()),
+            kr_ipc::identity::ProcessState::Running,
+            "control: the process runs until the case fails"
+        );
+        panic!("an assertion that fails before the case's last line");
+    });
+    assert!(outcome.is_err(), "the case failed before its end");
+
+    // The handle this test holds on the process says when it has gone.
+    let deadline = Instant::now() + PATIENCE;
+    let mut ended = child.try_wait().expect("the process is asked about");
+    while ended.is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        ended = child.try_wait().expect("the process is asked about");
+    }
+    if ended.is_none() {
+        // Only a guard that did not end the process leaves anything to end here: this probe leaves
+        // no process behind either way.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert!(
+        ended.is_some(),
+        "the guard ended the process the failed case made"
     );
 }
