@@ -803,7 +803,8 @@ async fn kr_req_07_60_a_server_that_is_dropped_is_ended_with_its_command() {
 /// moment the pipes are being made, and while the creation is paused nothing can delete, rename or
 /// write the file, so no other program can take its place before the process is created from it.
 /// Then the creation goes on, the session's job counts the process it created, and the process
-/// ends, so that nothing runs from the file and it can be removed.
+/// ends, so that nothing runs from the file and it can be removed. The stand-in does not leave when
+/// its input closes, so it is the start that ends it.
 #[tokio::test]
 async fn kr_req_07_60_a_start_dropped_during_the_create_keeps_its_file_and_leaves_no_process() {
     /// Clears the hook when the case ends, however it ends.
@@ -843,7 +844,10 @@ async fn kr_req_07_60_a_start_dropped_during_the_create_keeps_its_file_and_leave
     let root = session.root;
     let (path, directory) = (executable.clone(), own.path().to_path_buf());
     let starting = tokio::spawn(async move {
-        let environment = presented("", PLAIN);
+        // The stand-in goes on when its input ends and writes nothing, so that what ends the
+        // process the start was given up on is the start's own end of it, not the stand-in leaving
+        // when the start's end of its input is closed.
+        let environment = presented("ignore-eof", PLAIN);
         Server::start(
             &ServerSpec {
                 executable: &path,
