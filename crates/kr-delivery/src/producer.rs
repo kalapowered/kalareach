@@ -3316,7 +3316,8 @@ mod tests {
 
     /// A store at schema 14 that owes the announcement of a workflow's notice whose summary is
     /// `words`, as the release that raises the rule leaves it when a host goes back to a release
-    /// that reads 14: the item belongs to no session, and its line is held as the host's words.
+    /// that reads 14: the item belongs to no session, was decided under no privacy state, and its
+    /// line is held as the host's words.
     fn a_store_that_owes_a_workflow_notice(directory: &std::path::Path, words: &str) -> Attention {
         let path = directory.join("attention.db");
         let claimant = || {
@@ -3336,6 +3337,7 @@ mod tests {
                      key = 'attention.automation_notice|'
                          || substr(key, length('attention.command_failed|') + 1),
                      origin = 'environment', session_id = NULL,
+                     decided_generation = NULL, decided_private = NULL,
                      text_kind = 'host', text = '{words}',
                      record_origin = NULL, record_source = NULL, record_sequence = NULL;
                  UPDATE attention_schema SET version = 14;"
