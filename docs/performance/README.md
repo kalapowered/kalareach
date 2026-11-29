@@ -247,7 +247,8 @@ scripts/bench-all.sh [--reference-host] [--only <step>[,<step>...]]
 
 `scripts/bench-all.sh` builds the release profile once and then runs each step this host can take:
 `performance` (`scripts/performance.sh`, KR-PERF-001 to KR-PERF-004), `terminal`, `transport`,
-`reconnect`, `companion`, `stress` and `descriptions`. The descriptions step runs where the host can
+`reconnect`, `reconnect_real`, `companion`, `companion_e2e`, `stress` and `descriptions`. The
+descriptions step runs where the host can
 hold KR-PERF-009's budget: four processors, mains power, and memory for the 4 GiB ceiling above the
 reserve section 22 keeps free. Elsewhere the run says why it skipped the step. KR-PERF-010 is named
 as not run, with its reason, and with a pointer to the stand-in figure the device script takes. The
@@ -262,9 +263,40 @@ records whether the figure met it. With `--reference-host` it waits up to ten mi
 step for other work to stop, still takes and records every figure, and names each condition the
 host did not meet.
 
+A step that could not wait out other work is not started under `--reference-host`. The step ends
+with status 125, its log holds the sentence `the step did not start: other work did not stay under
+1.0 processors' worth for ten minutes`, with the readings, and the run names that sentence as the
+step's problem. The step's conditions section then says the figure is not a reference figure.
+Without `--reference-host` the step runs at whatever load it finds and records it.
+
+| Step | Command it runs | Identifiers |
+| --- | --- | --- |
+| `performance` | `scripts/performance.sh` | KR-PERF-001 to KR-PERF-004 |
+| `terminal` | `cargo test --locked --release -p kr-term --test perf` | KR-PERF-007 |
+| `transport` | `cargo test --locked --release -p kr-transport --test perf` | KR-PERF-005, KR-PERF-006 |
+| `reconnect` | the client's share of a reconnect, `kr-client`'s `session` suite | KR-PERF-006 |
+| `reconnect_real` | `cargo test --locked --release -p kr-controller --test network_reconnect_time` | KR-PERF-006 |
+| `companion` | the semantic display's `vitest` run | KR-PERF-008 |
+| `companion_e2e` | `pnpm -C apps/companion e2e e2e/performance.spec.ts`, on both engines | KR-PERF-008 |
+| `stress` | `cargo test --locked --release -p kr-perf --test stress -- --ignored` | KR-PERF-001, KR-PERF-003, KR-PERF-007 |
+| `descriptions` | `scripts/bench-descriptions.sh` | KR-PERF-009 |
+
+`reconnect_real` counts as run when its log holds a result line for exactly one test, passed or
+failed: a case that failed its budget wrote its figure first, and the run reports that figure as a
+missed target and not as a case that did not run. `companion_e2e` builds the two pages first and
+runs the specification with `KR_E2E_PREBUILT=1`, so no figure is taken while a build runs. The
+specification prints one reading for each engine, and the step reads the verdict at the end of each
+line: a reading with no line, with no recognised verdict, or marked `(missed);` is named as a
+problem of KR-PERF-008.
+
+With `KR_DESCRIBE_OFFLINE=1` the descriptions step uses a model file only as it stands. A file that
+is missing, of the wrong size or of the wrong digest ends the step with status 2 and the sentence
+`<file>: not held and verified, and this run is offline`, before anything is removed, fetched or
+moved, so a measured run never changes its own weights.
+
 ### Two measurements taken by name
 
-Two measurements are not steps of `scripts/bench-all.sh`.
+Two measurements can also be taken without the script.
 KR-PERF-006's reconnect to a real daemon is
 `cargo test --locked --release -p kr-controller --test network_reconnect_time -- --nocapture`. The
 case is built for macOS and Linux only; on Windows the command runs no test and exits 0. A run
@@ -335,8 +367,8 @@ A platform's release figures come from a reference host of that platform: an App
 Intel Mac for macOS, an x86-64 or an ARM64 Linux machine for Linux, and a Windows 11 machine on
 x86-64 or ARM64 for Windows, each meeting the definition above with nothing else running. On macOS
 and Linux the figures are those of a `scripts/bench-all.sh --reference-host` run that met every
-condition. KR-PERF-006's reconnect to a real daemon is not a step of that script, so its figure comes from the
-by-name command above, run on the same reference host. On Windows the figures come from the same
+condition. KR-PERF-006's reconnect to a real daemon is the `reconnect_real` step of that script, or the
+by-name command above run on the same reference host. On Windows the figures come from the same
 suites, run on the Windows 11 host, less that reconnect measurement, which is not built there.
 
 The four-processor Linux runners that continuous integration uses meet the definition's count of
