@@ -8680,6 +8680,9 @@ judge. Until then the registry is the restored one, a device an owner revoked th
 after the copy is live in it, and the list may belong to a registry that an earlier restore left
 behind; a confirmation would end the refusal that holds it back. The refusal says so, the doctor's
 `restored-policy` check says it until the scan is done, and the host asks its feed again by itself.
+A host whose route to its services is closed, or that started over a configuration document it
+cannot use, reads no feed in that run and does not retry: it asks its feed only after a start with
+the route open or over a document it can use.
 A request whose issuer's standing the host cannot decide, because the clock lost its continuity,
 waits and does not hold the confirmation back: what it names is owed, and the refusal names those
 devices and shares. The feed check of `kr doctor` names the issuing device. A reboot of the machine
