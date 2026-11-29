@@ -497,8 +497,9 @@ pub fn carries_an_apply_node(definition: &WorkflowDefinition) -> bool {
 /// An apply of a versioned reference names the object the reference moves to, and a stored node
 /// cannot: the node is read again at every admission, by this host and by an earlier release after
 /// a rollback, in the shape that release decodes, and a node of this release applies to a proposal
-/// only, which moves no reference. The store therefore keeps this type and not the method's own. A node that names an object to move
-/// to is refused when it is installed, and every node an earlier release stored is read as it was.
+/// only, which moves no reference. The store therefore keeps this type and not the method's own.
+/// A node that names an object to move to is refused when it is installed, and every node an
+/// earlier release stored is read as it was.
 ///
 /// Delete this type and [`StoredReference`] and decode the method's own parameters once a
 /// released reader lets the workflows store keep the member and the store's version is raised for
