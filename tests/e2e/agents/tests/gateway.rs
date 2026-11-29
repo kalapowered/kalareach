@@ -5,7 +5,7 @@
 //! starts, its sessions are `kr-worker` processes, the shell is the managed zsh package, the person
 //! is `kr` on a real terminal, and the owner's device is the client library over loopback. A signed
 //! generation of the test's own lists the agent's executable by its digest as the one qualified
-//! build, and the Codex package 0.3.0 as the repository publishes it is installed from that
+//! build, and the Codex package that the repository bundles is installed from that
 //! generation with its integration's grant confirmed, as the published development generation will
 //! be once a record passes every part.
 //!
@@ -177,7 +177,7 @@ mod staged_c;
 #[path = "gateway/acp.rs"]
 mod acp;
 
-/// The package the stand-in route installs: the one this crate keeps for the default Codex subject,
+/// The package the stand-in route installs: the one the repository bundles for the default Codex subject,
 /// or the one written from the release a subject was made from.
 #[path = "gateway/package.rs"]
 mod package;
@@ -2794,7 +2794,7 @@ async fn install_agent(
         })
         .collect();
     // The stand-in route publishes a generation of its own, whose index names the digests of the
-    // executables above, with the package kept for Codex or the one written from the release the
+    // executables above, with the package the repository bundles for Codex or the one written from the release the
     // subject was made from. A real route installs from the signed generation the operator names
     // ([`GENERATION_VARIABLE`]): the package and the builds it qualifies are that generation's, and
     // there is no fixture to fall back to.
@@ -2822,7 +2822,7 @@ async fn install_agent(
             (
                 subject
                     .package()
-                    .expect("the stand-in route installs a package the driver keeps")
+                    .expect("the stand-in route installs a package the driver names")
                     .to_path_buf(),
                 beyond_the_ceiling(subject.requested_capabilities().iter().copied()),
             )
@@ -10738,7 +10738,7 @@ fn a_generation_gives_the_manifest_its_index_names_for_a_package_and_refuses_ano
                 .expect("the Codex package")
                 .join("plugin.json"),
         )
-        .expect("the in-tree manifest"),
+        .expect("the bundled manifest"),
     )
     .expect("a manifest");
     manifest["plugin_name"] = serde_json::json!("other");
@@ -10789,7 +10789,7 @@ fn subject_with_no_gateway_listing(missing: &serde_json::Value) -> Subject {
                 .expect("the Codex package")
                 .join("plugin.json"),
         )
-        .expect("the in-tree manifest"),
+        .expect("the bundled manifest"),
     )
     .expect("a manifest");
     manifest["plugin_name"] = serde_json::json!("other");

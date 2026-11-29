@@ -17,6 +17,7 @@ use kr_plugin_sdk::plugin::PluginManifest;
 use kr_protocol::ids::PluginId;
 
 use crate::build::{self, Account, Build, Launch, Probe};
+use crate::bundle::Bundled;
 use crate::held;
 
 /// The package whose trees, launch and configuration the driver was written for.
@@ -45,21 +46,20 @@ pub struct Subject {
     version: String,
     package: Option<PathBuf>,
     /// Whether `package` is a release the run was given, which the stand-in route writes its
-    /// package from, and not the package this crate keeps.
+    /// package from, and not the package the repository bundles.
     selected: bool,
 }
 
 impl Subject {
-    /// The default Codex subject, read from the Codex package kept in this crate.
+    /// The default Codex subject, read from the Codex package the repository bundles.
     ///
     /// # Panics
     ///
-    /// Panics when the package's manifest cannot be read.
+    /// Panics when the bundle does not hold the package, or its manifest cannot be read.
     #[must_use]
     pub fn codex() -> Self {
-        let bytes =
-            std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("codex-package/plugin.json"))
-                .expect("the manifest of the Codex package kept in this crate");
+        let bytes = std::fs::read(Bundled::codex().directory().join(MANIFEST_FILE))
+            .expect("the manifest of the bundled Codex package");
         let manifest: PluginManifest = serde_json::from_slice(&bytes)
             .expect("the Codex package's manifest is a plugin manifest");
         let command = manifest
@@ -153,8 +153,7 @@ impl Subject {
         requested.sort();
         requested.dedup();
         Ok(Self {
-            package: (package == CODEX_PACKAGE)
-                .then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("codex-package")),
+            package: (package == CODEX_PACKAGE).then(|| Bundled::codex().directory().to_path_buf()),
             entry,
             plugin,
             command,
@@ -318,14 +317,14 @@ impl Subject {
 
     /// The directory the stand-in route takes the subject's package from: the release the subject
     /// was made from ([`Subject::from_release`]), whose package the route writes, or the Codex
-    /// package kept in this crate; none for another subject.
+    /// package the repository bundles; none for another subject.
     #[must_use]
     pub fn package(&self) -> Option<&Path> {
         self.package.as_deref()
     }
 
     /// The release the stand-in route writes its package from; none for a subject whose package is
-    /// the one this crate keeps, or the generation's.
+    /// the bundled one, or the generation's.
     #[must_use]
     pub fn selected_release(&self) -> Option<&Path> {
         self.package.as_deref().filter(|_| self.selected)
@@ -367,7 +366,7 @@ mod tests {
     /// The manifest of the bundled Codex package, named `name` and declaring `integration`.
     fn manifest(name: &str, integration: Integration) -> PluginManifest {
         let mut json: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(Bundled::codex().directory().join("plugin.json"))
+            &std::fs::read(Bundled::codex().directory().join(MANIFEST_FILE))
                 .expect("the bundled manifest"),
         )
         .expect("a manifest");

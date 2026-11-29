@@ -1,7 +1,7 @@
 //! The package the stand-in route installs.
 //!
 //! The stand-in route has no signed generation that an operator names, so the run publishes one of
-//! its own. For the default Codex subject the package is the one this crate keeps. For a subject
+//! its own. For the default Codex subject the package is the one the repository bundles. For a subject
 //! made from a release, Codex's included, it is written here from the release the run was given:
 //! the release's manifest and the files that manifest lists, as the release has them, with one
 //! change. A build list entry has no match rules, so the release's own are replaced by one rule
@@ -285,10 +285,7 @@ pub fn release(into: &Path, plugin: &str, command: &str, shape: Shape) {
         .expect("the release's presentation");
         return;
     }
-    super::generations::copy_tree(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("codex-package"),
-        into,
-    );
+    super::generations::copy_tree(kr_e2e_agents::bundle::Bundled::codex().directory(), into);
     let path = into.join(MANIFEST_FILE);
     let mut json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).expect("the copied manifest"))
@@ -804,7 +801,7 @@ fn action_ids(actions: Vec<kr_e2e_agents::build::Action>) -> Vec<String> {
 }
 
 /// The actions that the two staged parts read for a subject made from a release are the ones the
-/// release declares, and not the actions of the Codex package this crate keeps.
+/// release declares, and not the actions of the bundled Codex package.
 #[test]
 fn the_actions_of_a_subject_made_from_a_release_are_the_releases_own() {
     for (plugin, command, shape) in SYNTHETIC {
@@ -902,24 +899,25 @@ fn install_written(environment: &EnvironmentPaths, base: &Path, manifest: &Plugi
 }
 
 /// The actions of the package the host installed are what the two staged parts read where the
-/// package this crate keeps for the Codex subject declares others.
+/// bundled package for the Codex subject declares others.
 #[test]
-fn the_staged_parts_read_the_actions_of_the_installed_package_where_the_kept_one_declares_others() {
+fn the_staged_parts_read_the_actions_of_the_installed_package_where_the_bundled_one_declares_others()
+ {
     let base = scratch("installed-codex");
     let subject = Subject::codex();
-    let kept: PluginManifest = serde_json::from_slice(
+    let bundled: PluginManifest = serde_json::from_slice(
         &std::fs::read(
             subject
                 .package()
-                .expect("the package this crate keeps")
+                .expect("the bundled package")
                 .join(MANIFEST_FILE),
         )
-        .expect("the kept package's manifest"),
+        .expect("the bundled package's manifest"),
     )
     .expect("a manifest");
     let environment = environment_in(&base);
     super::generations::copy_tree(
-        subject.package().expect("the package this crate keeps"),
+        subject.package().expect("the bundled package"),
         &written_place(&environment),
     );
     let path = written_place(&environment).join(MANIFEST_FILE);
@@ -937,7 +935,7 @@ fn the_staged_parts_read_the_actions_of_the_installed_package_where_the_kept_one
     let installed: PluginManifest =
         serde_json::from_slice(&std::fs::read(&path).expect("the changed manifest"))
             .expect("a manifest");
-    let (kept_ids, installed_ids) = (manifest_actions(&kept), manifest_actions(&installed));
+    let (kept_ids, installed_ids) = (manifest_actions(&bundled), manifest_actions(&installed));
     assert_ne!(
         kept_ids, installed_ids,
         "the case needs a kept and an installed package that declare different actions"
