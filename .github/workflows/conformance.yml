@@ -632,6 +632,10 @@ jobs:
       # The one case that writes this runner's credential store, which is the runner's own and
       # holds nobody's credentials; what it writes is named for the run and taken away again.
       KR_TEST_PLATFORM_SECRET_STORE: "1"
+      # The cases that run a managed PowerShell session write this runner's PowerShell profiles and
+      # put them back; the runner is discarded after the job, and the plan's step for them reads
+      # this switch.
+      KR_ALLOW_PROFILE_WRITE: "1"
     steps:
       - name: Check out
         timeout-minutes: 5
