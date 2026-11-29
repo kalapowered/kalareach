@@ -6416,16 +6416,14 @@ async fn kr_req_13_12_a_reach_of_another_account_leaves_the_answered_upload_paus
     adopted.stop().await;
 }
 
-/// KR-REQ-13.12: the start that a send makes for itself verifies nothing, and still reads the copy of
-/// an upload that was released meanwhile. A cleanup's resolution pauses the upload, whose copy is
-/// placed, while another account's connection is the newest; that releases its bytes and answers its
-/// command. The send then makes its own start, on its own connection, and the host publishes the file
-/// from the copy.
+/// KR-REQ-13.12: a cleanup that comes while a send's copy is on its way waits for the send's task,
+/// so no resolution meets the upload before the send's own start: the cleanup holds the upload
+/// stopping and releases nothing, whatever account is the newest. When the send has made its start,
+/// the cleanup of a forgotten pairing ends the upload, and the command is answered as cancelled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_13_12_a_send_whose_upload_was_released_before_its_own_start_goes_on_from_its_copy()
-{
+async fn kr_req_13_12_a_cleanup_waits_for_the_send_and_releases_nothing_before_its_own_start() {
     use kr_client::services::AccountMark;
-    use testing::{Awaited, Fault, Point};
+    use testing::Point;
 
     let adopted = Adopted::start(1).await;
     let (phone, control) = phone_for(&adopted).await;
@@ -6437,14 +6435,13 @@ async fn kr_req_13_12_a_send_whose_upload_was_released_before_its_own_start_goes
     };
     let key = kr_ipc::new_uuid();
     let bytes = pattern(5);
+    let content = Arc::new(Held::new(bytes.clone()));
+    let in_memory = Arc::downgrade(&content);
     let gate = desk.hold_after_copy_for_test();
     let after = testing::hold_at(key, Point::AfterCopy);
-    let tail = testing::hold_awaited(key, Awaited::BeforeTail);
-    let decided = testing::hold_at(key, Point::DecisionDone);
-    let exited = testing::hold_at(key, Point::SenderExit);
-    let _panics = testing::arm(key, Fault::PanicInWork);
+    let waited = testing::hold_at(key, Point::PlacingWaited);
     let send = {
-        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
+        let sent = request(&adopted, &bytes, content, key);
         let (desk, own) = (Arc::clone(&desk), own.clone());
         tokio::spawn(async move { desk.send(own, sent).await })
     };
@@ -6454,36 +6451,34 @@ async fn kr_req_13_12_a_send_whose_upload_was_released_before_its_own_start_goes
         Some(bytes.clone()),
         "the send placed its copy"
     );
-    // Another account reached the host after the send's connection.
+    // Another account reached the host after the send's connection, and the pairing is forgotten:
+    // the cleanup waits for the send's task, which is held before its own start.
     desk.host_reached(on_account(&paired, 2, 100));
-    // The cleanup has stopped the upload and its work has panicked; its resolution pauses the upload
-    // and answers its command, and the send has not made its start.
     desk.forgotten(paired.device_id);
-    tail.until_arrived(1).await;
-    tail.release();
-    decided.until_passed(1).await;
-    assert_eq!(desk.phase_for_test(key), Some("paused"));
-    gate.add_permits(1);
-    // The send's own start makes the upload's one sender, which ends however it ends.
-    tokio::time::timeout(WATCHDOG, exited.until_passed(1))
-        .await
-        .expect("the start of the send made a sender, and it ended");
+    waited.until_passed(1).await;
     assert_eq!(
         desk.phase_for_test(key),
-        None,
-        "the upload is published from its copy"
-    );
-    assert_eq!(
-        control.sent(kr_protocol::method::Method::UploadFinish),
-        1,
-        "the host was asked to publish the file once"
+        Some("stopping"),
+        "the cleanup holds the upload stopping, and no resolution met it before the send's own start"
     );
     assert!(
-        published_with_a_handle(&desk, &own.who(), key, bytes.len()),
-        "the upload's own entry is published from its copy, with the handle of the file's length"
+        in_memory.upgrade().is_some(),
+        "the upload's bytes are not released before the send's own start"
     );
-    let _ = tokio::time::timeout(WATCHDOG, send).await;
+    gate.add_permits(1);
+    let told = tokio::time::timeout(WATCHDOG, send)
+        .await
+        .expect("the command is answered")
+        .expect("the task ran")
+        .expect_err("the command is told that the file was cancelled");
+    assert_eq!(told.message, companion_tauri::open_transfers::CANCELLED);
     settled(&desk).await;
+    assert_eq!(desk.phase_for_test(key), None, "the upload is ended");
+    assert_eq!(
+        control.sent(kr_protocol::method::Method::UploadFinish),
+        0,
+        "nothing was published"
+    );
     adopted.stop().await;
 }
 
