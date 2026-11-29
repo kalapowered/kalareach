@@ -1750,7 +1750,7 @@ test.describe('the first-start assistant', () => {
           active.getAttribute('data-testid') ||
           active.getAttribute('aria-label') ||
           active.textContent?.trim() ||
-          active.tagName
+          ''
         ).slice(0, 40),
         inBar: bar.contains(active),
         inMain: main.contains(active),
@@ -1805,7 +1805,7 @@ test.describe('the first-start assistant', () => {
             each.getAttribute('data-testid') ||
             each.getAttribute('aria-label') ||
             each.textContent?.trim() ||
-            each.tagName
+            ''
           ).slice(0, 40)
         )
     })
@@ -1904,8 +1904,9 @@ test.describe('the first-start assistant', () => {
     const found: string[] = []
     const expected = (await reachableInMain(page)).sort()
     expect(expected.length, 'the controls of the step that the page holds').toBeGreaterThan(2)
-    // A finding names its control: a control that the walk names by nothing could not be found again.
-    expect(expected, 'a control of the step that the walk names by an empty string').not.toContain('')
+    // A finding names its control by its test id, its aria-label or its words (the tag is no name): a
+    // control with none of them is named by an empty string and could not be found again.
+    expect(expected, 'a control of the step with no test id, no aria-label and no words').not.toContain('')
     for (const direction of ['forward', 'back'] as const) {
       const stops = (await walkFocus(page, direction === 'back', option)).filter((each) => each.inMain && !each.inBar)
       expect(
