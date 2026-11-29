@@ -808,8 +808,9 @@ async fn a_stop_while_a_prompt_is_on_its_way_makes_the_worker_refuse_it() {
 }
 
 /// KR-REQ-15.21 and 09.12: a stop that comes before the prompt has its link forwards nothing: the
-/// dispatch lease the prompt is owed goes with the grant, so the worker is asked nothing, and the
-/// prompt stays held until its deadline.
+/// stop owes the fence a held prompt is owed and moves the revision, so the admission check that
+/// `forwarded_deadline` makes before it takes the lease refuses the prompt, the worker is asked
+/// nothing, and the prompt stays held until its deadline.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_before_a_prompt_has_its_link_forwards_nothing() {
     let talk = Talk::start().await;

@@ -300,11 +300,12 @@ fn close_of(
     }
 }
 
-/// Keeps a close held against its grant until the deadline it was forwarded with has passed.
+/// Keeps a close or a prompt held against its grant until the deadline it was forwarded with has
+/// passed.
 ///
-/// A close that did not end in the worker accepting it, a worker's refusal included, is not known
-/// to be one that no worker can still take up before that deadline, so a withdrawal of the voice
-/// grant before then still owes the fence.
+/// A close or prompt that did not end in the worker accepting it, a worker's refusal included, is
+/// not known to be one that no worker can still take up before that deadline, so a withdrawal of
+/// the voice grant before then still owes the fence.
 pub(super) fn lets_go_at(
     hold: ForwardHold,
     deadline: kr_transport::clock::ContinuousInstant,
