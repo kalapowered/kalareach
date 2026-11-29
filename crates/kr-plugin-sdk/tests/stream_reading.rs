@@ -218,7 +218,8 @@ fn validated(table: &ConnectorManifest) -> Report {
     validate_with(table, |_| {})
 }
 
-/// Asserts a finding of `code` says `says`.
+/// Asserts a finding of `code` says `says`. A failure is reported where the case calls it.
+#[track_caller]
 fn includes(report: &Report, code: FindingCode, says: &str) {
     assert!(
         report
@@ -231,6 +232,7 @@ fn includes(report: &Report, code: FindingCode, says: &str) {
     );
 }
 
+#[track_caller]
 fn refused(table: &ConnectorManifest, says: &str) {
     includes(&validated(table), FindingCode::ConnectorTableInvalid, says);
 }
@@ -783,6 +785,7 @@ fn attached(table: &ConnectorManifest) -> Report {
     validated_in(table, SENDS_FILES, None)
 }
 
+#[track_caller]
 fn attached_refused(table: &ConnectorManifest, says: &str) {
     includes(&attached(table), FindingCode::ConnectorTableInvalid, says);
 }

@@ -4309,9 +4309,11 @@ mod tests {
             "and nothing is written for it"
         );
         assert_eq!(dispatch.upstream.queued_bytes(), 0);
-        dispatch
-            .admit(&prompt_with_files(&[]))
-            .expect("a prompt with no file goes as before");
+        let without = dispatch.admit(&prompt_with_files(&[]));
+        assert!(
+            without.is_ok(),
+            "a prompt with no file goes as before: {without:?}"
+        );
     }
 
     /// KR-REQ-12.29: the array the files go into is one of what the host wrote. A table whose
@@ -4339,9 +4341,12 @@ mod tests {
             "{refusal}"
         );
         assert!(refusal.to_string().contains("files"), "{refusal}");
-        dispatch
-            .planned(&prompt_with_files(&[]))
-            .expect("a prompt with none needs no array");
+        let none = dispatch.planned(&prompt_with_files(&[]));
+        assert!(
+            none.is_ok(),
+            "a prompt with none needs no array: {:?}",
+            none.as_ref().err()
+        );
     }
 
     /// KR-REQ-12.29: the request with its files is held to what the connection carries, before
