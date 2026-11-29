@@ -42,7 +42,7 @@
                       "nodeType": "Failure Message",
                       "sourceLocation": {
                         "filePath": "apps/companion/native/platform/ios/Session/Tests/CompanionScanTests/QrReaderTests.swift",
-                        "lineNumber": 30
+                        "lineNumber": 32
                       }
                     }
                   ],
