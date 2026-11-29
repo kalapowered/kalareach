@@ -175,6 +175,20 @@ struct Profiles {
 }
 
 impl Profiles {
+    /// Starts the first profile with a comment that has no end of line after it, as a profile ends
+    /// when its last line was written without one.
+    fn the_person_ends_a_profile_in_a_comment(&self) {
+        let (path, _) = &self.files[0];
+        if let Some(directory) = path.parent() {
+            std::fs::create_dir_all(directory).expect("the profile's directory");
+        }
+        std::fs::write(
+            path,
+            "# the person's own note, with no end of line after it",
+        )
+        .expect("the profile takes the person's note");
+    }
+
     /// Puts a line of the person's own at the end of the first profile, before any entry goes in.
     /// The file, and the directories above it that did not exist, are among what is put back.
     fn the_person_adds(&self, line: &str) {
@@ -787,12 +801,14 @@ async fn ctrl_d_is_bound_to_the_detach_decision_in_a_managed_session() {
 
 /// KR-REQ-07.73: a handler the person had on Ctrl+d before the module came is kept, and it runs
 /// whenever the key is outside the detach condition. The person's profile binds a script that puts
-/// words into the line; with text in the buffer the key runs that script.
+/// words into the line; with text in the buffer the key runs that script. The profile ends in a
+/// comment with no end of line, so the line that binds the script has to stand on a line of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = writes_profiles!()]
 async fn a_handler_the_person_bound_on_ctrl_d_runs_outside_the_detach_condition() {
     let (turn, prepared) = take_a_turn();
     let managed = Managed::start(turn, prepared).await;
+    managed.profiles.the_person_ends_a_profile_in_a_comment();
     managed.profiles.the_person_adds(
         "Set-PSReadLineKeyHandler -Chord Ctrl+d -ScriptBlock { \
          [Microsoft.PowerShell.PSConsoleReadLine]::Insert('kr-person-' + 'said') }",
