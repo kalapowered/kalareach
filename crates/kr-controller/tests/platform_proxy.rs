@@ -1881,6 +1881,9 @@ struct LoginHeard {
     detail: String,
     /// The daemon that started, which a request can be made through afterwards.
     controller: std::sync::Arc<kr_controller::service::Controller>,
+    /// The listener of the storage service's address, held until the case ends so that no later
+    /// listener of another case takes its port while the daemon may still be asked for it.
+    _storage_listener: std::net::TcpListener,
     // Declared last: the directory is removed after the daemon has let go of its files.
     _machine: TempHost,
 }
@@ -1895,7 +1898,7 @@ async fn what_a_followed_proxy_hears(
     let port = i64::from(named.as_url().port().expect("the proxy has a port"));
     let host = named.as_url().host_str().expect("a host").to_owned();
     // The storage service gives the start check an address to ask the proxy for.
-    let (origin, _authority, _listener) = unreached();
+    let (origin, _authority, storage_listener) = unreached();
     let mut document = following();
     document.storage.origin = Nullable::some(origin);
     let machine = TempHost::create();
@@ -1929,6 +1932,7 @@ async fn what_a_followed_proxy_hears(
         status: network.status,
         detail: network.detail().to_owned(),
         controller,
+        _storage_listener: storage_listener,
         _machine: machine,
     }
 }
