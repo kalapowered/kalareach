@@ -688,7 +688,10 @@ describe('a draft that replaced the one a read began for', () => {
     await act(async () => {
       await book.useHere(kept?.id ?? '', kept?.revision ?? '')
     })
-    expect(book.snapshot().drafts[0]?.text).toBe('the kept draft put here')
+    const put = book.snapshot().drafts[0]
+    expect(put?.text).toBe('the kept draft put here')
+    expect(put?.state).toBe('detached')
+    expect(put?.target.applicationInstanceId).toBeNull()
     host.withoutAgent()
     settle(host, 'sessionRead', 'answer')
     await atMs(host, 100)
