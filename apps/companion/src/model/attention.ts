@@ -86,6 +86,7 @@ export type AttentionKind =
   | 'results_not_read'
   | 'awaiting_review'
   | 'disconnected'
+  | 'automation_notice'
   | 'notice'
 
 /** The kind each of section 25's rules raises. */
@@ -108,6 +109,8 @@ export function kindOf(item: AttentionItem): AttentionKind {
       return 'awaiting_review'
     case 'attention.host_contact_lost':
       return 'disconnected'
+    case 'attention.automation_notice':
+      return 'automation_notice'
     case 'attention.application_notice':
       return 'notice'
   }
@@ -126,7 +129,8 @@ const RULE_WORDS: Readonly<Record<AttentionItem['rule'], string>> = {
   'attention.automation_paused': 'An automation was paused',
   'attention.authority_feed_removed': 'This host no longer learns revocations from its feed',
   'attention.receipt_uncertain': 'An action’s result is unknown',
-  'attention.receipts_gap': 'Some action results cannot be read'
+  'attention.receipts_gap': 'Some action results cannot be read',
+  'attention.automation_notice': 'An automation raised a notice'
 }
 
 /** The word each kind shows, which is the row's own label rather than a colour alone. */
@@ -137,6 +141,7 @@ export const KIND_LABEL: Readonly<Record<AttentionKind, string>> = {
   results_not_read: 'Results not read',
   awaiting_review: 'Ready to review',
   disconnected: 'Out of contact',
+  automation_notice: 'Automation notice',
   notice: 'Application notice'
 }
 
@@ -149,6 +154,7 @@ export const KIND_TONE: Readonly<Record<AttentionKind, 'warning' | 'danger' | 's
     results_not_read: 'warning',
     awaiting_review: 'success',
     disconnected: 'muted',
+    automation_notice: 'muted',
     notice: 'muted'
   }
 
@@ -160,7 +166,8 @@ const KIND_ORDER: Readonly<Record<AttentionKind, number>> = {
   results_not_read: 3,
   awaiting_review: 4,
   disconnected: 5,
-  notice: 6
+  automation_notice: 6,
+  notice: 7
 }
 
 /**
@@ -213,6 +220,10 @@ export function detailOf(item: AttentionItem, nowMs: number): string {
   }
   if (!item.trusted) {
     sentences.push('A program in the session printed it. It is not a request from the host.')
+  }
+  if (kind === 'automation_notice' && item.summary !== null) {
+    // The host observed the notice node settle; the words are the workflow author's.
+    sentences.push('The words are the workflow’s, not the host’s.')
   }
   const occurrences = Number(item.occurrences)
   if (occurrences > 1) sentences.push(`It happened ${occurrences} times.`)
@@ -333,6 +344,7 @@ export function addCounts(left: AttentionCounts, right: AttentionCounts): Attent
     results_not_read: left.results_not_read + right.results_not_read,
     awaiting_review: left.awaiting_review + right.awaiting_review,
     disconnected: left.disconnected + right.disconnected,
+    automation_notice: left.automation_notice + right.automation_notice,
     notice: left.notice + right.notice,
     actionable: left.actionable + right.actionable
   }
@@ -346,6 +358,7 @@ export interface AttentionCounts {
   readonly results_not_read: number
   readonly awaiting_review: number
   readonly disconnected: number
+  readonly automation_notice: number
   readonly notice: number
   /** What the badge shows: the things a person can act on. A lost host is not one of them. */
   readonly actionable: number
@@ -360,6 +373,7 @@ export function count(inbox: AttentionReadResult): AttentionCounts {
     results_not_read: 0,
     awaiting_review: 0,
     disconnected: 0,
+    automation_notice: 0,
     notice: 0
   }
   for (const item of inbox.items) counts[kindOf(item)] += 1
@@ -392,6 +406,8 @@ export function emptyMessage(chosen: AttentionFilter): string {
       return 'No item here says that finished work is ready to review.'
     case 'disconnected':
       return 'No item here says that a host is out of contact.'
+    case 'automation_notice':
+      return 'No item here says that a workflow raised a notice.'
     case 'notice':
       return 'No item here says that an application asked for attention.'
     case 'all':

@@ -277,6 +277,7 @@ describe('the attention inbox (KR-REQ-13.01, 13.02)', () => {
     ['failed_action', 'No item here says that something did not finish.'],
     ['awaiting_review', 'No item here says that finished work is ready to review.'],
     ['disconnected', 'No item here says that a host is out of contact.'],
+    ['automation_notice', 'No item here says that a workflow raised a notice.'],
     ['notice', 'No item here says that an application asked for attention.'],
     ['all', 'No item here says that anything needs you.']
   ] as const)('says of an empty %s list what no item in it says', (chosen, words) => {
@@ -301,6 +302,29 @@ describe('the attention inbox (KR-REQ-13.01, 13.02)', () => {
     expect(notice?.actionable).toBe(false)
     expect(notice?.detail).toContain('A program in the session printed it.')
     expect(notice?.detail).toContain('It happened 3 times.')
+  })
+
+  it('shows a workflow’s notice under its own kind, trusted, with words that are the workflow’s', () => {
+    const raised = inbox([
+      item({ rule: 'attention.automation_notice', source: 'host_events', summary: 'Nightly run done' })
+    ])
+    const [row] = order(raised, NOW)
+    expect(row?.kind, 'a workflow’s notice has a kind of its own').toBe('automation_notice')
+    expect(row?.label, 'it is not an application notice').toBe('Automation notice')
+    expect(row?.tone).toBe('muted')
+    expect(row?.title).toBe('Nightly run done')
+    expect(row?.detail).toContain('The words are the workflow’s, not the host’s.')
+    expect(row?.detail, 'the host observed it, so no program printed it').not.toContain(
+      'A program in the session printed it.'
+    )
+    expect(row?.announcement.startsWith('Automation notice.'), 'the kind is read aloud').toBe(true)
+    expect(row?.actionable, 'nothing is decided on this screen').toBe(false)
+    expect(count(raised).automation_notice, 'it is counted by its kind').toBe(1)
+    expect(count(raised).notice, 'and not as an application notice').toBe(0)
+    expect(filter(order(raised, NOW), 'automation_notice')).toHaveLength(1)
+    expect(filter(order(INBOX, NOW), 'automation_notice')).toHaveLength(0)
+    const [withheld] = order(inbox([item({ rule: 'attention.automation_notice', summary: null })]), NOW)
+    expect(withheld?.title).toBe('An automation raised a notice')
   })
 
   it('names the rule when the host withheld the item’s own text, and says it withheld it', () => {

@@ -57,6 +57,7 @@ const FILTERS: readonly { readonly value: AttentionFilter; readonly label: strin
   { value: 'results_not_read', label: 'Results not read' },
   { value: 'awaiting_review', label: 'To review' },
   { value: 'disconnected', label: 'Out of contact' },
+  { value: 'automation_notice', label: 'Automation notices' },
   { value: 'notice', label: 'Notices' }
 ]
 
@@ -413,7 +414,7 @@ export function Attention({ latest }: { readonly latest: ConnectionState | null 
                     <span className="small faint">
                       {row.kind === 'disconnected'
                         ? 'Nothing here is a failure.'
-                        : row.kind === 'notice'
+                        : row.kind === 'notice' || row.kind === 'automation_notice'
                           ? 'Nothing here needs a decision.'
                           : ''}
                     </span>

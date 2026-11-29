@@ -942,7 +942,11 @@ mod tests {
         };
         use kr_protocol::scalars::TimestampMs;
 
-        let later = ["attention.receipt_uncertain", "attention.receipts_gap"];
+        let later = [
+            "attention.receipt_uncertain",
+            "attention.receipts_gap",
+            "attention.automation_notice",
+        ];
         let item = |subject: &str| AttentionItem {
             key: AttentionKey::of(AttentionRule::CommandFailed, subject).expect("a key"),
             rule: AttentionRule::CommandFailed,
@@ -966,6 +970,7 @@ mod tests {
             items: vec![
                 item("~0123456789abcdef0123456789abcdef"),
                 item("~fedcba9876543210fedcba9876543210"),
+                item("~00112233445566778899aabbccddeeff"),
             ],
             more: false,
             dropped: U64::new(0),

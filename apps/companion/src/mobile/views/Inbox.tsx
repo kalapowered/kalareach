@@ -82,6 +82,7 @@ const FILTERS: readonly { readonly id: AttentionFilter; readonly label: string }
   { id: 'results_not_read', label: 'Results not read' },
   { id: 'awaiting_review', label: 'To review' },
   { id: 'disconnected', label: 'Out of contact' },
+  { id: 'automation_notice', label: 'Automation notices' },
   { id: 'notice', label: 'Notices' }
 ]
 
@@ -119,6 +120,7 @@ const NOTHING: AttentionCounts = {
   results_not_read: 0,
   awaiting_review: 0,
   disconnected: 0,
+  automation_notice: 0,
   notice: 0,
   actionable: 0
 }
