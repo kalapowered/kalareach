@@ -223,6 +223,9 @@ pub struct AgentJob {
     /// Whether the list of what the job holds is refused, for a case of a job that will not say.
     #[cfg(feature = "testing")]
     unreadable: std::sync::atomic::AtomicBool,
+    /// Whether ending the job is refused, for a case of a job that will not end.
+    #[cfg(feature = "testing")]
+    unendable: std::sync::atomic::AtomicBool,
 }
 
 impl AgentJob {
@@ -245,6 +248,8 @@ impl AgentJob {
             job,
             #[cfg(feature = "testing")]
             unreadable: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            unendable: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -291,6 +296,8 @@ impl AgentJob {
             job,
             #[cfg(feature = "testing")]
             unreadable: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            unendable: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -422,6 +429,16 @@ impl AgentJob {
             .store(refuse, std::sync::atomic::Ordering::Release);
     }
 
+    /// Makes the job refuse to be ended, or lets it again, for this host's own tests: a job that
+    /// will not end is what the ending reads as a terminate that was refused.
+    ///
+    /// It is compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    pub fn refuse_to_end(&self, refuse: bool) {
+        self.unendable
+            .store(refuse, std::sync::atomic::Ordering::Release);
+    }
+
     /// Returns how many processes the job has held in all, those that have ended included.
     ///
     /// # Errors
@@ -437,6 +454,12 @@ impl AgentJob {
     ///
     /// Returns the operating system's failure when the job will not be terminated.
     pub fn terminate(&self, code: u32) -> std::io::Result<()> {
+        #[cfg(feature = "testing")]
+        if self.unendable.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(std::io::Error::other(
+                "the job was made unendable by a case",
+            ));
+        }
         self.job.terminate(code)
     }
 }
