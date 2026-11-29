@@ -13,6 +13,14 @@
 //! shows it. A worker's death is a real one: this test binary is run again as a child process that
 //! writes its journal and its question ledger as the worker does and is killed (`SIGKILL`, or
 //! `TerminateProcess` on Windows), and the archive then takes the journal over and recovers it.
+//!
+//! The suite runs on Windows too, with one limit on its approval half. The approval is relayed on a
+//! native connection that the test opens through the broker's own entry, `open_native_connection`,
+//! and no route on Windows opens one: no gateway runs there, and a live approval there is relayed
+//! on the Channels route, which the worker's `channels` suite exercises. So a Windows run shows the
+//! receipt and the question surviving a daemon restart and the end of a connection, the daemon's
+//! reconnect over the worker's named pipe and a worker's death; it does not show an approval
+//! surviving or settling on a route that ships there.
 
 use std::io::{BufRead as _, Write as _};
 use std::process::{Command, Stdio};
@@ -728,6 +736,10 @@ async fn kr_req_24_06_a_daemon_restart_keeps_the_receipt_the_approval_and_the_qu
     // The daemon holds none of them: the receipt is in the worker's journal, the question in its
     // ledger, and the approval in its broker. So a daemon that goes without a word, and the one
     // that replaces it, find them exactly as they were, and what is pending is still live.
+    //
+    // On Windows the approval reaches the broker through `open_native_connection`, which no route
+    // there uses: a Windows run shows the receipt, the question and the reconnect over the
+    // worker's named pipe, and its approval half shows no route that ships.
     let host = host().await;
     let (question_id, caller_token) = ask(&host);
     let approval = arrive(&host, 1);

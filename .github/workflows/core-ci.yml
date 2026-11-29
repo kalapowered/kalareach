@@ -1594,7 +1594,10 @@ jobs:
       # worker keeps live: the receipt, the approval and the question survive the control daemon's
       # restart (its connection ends and a replacement proves the next generation on the worker's
       # endpoint), and a worker ended through its process handle (`TerminateProcess` here) leaves
-      # its dispatch unknown once the archive takes its journal over.
+      # its dispatch unknown once the archive takes its journal over. The suite's approval is
+      # relayed on a native connection that its test opens through the broker's own entry, which no
+      # route here uses (no gateway runs here, and a live approval here is the Channels route's), so
+      # the step does not show an approval surviving on a route that ships on this platform.
       - name: Test the listener, the transport, the broker, the gateway and the live ownership
         if: ${{ !cancelled() && matrix.part == 'second' }}
         run: cargo test --locked -p kr-worker --test listener --test transport --test broker --test gateway --test live_ownership
