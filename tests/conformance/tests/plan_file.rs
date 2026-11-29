@@ -353,6 +353,14 @@ fn faults() -> Vec<(&'static str, String, &'static str)> {
             "the lane `a/**` names the step `one`, which does not read a lane",
         ),
         (
+            "a step that reads a lane when no lane names it",
+            step_with(
+                "reading = 'cargo'\ncommand = ['cargo', 'test']",
+                "reading = 'lane'\nlane = 'junit'\noutput = '{evidence}/conformance/x.json'\ncommand = ['bash', 'scripts/android-unit-tests.sh', '--results={output}']",
+            ),
+            "the step `one` reads a lane, and no lane of the plan has it as its `step`",
+        ),
+        (
             "an absent group outside the plan's",
             with("[[group_absent]]\ngroup = 'phones'\nplatform = 'windows'\nreason = 'r'\n"),
             "a `[[group_absent]]` names the group `phones`, which the plan's groups do not hold",
