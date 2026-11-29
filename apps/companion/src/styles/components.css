@@ -605,6 +605,8 @@ main .sheet * {
 }
 
 .search-field {
+  /* The border and the padding above and below the input: how far the frame lies outside it. */
+  --frame-inset: 9px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -616,7 +618,13 @@ main .sheet * {
   color: var(--faint);
 }
 
+/*
+ * The frame, not the input, shows the focus: its ring is drawn round the frame. The input keeps the
+ * room that the top bar and the foot need for that ring, so the frame's edge and ring count in it. The
+ * input fills the frame's height, so the frame lies the same inset outside it at either target size.
+ */
 .search-field input {
+  align-self: stretch;
   width: 180px;
   min-width: 0;
   border: 0;
@@ -624,6 +632,7 @@ main .sheet * {
   background: transparent;
   font-size: 0.75rem;
   outline: none;
+  scroll-margin-block: calc(var(--focus-top-room) + var(--frame-inset)) calc(var(--focus-ring) + var(--frame-inset));
 }
 
 .search-field:focus-within {

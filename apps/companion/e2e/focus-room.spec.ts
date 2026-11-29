@@ -185,8 +185,10 @@ interface Stop {
  * stay below: the top bar's lower edge where that bar is sticky (it lies over the page), the window's
  * top where it scrolls away with the page. A pane that scrolls inside the page cuts what lies in it at
  * its own edges, so the visible box of each such pane the control lies in is read too. A frame that
- * clips and does not scroll, like the table of sessions, is not a pane: it keeps its first and last
- * row's ring inside its own edge, which is not what these cases read.
+ * clips and does not scroll, like the table of sessions, is not a pane: each row fills the table, so
+ * the table cuts the sides of every row's ring and the lower line of the last row's ring (the head
+ * row protects the first row's top). That cut is the product's, older than the room, and is not what
+ * these cases read.
  */
 function focusedStop(page: Page): Promise<Stop | null> {
   return page.evaluate(() => {
@@ -199,6 +201,20 @@ function focusedStop(page: Page): Promise<Stop | null> {
     const box = active.getBoundingClientRect()
     const style = getComputedStyle(active)
     const ring = style.outlineStyle === 'none' ? 0 : parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth)
+    let top = box.top - ring
+    let bottom = box.bottom + ring
+    // A frame that shows the focus for what lies in it (the search field's) draws its ring round the
+    // frame and not round the control, so its box and its ring are the control's too. A ring drawn
+    // inside the frame's edge (the terminal's surface) reaches nothing outside it and is not read.
+    for (let up = active.parentElement; up !== null && up !== document.body; up = up.parentElement) {
+      const frameStyle = getComputedStyle(up)
+      if (!up.matches(':focus-within') || frameStyle.outlineStyle === 'none') continue
+      const reach = parseFloat(frameStyle.outlineOffset) + parseFloat(frameStyle.outlineWidth)
+      if (reach <= 0) continue
+      const frame = up.getBoundingClientRect()
+      top = Math.min(top, frame.top - reach)
+      bottom = Math.max(bottom, frame.bottom + reach)
+    }
     let clipTop = -Infinity
     let clipBottom = Infinity
     const scrolls = (each: Element): boolean => ['auto', 'scroll'].includes(getComputedStyle(each).overflowY)
@@ -216,8 +232,8 @@ function focusedStop(page: Page): Promise<Stop | null> {
       inMain: main.contains(active),
       radio: active instanceof HTMLInputElement && active.type === 'radio',
       ring,
-      top: box.top - ring,
-      bottom: box.bottom + ring,
+      top,
+      bottom,
       lineTop,
       clipTop,
       clipBottom,
@@ -492,6 +508,61 @@ test.describe('keyboard focus below the sticky top bar', () => {
     expect(found, 'where the room above a control that takes focus is not the top bar and the ring').toEqual([])
     await page.close()
   })
+
+  // A search field shows its focus on the frame round the input (a border, padding and a ring), so
+  // the room the input keeps reaches to the frame's ring: the bar and that reach above, that reach
+  // below. The frame is as tall as the platform's target, 36 or 44 px, whatever the text size, so
+  // the reach is read at both, and at the default and the largest text.
+  for (const view of [VIEWS[1], VIEWS[5]]) {
+    test(`keeps the frame and the ring of the search field in the ${view.name} view inside the room above and below the field`, async ({
+      page
+    }) => {
+      await openView(page, view, 480, WINDOW_HEIGHT, 1)
+      const found: string[] = []
+      for (const target of ['36px', '44px']) {
+        for (const ratio of [1, LARGEST]) {
+          await page.evaluate(
+            ([size, scale]) => {
+              document.documentElement.style.setProperty('--target', size)
+              document.documentElement.style.setProperty('--text-scale', String(scale))
+            },
+            [target, String(ratio)] as const
+          )
+          await settled(page)
+          await frames(page)
+          const read = await page.evaluate(() => {
+            const field = document.querySelector<HTMLInputElement>('.search-field input')
+            const frame = field?.closest('.search-field')
+            const bar = document.querySelector('.topbar')
+            if (!field || !frame || !bar) throw new Error('the view has no search field or top bar')
+            field.focus({ preventScroll: true })
+            const input = field.getBoundingClientRect()
+            const box = frame.getBoundingClientRect()
+            const frameStyle = getComputedStyle(frame)
+            const reach = parseFloat(frameStyle.outlineOffset) + parseFloat(frameStyle.outlineWidth)
+            const margin = getComputedStyle(field)
+            return {
+              ring: frameStyle.outlineStyle,
+              above: input.top - (box.top - reach),
+              below: box.bottom + reach - input.bottom,
+              top: parseFloat(margin.scrollMarginTop),
+              bottom: parseFloat(margin.scrollMarginBottom),
+              bar: bar.getBoundingClientRect().height
+            }
+          })
+          const form = `target ${target}, text at ${ratio.toFixed(2)} times`
+          if (read.ring === 'none') found.push(`${form}: the frame shows no ring while the field has the focus`)
+          if (read.top < read.bar + read.above - 0.1) {
+            found.push(`${form}: the room above the field is ${read.top.toFixed(1)} px, the bar ${read.bar.toFixed(1)} px and the frame's ring ${read.above.toFixed(1)} px above the field need ${(read.bar + read.above).toFixed(1)}`)
+          }
+          if (read.bottom < read.below - 0.1) {
+            found.push(`${form}: the room below the field is ${read.bottom.toFixed(1)} px, the frame's ring ${read.below.toFixed(1)} px below the field needs it`)
+          }
+        }
+      }
+      expect(found, 'where the room round the search field does not reach its frame and ring').toEqual([])
+    })
+  }
 
   // Where a host's answer removes the control the person is on, focus goes to the first control the
   // descriptions card still has. That control can be a screen above where the person is, and it is
