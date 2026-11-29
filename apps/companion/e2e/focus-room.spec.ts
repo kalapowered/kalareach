@@ -174,7 +174,7 @@ interface Stop {
   /** The visible box of the panes that scroll inside the page and hold the control (the window's own edges when none do). */
   clipTop: number
   clipBottom: number
-  /** The control is a pane that scrolls itself, which an engine places by its own rule (see `expectFocusWhole`). */
+  /** The control is a pane that scrolls itself and is not a form control, which Chromium places by its own rule (see `expectFocusWhole`). */
   scrolls: boolean
   scrollY: number
   innerHeight: number
@@ -237,7 +237,7 @@ function focusedStop(page: Page): Promise<Stop | null> {
       lineTop,
       clipTop,
       clipBottom,
-      scrolls: scrolls(active),
+      scrolls: scrolls(active) && !(active instanceof HTMLInputElement || active instanceof HTMLSelectElement || active instanceof HTMLTextAreaElement),
       scrollY: window.scrollY,
       innerHeight: window.innerHeight
     }
@@ -311,7 +311,8 @@ async function walkFocus(page: Page, back: boolean, option: boolean): Promise<St
  * fault here at the foot; no fixture of a view has one. A pane that takes focus itself (the kept
  * draft's text) is brought to the foot by Chromium's focus a pixel lower than `scrollIntoView` puts
  * the same box (measured: the box ends 795.5 against 794.5, where the room asks for 794), so at the
- * foot such a pane is allowed 2 px and no other control is allowed more than 0.5.
+ * foot such a pane is allowed 2 px in Chromium. WebKit, and a form control that scrolls (a text area:
+ * the engines give it `overflow-y: auto`), are held to 0.5 like every other control.
  */
 async function expectFocusWhole(page: Page, browserName: string, topBarLies: boolean): Promise<void> {
   const option = browserName === 'webkit' && platform() === 'darwin'
@@ -336,7 +337,7 @@ async function expectFocusWhole(page: Page, browserName: string, topBarLies: boo
       if (stop.top < stop.lineTop - 0.5) {
         found.push(`${where}: its ring starts ${(stop.lineTop - stop.top).toFixed(1)} px above the top bar's lower edge (${sizes})`)
       }
-      const atTheFoot = stop.scrolls ? 2 : 0.5
+      const atTheFoot = stop.scrolls && browserName === 'chromium' ? 2 : 0.5
       if (stop.bottom > stop.innerHeight + atTheFoot) {
         found.push(`${where}: its ring ends ${(stop.bottom - stop.innerHeight).toFixed(1)} px below the window's foot (${sizes})`)
       }
