@@ -1813,7 +1813,12 @@ impl ReceiptRow {
             state,
             revision: unsigned(self.revision)?,
             result: self.result,
-            error: self.error.as_deref().map(from_json).transpose()?,
+            error: self
+                .error
+                .as_deref()
+                .map(from_json::<kr_protocol::error::KeptError>)
+                .transpose()?
+                .map(|kept| kept.conservative()),
             updated_at_ms: unsigned(self.updated_at_ms)?,
         })
     }
