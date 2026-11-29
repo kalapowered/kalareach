@@ -43,6 +43,91 @@ fn arm(ctx: &Context) -> &'static str {
     }
 }
 
+/// What the case's failure text says of a request the host did not carry out.
+fn request_failure(why: &RequestError) -> String {
+    why.to_string()
+}
+
+/// What one read of the binding means to a wait of the case.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// The read counts: the wait is over.
+    Done,
+    /// The read does not count yet: read again.
+    Again,
+    /// The wait fails, with why.
+    Failed(String),
+}
+
+/// A read of the host's binding for the instance the case started.
+type Read<'a> = &'a dyn Fn() -> Result<AgentBindingState, RequestError>;
+
+/// Reads the binding with `read` until `step` is [`Step::Done`] of a read, within `bound`.
+fn read_until(
+    read: Read<'_>,
+    why: &str,
+    bound: Duration,
+    step: impl Fn(&AgentBindingState) -> Step,
+) -> Result<AgentBindingState, String> {
+    let started = Instant::now();
+    loop {
+        let binding =
+            read().map_err(|failed| format!("{why}: the binding is not read: {failed}"))?;
+        match step(&binding) {
+            Step::Done => return Ok(binding),
+            Step::Failed(what) => return Err(format!("{why}: {what}")),
+            Step::Again if started.elapsed() >= bound => {
+                return Err(format!("{why}: the binding is {binding:?}"));
+            }
+            Step::Again => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+/// Reads the binding with `read` for `span`, and fails on the first read that `step` fails.
+/// [`Step::Done`] and [`Step::Again`] both pass.
+fn read_for(
+    read: Read<'_>,
+    why: &str,
+    span: Duration,
+    step: impl Fn(&AgentBindingState) -> Step,
+) -> Result<(), String> {
+    let until = Instant::now() + span;
+    while Instant::now() < until {
+        let binding =
+            read().map_err(|failed| format!("{why}: the binding is not read: {failed}"))?;
+        if let Step::Failed(what) = step(&binding) {
+            return Err(format!("{why}: {what}"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+/// The step of a wait that stays on the conversation `thread`: a read is [`Step::Done`] where rich
+/// work is available on that thread, [`Step::Again`] while rich work is held for a request in
+/// flight within its bound, and fails on any other read.
+fn on_thread(thread: &str) -> impl Fn(&AgentBindingState) -> Step {
+    let watch = InFlightWatch::new(Some(thread));
+    move |binding| match watch.judge(binding, Instant::now()) {
+        Verdict::Open => Step::Done,
+        Verdict::Waiting => Step::Again,
+        Verdict::Failed(what) => Step::Failed(format!("{what}: {binding:?}")),
+    }
+}
+
+/// The step of a wait that keeps the conversation `thread` as it is: as [`on_thread`], and a read
+/// that names a turn fails too.
+fn kept_on(thread: &str) -> impl Fn(&AgentBindingState) -> Step {
+    let on = on_thread(thread);
+    move |binding| match on(binding) {
+        Step::Done if binding.turn_id.0.is_some() => {
+            Step::Failed(format!("a turn runs: {binding:?}"))
+        }
+        other => other,
+    }
+}
+
 /// Part 14.35g: a turn that ends in the bundled Codex, behind the gateway.
 ///
 /// KR-REQ-14.35, KR-REQ-18.01 and KR-REQ-25.04, the turn half: a turn that ends in Codex, installed
@@ -256,4 +341,156 @@ fn gateway_a_turn_that_ends_in_the_bundled_codex_is_one_review_one_item_and_one_
             })
         },
     );
+}
+
+/// The failure texts of the case's own waits and requests name no thread and no turn: on a real
+/// route the binding and the host's messages name the thread and the turn that Codex's server gave.
+mod failure_texts {
+    use super::*;
+
+    use kr_client::ClientError;
+    use kr_protocol::error::ProtocolError;
+
+    const THREAD: &str = "019e5a10-0000-7000-8000-00000000c0de";
+    const OTHER_THREAD: &str = "019e5a10-0000-7000-8000-00000000d1ce";
+    const TURN: &str = "019e5a10-0000-7000-8000-00000000beef";
+    const SESSION: &str = "019e5a10-0000-7000-8000-00000000f00d";
+    const BOUND: Duration = Duration::from_millis(250);
+
+    /// A binding that names `thread` and `turn`, suspended for `reason` where one is given.
+    fn a_binding_naming(
+        thread: &str,
+        turn: Option<&str>,
+        reason: Option<&str>,
+    ) -> AgentBindingState {
+        serde_json::from_value(serde_json::json!({
+            "binding_revision": 1,
+            "thread_id": thread,
+            "turn_id": turn,
+            "profile_id": null,
+            "mode": "gateway",
+            "rich_mutations_suspended": reason.is_some(),
+            "suspension_reason": reason,
+        }))
+        .expect("a binding")
+    }
+
+    /// The host's refusal of a request about the turn, as it words it: the subject key of the turn.
+    fn the_host_refuses() -> RequestError {
+        RequestError::Client(ClientError::Host(ProtocolError::new(
+            ErrorCode::SessionClosed,
+            format!("the review of turn|{SESSION}|{TURN} on {THREAD} is refused"),
+        )))
+    }
+
+    /// `text` holds no identifier of the synthetic thread, other thread, turn or session.
+    fn names_none(text: &str) {
+        for id in [THREAD, OTHER_THREAD, TURN, SESSION] {
+            assert!(!text.contains(id), "the text names {id}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_refused_request_is_told_by_the_hosts_code_and_not_by_its_message() {
+        let told = request_failure(&the_host_refuses());
+        assert!(told.contains(ErrorCode::SessionClosed.as_str()), "{told}");
+        names_none(&told);
+    }
+
+    #[test]
+    fn a_request_that_nothing_answered_is_told_without_the_text_it_carried() {
+        let told = request_failure(&RequestError::Unanswered(format!(
+            "the read of {TURN} on {THREAD} was not answered within 30s"
+        )));
+        assert!(!told.is_empty());
+        names_none(&told);
+    }
+
+    #[test]
+    fn a_failed_read_of_the_binding_says_which_wait_and_the_code_of_the_refusal() {
+        let failed = read_until(&|| Err(the_host_refuses()), "the turn ends", BOUND, |_| {
+            Step::Again
+        })
+        .expect_err("the read fails");
+        assert!(failed.starts_with("the turn ends"), "{failed}");
+        assert!(
+            failed.contains(ErrorCode::SessionClosed.as_str()),
+            "{failed}"
+        );
+        names_none(&failed);
+    }
+
+    #[test]
+    fn a_wait_that_gives_up_says_which_wait_and_not_the_binding_it_read() {
+        let gave_up = read_until(
+            &|| Ok(a_binding_naming(THREAD, Some(TURN), None)),
+            "the turn ends",
+            BOUND,
+            |_| Step::Again,
+        )
+        .expect_err("the wait gives up");
+        assert!(gave_up.starts_with("the turn ends"), "{gave_up}");
+        names_none(&gave_up);
+    }
+
+    #[test]
+    fn a_wait_that_a_read_of_another_thread_fails_names_neither_thread() {
+        let failed = read_for(
+            &|| Ok(a_binding_naming(OTHER_THREAD, None, None)),
+            "the helper thread leaves the conversation as it was",
+            BOUND,
+            kept_on(THREAD),
+        )
+        .expect_err("the read names another thread");
+        assert!(failed.starts_with("the helper thread"), "{failed}");
+        names_none(&failed);
+    }
+
+    #[test]
+    fn a_suspension_fails_a_wait_without_the_binding_that_says_it() {
+        let on = on_thread(THREAD);
+        let failed = read_until(
+            &|| {
+                Ok(a_binding_naming(
+                    THREAD,
+                    Some(TURN),
+                    Some("a method the table does not list was sent"),
+                ))
+            },
+            "the turn ends",
+            BOUND,
+            &on,
+        )
+        .expect_err("rich work is suspended");
+        assert!(failed.contains("suspended"), "{failed}");
+        names_none(&failed);
+    }
+
+    #[test]
+    fn a_turn_that_runs_while_the_conversation_is_kept_fails_without_naming_it() {
+        let failed = read_for(
+            &|| Ok(a_binding_naming(THREAD, Some(TURN), None)),
+            "the helper thread leaves the conversation as it was",
+            BOUND,
+            kept_on(THREAD),
+        )
+        .expect_err("a turn runs");
+        assert!(failed.contains("a turn runs"), "{failed}");
+        names_none(&failed);
+    }
+
+    #[test]
+    fn a_wait_ends_on_the_read_it_waits_for_and_a_kept_conversation_passes() {
+        let idle = a_binding_naming(THREAD, None, None);
+        let on = on_thread(THREAD);
+        assert_eq!(on(&idle), Step::Done);
+        let read = || Ok(a_binding_naming(THREAD, None, None));
+        let found = read_until(&read, "the stream names a thread", BOUND, &on)
+            .expect("the read is the one waited for");
+        assert_eq!(thread_of(&found).as_deref(), Some(THREAD));
+        assert_eq!(
+            read_for(&read, "the conversation is kept", BOUND, kept_on(THREAD)),
+            Ok(())
+        );
+    }
 }
