@@ -184,13 +184,19 @@ become authority by arriving over a channel the host trusts for something else.
   the build" or "write a prompt for session 3 saying fix the build" composes one: the host reads
   the words that follow the session's number as the prompt's text, as they were said, and never as a
   request ("tell session 3 to close session 3" composes a prompt that says so). The host holds the
-  text as one draft per voice session, in memory only: it is never stored or logged and is not in
-  any retained answer. It leaves with the voice session, after two minutes, when another prompt is
-  composed, and when a confirmation takes it. The host then reads the draft back whole, under the
-  session it is for. A prompt too long to read back within the append limit, or one the secret
-  patterns would change, is refused and nothing is held; the read-back is never cut or redacted.
-  Every composition drops the draft before it, and a composition that is not later than the newest
-  one is refused.
+  text as one draft per voice session, in memory only: the unsent draft is never stored or logged
+  and is not in any retained answer. It leaves memory with the voice session, when another prompt
+  is composed, and when a confirmation takes it or finds it older than two minutes, which is as long
+  as a draft may wait to be sent. The host then reads the draft back whole, under the session it is
+  for. A prompt too long to read back within the append limit, or one the secret patterns would
+  change, is refused and nothing is held; the read-back is never cut or redacted. A prompt whose
+  words read, said whole, as a confirmation to send ("send it to session 2") is refused as well,
+  because the person could answer the read-back with the same words. A question mark anywhere in
+  the utterance refuses a composition, so a prompt whose own text is a question ("ask session 3
+  why the tests fail?") cannot be composed by voice. Every composition drops the draft before it,
+  and a composition that is not later than the newest one is refused. A prompt that is sent is the
+  session's worker's from then on: the worker keeps it in its journal, as it keeps a prompt typed
+  on a device.
 - Sending a prompt needs a clear spoken confirmation that names the destination session, such as
   "send it to session 3", said after the read-back. The grammar reads the whole utterance: a yes
   or a send, what is sent, and "to session" with a number. A confirmation with no session, a second
@@ -198,10 +204,11 @@ become authority by arriving over a channel the host trusts for something else.
   session and compares it with the session the draft was composed for, and takes the draft in the
   same step, so one draft is sent once. A confirmation whose first words start before the
   composition's offset plus a floor that grows with the read-back is refused ("say it after you
-  have heard the draft"). The host cannot prove that the model spoke the draft or that the person
-  heard it: acknowledgements prove that a message reached the model, not playback, so the floor only
-  refuses a confirmation said before a read-back could have ended. Sending is outside the default
-  grant: a person broadens the grant to permit it, and the confirmation is owed on top of that.
+  have heard the draft"). The floor is a timing heuristic only: the host cannot prove that the
+  model spoke the draft or that the person heard it, since acknowledgements prove that a message
+  reached the model and not playback, and a read-back that the model delays can pass the floor.
+  Sending is outside the default grant: a person broadens the grant to permit it, and the
+  confirmation is owed on top of that.
 - An approval decision needs the verified request's details and an explicit answer. Details the host
   does not hold are refused rather than believed.
 - Cancelling a coding task uses the agent's typed request and its current turn identifier.
