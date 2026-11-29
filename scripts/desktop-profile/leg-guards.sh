@@ -109,10 +109,22 @@ guard_group() {
     return 0
 }
 
-# Waits until the process $1 has no command line, for at most $2 seconds.
+# The command line of the process $1, as a process table that was READ shows it: printed when the
+# process is there, nothing printed when that table does not list it. A table that could not be read,
+# or showed nothing, is unknown and the function fails: a failed read of one process looks the same
+# as a missing process, so only a whole table that was read can say that a process is gone.
+guard_process_args() {
+    local table=""
+    table=$("$PS" -axo pid=,command=) && [ -n "$table" ] || return 1
+    printf '%s\n' "$table" | awk -v p="$1" '$1 == p {sub(/^[ \t]*[0-9]+[ \t]+/, ""); print; exit}'
+}
+
+# Waits until the table shows no process $1, for at most $2 seconds. A table that cannot be read does
+# not show that the process is gone: the wait goes on.
 guard_wait_gone() {
-    local waited=0
-    while [ "$waited" -lt "$2" ] && [ -n "$("$PS" -o args= -p "$1" 2>/dev/null)" ]; do
+    local waited=0 args
+    while [ "$waited" -lt "$2" ]; do
+        if args=$(guard_process_args "$1") && [ -z "$args" ]; then return 0; fi
         sleep 1
         waited=$((waited + 1))
     done
@@ -120,24 +132,25 @@ guard_wait_gone() {
 
 # Ends the daemon: $1 its process number (the number the leg's own shell kept when it started it),
 # $2 its program, $3 the run's folder. The arguments are read before the end is asked for and again
-# before it is forced. DP_END_WAIT bounds each wait (default 15 s). The end is confirmed by a read
-# after the last signal, whatever the signals reported: a daemon that is still there is a failure.
+# before it is forced. DP_END_WAIT bounds each wait (default 15 s). The end is confirmed by a table
+# that was read after the last signal and does not list the daemon, whatever the signals reported: a
+# daemon that is still there, or a table that cannot be read, is a failure, since the end is unknown.
 guard_end_daemon() {
     local n=$1 args
     case "$n" in ''|*[!0-9]*) echo "STOP DAEMON NUMBER IS NOT A NUMBER"; return 1 ;; esac  # guard:daemon-number-form
     [ "$n" -gt 1 ] || { echo "STOP DAEMON NUMBER IS NOT ABOVE 1"; return 1; }  # guard:daemon-number
-    args=$("$PS" -o args= -p "$n" 2>/dev/null)
+    args=$(guard_process_args "$n") || { echo "STOP THE PROCESS TABLE COULD NOT BE READ before any signal: daemon $n is not known to have ended"; return 1; }  # guard:daemon-read-first
     if [ -z "$args" ]; then echo "daemon $n has ended already"; return 0; fi
     case "$args" in *"$2"*"$3"*) ;; *) echo "daemon $n is not this run's daemon: left alone"; return 0 ;; esac  # guard:daemon-args
     "$KILL" -TERM "$n"
     guard_wait_gone "$n" "${DP_END_WAIT:-15}"
-    args=$("$PS" -o args= -p "$n" 2>/dev/null)
+    args=$(guard_process_args "$n") || { echo "STOP THE PROCESS TABLE COULD NOT BE READ after the request to end: daemon $n is not known to have ended"; return 1; }  # guard:daemon-read-after-term
     if [ -z "$args" ]; then echo "daemon $n ended"; return 0; fi
     case "$args" in *"$2"*"$3"*) ;; *) echo "daemon $n is not this run's daemon any more: left alone"; return 0 ;; esac  # guard:daemon-args-again
     echo "daemon $n ignored the request to end: forcing it"
     "$KILL" -KILL "$n"
     guard_wait_gone "$n" "${DP_END_WAIT:-15}"
-    args=$("$PS" -o args= -p "$n" 2>/dev/null)
+    args=$(guard_process_args "$n") || { echo "STOP THE PROCESS TABLE COULD NOT BE READ after the forced end: daemon $n is not known to have ended"; return 1; }  # guard:daemon-read-after-kill
     if [ -n "$args" ]; then
         case "$args" in *"$2"*"$3"*) echo "STOP daemon $n did not end after the forced end"; return 1 ;; esac  # guard:daemon-survives
     fi
