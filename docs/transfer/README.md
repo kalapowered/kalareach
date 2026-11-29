@@ -257,8 +257,19 @@ A session with no image answers an empty page and no cursor. That is a success, 
 cursor is a position and never a right: a cursor taken from another session's list discloses
 nothing. The list does not serve the original files.
 
-A paired device that holds both rights is refused the list with `UNSUPPORTED_CAPABILITY`, and the
-refusal names the method; a device that lacks one is refused `PERMISSION_DENIED` first.
+A grant whose history has no lower bound reaches no attachment, and the host refuses the list to
+its device as `PERMISSION_DENIED`. With a bound, an image sent before it is not listed and one sent
+at it is. The list also starts no earlier than the moment privacy mode last took effect, and it
+holds only images sent under the privacy state that stands now. Turning privacy mode on or off
+therefore hides every image sent before the change. The files and their records stay as they were.
+While privacy mode is on, the list is refused as `RESOURCE_UNAVAILABLE`.
+
+The host looks at the session in its registry before it reads the list and again after reading it.
+A session that has closed is refused as `SESSION_CLOSED`, and one the host does not run as
+`UNKNOWN_SESSION`. A session that closes while a page is read gets no page. The same holds between
+the read and the write of the answer: if privacy mode changes in that time, the host sends
+`RESOURCE_UNAVAILABLE` in place of the page, and if the device's authority ends, it sends the
+refusal for that instead.
 
 ## Storage layout
 
