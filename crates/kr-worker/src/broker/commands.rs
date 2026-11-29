@@ -1675,7 +1675,7 @@ impl CommandBackends {
                 // where the launch can be held to it, and the hash reads through a duplicate of the
                 // handle, so a reader of the held file never waits for the hash.
                 #[cfg(windows)]
-                let hashing = crate::broker::image::hold(&path).and_then(|file| {
+                let hashing = || crate::broker::image::hold(&path).and_then(|file| {
                     let duplicate = file
                         .try_clone()
                         .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
@@ -1727,7 +1727,7 @@ impl CommandBackends {
                     }
                 }
                 #[cfg(windows)]
-                let read = hashing
+                let read = hashing()
                     .and_then(|file| {
                         crate::broker::image::hash_held(&file, &path, &hashed, &stopped)
                     })
