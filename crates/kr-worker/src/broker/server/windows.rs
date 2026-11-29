@@ -295,11 +295,17 @@ impl Server {
         if retirement.ended == Ended::Alive && !retirement.survivors.contains(&self.identity) {
             retirement.survivors.push(self.identity.clone());
         }
-        // A server that is still running is not empty, so it is not retired: dropping it ends its
-        // job again.
+        // The record settles the server as a root, whatever the ending found, and then, only for an
+        // empty job, the registry lets the job go. A job that is not empty, or could not be read,
+        // stays kept: its handle is the one that ends what is left in it when this worker ends,
+        // and the conversations stay held until then.
+        owned.retired(&self.identity, retirement.emptiness);
         if retirement.emptiness == Emptiness::Empty {
-            self.retired.store(true, Ordering::Release);
+            release_agent(&self.identity);
         }
+        // Whatever the ending found, the retirement is over: dropping the server afterwards is not
+        // the drop of a start that was given up, and neither ends the job nor lets it go.
+        self.retired.store(true, Ordering::Release);
         retirement
     }
 }
@@ -378,6 +384,9 @@ fn named(reading: MemberReading) -> Member {
 }
 
 impl Drop for Server {
+    /// A server whose retirement never ran is a start that was given up or a server nobody ended:
+    /// its input is closed, its job ended and let go. One whose retirement ran, with any result,
+    /// left the job as the retirement decided: let go if empty, kept for what is in it if not.
     fn drop(&mut self) {
         if !self.retired.load(Ordering::Acquire) {
             // Closed for every holder of the pipe, so a server that ends with its input does.

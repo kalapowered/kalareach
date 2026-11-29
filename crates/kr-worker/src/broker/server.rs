@@ -83,6 +83,11 @@ pub trait Owned: Send + Sync {
     /// Notes that `process` could not be signalled, and why: the system refused, or could not tell
     /// the process from a stranger that holds its number.
     fn unsignalled(&self, process: &ProcessStartIdentity, why: &str);
+
+    /// Notes that the retirement of the server `root` is over and what it found: the record no
+    /// longer reads the server as a root, and keeps what was forced and what survived for the
+    /// closure's receipt. It is told once, after the ending and before the server's job is let go.
+    fn retired(&self, root: &ProcessStartIdentity, emptiness: Emptiness);
 }
 
 /// What the server is started from.
@@ -574,6 +579,8 @@ mod tests {
                 .expect("the list")
                 .push((process.clone(), why.to_owned()));
         }
+
+        fn retired(&self, _root: &ProcessStartIdentity, _emptiness: Emptiness) {}
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

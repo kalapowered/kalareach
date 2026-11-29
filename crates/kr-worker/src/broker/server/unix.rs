@@ -362,10 +362,12 @@ impl Server {
         } else {
             self.retired.store(true, Ordering::Release);
         }
+        let emptiness = Emptiness::of_survivors(&survivors);
+        owned.retired(&self.identity, emptiness);
         Retirement {
             ended,
             forced,
-            emptiness: Emptiness::of_survivors(&survivors),
+            emptiness,
             survivors,
         }
     }

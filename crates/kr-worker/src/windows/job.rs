@@ -220,6 +220,9 @@ impl SessionJob {
 #[derive(Debug)]
 pub struct AgentJob {
     job: Job,
+    /// Whether the list of what the job holds is refused, for a case of a job that will not say.
+    #[cfg(feature = "testing")]
+    unreadable: std::sync::atomic::AtomicBool,
 }
 
 impl AgentJob {
@@ -238,7 +241,11 @@ impl AgentJob {
                 "the agent's job object would let a child break away from it",
             ));
         }
-        Ok(Self { job })
+        Ok(Self {
+            job,
+            #[cfg(feature = "testing")]
+            unreadable: std::sync::atomic::AtomicBool::new(false),
+        })
     }
 
     /// Creates an agent's job that also carries user-interface restrictions, for this host's own
@@ -280,7 +287,11 @@ impl AgentJob {
                 "the agent's job object would let a child break away from it",
             ));
         }
-        Ok(Self { job })
+        Ok(Self {
+            job,
+            #[cfg(feature = "testing")]
+            unreadable: std::sync::atomic::AtomicBool::new(false),
+        })
     }
 
     /// Returns the handle a process creation names this job by.
@@ -392,7 +403,23 @@ impl AgentJob {
     /// Returns the operating system's failure when the job will not say. A partial answer is never
     /// returned as a whole one.
     pub fn process_ids(&self) -> std::io::Result<Vec<u32>> {
+        #[cfg(feature = "testing")]
+        if self.unreadable.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(std::io::Error::other(
+                "the job was made unreadable by a case",
+            ));
+        }
         self.job.process_ids()
+    }
+
+    /// Makes the job refuse to list what it holds, or lets it again, for this host's own tests: a
+    /// job that will not say is what the ending reads as an enumeration that failed.
+    ///
+    /// It is compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    pub fn refuse_to_list(&self, refuse: bool) {
+        self.unreadable
+            .store(refuse, std::sync::atomic::Ordering::Release);
     }
 
     /// Returns how many processes the job has held in all, those that have ended included.

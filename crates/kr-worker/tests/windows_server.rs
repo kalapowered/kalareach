@@ -187,6 +187,8 @@ impl Owned for Record {
             .unwrap_or_else(PoisonError::into_inner)
             .push(format!("process {} was not ended: {why}", process.pid));
     }
+
+    fn retired(&self, _root: &ProcessStartIdentity, _emptiness: Emptiness) {}
 }
 
 /// A session with the server up to the approval it asks for, which is when its command runs.
