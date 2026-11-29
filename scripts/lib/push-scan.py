@@ -36,7 +36,6 @@ Exit status: 0 when every file was copied, 2 when any was kept or the scan could
 """
 
 import argparse
-import errno
 import json
 import os
 import re
@@ -169,11 +168,9 @@ def copy_clean(data, out, name):
     destination = os.path.join(out, name)
     try:
         os.makedirs(os.path.dirname(destination), mode=0o700, exist_ok=True)
-        descriptor = os.open(
-            destination, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600
-        )
-    except OSError as error:
-        return "destination-is-a-link" if error.errno == errno.ELOOP else "unwritable"
+        descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    except OSError:
+        return "unwritable"
     with os.fdopen(descriptor, "wb") as sink:
         sink.write(data)
     return None
