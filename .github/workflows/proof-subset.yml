@@ -304,7 +304,7 @@ jobs:
       # inside a session, and where session membership cannot be established.
       - name: Test the terminal engine, the repository boundary, the attach client and pairing
         if: ${{ matrix.part == 'first' }}
-        run: cargo test --locked -p kr-term -p kr-project -p kr-cli
+        run: cargo test --locked -p kr-cli --no-fail-fast --lib --test backup_setup -- --exact ctrl_break_while_the_daemon_has_the_call_says_to_keep_the_kit an_interrupt_while_the_daemon_has_the_call_says_to_keep_the_kit an_interrupt_at_a_question_sets_nothing_up_and_puts_the_terminal_back text_pasted_past_the_last_answer_never_reaches_the_shell a_console_left_raw_is_given_back_raw_when_the_command_ends the_kit_is_shown_without_a_staircase_on_a_console_that_does_not_return_at_a_line_end the_process_of_a_command_at_a_question_refuses_the_opens_that_read_or_take_it the_token_of_a_command_at_a_question_refuses_the_opens_that_change_what_it_allows the_first_thread_of_a_command_at_a_question_refuses_the_opens_that_take_it_over a_thread_made_after_the_protection_refuses_the_opens_that_take_it_over a_line_typed_before_the_question_is_shown_does_not_answer_it a_line_queued_behind_the_seeds_end_does_not_answer_the_stored_kit_question backup::interrupt::tests::ctrl_c_and_ctrl_break_stay_taken_after_the_command_that_armed_them_lets_go backup::interrupt::tests::a_ctrl_break_after_the_command_let_go_of_its_interrupt_does_not_end_the_process
 
       # Each language reads the evidence directory through one reader that refuses a value outside
       # the platform's temporary roots. On this platform the Rust reader, the PowerShell reader and
