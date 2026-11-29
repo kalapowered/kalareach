@@ -1656,6 +1656,19 @@ impl Session {
         below
     }
 
+    /// Notes that the retirement of a server the worker started for the session is over, and what
+    /// it found, and hands the writer the record without the server as a root.
+    pub fn retire_backend(
+        &mut self,
+        root: &kr_protocol::identity::ProcessStartIdentity,
+        emptiness: crate::broker::server::Emptiness,
+    ) {
+        if let Some(owned) = self.owned.as_mut() {
+            owned.retire_backend(root, emptiness);
+            self.submit_owned();
+        }
+    }
+
     /// Reads whether a process recorded below a server has left the session for a control daemon's
     /// own scope, which is noted when it has: the ending of the server asks and forces only what
     /// is the session's.

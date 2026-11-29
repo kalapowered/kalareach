@@ -108,6 +108,8 @@ struct Record {
     forced: Mutex<Vec<ProcessStartIdentity>>,
     /// Every process the record has named below the server, whenever it was asked.
     named: Mutex<Vec<ProcessStartIdentity>>,
+    /// Each retirement the record was told of, with what it found.
+    retired: Mutex<Vec<(ProcessStartIdentity, Emptiness)>>,
 }
 
 impl Record {
@@ -124,6 +126,7 @@ impl Record {
             owned: Mutex::new(owned),
             forced: Mutex::new(Vec::new()),
             named: Mutex::new(Vec::new()),
+            retired: Mutex::new(Vec::new()),
         }
     }
 }
@@ -156,6 +159,17 @@ impl Owned for Record {
             .lock()
             .expect("the record")
             .note_unestablished(format!("process {} was not signalled: {why}", process.pid));
+    }
+
+    fn retired(&self, root: &ProcessStartIdentity, emptiness: Emptiness) {
+        self.owned
+            .lock()
+            .expect("the record")
+            .retire_backend(root, emptiness);
+        self.retired
+            .lock()
+            .expect("the list")
+            .push((root.clone(), emptiness));
     }
 }
 
@@ -332,6 +346,18 @@ async fn kr_req_07_60_a_server_that_ends_with_its_input_leaves_nothing() {
     assert!(retirement.survivors.is_empty());
     assert_eq!(retirement.emptiness, Emptiness::Empty);
     assert!(gone(server.identity()) && gone(&command));
+    // The record was told, once, and no longer holds the server as a root to read.
+    assert_eq!(
+        *record.retired.lock().expect("the list"),
+        vec![(server.identity().clone(), Emptiness::Empty)]
+    );
+    assert!(
+        !record
+            .owned
+            .lock()
+            .expect("the record")
+            .is_backend(server.identity())
+    );
 }
 
 /// A server that ignores the end of its input is asked to terminate, and ends its command itself.
@@ -572,6 +598,10 @@ impl Owned for LateRecord {
     fn unsignalled(&self, process: &ProcessStartIdentity, why: &str) {
         self.inner.unsignalled(process, why);
     }
+
+    fn retired(&self, root: &ProcessStartIdentity, emptiness: Emptiness) {
+        self.inner.retired(root, emptiness);
+    }
 }
 
 /// A process the session records only after the ones it already knew have ended is asked to
@@ -650,6 +680,10 @@ impl Owned for Departed {
     fn unsignalled(&self, process: &ProcessStartIdentity, why: &str) {
         self.inner.unsignalled(process, why);
     }
+
+    fn retired(&self, root: &ProcessStartIdentity, emptiness: Emptiness) {
+        self.inner.retired(root, emptiness);
+    }
 }
 
 /// A process the session reads as having left for a control daemon's own scope is not the
@@ -721,6 +755,10 @@ impl Owned for LeavesInTheWait {
 
     fn unsignalled(&self, process: &ProcessStartIdentity, why: &str) {
         self.inner.unsignalled(process, why);
+    }
+
+    fn retired(&self, root: &ProcessStartIdentity, emptiness: Emptiness) {
+        self.inner.retired(root, emptiness);
     }
 }
 

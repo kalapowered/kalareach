@@ -855,6 +855,31 @@ impl OwnedProcesses {
         }
     }
 
+    /// Settles a server root whose retirement is over and says what the retirement found.
+    ///
+    /// The root leaves the roots the record reads, with its job, and the record writes nothing
+    /// more about it as a root. The rows the record made for the processes the server started stay,
+    /// so the closure's receipt names what was forced and what survived. A retirement that could
+    /// not tell whether the server left anything running is noted as something this host could
+    /// not establish. A copy of the record that is out keeps what it holds, and is not put back
+    /// below the root.
+    pub fn retire_backend(
+        &mut self,
+        root: &ProcessStartIdentity,
+        emptiness: crate::broker::server::Emptiness,
+    ) {
+        let this = key(root);
+        self.backends.remove(&this);
+        self.jobs.remove(&this);
+        if emptiness == crate::broker::server::Emptiness::Unknown {
+            self.note_unestablished(format!(
+                "the processes of the server {} could not be read when it was retired, so whether \
+                 it left any running is not known",
+                root.pid
+            ));
+        }
+    }
+
     /// Returns whether `identity` is a backend root.
     #[must_use]
     pub fn is_backend(&self, identity: &ProcessStartIdentity) -> bool {
@@ -5794,6 +5819,40 @@ mod tests {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+
+    /// KR-REQ-07.60: a server whose retirement is recorded is no longer a root the record reads or
+    /// writes, and a retirement that could not tell says so in what the closure could not establish.
+    #[test]
+    fn a_retired_root_leaves_the_record_and_an_unknown_retirement_is_noted() {
+        use crate::broker::server::Emptiness;
+        let mut owned = OwnedProcesses::establish(
+            OwnershipBoundary::TerminalGroup {
+                group: 1,
+                terminal: None,
+            },
+            kr_ipc::identity::ended_process_identity(4_000_011),
+        );
+        let (empty, unknown) = (identity(4301), identity(4302));
+        owned.add_backend(empty.clone(), false, None);
+        owned.add_backend(unknown.clone(), false, None);
+        assert!(owned.is_backend(&empty) && owned.is_backend(&unknown));
+
+        owned.retire_backend(&empty, Emptiness::Empty);
+        assert!(!owned.is_backend(&empty));
+        assert!(owned.is_backend(&unknown), "another server is not settled");
+        assert!(!owned.record().backends.contains(&empty));
+        assert!(
+            owned.unestablished().is_empty(),
+            "{:?}",
+            owned.unestablished()
+        );
+
+        owned.retire_backend(&unknown, Emptiness::Unknown);
+        assert!(!owned.is_backend(&unknown));
+        let notes = owned.unestablished();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("could not be read"), "{notes:?}");
     }
 
     /// KR-REQ-07.60: starting a server drops nothing from a record that has room, so the closure

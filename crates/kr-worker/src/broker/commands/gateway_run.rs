@@ -134,6 +134,16 @@ impl Owned for SessionOwned {
             runtime.session().note_process_unsignalled(process, why);
         }
     }
+
+    fn retired(
+        &self,
+        root: &kr_protocol::identity::ProcessStartIdentity,
+        emptiness: crate::broker::server::Emptiness,
+    ) {
+        if let Some(runtime) = self.0.as_ref().and_then(Weak::upgrade) {
+            runtime.session().retire_backend(root, emptiness);
+        }
+    }
 }
 
 impl Backend {
