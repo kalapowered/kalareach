@@ -348,6 +348,28 @@ fn launcher_words(launcher: Exit) -> Sentence {
     }
 }
 
+/// The numbers a process lister's answer gives, where it answered: `None` is a listing that could
+/// not be taken, which is not a listing that came back empty.
+///
+/// The lister answers in two ways only: it succeeded and printed the numbers it matched, every
+/// word of them a number and at least one, or it exited with status 1 and printed nothing, which is
+/// its way of saying that it matched nothing. Any other failure status, a status the system gave no
+/// number for, a failure that printed text, a success that printed nothing or a word that is not a
+/// number, and a lister that did not finish, are no listing.
+pub(super) fn listed_from(exit: &Exit, code: Option<i32>) -> Option<Vec<u32>> {
+    match exit {
+        Exit::Succeeded(said) => {
+            let numbers = said
+                .split_whitespace()
+                .map(|word| word.parse().ok())
+                .collect::<Option<Vec<u32>>>()?;
+            (!numbers.is_empty()).then_some(numbers)
+        }
+        Exit::Failed(said) if said.trim().is_empty() && code == Some(1) => Some(Vec::new()),
+        Exit::Failed(_) | Exit::Unfinished(_) => None,
+    }
+}
+
 /// What the launch check answers, from the launcher's answer and what became of the instance.
 ///
 /// This check does not end the instance it starts, so no answer of it is a launch that worked and
@@ -615,6 +637,39 @@ mod tests {
             !is_the_instance(&unit, &calculator(), &mark(), APPLICATION),
             "a start in other units cannot be compared with the mark"
         );
+    }
+
+    #[test]
+    fn a_listing_is_taken_only_from_a_success_or_the_no_match_status() {
+        let said = |text: &str| text.to_owned();
+        for (row, (exit, code, listed)) in [
+            (Exit::Succeeded(said("12 34")), None, Some(vec![12, 34])),
+            (Exit::Succeeded(said("12 x")), None, None),
+            (Exit::Succeeded(said("")), None, None),
+            (Exit::Failed(said("")), Some(1), Some(Vec::new())),
+            (Exit::Failed(said("")), Some(2), None),
+            (Exit::Failed(said("")), Some(3), None),
+            (Exit::Failed(said("")), None, None),
+            (Exit::Failed(said("text")), Some(1), None),
+            (Exit::Unfinished(Outcome::TimedOut), None, None),
+            (
+                Exit::Unfinished(Outcome::NotAnswered {
+                    waited: Duration::from_secs(9),
+                    stopped: true,
+                }),
+                None,
+                None,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                listed_from(&exit, code),
+                listed,
+                "row {row}, with status {code:?}"
+            );
+        }
     }
 
     #[test]

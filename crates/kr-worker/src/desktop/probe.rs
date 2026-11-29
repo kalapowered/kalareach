@@ -1941,16 +1941,7 @@ mod platform {
             plan,
             deadline,
         );
-        match listed.exit {
-            Exit::Succeeded(said) => Some(
-                said.split_whitespace()
-                    .filter_map(|word| word.parse().ok())
-                    .collect(),
-            ),
-            // The lister exits with a failure when it matched nothing, which is an answer.
-            Exit::Failed(said) if said.is_empty() => Some(Vec::new()),
-            _ => None,
-        }
+        launch_instance::listed_from(&listed.exit, listed.exit_code)
     }
 
     /// How long the launch check waits between looks for the instance it started.
@@ -2073,6 +2064,9 @@ pub(super) struct Run {
     /// a failure. [`Exit::Failed`] falls back to the output when the error output is empty, and a
     /// reader that needs to know which stream spoke reads this.
     pub(super) error_output: Option<String>,
+    /// The status the facility exited with where it exited with a failure: `None` where it did not
+    /// exit with a failure, and where the system gave no number, as for a facility a signal ended.
+    pub(super) exit_code: Option<i32>,
 }
 
 impl Run {
@@ -2082,6 +2076,7 @@ impl Run {
             facility,
             exit,
             error_output: None,
+            exit_code: None,
         }
     }
 }
@@ -2219,10 +2214,12 @@ pub(super) fn bounded_with(
     // What the facility printed is read within the same deadline: a check that is out of time has
     // nothing left to read it with.
     let mut error_output = None;
+    let mut exit_code = None;
     let exit = match status {
         Some(status) if status.success() => text_within(&out_path, deadline)
             .map_or(Exit::Unfinished(Outcome::TimedOut), Exit::Succeeded),
-        Some(_) => {
+        Some(status) => {
+            exit_code = status.code();
             let on_error = text_within(&err_path, deadline);
             error_output = on_error.as_ref().map(|said| said.trim().to_owned());
             let said = on_error.and_then(|said| {
@@ -2256,6 +2253,7 @@ pub(super) fn bounded_with(
         facility,
         exit,
         error_output,
+        exit_code,
     }
 }
 
