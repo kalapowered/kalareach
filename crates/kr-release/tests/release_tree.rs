@@ -322,78 +322,190 @@ fn group_of(program: u32) -> Result<rustix::process::Pid, String> {
     }
 }
 
-/// Ends a step's program, collects it and waits for the output that is still open to close, each
-/// within `END_BOUND`. It returns how the program ended and what could not be done, which is
-/// nothing when the end is whole. The runner calls it on every path that returns, the clean end of
-/// the program too.
-///
-/// With a `group`, the group the program leads is ended by one signal to it, so that what the step
-/// started goes with it, as long as it stays in that group; a descendant that leaves the group is
-/// not reached. The number is what `group_of` gave back for the child this call holds, which names
-/// the group for as long as the child is not collected, and nothing has collected it; no number is
-/// read from text. Any error of that signal other than "no such process" is returned, never taken
-/// for success.
-///
-/// Without a `group`, no group is signalled: a program that may still run is ended through the
-/// child's own handle, an ended one is only collected, and what it started is left alone. A program
-/// that is `Gone` (another wait has collected it) is neither ended nor collected: its number may
-/// name another process by now, so no call is made on it, and only the outputs are waited for.
-fn end_group(
-    child: &mut std::process::Child,
-    group: Option<rustix::process::Pid>,
-    program: Program,
-    streams: &mut [(Read, Option<Vec<u8>>)],
-    number: rustix::process::Pid,
-    between: Between,
-) -> (Option<std::process::ExitStatus>, Vec<String>) {
-    let mut left = Vec::new();
-    if program == Program::Gone {
-        left.push(
-            "the program had been collected by another wait, so no call was made on its number"
-                .to_owned(),
-        );
-    } else {
-        between(number);
+/// What one try to collect a program came to.
+enum Collected {
+    /// The program had ended and its status was taken.
+    Status(std::process::ExitStatus),
+    /// The program has not ended.
+    Running,
+    /// No child has the program's descriptor: another wait collected it. Only a descriptor says
+    /// so; a collect by number reports every error as a failure.
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+    Gone,
+    /// The collect failed, for the reason the text gives.
+    Failed(String),
+}
+
+/// Ends a program by the number of the child the runner holds. The error, if any, is what the step
+/// says could not be done.
+fn end_by_number(child: &mut std::process::Child) -> Option<String> {
+    child
+        .kill()
+        .err()
+        .map(|error| format!("the program could not be ended: {error}"))
+}
+
+/// Collects a program by the number of the child the runner holds, without waiting for it.
+fn collect_by_number(child: &mut std::process::Child) -> Collected {
+    match child.try_wait() {
+        Ok(Some(status)) => Collected::Status(status),
+        Ok(None) => Collected::Running,
+        Err(error) => Collected::Failed(format!("the program could not be collected: {error}")),
     }
-    let by_handle = match group {
-        Some(group) => {
-            match rustix::process::kill_process_group(group, rustix::process::Signal::KILL) {
-                // No process of the group is left to end.
-                Ok(()) | Err(rustix::io::Errno::SRCH) => false,
-                Err(error) => {
-                    left.push(format!("its group could not be ended: {error}"));
-                    true
+}
+
+/// How a program is held for the end of its step. Where the kernel gives a process descriptor
+/// (Linux) the hold is that descriptor and nothing else: the recheck, the end and the collect go
+/// through it, so none of them can act on another process that has the program's number by now.
+#[cfg(target_os = "linux")]
+mod hold {
+    use std::os::fd::{AsFd as _, OwnedFd};
+    use std::process::{Child, ExitStatus};
+
+    use rustix::io::Errno;
+    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, pidfd_send_signal, waitid};
+
+    use super::{Collected, Open};
+
+    /// The descriptor of a step's program.
+    pub(super) struct Hold(OwnedFd);
+
+    impl Hold {
+        /// Takes the hold by the descriptor that `open` gives, or says why it gives none.
+        pub(super) fn open(program: Pid, open: Open) -> Result<Hold, Errno> {
+            open(program).map(Hold)
+        }
+
+        /// Whether the descriptor still names a program that this process has not collected: no
+        /// error says that it does, and `ECHILD` says that another wait has collected it.
+        pub(super) fn holds(&self) -> Result<(), Errno> {
+            loop {
+                match waitid(
+                    WaitId::PidFd(self.0.as_fd()),
+                    WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+                ) {
+                    Ok(_) => return Ok(()),
+                    Err(Errno::INTR) => {}
+                    Err(error) => return Err(error),
                 }
             }
         }
-        None => program == Program::Running,
-    };
-    if by_handle && let Err(error) = child.kill() {
-        left.push(format!("the program could not be ended: {error}"));
-    }
-    let by = Instant::now() + END_BOUND;
-    let mut status = None;
-    if program != Program::Gone {
-        loop {
-            match child.try_wait() {
-                Ok(Some(ended)) => {
-                    status = Some(ended);
-                    break;
-                }
-                Ok(None) if Instant::now() < by => std::thread::sleep(Duration::from_millis(20)),
-                Ok(None) => {
-                    left.push(format!(
-                        "the program was not collected within {END_BOUND:?}"
-                    ));
-                    break;
-                }
-                Err(error) => {
-                    left.push(format!("the program could not be collected: {error}"));
-                    break;
+
+        /// Signals the program through its descriptor. "No such process" is not a failure: there
+        /// is nothing left to end, and the collect that follows says whether the program is gone.
+        pub(super) fn end(&self, _child: &mut Child) -> Option<String> {
+            match pidfd_send_signal(&self.0, Signal::KILL) {
+                Ok(()) | Err(Errno::SRCH) => None,
+                Err(error) => Some(format!("the program could not be ended: {error}")),
+            }
+        }
+
+        /// Takes the program's status through its descriptor, if it has ended. The status is the
+        /// one `waitid` reports, rebuilt as the wait status that std's `ExitStatus` is made of.
+        pub(super) fn collect(&self, _child: &mut Child) -> Collected {
+            use std::os::unix::process::ExitStatusExt as _;
+            loop {
+                match waitid(
+                    WaitId::PidFd(self.0.as_fd()),
+                    WaitIdOptions::EXITED | WaitIdOptions::NOHANG,
+                ) {
+                    Ok(None) => return Collected::Running,
+                    Ok(Some(state)) => {
+                        let raw = if state.exited() {
+                            state.exit_status().map(|code| code << 8)
+                        } else if state.killed() {
+                            state.terminating_signal()
+                        } else if state.dumped() {
+                            state.terminating_signal().map(|signal| signal | 0x80)
+                        } else {
+                            None
+                        };
+                        return raw.map_or(Collected::Running, |raw| {
+                            Collected::Status(ExitStatus::from_raw(raw))
+                        });
+                    }
+                    Err(Errno::INTR) => {}
+                    Err(Errno::CHILD) => return Collected::Gone,
+                    Err(error) => {
+                        return Collected::Failed(format!(
+                            "the program could not be collected: {error}"
+                        ));
+                    }
                 }
             }
         }
     }
+}
+
+/// How a program is held where the kernel gives no process descriptor: by its number.
+#[cfg(not(target_os = "linux"))]
+mod hold {
+    use std::process::Child;
+
+    use rustix::io::Errno;
+    use rustix::process::Pid;
+
+    use super::{Collected, Open, collect_by_number, end_by_number, program_state};
+
+    /// The number of a step's program.
+    pub(super) struct Hold(Pid);
+
+    impl Hold {
+        /// Nothing is opened: the number is the hold.
+        pub(super) fn open(program: Pid, _open: Open) -> Result<Hold, Errno> {
+            Ok(Hold(program))
+        }
+
+        /// Reads the program's state by its number.
+        pub(super) fn holds(&self) -> Result<(), Errno> {
+            program_state(self.0).map(|_| ())
+        }
+
+        /// Ends the program through the child's handle.
+        pub(super) fn end(&self, child: &mut Child) -> Option<String> {
+            end_by_number(child)
+        }
+
+        /// Collects the program through the child's handle.
+        pub(super) fn collect(&self, child: &mut Child) -> Collected {
+            collect_by_number(child)
+        }
+    }
+}
+
+use hold::Hold;
+
+/// Collects with `collect` until the program's status is taken, the program is found gone, or `by`
+/// has passed. It returns the status, if taken, and whether the program is gone; what could not be
+/// done goes to `left`.
+fn collect_until(
+    by: Instant,
+    mut collect: impl FnMut() -> Collected,
+    left: &mut Vec<String>,
+) -> (Option<std::process::ExitStatus>, bool) {
+    loop {
+        match collect() {
+            Collected::Status(status) => return (Some(status), false),
+            Collected::Running if Instant::now() < by => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Collected::Running => {
+                left.push(format!(
+                    "the program was not collected within {END_BOUND:?}"
+                ));
+                return (None, false);
+            }
+            Collected::Gone => return (None, true),
+            Collected::Failed(text) => {
+                left.push(text);
+                return (None, false);
+            }
+        }
+    }
+}
+
+/// Waits until `by` for the output that is still open to close.
+fn close_outputs(by: Instant, streams: &mut [(Read, Option<Vec<u8>>)], left: &mut Vec<String>) {
     for (receiver, bytes) in streams {
         if bytes.is_none()
             && receiver
@@ -403,7 +515,143 @@ fn end_group(
             left.push(format!("its output did not close within {END_BOUND:?}"));
         }
     }
-    (status, left)
+}
+
+/// What the step says of its group: whether a signal was sent to it, and what could not be done.
+fn ending(signalled: bool, left: &[String]) -> String {
+    match (signalled, left.is_empty()) {
+        (true, true) => "its group was ended".to_owned(),
+        (true, false) => format!("its group was not ended whole: {}", left.join(", ")),
+        (false, true) => "its group was not signalled".to_owned(),
+        (false, false) => format!("its group was not signalled; {}", left.join(", ")),
+    }
+}
+
+/// How a step's program ended and what could not be done.
+struct Ended {
+    /// The program's status, if it was collected.
+    status: Option<std::process::ExitStatus>,
+    /// What could not be done, which is nothing when the end is whole.
+    left: Vec<String>,
+    /// Whether a signal was sent to the group, whatever it answered.
+    signalled: bool,
+}
+
+/// Ends a step's program, collects it and waits for the output that is still open to close, each
+/// within `END_BOUND`, and returns how it went. The runner calls it on every path that returns once
+/// it holds the program, the clean end of the program too. In order:
+///
+/// 1. A program that the wait found gone is neither ended nor collected, and only the outputs are
+///    waited for.
+/// 2. The recheck through the hold. `ECHILD` says that another wait has collected the program, and
+///    the end goes straight to the outputs: no call is made on the program. Any other error is
+///    kept, and the group is not signalled, since nothing proves any longer that its number names
+///    only the program's own group; the program is ended through the hold.
+/// 3. The seam `between`, once.
+/// 4. With a `group` the group the program leads is ended by one signal to its number, so that
+///    what the step started goes with it, as long as it stays in that group; a descendant that
+///    leaves the group is not reached. The signal is counted as sent whatever it answered. "No such
+///    process" means that no process of the group is left; any other error is returned, never
+///    taken for success.
+/// 5. The program is ended through the hold if it may still run and no group was signalled, or if
+///    the group signal failed, or if its state could not be read.
+/// 6. The program is collected through the hold within `END_BOUND`; `ECHILD` there is the same
+///    loss as in step 2.
+/// 7. The outputs.
+fn end_group(
+    child: &mut std::process::Child,
+    hold: &Hold,
+    group: Option<rustix::process::Pid>,
+    mut verdict: Program,
+    streams: &mut [(Read, Option<Vec<u8>>)],
+    number: rustix::process::Pid,
+    between: Between,
+) -> Ended {
+    let by = Instant::now() + END_BOUND;
+    let mut left = Vec::new();
+    let mut signalled = false;
+    let mut status = None;
+    'end: {
+        if verdict == Program::Gone {
+            break 'end;
+        }
+        let mut group = group;
+        let mut unread = false;
+        match hold.holds() {
+            Ok(()) => {}
+            Err(rustix::io::Errno::CHILD) => {
+                verdict = Program::Gone;
+                break 'end;
+            }
+            Err(error) => {
+                left.push(format!(
+                    "the state of the program could not be read before its end: {error}"
+                ));
+                group = None;
+                unread = true;
+            }
+        }
+        between(number);
+        let mut group_failed = false;
+        if let Some(group) = group {
+            signalled = true;
+            match rustix::process::kill_process_group(group, rustix::process::Signal::KILL) {
+                // No process of the group is left to end.
+                Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+                Err(error) => {
+                    left.push(format!("its group could not be ended: {error}"));
+                    group_failed = true;
+                }
+            }
+        }
+        let by_handle =
+            group_failed || (group.is_none() && (verdict == Program::Running || unread));
+        if by_handle && let Some(text) = hold.end(child) {
+            left.push(text);
+        }
+        let (taken, gone) = collect_until(by, || hold.collect(child), &mut left);
+        status = taken;
+        if gone {
+            verdict = Program::Gone;
+        }
+    }
+    if verdict == Program::Gone {
+        left.push("the program had been collected by another wait".to_owned());
+    }
+    close_outputs(by, streams, &mut left);
+    Ended {
+        status,
+        left,
+        signalled,
+    }
+}
+
+/// The failure of a step whose program the runner could not hold. `ESRCH` and `EINVAL` say that the
+/// program was collected before it could be held, while a group of its number may still live on: a
+/// loss, and nothing is called on the number. Any other error is a refusal: the program is already
+/// running, and nothing has collected it, so it is ended through the child's handle and collected
+/// within `END_BOUND`. No group is signalled in either case, and the step does not go on by number.
+fn unheld(
+    step: &str,
+    child: &mut std::process::Child,
+    error: rustix::io::Errno,
+    streams: &mut [(Read, Option<Vec<u8>>)],
+) -> String {
+    use rustix::io::Errno;
+    let by = Instant::now() + END_BOUND;
+    let mut left = Vec::new();
+    if matches!(error, Errno::SRCH | Errno::INVAL) {
+        left.push(
+            "the program had been collected by another wait before it could be held".to_owned(),
+        );
+        close_outputs(by, streams, &mut left);
+        return format!("{step}: {}", ending(false, &left));
+    }
+    left.extend(end_by_number(child));
+    collect_until(by, || collect_by_number(child), &mut left);
+    close_outputs(by, streams, &mut left);
+    let refusal = format!("the program could not be held by a process descriptor: {error}");
+    format!("{step}: {refusal}; {}", ending(false, &left))
 }
 
 /// Runs `command` to its end within `bound` and returns what it wrote, or why the step failed. The
@@ -448,7 +696,7 @@ fn run_step(
     state: State,
     signalling: bool,
     between: Between,
-    _open: Open,
+    open: Open,
 ) -> Result<Output, String> {
     use std::os::unix::process::CommandExt as _;
     let mut child = command
@@ -463,6 +711,7 @@ fn run_step(
         let _ = child.kill();
         panic!("{step}: {refusal}")
     });
+    let opened = Hold::open(group, open);
     let mut streams = [
         (drain(child.stdout.take().expect("a piped output")), None),
         (
@@ -470,6 +719,10 @@ fn run_step(
             None,
         ),
     ];
+    let hold = match opened {
+        Ok(hold) => hold,
+        Err(error) => return Err(unheld(step, &mut child, error, &mut streams)),
+    };
     let deadline = Instant::now() + bound;
     let mut ended = None;
     let mut owned = true;
@@ -522,13 +775,20 @@ fn run_step(
         (false, true) => Program::Ended,
         (false, false) => Program::Running,
     };
-    let (status, left) = end_group(&mut child, signal, program, &mut streams, group, between);
-    let ending = match (signal, left.is_empty()) {
-        (Some(_), true) => "its group was ended".to_owned(),
-        (Some(_), false) => format!("its group was not ended whole: {}", left.join(", ")),
-        (None, true) => "its group was not signalled".to_owned(),
-        (None, false) => format!("its group was not signalled; {}", left.join(", ")),
-    };
+    let Ended {
+        status,
+        left,
+        signalled,
+    } = end_group(
+        &mut child,
+        &hold,
+        signal,
+        program,
+        &mut streams,
+        group,
+        between,
+    );
+    let ending = ending(signalled, &left);
     if let Some(failure) = failure {
         return Err(format!("{step}: {failure}; {ending}"));
     }
