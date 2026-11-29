@@ -89,8 +89,7 @@ llama.cpp's CPU backend does not build with MSVC for Arm and no shipped model pr
 The executables, and the crates they come from, are `kr` and `kr-attach-guard` from `kr-cli`,
 `kr-worker` from `kr-worker`, `kr-controller` from `kr-controller`, `kr-describe-inference` from
 `kr-describe-model`, `kr-hook` from `kr-hook` and `kr-plugin-host` from `kr-plugin-host`. `kr-hook`
-is the forwarder that an agent's hooks start and the relay a launched agent reaches its worker
-through, and `kr-plugin-host` runs plugin components, one process for each environment.
+is the forwarder that an agent's hooks start, and `kr-plugin-host` runs plugin components, one process for each environment.
 Without them a host installed from the archive cannot run agent hooks or plugins. The
 job checks against the workspace package metadata that these are all the binaries those crates declare (except for the
 model description test stub and the benchmark using real weights, which aren't included in the

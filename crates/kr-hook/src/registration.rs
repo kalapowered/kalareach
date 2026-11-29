@@ -370,13 +370,13 @@ impl Registration {
     ///
     /// It names the credential, this process by the operating system's own reading of it, the
     /// session identifier the environment carries (a diagnostic), and the bridge this connection
-    /// is when it is one. The body is assembled in the host's zeroising buffer at its final size,
-    /// because it holds the credential.
+    /// is. The body is assembled in the host's zeroising buffer at its final size, because it
+    /// holds the credential.
     ///
     /// # Errors
     ///
     /// Returns [`RegistrationError::Unidentified`] when this process's identity cannot be read.
-    pub fn hello(&self, bridge: Option<Bridge>) -> Result<SecretVec, RegistrationError> {
+    pub fn hello(&self, bridge: Bridge) -> Result<SecretVec, RegistrationError> {
         let identity =
             kr_ipc::identity::process_start_identity(std::process::id()).map_err(|error| {
                 RegistrationError::Unidentified {
@@ -392,15 +392,13 @@ impl Registration {
         );
         rest.insert("session".to_owned(), serde_json::json!(session));
         rest.insert("headers".to_owned(), serde_json::json!({}));
-        if let Some(bridge) = bridge {
-            rest.insert(
-                "bridge".to_owned(),
-                serde_json::json!({
-                    "application": bridge.application,
-                    "surface": bridge.surface,
-                }),
-            );
-        }
+        rest.insert(
+            "bridge".to_owned(),
+            serde_json::json!({
+                "application": bridge.application,
+                "surface": bridge.surface,
+            }),
+        );
         let rest = serde_json::Value::Object(rest).to_string();
         // `{"kr_hello":{"credential":"<hex>",` then the rest of the object without its opening
         // brace. The credential is hexadecimal, so it needs no escaping.

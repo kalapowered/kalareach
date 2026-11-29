@@ -2,54 +2,53 @@
 //!
 //! The worker publishes a launch's registration by a rename, so a forwarder finds all of it or
 //! nothing. These cases hold the forwarder to its half: whatever it finds before then, an empty
-//! file or one cut short, it reads again rather than acts on, until its deadline. Each starts the
-//! relay a launched agent runs, with the registration's path in its environment and nothing else,
-//! and a real listener stands at the endpoint the registration names: a socket on Unix and a named
-//! pipe on Windows, bound the way the worker binds it.
+//! file or one cut short, it reads again rather than acts on, until its deadline. They read the
+//! registration the way every program of the forwarder does, and a launch's files are real ones in
+//! an owner-only directory, written the way the worker writes them. The one case about what the
+//! forwarder presents runs the forwarder's own hook against a listener standing where the
+//! registration says.
 
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use common::{LIVENESS, Placed, StandIn};
+use common::{ATTEMPTS, LIVENESS, Placed, Reached, hook_reaching, read_line, run_with_input};
+use kr_hook::registration::{Bridge, Endpoint, Paths, Registration, RegistrationError};
 
 /// The private exchange, as the worker writes it for a launch.
 const CREDENTIAL: &str = "0909090909090909090909090909090909090909090909090909090909090909";
 
-/// How long the relay waits for its registration.
-const RELAY_DEADLINE: Duration = kr_hook::relay::REGISTRATION_APPEARS_WITHIN;
+/// How long a read that has to give up waits for a registration that does not become whole.
+const DEADLINE: Duration = Duration::from_secs(1);
 
-/// A launch's runtime directory beside a placed forwarder.
+/// How long a case watches a read that must not end yet. A read looks again every few
+/// milliseconds, so this covers many looks.
+const WATCHED: Duration = Duration::from_millis(300);
+
+/// A `SessionStart` payload as Claude Code writes it on a hook's standard input.
+const SESSION_START: &[u8] = br#"{"session_id":"4d1c0a57-1b1e-4c3a-9d2e-6a0f0c5b7e11","transcript_path":"/tmp/t.jsonl","cwd":"/tmp","hook_event_name":"SessionStart","source":"startup"}"#;
+
+/// A launch's runtime directory.
 struct Launch {
     directory: PathBuf,
-    /// The runtime the listeners of this launch are bound and accepted on: a named pipe is bound to
-    /// the runtime that is current where it is made.
-    runtime: tokio::runtime::Runtime,
-    // Declared last: the directory is removed after every field above has let go of its files.
-    placed: Placed,
+    // Declared last: the tree is removed after every field above has let go of its files.
+    host: kr_ipc::testing::TempHost,
 }
 
 impl Launch {
     fn new() -> Self {
-        let placed = Placed::new();
+        let host = kr_ipc::testing::TempHost::create();
         // Short, because a socket path has a small bound on every Unix.
-        let directory = placed.host.root().join("l");
+        let directory = host.root().join("l");
         kr_ipc::paths::create_private_directory(&directory).expect("a private directory");
         kr_ipc::paths::create_new_owner_only_file(
             &directory.join("credential"),
             CREDENTIAL.as_bytes(),
         )
         .expect("the credential is published");
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("a runtime");
-        Self {
-            placed,
-            directory,
-            runtime,
-        }
+        Self { directory, host }
     }
 
     fn registration(&self) -> PathBuf {
@@ -60,35 +59,29 @@ impl Launch {
         self.directory.join("credential")
     }
 
+    fn paths(&self) -> Paths {
+        Paths {
+            registration: self.registration(),
+        }
+    }
+
+    /// What a registration's `endpoint=` line says for an endpoint named `name`: a socket file in
+    /// the launch's directory on Unix, and a pipe's full name on Windows.
+    fn endpoint(&self, name: &str) -> String {
+        if cfg!(windows) {
+            format!(r"\\.\pipe\kr-hook-{name}")
+        } else {
+            self.directory
+                .join(format!("{name}.sock"))
+                .to_string_lossy()
+                .into_owned()
+        }
+    }
+
     /// A whole registration, as the worker writes it, naming `endpoint` and this launch's
     /// credential file.
     fn whole(&self, endpoint: &str) -> String {
         whole(endpoint, &self.credential())
-    }
-
-    /// A listener at an endpoint of its own, and the address a registration names it by.
-    fn listen(&self, name: &str) -> (String, StandIn) {
-        let _bound_here = self.runtime.enter();
-        let stand_in = StandIn::bind(&self.directory, name);
-        (stand_in.address.clone(), stand_in)
-    }
-
-    /// The one connection that reaches `listener` within `within`, if one does.
-    fn accepted(
-        &self,
-        listener: &StandIn,
-        within: Duration,
-    ) -> Option<kr_ipc::endpoint::Connection> {
-        self.runtime
-            .block_on(async { tokio::time::timeout(within, listener.listener.accept()).await })
-            .ok()
-            .map(|accepted| accepted.expect("the listener serves").0)
-    }
-
-    /// The hello the forwarder writes before anything else.
-    fn hello(&self, mut stream: kr_ipc::endpoint::Connection) -> serde_json::Value {
-        let line = self.runtime.block_on(common::read_line(&mut stream));
-        serde_json::from_slice(&line).expect("the hello is JSON")
     }
 
     /// Writes the registration in place, the way a writer that is not whole-or-nothing does.
@@ -102,14 +95,42 @@ impl Launch {
             .expect("published");
     }
 
-    fn start(&self) -> std::process::Child {
-        let mut relay = self.placed.command(&["relay"]);
-        relay
-            .env("KR_REGISTRATION", self.registration())
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        relay.spawn().expect("the relay starts")
+    /// Reads the registration as the forwarder does, waiting up to `within` for it.
+    fn read(&self, within: Duration) -> Result<Registration, RegistrationError> {
+        Registration::read(&self.paths(), within)
+    }
+
+    /// Starts a read on a thread of its own, so that the case can write the files while it waits.
+    fn reading(&self, within: Duration) -> Reading {
+        let (sender, done) = std::sync::mpsc::channel();
+        let paths = self.paths();
+        std::thread::spawn(move || {
+            let _ = sender.send(Registration::read(&paths, within));
+        });
+        Reading { within, done }
+    }
+}
+
+/// A read of a registration that is under way.
+struct Reading {
+    within: Duration,
+    done: Receiver<Result<Registration, RegistrationError>>,
+}
+
+impl Reading {
+    /// Fails the case when the read ends while the registration is `what`.
+    fn is_still_waiting(&self, what: &str) {
+        match self.done.recv_timeout(WATCHED) {
+            Err(RecvTimeoutError::Timeout) => {}
+            other => panic!("{what} is not the end of the wait: {other:?}"),
+        }
+    }
+
+    /// How the read ended.
+    fn ended(self) -> Result<Registration, RegistrationError> {
+        self.done
+            .recv_timeout(self.within + LIVENESS)
+            .expect("the read outlived its deadline")
     }
 }
 
@@ -122,154 +143,173 @@ fn whole(endpoint: &str, credential: &Path) -> String {
     )
 }
 
-fn stop(mut relay: std::process::Child) {
-    let _ = relay.kill();
-    let _ = relay.wait();
+/// The endpoint a registration names, as the forwarder reads it.
+fn parsed(endpoint: &str) -> Endpoint {
+    Endpoint::parse(endpoint).expect("an endpoint the forwarder reads")
+}
+
+/// The hello the forwarder writes for a hook of Claude Code, from the registration it read.
+fn hello(read: &Registration) -> serde_json::Value {
+    let hello = read
+        .hello(Bridge {
+            application: "claude-code".into(),
+            surface: "hook",
+        })
+        .expect("a hello");
+    serde_json::from_slice(hello.expose()).expect("the hello is JSON")
 }
 
 /// KR-REQ-12.14: a registration the forwarder finds empty is read again, and once it is whole the
-/// forwarder reaches the endpoint it names and presents the launch's exchange.
+/// forwarder reads the endpoint it names and the launch's exchange.
 #[test]
 fn kr_req_12_14_an_empty_registration_is_read_again_until_it_is_whole() {
     let launch = Launch::new();
-    let (endpoint, listener) = launch.listen("e");
+    let endpoint = launch.endpoint("e");
     launch.write_in_place("");
-    let mut relay = launch.start();
+    let reading = launch.reading(LIVENESS);
 
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(
-        relay.try_wait().expect("readable").is_none(),
-        "an empty registration is not the end of the wait"
-    );
-    assert!(launch.accepted(&listener, Duration::ZERO).is_none());
+    reading.is_still_waiting("an empty registration");
 
     launch.publish(&launch.whole(&endpoint));
-    let reached = launch
-        .accepted(&listener, LIVENESS)
-        .expect("the relay reaches the endpoint");
-    let said = launch.hello(reached);
+    let read = reading.ended().expect("the whole registration is read");
+    assert_eq!(read.endpoint, parsed(&endpoint));
+    let said = hello(&read);
     assert_eq!(said["kr_hello"]["credential"], CREDENTIAL);
-    assert_eq!(said["kr_hello"]["pid"], relay.id());
-    stop(relay);
+    assert_eq!(said["kr_hello"]["pid"], std::process::id());
 }
 
 /// KR-REQ-11.43, KR-REQ-12.14: a registration cut short is not acted on, even where what it
 /// already says names an endpoint. Cut inside a line, whole lines short of the record, or with
-/// every field but not the line break after the last, the forwarder waits; the endpoint it reaches
-/// is the one the whole registration names, and the one the partial record named hears nothing.
+/// every field but not the line break after the last, the forwarder waits; the endpoint it reads is
+/// the one the whole registration names, and never the one the partial record named.
 #[test]
 fn kr_req_11_43_a_registration_cut_short_is_not_acted_on() {
     let launch = Launch::new();
-    let (decoy, decoy_listener) = launch.listen("d");
-    let (endpoint, listener) = launch.listen("e");
+    let decoy = launch.endpoint("d");
+    let endpoint = launch.endpoint("e");
     launch.write_in_place(&format!("endpoint={decoy}\nprofile=lp"));
-    let mut relay = launch.start();
+    let reading = launch.reading(LIVENESS);
+    reading.is_still_waiting("a registration cut inside a line");
 
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(relay.try_wait().expect("readable").is_none());
-    let short_of_the_record = launch.whole(&decoy);
-    let short_of_the_record = short_of_the_record
-        .strip_suffix("framing=json_lines\n")
-        .expect("the last line");
-    launch.write_in_place(short_of_the_record);
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(relay.try_wait().expect("readable").is_none());
-    let every_field = launch.whole(&decoy);
-    launch.write_in_place(every_field.strip_suffix('\n').expect("the last line break"));
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(relay.try_wait().expect("readable").is_none());
-    assert!(launch.accepted(&decoy_listener, Duration::ZERO).is_none());
+    let of_the_decoy = launch.whole(&decoy);
+    launch.write_in_place(
+        of_the_decoy
+            .strip_suffix("framing=json_lines\n")
+            .expect("the last line"),
+    );
+    reading.is_still_waiting("a registration whole lines short of the record");
+
+    launch.write_in_place(
+        of_the_decoy
+            .strip_suffix('\n')
+            .expect("the last line break"),
+    );
+    reading.is_still_waiting("a registration with every field and not the last line break");
 
     launch.publish(&launch.whole(&endpoint));
-    let reached = launch
-        .accepted(&listener, LIVENESS)
-        .expect("the relay reaches the endpoint");
-    assert_eq!(launch.hello(reached)["kr_hello"]["credential"], CREDENTIAL);
-    assert!(
-        launch.accepted(&decoy_listener, Duration::ZERO).is_none(),
-        "the endpoint a partial record named is never reached"
+    let read = reading.ended().expect("the whole registration is read");
+    assert_eq!(read.endpoint, parsed(&endpoint));
+    assert_ne!(
+        read.endpoint,
+        parsed(&decoy),
+        "the endpoint a partial record named is never the one read"
     );
-    stop(relay);
+    assert_eq!(hello(&read)["kr_hello"]["credential"], CREDENTIAL);
 }
 
-/// KR-REQ-12.14: a registration that never becomes whole ends the forwarder at its deadline, with
-/// a failure and a diagnostic, having reached nothing.
+/// KR-REQ-12.14: a registration that never becomes whole ends the read at its deadline, with a
+/// failure and a diagnostic, having read no endpoint.
 #[test]
 fn kr_req_12_14_a_registration_that_never_becomes_whole_ends_the_forwarder_at_its_deadline() {
     let launch = Launch::new();
-    let (endpoint, listener) = launch.listen("e");
-    launch.write_in_place(&format!("endpoint={endpoint}\n"));
+    launch.write_in_place(&format!("endpoint={}\n", launch.endpoint("e")));
     let started = Instant::now();
-    let mut relay = launch.start();
-    // Bounded, so a forwarder that acts on the partial record, and then waits on the endpoint it
-    // reached, fails this case rather than hanging it.
-    let status = loop {
-        if let Some(status) = relay.try_wait().expect("readable") {
-            break status;
-        }
-        if started.elapsed() > RELAY_DEADLINE + LIVENESS {
-            stop(relay);
-            panic!("the relay outlived its deadline");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    // Bounded, so a read that acts on the partial record and then waits on something else fails
+    // this case rather than hanging it.
+    let ended = launch.reading(DEADLINE).ended();
     let took = started.elapsed();
-    assert!(!status.success());
+    let error = ended.expect_err("a registration that is never whole is never read");
     assert!(
-        took >= RELAY_DEADLINE - Duration::from_secs(1),
-        "it waited out its deadline: {took:?}"
+        matches!(error, RegistrationError::Incomplete { .. }),
+        "{error:?}"
     );
-    let mut said = String::new();
-    std::io::Read::read_to_string(relay.stderr.as_mut().expect("its diagnostics"), &mut said)
-        .expect("the diagnostics are read");
+    assert!(took >= DEADLINE, "it waited out its deadline: {took:?}");
     assert!(
-        said.contains("was not a whole registration within"),
-        "{said}"
+        error
+            .to_string()
+            .contains("was not a whole registration within"),
+        "{error}"
     );
-    assert!(launch.accepted(&listener, Duration::ZERO).is_none());
 }
 
 /// KR-REQ-05.09: the forwarder needs one variable. The credential it presents is the one in the
 /// file its registration names, and a credential variable in the environment, which an application
 /// may scrub or another process may set, is not read.
-#[test]
-fn kr_req_05_09_the_credential_is_the_one_the_registration_names() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kr_req_05_09_the_credential_is_the_one_the_registration_names() {
+    let placed = Placed::new();
     let launch = Launch::new();
-    let (endpoint, listener) = launch.listen("e");
     let decoy = launch.directory.join("decoy");
     kr_ipc::paths::create_new_owner_only_file(
         &decoy,
         b"0505050505050505050505050505050505050505050505050505050505050505",
     )
     .expect("a decoy credential");
-    launch.publish(&launch.whole(&endpoint));
-    let mut relay = launch.placed.command(&["relay"]);
-    relay
-        .env("KR_REGISTRATION", launch.registration())
-        .env("KR_CREDENTIAL", &decoy)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let relay = relay.spawn().expect("the relay starts");
-    let reached = launch
-        .accepted(&listener, LIVENESS)
-        .expect("the relay reaches the endpoint");
-    assert_eq!(
-        launch.hello(reached)["kr_hello"]["credential"],
-        CREDENTIAL,
-        "the exchange is the registration's own"
+    let case = "a hook whose environment names a credential file of its own";
+    let mut last = String::new();
+    for attempt in 1..=ATTEMPTS {
+        let Reached {
+            mut stream,
+            running,
+            ..
+        } = hook_reaching(
+            &launch.directory,
+            "e",
+            case,
+            |stand_in| {
+                launch.publish(&launch.whole(&stand_in.address));
+                let mut command = placed.command(&["claude-code", "hook"]);
+                command
+                    .env("KR_REGISTRATION", launch.registration())
+                    .env("KR_CREDENTIAL", &decoy);
+                tokio::task::spawn_blocking(move || run_with_input(command, SESSION_START))
+            },
+            |_| {},
+        )
+        .await;
+        let line = read_line(&mut stream).await;
+        drop(stream);
+        let ran = running.await.expect("the hook ran");
+        assert_eq!(ran.code, Some(0), "{case}, try {attempt}: {}", ran.stderr);
+        if line.is_empty() {
+            // The hook reached its worker and ended before it wrote a word: nothing was shown.
+            assert!(
+                kr_hook::hook::ran_out_of_its_deadline(&ran.stderr),
+                "{case}, try {attempt}: the hook ended without a hello, and not by its deadline: {:?}",
+                ran.stderr
+            );
+            last = ran.stderr;
+            continue;
+        }
+        let said: serde_json::Value = serde_json::from_slice(&line).expect("the hello is JSON");
+        assert_eq!(
+            said["kr_hello"]["credential"], CREDENTIAL,
+            "the exchange is the registration's own"
+        );
+        return;
+    }
+    panic!(
+        "{case}: none of {ATTEMPTS} hooks said hello before its own deadline; the last said {last:?}"
     );
-    stop(relay);
 }
 
 /// KR-REQ-05.09: a registration that names a credential file anywhere but its own directory, or
-/// names none, is not one the worker wrote. The forwarder presents nothing from it, reaches
-/// nothing, and says why.
+/// names none, is not one the worker wrote. The forwarder presents nothing from it and says why.
 #[test]
 fn kr_req_05_09_a_credential_outside_the_registration_s_directory_is_refused() {
     let launch = Launch::new();
-    let (endpoint, listener) = launch.listen("e");
-    let elsewhere = launch.placed.host.root().join("elsewhere");
+    let endpoint = launch.endpoint("e");
+    let elsewhere = launch.host.root().join("elsewhere");
     kr_ipc::paths::create_private_directory(&elsewhere).expect("a private directory");
     let foreign = elsewhere.join("credential");
     kr_ipc::paths::create_new_owner_only_file(&foreign, CREDENTIAL.as_bytes())
@@ -289,19 +329,12 @@ fn kr_req_05_09_a_credential_outside_the_registration_s_directory_is_refused() {
         ),
     ] {
         launch.publish(&registration);
-        let mut relay = launch.start();
-        let status = wait(&mut relay);
-        assert!(!status.success(), "{why}: the relay fails");
-        let mut said = String::new();
-        std::io::Read::read_to_string(relay.stderr.as_mut().expect("its diagnostics"), &mut said)
-            .expect("the diagnostics are read");
+        let refusal = launch.read(DEADLINE).expect_err(why);
         assert!(
-            said.contains("not in the registration's own directory"),
-            "{why}: {said}"
-        );
-        assert!(
-            launch.accepted(&listener, Duration::ZERO).is_none(),
-            "{why}: nothing is reached"
+            refusal
+                .to_string()
+                .contains("not in the registration's own directory"),
+            "{why}: {refusal}"
         );
         std::fs::remove_file(launch.registration()).expect("the registration is removed");
     }
@@ -313,7 +346,7 @@ fn kr_req_05_09_a_credential_outside_the_registration_s_directory_is_refused() {
 /// KR-REQ-05.09: a credential beside the registration that is a link is not the worker's file,
 /// wherever it points and however closed its target is: out of the registration's directory, or to
 /// another file in it. The forwarder reads it through the registration's directory without
-/// following it, presents nothing and reaches nothing.
+/// following it and presents nothing.
 ///
 /// On Windows, an account that cannot make a link cannot set the case up. The case then says so
 /// with a `skipped:` line and passes, unless `KR_REQUIRE_SYMBOLIC_LINKS=1` is set, which fails it.
@@ -321,9 +354,9 @@ fn kr_req_05_09_a_credential_outside_the_registration_s_directory_is_refused() {
 fn kr_req_05_09_a_credential_that_is_a_link_is_refused() {
     for leaves_the_directory in [true, false] {
         let launch = Launch::new();
-        let (endpoint, listener) = launch.listen("e");
+        let endpoint = launch.endpoint("e");
         let target = if leaves_the_directory {
-            let elsewhere = launch.placed.host.root().join("target");
+            let elsewhere = launch.host.root().join("target");
             kr_ipc::paths::create_private_directory(&elsewhere).expect("a private directory");
             elsewhere.join("credential")
         } else {
@@ -349,21 +382,15 @@ fn kr_req_05_09_a_credential_that_is_a_link_is_refused() {
         }
         launch.publish(&launch.whole(&endpoint));
 
-        let mut relay = launch.start();
-        let status = wait(&mut relay);
         let what = if leaves_the_directory {
             "a link out of the directory"
         } else {
             "a link inside the directory"
         };
-        assert!(!status.success(), "{what}: the relay fails");
-        let mut said = String::new();
-        std::io::Read::read_to_string(relay.stderr.as_mut().expect("its diagnostics"), &mut said)
-            .expect("the diagnostics are read");
-        assert!(said.contains("could not be read"), "{what}: {said}");
+        let refusal = launch.read(DEADLINE).expect_err(what);
         assert!(
-            launch.accepted(&listener, Duration::ZERO).is_none(),
-            "{what}: nothing is reached through a linked credential"
+            refusal.to_string().contains("could not be read"),
+            "{what}: {refusal}"
         );
     }
 }
@@ -406,21 +433,6 @@ fn no_link_can_be_made(error: &std::io::Error) {
         "{REQUIRE_LINKS}=1 and this account cannot make a symbolic link: {error}"
     );
     eprintln!("skipped: this account cannot make a symbolic link, which this case needs: {error}");
-}
-
-/// Waits for a relay that is expected to end on its own, within its deadline.
-fn wait(relay: &mut std::process::Child) -> std::process::ExitStatus {
-    let started = Instant::now();
-    loop {
-        if let Some(status) = relay.try_wait().expect("readable") {
-            return status;
-        }
-        assert!(
-            started.elapsed() <= RELAY_DEADLINE + LIVENESS,
-            "the relay outlived its deadline"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 /// The registration a worker of the release before this one wrote, as it wrote it: the forwarder of
@@ -478,20 +490,7 @@ fn the_hello_this_forwarder_writes_has_the_members_of_the_one_the_release_before
 
     let launch = Launch::new();
     launch.publish(&launch.whole("/run/kr/e/p.sock"));
-    let read = kr_hook::registration::Registration::read(
-        &kr_hook::registration::Paths {
-            registration: launch.registration(),
-        },
-        Duration::from_secs(5),
-    )
-    .expect("a whole registration");
-    let written = read
-        .hello(Some(kr_hook::registration::Bridge {
-            application: "claude-code".into(),
-            surface: "hook",
-        }))
-        .expect("a hello");
-    let written: serde_json::Value = serde_json::from_slice(written.expose()).expect("JSON");
+    let written = hello(&launch.read(DEADLINE).expect("a whole registration"));
     let recorded: serde_json::Value = serde_json::from_str(RECORDED).expect("JSON");
     let members = |value: &serde_json::Value| -> Vec<String> {
         value["kr_hello"]

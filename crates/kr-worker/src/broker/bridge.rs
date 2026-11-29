@@ -57,7 +57,8 @@ use crate::broker::framing::Framing;
 /// bridge that is not going to send it.
 pub const BRIDGE_FRAME_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The forwarder's own subcommands, which it never serves as an application word.
+/// The words the forwarder never serves as an application word: its launcher's command, and
+/// `relay`, which its command line refuses.
 const RESERVED_WORDS: [&str; 2] = ["launch", "relay"];
 
 /// Returns whether `word` is a word of lower-case letters, digits and hyphens that does not begin

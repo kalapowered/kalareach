@@ -168,7 +168,7 @@ impl Exchange {
             },
             outgoing: Outgoing { writer },
         };
-        let hello = registration.hello(Some(bridge))?;
+        let hello = registration.hello(bridge)?;
         exchange.introduce(hello.expose()).await?;
         Ok(exchange)
     }

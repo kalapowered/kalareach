@@ -22,7 +22,6 @@
 //! | [`hook`] | One observing hook, whichever application started it: prompt, neutral, and never a decision |
 //! | [`claude_code`] | Claude Code's Channels server |
 //! | [`launch`] | The launcher an integrated invocation presents itself to its backend through |
-//! | [`relay`] | The byte relay a launched agent reaches its worker through |
 
 pub mod claude_code;
 pub mod cli;
@@ -34,7 +33,6 @@ pub mod launch;
 #[cfg(test)]
 mod made;
 pub mod registration;
-pub mod relay;
 
 use std::sync::mpsc::RecvTimeoutError;
 
@@ -71,13 +69,6 @@ pub fn run(command: cli::Command, started: std::time::Instant) -> std::process::
                 hold_after_admission.map(std::time::Duration::from_millis),
                 hold_before_exec.as_deref(),
             )
-        }),
-        cli::Command::Relay { close_after_hello } => held(|| match relay::run(close_after_hello) {
-            Ok(()) => std::process::ExitCode::SUCCESS,
-            Err(failure) => {
-                report(&failure);
-                std::process::ExitCode::from(cli::EXIT_FAILURE)
-            }
         }),
     }
 }

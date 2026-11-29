@@ -1,6 +1,6 @@
 [package]
 name = "kr-hook"
-description = "The KalaReach forwarder: the native bridge an application starts beside its unchanged terminal, and the relay a launched agent reaches its worker through"
+description = "The KalaReach forwarder: the native bridge an application starts beside its unchanged terminal"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
