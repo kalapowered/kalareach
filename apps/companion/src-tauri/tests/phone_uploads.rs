@@ -6239,10 +6239,14 @@ async fn kr_req_13_12_an_account_sees_its_own_entries_and_drafts_again_when_it_s
         "the draft is read again"
     );
     assert!(
+        published_with_a_handle(&desk, &again.who(), left.live_key, pattern(5).len()),
+        "the resumed upload's own entry is published, with the handle of the file's length"
+    );
+    assert!(
         desk.open(&again.who())
             .iter()
-            .any(|view| view.handle.is_some()),
-        "the published upload is shown again"
+            .any(|view| view.handle.as_ref() == Some(&left.handle)),
+        "the upload that was published before is shown again"
     );
     adopted.stop().await;
 }
@@ -6331,6 +6335,10 @@ async fn kr_req_13_12_a_send_is_not_resumed_on_a_connection_of_another_account()
         1,
         "the host was asked to publish the file once"
     );
+    assert!(
+        published_with_a_handle(&desk, &earlier.who(), key, bytes.len()),
+        "the upload's own entry is published, with the handle of the file's length"
+    );
     adopted.stop().await;
 }
 
@@ -6401,6 +6409,10 @@ async fn kr_req_13_12_a_reach_of_another_account_leaves_the_answered_upload_paus
     })
     .await;
     assert_eq!(control.sent(kr_protocol::method::Method::UploadFinish), 1);
+    assert!(
+        published_with_a_handle(&desk, &earlier.who(), key, bytes.len()),
+        "the upload's own entry is published, with the handle of the file's length"
+    );
     adopted.stop().await;
 }
 
@@ -6464,7 +6476,11 @@ async fn kr_req_13_12_a_send_whose_upload_was_released_before_its_own_start_goes
     assert_eq!(
         control.sent(kr_protocol::method::Method::UploadFinish),
         1,
-        "the host verified the file whole and published it"
+        "the host was asked to publish the file once"
+    );
+    assert!(
+        published_with_a_handle(&desk, &own.who(), key, bytes.len()),
+        "the upload's own entry is published from its copy, with the handle of the file's length"
     );
     let _ = tokio::time::timeout(WATCHDOG, send).await;
     settled(&desk).await;
@@ -8481,6 +8497,22 @@ async fn within<T>(what: &str, wait: impl std::future::Future<Output = T>) -> T 
     tokio::time::timeout(WATCHDOG, wait)
         .await
         .unwrap_or_else(|_| panic!("waited {WATCHDOG:?} for {what}"))
+}
+
+/// Whether the desk lists the upload `key` of `who` as published, with a handle of `byte_len`
+/// bytes: the upload's own entry says the host published the file. A finish that the host refused
+/// also takes the upload off the desk after one finish request, and lists nothing of the kind.
+fn published_with_a_handle(desk: &Desk, who: &Who, key: Uuid, byte_len: usize) -> bool {
+    use companion_tauri::open_transfers::OpenState;
+
+    desk.open(who).iter().any(|view| {
+        view.key == key.to_string()
+            && view.state == OpenState::Published
+            && view
+                .handle
+                .as_ref()
+                .is_some_and(|handle| handle.byte_len.get() == byte_len as u64)
+    })
 }
 
 /// Account 2's upload is refused for the count, the freeing stops the first of account 1's two
