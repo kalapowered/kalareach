@@ -5465,6 +5465,9 @@ mod tests {
         assert!(!why.contains("no line that marks a turn"), "{why}");
         assert!(!why.contains("link.jsonl"), "no name: {why}");
         assert_eq!(read.counted, Counted::Files(Err(why.clone())));
+        // The folder was not read, so the outcome does not give a count of its files.
+        let evidence = turns_evidence(&read.counted, 0);
+        assert!(evidence["record_files_read"].is_null(), "{evidence}");
         std::fs::remove_dir_all(&run).expect("clean up");
     }
 
