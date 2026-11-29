@@ -75,6 +75,8 @@ pub mod acp_agent;
 #[cfg(unix)]
 pub mod build;
 #[cfg(unix)]
+pub mod bundle;
+#[cfg(unix)]
 pub mod committed;
 #[cfg(unix)]
 pub mod confine;

@@ -1094,7 +1094,7 @@ fn the_host_installs_the_published_catalogue_release_byte_for_byte_the_bundled_c
         .join("targets/")
         .expect("the targets address")
         .to_string();
-    let lock = BundledLock::read();
+    let lock = BundledLock::read(PLUGIN);
     let root = bundled_root(&lock);
 
     let runtime = runtime();

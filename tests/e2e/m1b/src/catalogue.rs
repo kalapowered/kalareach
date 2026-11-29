@@ -45,13 +45,13 @@ pub struct BundledLock {
 }
 
 impl BundledLock {
-    /// Reads the lock this repository commits.
+    /// Reads what the lock this repository commits pins for the package `plugin`.
     ///
     /// # Panics
     ///
-    /// Panics when the lock is missing, unreadable or does not bundle [`PLUGIN`].
+    /// Panics when the lock is missing, unreadable or does not bundle `plugin`.
     #[must_use]
-    pub fn read() -> Self {
+    pub fn read(plugin: &str) -> Self {
         let path = workspace().join("bundled-plugins.lock");
         let lock: serde_json::Value = serde_json::from_slice(
             &std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())),
@@ -62,9 +62,9 @@ impl BundledLock {
             .and_then(|packages| {
                 packages
                     .iter()
-                    .find(|package| package["plugin_id"] == PLUGIN)
+                    .find(|package| package["plugin_id"] == plugin)
             })
-            .unwrap_or_else(|| panic!("the bundled lock carries {PLUGIN}"));
+            .unwrap_or_else(|| panic!("the bundled lock carries {plugin}"));
         let text = |value: &serde_json::Value| {
             value
                 .as_str()
