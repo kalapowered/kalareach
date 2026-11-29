@@ -4452,6 +4452,126 @@ fn the_outcome_a_case_ends_with_stops_the_agent_under_each_stops_class_on_a_real
     assert!(failed.evidence.get("stop_agent").is_none());
 }
 
+/// What the end of a real route makes of the judgement of the agent's record: the stop it makes,
+/// and the turns its outcome reports. A record that agrees makes no stop; a turn the record holds
+/// that the case did not charge ([`Audit::Surplus`]) is charged to the ledger first, so the end
+/// makes that stop itself and this makes none.
+fn judged_record(read: &EndRead, charged: u64) -> (Option<Stop>, serde_json::Value) {
+    let stop = match &read.audit {
+        Audit::Agrees | Audit::Surplus(_) => None,
+        Audit::Blind { files } => Some((
+            "turn_audit_blind",
+            format!(
+                "the case passed with {charged} turn(s) charged, and the agent's record holds no \
+                 turn ({files} file(s) read): the record is not where or in the form the entry \
+                 says, so the check that no turn went uncharged saw nothing, and no further case \
+                 is to be started on it"
+            ),
+        )),
+        Audit::Incomplete(why) => Some((
+            "turn_audit_incomplete",
+            format!(
+                "the turns in the agent's record were not counted, and the case's charge cannot \
+                 be checked against them: {why}. Nothing of the record was read beyond the bound, \
+                 and the end went on to the key scan, the removal and the outcome"
+            ),
+        )),
+        Audit::Uncountable(why) => Some((
+            "uncharged_turns",
+            format!("the turns in the agent's record could not be counted: {why}"),
+        )),
+        Audit::Written { files } => Some((
+            "turn_audit_record_written",
+            format!(
+                "the case runs with no login and the entry has no line that marks a turn, so no \
+                 turn was counted; the agent's record folder holds {files} file(s), and the case \
+                 is stopped on them because a turn that ran with no login cannot be told from \
+                 another write"
+            ),
+        )),
+    };
+    (stop, turns_evidence(&read.counted, charged))
+}
+
+/// The end of a real route stops the agent under the class of what its judgement of the agent's
+/// record finds, and reports the turns it counted: a file in the record folder of a case with no
+/// ledger and no `turn_line` stops it with the count of files and no count of turns.
+#[test]
+fn the_end_of_a_real_route_stops_the_agent_on_what_the_judgement_of_its_record_finds() {
+    let ended = |read: &EndRead, charged: u64| {
+        let (stop, turns) = judged_record(read, charged);
+        let stops: Vec<Stop> = stop.into_iter().collect();
+        let outcome = outcome_of(
+            "7",
+            "a test",
+            &Ok(serde_json::json!({ "arm": "pinned build" })),
+            &stops,
+            false,
+            true,
+            serde_json::json!({ "turns": turns }),
+        );
+        (stops, outcome)
+    };
+    let code = |class: &str| serde_json::json!([{ "code": "agent_stops", "class": class }]);
+    // Two files in the record folder of a case with no ledger and no `turn_line`.
+    let written = EndRead {
+        audit: Audit::Written { files: 2 },
+        counted: Counted::Files(Ok(2)),
+    };
+    let (stops, outcome) = ended(&written, 0);
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.evidence["stop_agent"], true);
+    assert_eq!(
+        outcome.evidence["failure_codes"],
+        code("turn_audit_record_written")
+    );
+    assert!(stops[0].1.contains("2 file(s)"), "{}", stops[0].1);
+    assert_eq!(outcome.evidence["turns"]["record_files_read"], 2);
+    assert!(
+        outcome.evidence["turns"]
+            .get("in_the_agents_record")
+            .is_none(),
+        "no turn count is claimed: {}",
+        outcome.evidence["turns"]
+    );
+    // The other findings that stop the agent, each under its own class.
+    let turns = |files| {
+        Counted::Turns(Ok(Recorded {
+            files,
+            ..Recorded::default()
+        }))
+    };
+    let unread = Counted::Turns(Err("unread".to_owned()));
+    for (audit, counted, class) in [
+        (Audit::Blind { files: 3 }, turns(3), "turn_audit_blind"),
+        (
+            Audit::Incomplete("beyond".to_owned()),
+            unread.clone(),
+            "turn_audit_incomplete",
+        ),
+        (
+            Audit::Uncountable("unread".to_owned()),
+            unread,
+            "uncharged_turns",
+        ),
+    ] {
+        let (_, outcome) = ended(&EndRead { audit, counted }, 1);
+        assert_eq!(outcome.outcome, "failed", "{class}");
+        assert_eq!(outcome.evidence["stop_agent"], true, "{class}");
+        assert_eq!(outcome.evidence["failure_codes"], code(class), "{class}");
+    }
+    // A record that agrees stops nothing, and a surplus is charged by the end itself.
+    for (audit, counted) in [
+        (Audit::Agrees, Counted::Files(Ok(0))),
+        (Audit::Surplus(1), turns(1)),
+    ] {
+        let (stops, outcome) = ended(&EndRead { audit, counted }, 0);
+        assert!(stops.is_empty());
+        assert_eq!(outcome.outcome, "passed");
+        assert!(outcome.evidence.get("stop_agent").is_none());
+    }
+}
+
 fn ends(
     route: Route,
     run: Option<Run>,
@@ -4506,7 +4626,7 @@ fn ends(
         let charged = real.ledger.as_ref().map_or(0, Ledger::charged_here);
         evidence["turns"] = serde_json::json!({ "charged": charged });
         if let (Some(run), Ok(())) = (&run, &readable) {
-            let EndRead { audit, counted } = audit_end(
+            let read = audit_end(
                 &real.account,
                 run.root(),
                 run.pin(),
@@ -4517,73 +4637,43 @@ fn ends(
                     ledger: real.ledger.is_some(),
                 },
             );
-            match audit {
-                Audit::Agrees => {}
-                Audit::Surplus(surplus) => {
-                    let said = real.ledger.as_ref().map_or_else(
-                        || "the case runs with no login and has no ledger".to_owned(),
-                        |ledger| {
-                            ledger
-                                .charge_found(
-                                    case,
-                                    "a turn in the agent's record that the case did not charge",
-                                    surplus,
-                                )
-                                .map_or_else(
-                                    |why| format!("the ledger could not be written: {why}"),
-                                    |total| format!("the ledger now says {total} spent"),
-                                )
-                        },
-                    );
-                    let found = match &counted {
-                        Counted::Turns(Ok(found)) => found.clone(),
-                        _ => Recorded::default(),
-                    };
-                    stops.push((
-                        "uncharged_turns",
-                        format!(
-                            "the agent's record holds {} turn(s), {} of them counted by each \
-                             occurrence of their line, against {charged} charged; {surplus} \
-                             charged now ({said}). A conversation written again counts its turns \
-                             twice, so the count can be too high; it is too low where a line of \
-                             the record was lost or two turns share a name",
-                            found.turns, found.unnamed
-                        ),
-                    ));
-                }
-                Audit::Blind { files } => stops.push((
-                    "turn_audit_blind",
-                    format!(
-                        "the case passed with {charged} turn(s) charged, and the agent's record \
-                         holds no turn ({files} file(s) read): the record is not where or in the \
-                         form the entry says, so the check that no turn went uncharged saw \
-                         nothing, and no further case is to be started on it"
-                    ),
-                )),
-                Audit::Incomplete(why) => stops.push((
-                    "turn_audit_incomplete",
-                    format!(
-                        "the turns in the agent's record were not counted, and the case's charge \
-                         cannot be checked against them: {why}. Nothing of the record was read \
-                         beyond the bound, and the end went on to the key scan, the removal and \
-                         the outcome"
-                    ),
-                )),
-                Audit::Uncountable(why) => stops.push((
+            let (record_stop, turns) = judged_record(&read, charged);
+            stops.extend(record_stop);
+            evidence["turns"] = turns;
+            // A turn the record holds that the case did not charge is charged to the ledger, and
+            // stops the case.
+            if let Audit::Surplus(surplus) = read.audit {
+                let said = real.ledger.as_ref().map_or_else(
+                    || "the case runs with no login and has no ledger".to_owned(),
+                    |ledger| {
+                        ledger
+                            .charge_found(
+                                case,
+                                "a turn in the agent's record that the case did not charge",
+                                surplus,
+                            )
+                            .map_or_else(
+                                |why| format!("the ledger could not be written: {why}"),
+                                |total| format!("the ledger now says {total} spent"),
+                            )
+                    },
+                );
+                let found = match &read.counted {
+                    Counted::Turns(Ok(found)) => found.clone(),
+                    _ => Recorded::default(),
+                };
+                stops.push((
                     "uncharged_turns",
-                    format!("the turns in the agent's record could not be counted: {why}"),
-                )),
-                Audit::Written { files } => stops.push((
-                    "turn_audit_record_written",
                     format!(
-                        "the case runs with no login and the entry has no line that marks a turn, \
-                         so no turn was counted; the agent's record folder holds {files} file(s), \
-                         and the case is stopped on them because a turn that ran with no login \
-                         cannot be told from another write"
+                        "the agent's record holds {} turn(s), {} of them counted by each \
+                         occurrence of their line, against {charged} charged; {surplus} \
+                         charged now ({said}). A conversation written again counts its turns \
+                         twice, so the count can be too high; it is too low where a line of \
+                         the record was lost or two turns share a name",
+                        found.turns, found.unnamed
                     ),
-                )),
+                ));
             }
-            evidence["turns"] = turns_evidence(&counted, charged);
             // Every configuration directory the run prepared is counted: no prompt is sent to a
             // newer build, so its directory holds no turn.
             let prepared_newer = real
