@@ -26,6 +26,16 @@
 //! A raise that cannot be committed closes the store for the boot: nothing reads and nothing
 //! writes, prompts are still recorded in the journal, and the daemon starts.
 //!
+//! # The read
+//!
+//! A read of a session's images takes the fence and the scan in one transaction of this store
+//! ([`PromptMarkers::read`]). A file is a candidate only when its first marker, the one with the
+//! least `seq` of its transfer, chosen before any test below, belongs to the session and passes all
+//! three: it was stamped under the generation the read is made under, it carries a moment of at
+//! least the floor, and its `seq` is above the stored fence. The tests are ANDed, so each can only
+//! withhold more. Candidates come in the order of `(carried_at_ms, transfer_id)`, newest first, and
+//! the journal is asked about each one by the caller.
+//!
 //! # What the fence does not cover
 //!
 //! * A raise that did not commit leaves the fence where it was. A later start that is not
@@ -67,6 +77,81 @@ pub struct Carried {
     pub generation: u64,
     /// The earliest moment a marker may carry and be listed, in milliseconds.
     pub floor_ms: u64,
+}
+
+/// A file whose first marker passes the tests of a read: the journal is asked whether it is listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Candidate {
+    /// The file's transfer.
+    pub(crate) transfer_id: Uuid,
+    /// The draft whose prompt wrote the first marker.
+    pub(crate) draft_id: Uuid,
+    /// The moment of that prompt, in milliseconds.
+    pub(crate) carried_at_ms: u64,
+}
+
+/// One read of the store: the fence and every batch of candidates come from one transaction.
+#[derive(Debug)]
+pub(crate) struct MarkerRead<'a> {
+    transaction: rusqlite::Transaction<'a>,
+    through_seq: i64,
+}
+
+impl MarkerRead<'_> {
+    /// The next at most `limit` candidates of `session_id` under `carried`, newest first, strictly
+    /// after the position `after` (a moment and a transfer) when there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the batch cannot be read.
+    pub(crate) fn batch(
+        &self,
+        session_id: Uuid,
+        carried: Carried,
+        after: Option<(u64, Uuid)>,
+        limit: usize,
+    ) -> Result<Vec<Candidate>, String> {
+        let said = |error: rusqlite::Error| error.to_string();
+        let mut statement = self
+            .transaction
+            .prepare_cached(
+                "SELECT marker.transfer_id, marker.draft_id, marker.carried_at_ms
+                 FROM prompt_markers AS marker
+                 WHERE marker.session_id = ?1
+                   AND marker.seq = (SELECT MIN(first.seq) FROM prompt_markers AS first
+                                     WHERE first.transfer_id = marker.transfer_id)
+                   AND marker.privacy_generation = ?2
+                   AND marker.carried_at_ms >= ?3
+                   AND marker.seq > ?4
+                   AND (?5 IS NULL
+                        OR marker.carried_at_ms < ?5
+                        OR (marker.carried_at_ms = ?5 AND marker.transfer_id < ?6))
+                 ORDER BY marker.carried_at_ms DESC, marker.transfer_id DESC
+                 LIMIT ?7",
+            )
+            .map_err(said)?;
+        let rows = statement
+            .query_map(
+                params![
+                    crate::store::uuid_sql(session_id),
+                    crate::store::as_i64(carried.generation),
+                    crate::store::as_i64(carried.floor_ms),
+                    self.through_seq,
+                    after.map(|(at, _)| crate::store::as_i64(at)),
+                    after.map(|(_, transfer)| crate::store::uuid_sql(transfer)),
+                    i64::try_from(limit).unwrap_or(i64::MAX),
+                ],
+                |row| {
+                    Ok(Candidate {
+                        transfer_id: crate::store::uuid_column(row, 0)?,
+                        draft_id: crate::store::uuid_column(row, 1)?,
+                        carried_at_ms: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                    })
+                },
+            )
+            .map_err(said)?;
+        rows.collect::<Result<_, _>>().map_err(said)
+    }
 }
 
 /// The store, or the reason it is not open.
@@ -252,6 +337,27 @@ impl PromptMarkers {
         {
             self.side = Err(format!("the restart fence could not be raised: {error}"));
         }
+    }
+
+    /// Begins one read: the fence is read, and the batches of candidates that follow are read from
+    /// the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the store is closed or the fence cannot be read; a closed store
+    /// is not an empty one.
+    pub(crate) fn read(&self) -> Result<MarkerRead<'_>, String> {
+        let said = |error: rusqlite::Error| error.to_string();
+        let transaction = self.connection()?.unchecked_transaction().map_err(said)?;
+        let through_seq = transaction
+            .query_row("SELECT through_seq FROM prompt_marker_restart", [], |row| {
+                row.get(0)
+            })
+            .map_err(said)?;
+        Ok(MarkerRead {
+            transaction,
+            through_seq,
+        })
     }
 
     fn raise_if_owed(

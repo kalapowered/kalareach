@@ -36,7 +36,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use crate::authority::ObjectIdentity;
 use crate::error::{Result, TransferError};
 use crate::filesystem::{FilesystemId, RecordedIdentity, Settled};
-use crate::prompt_markers::PromptMarkers;
+use crate::prompt_markers::{MarkerRead, PromptMarkers};
 use crate::revisions::{Kept, Revisions};
 
 /// The schema version this build reads, and the one a journal holds nothing of the sessions of
@@ -1930,6 +1930,49 @@ impl Store {
             carried_at_ms.get(),
             privacy_generation,
         )
+    }
+
+    /// Begins one read of the store of prompt markers ([`PromptMarkers::read`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the store of prompt markers is closed or cannot be read.
+    pub(crate) fn read_prompt_markers(&self) -> std::result::Result<MarkerRead<'_>, String> {
+        self.prompt_markers.read()
+    }
+
+    /// Returns the upload of a file that a prompt's marker names, when the journal lists it for
+    /// `session_id`: a published upload that holds a preview, belongs to `session_id` and to this
+    /// host's environment, and whose draft was sent to `session_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the read fails.
+    pub(crate) fn listed_upload(
+        &self,
+        transfer_id: Uuid,
+        draft_id: Uuid,
+        session_id: SessionId,
+    ) -> Result<Option<UploadRow>> {
+        let Some(row) = self.upload(TransferId::new(transfer_id))? else {
+            return Ok(None);
+        };
+        if row.state != UploadState::Published
+            || row.preview.is_none()
+            || row.session_id != Some(session_id)
+            || row.environment_id != self.environment_id
+        {
+            return Ok(None);
+        }
+        let sent: bool = self
+            .connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM draft_prompts WHERE draft_id = ?1 AND session_id = ?2)",
+                params![uuid_sql(draft_id), uuid_sql(session_id.get())],
+                |row| row.get(0),
+            )
+            .map_err(TransferError::store)?;
+        Ok(sent.then_some(row))
     }
 
     /// Tells the store of prompt markers how this daemon started, which raises the restart fence
@@ -4021,7 +4064,7 @@ pub(crate) fn uuid_sql(value: Uuid) -> Vec<u8> {
     value.as_bytes().to_vec()
 }
 
-fn uuid_column(
+pub(crate) fn uuid_column(
     row: &rusqlite::Row<'_>,
     index: usize,
 ) -> std::result::Result<Uuid, rusqlite::Error> {

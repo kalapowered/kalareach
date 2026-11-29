@@ -37,10 +37,11 @@ use kr_protocol::transfer::{
     AttachmentPreview, AttachmentReadGrant, ChunkBitmap, ChunkLayout, DOWNLOAD_SNAPSHOT_LIFETIME,
     DraftAttachment, DraftCreateParams, DraftCreateResult, DraftDiscardParams, DraftDiscardResult,
     DraftRecord, DraftState, DraftUpdateParams, DraftUpdateResult, InsertionMethod, InsertionState,
-    MAX_MEDIA_TYPE_LEN, MAX_ORIGINAL_FILE_NAME_LEN, SessionImagesCursor, SessionImagesResult,
-    UNFINISHED_UPLOAD_LIFETIME, UNUSED_ATTACHMENT_LIFETIME, UploadBeginParams, UploadBeginResult,
-    UploadCancelParams, UploadCancelResult, UploadChunkParams, UploadChunkResult,
-    UploadFinishParams, UploadFinishResult, UploadState, UploadStatusParams, UploadStatusResult,
+    MAX_MEDIA_TYPE_LEN, MAX_ORIGINAL_FILE_NAME_LEN, SessionImage, SessionImagesCursor,
+    SessionImagesResult, UNFINISHED_UPLOAD_LIFETIME, UNUSED_ATTACHMENT_LIFETIME, UploadBeginParams,
+    UploadBeginResult, UploadCancelParams, UploadCancelResult, UploadChunkParams,
+    UploadChunkResult, UploadFinishParams, UploadFinishResult, UploadState, UploadStatusParams,
+    UploadStatusResult,
 };
 
 use crate::authority::{AuthorisedDirectory, AuthorisedFile, ObjectPolicy, RelativeName};
@@ -61,6 +62,11 @@ pub const READ_GRANT_LIFETIME_MS: u64 = 15 * 60 * 1000;
 
 /// How large a read is when the service walks a whole file.
 const READ_BUFFER_LEN: usize = 256 * 1024;
+
+/// How many candidates a read of a session's images takes from the store of prompt markers at a
+/// time: the journal is asked about each, and a batch the journal rejects wholly is followed by
+/// the next.
+const SESSION_IMAGES_BATCH: usize = 32;
 
 /// What a host tells the sweep about retention: its sessions' and its own clock's.
 ///
@@ -2934,16 +2940,69 @@ impl TransferService {
     /// Returns [`TransferError::StoreUnavailable`] when the page cannot be read.
     pub fn session_images(
         &self,
-        _environment_id: EnvironmentId,
-        _session_id: SessionId,
-        _carried: Carried,
-        _after: Option<&SessionImagesCursor>,
-        _size_budget: u64,
+        environment_id: EnvironmentId,
+        session_id: SessionId,
+        carried: Carried,
+        after: Option<&SessionImagesCursor>,
+        size_budget: u64,
     ) -> Result<SessionImagesResult> {
-        Ok(SessionImagesResult {
-            images: Vec::new(),
-            next: Nullable::null(),
-        })
+        self.check_environment(environment_id)?;
+        // The service's one lock is held for the whole read, so the markers the scan names and the
+        // journal rows it checks them against are read together.
+        let store = self.locked()?;
+        let read = store.read_prompt_markers().map_err(TransferError::store)?;
+        let mut images: Vec<SessionImage> = Vec::new();
+        let mut next = Nullable::null();
+        let mut at = after.map(|cursor| (cursor.sent_at_ms.get(), cursor.transfer_id.get()));
+        'scan: loop {
+            let batch = read
+                .batch(session_id.get(), carried, at, SESSION_IMAGES_BATCH)
+                .map_err(TransferError::store)?;
+            let last_batch = batch.len() < SESSION_IMAGES_BATCH;
+            for candidate in &batch {
+                at = Some((candidate.carried_at_ms, candidate.transfer_id));
+                let Some(row) =
+                    store.listed_upload(candidate.transfer_id, candidate.draft_id, session_id)?
+                else {
+                    continue;
+                };
+                images.push(SessionImage {
+                    handle: handle_of(&row)?,
+                    sent_at_ms: TimestampMs::new(candidate.carried_at_ms),
+                });
+                // The page ends at the first file that does not fit, and the cursor is the
+                // position of the file before it: a page is never left with a cursor and no file
+                // after it.
+                let ending = SessionImagesCursor {
+                    sent_at_ms: TimestampMs::new(candidate.carried_at_ms),
+                    transfer_id: TransferId::new(candidate.transfer_id),
+                };
+                let measured = SessionImagesResult {
+                    images: std::mem::take(&mut images),
+                    next: Nullable::some(ending),
+                };
+                let len = kr_cbor::to_canonical_vec(&measured)
+                    .map_err(TransferError::store)?
+                    .len() as u64;
+                images = measured.images;
+                if len > size_budget {
+                    images.pop();
+                    // A file that does not fit a page alone is never listed: a preview is held to
+                    // a size far below the budget, so no file of this host is one.
+                    if let Some(kept) = images.last() {
+                        next = Nullable::some(SessionImagesCursor {
+                            sent_at_ms: kept.sent_at_ms,
+                            transfer_id: kept.handle.transfer_id,
+                        });
+                        break 'scan;
+                    }
+                }
+            }
+            if last_batch {
+                break;
+            }
+        }
+        Ok(SessionImagesResult { images, next })
     }
 
     /// Returns where the journal stands with the sessions whose agents may be sent a prompt that
