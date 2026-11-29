@@ -685,3 +685,31 @@ fn a_run_that_is_not_offline_still_fetches_a_corrupt_copy() {
         case.removals()
     );
 }
+
+// The stress step runs its one measurement. The file also holds cases that signal a process and run
+// only in a process namespace of their own, so a bare `--ignored` would start them in the window.
+
+#[test]
+fn the_stress_step_runs_its_one_measurement_by_name() {
+    let case = Case::new();
+    // The stress step builds the plugin fixtures first; the stand-in checkout has no such script.
+    std::fs::write(
+        case.directory
+            .path()
+            .join("checkout/scripts/build-plugin-fixtures.sh"),
+        "exit 0\n",
+    )
+    .expect("a stand-in script");
+    let run = case.run(&["--only", "stress"]);
+    let calls = case.calls();
+    let runs: Vec<&str> = calls
+        .lines()
+        .filter(|line| line.contains("--test stress") && line.contains("--ignored"))
+        .collect();
+    assert_eq!(runs.len(), 1, "{calls}\n{}", run.printed);
+    assert!(
+        runs[0].ends_with("--ignored --exact fifty_sessions_with_sustained_output --nocapture"),
+        "{calls}\n{}",
+        run.printed
+    );
+}

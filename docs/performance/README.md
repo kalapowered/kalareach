@@ -278,7 +278,7 @@ Without `--reference-host` the step runs at whatever load it finds and records i
 | `reconnect_real` | `cargo test --locked --release -p kr-controller --test network_reconnect_time` | KR-PERF-006 |
 | `companion` | the semantic display's `vitest` run | KR-PERF-008 |
 | `companion_e2e` | `pnpm -C apps/companion e2e e2e/performance.spec.ts`, on both engines | KR-PERF-008 |
-| `stress` | `cargo test --locked --release -p kr-perf --test stress -- --ignored` | KR-PERF-001, KR-PERF-003, KR-PERF-007 |
+| `stress` | `cargo test --locked --release -p kr-perf --test stress -- --ignored --exact fifty_sessions_with_sustained_output` | KR-PERF-001, KR-PERF-003, KR-PERF-007 |
 | `descriptions` | `scripts/bench-descriptions.sh` | KR-PERF-009 |
 
 `reconnect_real` counts as run when its log holds a result line for exactly one test, passed or
@@ -288,6 +288,10 @@ runs the specification with `KR_E2E_PREBUILT=1`, so no figure is taken while a b
 specification prints one reading for each engine, and the step reads the verdict at the end of each
 line: a reading with no line, with no recognised verdict, or marked `(missed);` is named as a
 problem of KR-PERF-008.
+
+The `stress` step names its one measurement: the same file holds two cases that signal a process
+and run only in a process namespace of their own, and a run of every ignored case would start them
+beside the measurement.
 
 With `KR_DESCRIBE_OFFLINE=1` the descriptions step uses a model file only as it stands. A file that
 is missing, of the wrong size or of the wrong digest ends the step with status 2 and the sentence

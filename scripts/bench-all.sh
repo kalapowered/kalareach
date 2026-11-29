@@ -799,7 +799,7 @@ if selected stress; then
   run_step stress \
     "KR-PERF-001:kr-perf-stress.md KR-PERF-003:kr-perf-stress.md KR-PERF-007:kr-perf-stress.md" \
     env KR_REQUIRE_PLUGIN_FIXTURES=1 cargo test --locked --release -p kr-perf --test stress -- \
-    --ignored --nocapture
+    --ignored --exact fifty_sessions_with_sustained_output --nocapture
 fi
 if selected descriptions; then
   refusal="$(descriptions_refusal)"
