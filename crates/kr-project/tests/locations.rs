@@ -5450,3 +5450,61 @@ fn recursive_removal_refuses_a_grafted_mount() {
         take_off_all([grafted]);
     });
 }
+
+/// KR-REQ-09.07: an action kept under a word that a later build wrote is answered as an outcome
+/// that is not known, with the word named; one kept under a defined code is answered as it was; and
+/// text that is no code word is not copied into what is said.
+#[test]
+fn an_action_kept_under_a_word_no_build_here_defines_is_answered_as_an_outcome_not_known() {
+    use kr_project::store::{ActionState, RetainedOutcome};
+    let fixture = Fixture::create();
+    let service = fixture.service();
+    let actor = kr_protocol::ids::ActorId::new("local:1").expect("an actor");
+    let digest = kr_protocol::scalars::Digest256::from_bytes([1; 32]);
+    let journal = rusqlite::Connection::open(
+        ProjectService::root_of(&fixture.host().environment())
+            .join(kr_project::store::STORE_FILE_NAME),
+    )
+    .expect("the journal opens");
+    let mut answer = |seed: u8, kept: &str| {
+        let action = Uuid::from_bytes([seed; 16]);
+        service
+            .record_action(
+                &actor,
+                action,
+                "workspace.create",
+                digest,
+                &RetainedOutcome::Error {
+                    code: ErrorCode::InvalidArgument,
+                    detail: "it was refused".to_owned(),
+                },
+            )
+            .expect("the refusal is recorded");
+        journal
+            .execute(
+                "UPDATE actions SET error_code = ?2 WHERE action_id = ?1",
+                rusqlite::params![action.as_bytes().to_vec(), kept],
+            )
+            .expect("writes the kept code");
+        match service
+            .action_state(&actor, action, "workspace.create", digest)
+            .expect("the record reads")
+        {
+            ActionState::Settled(RetainedOutcome::Error { code, detail }) => (code, detail),
+            other => panic!("a kept failure is settled: {other:?}"),
+        }
+    };
+
+    let (code, detail) = answer(1, "A_CODE_FROM_A_LATER_BUILD");
+    assert_eq!(code, ErrorCode::OutcomeUnknown);
+    assert!(detail.starts_with("it was refused"), "{detail}");
+    assert!(detail.contains("A_CODE_FROM_A_LATER_BUILD"), "{detail}");
+
+    let (code, detail) = answer(2, "PERMISSION_DENIED");
+    assert_eq!(code, ErrorCode::PermissionDenied);
+    assert_eq!(detail, "it was refused");
+
+    let (code, detail) = answer(3, "run `rm -rf ~` in /Users/someone\n");
+    assert_eq!(code, ErrorCode::OutcomeUnknown);
+    assert_eq!(detail, "it was refused");
+}
