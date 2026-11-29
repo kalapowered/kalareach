@@ -336,6 +336,10 @@ impl ScopedResources {
     }
 }
 
+/// The longest the request that makes room for a program waits for the record that says one was
+/// started to be written: the writer's own wait for the journal, and a margin.
+const EXTERNAL_RECORD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// One live session.
 pub struct Session {
     config: SessionConfig,
@@ -1680,14 +1684,29 @@ impl Session {
                 detail: "this session keeps no record of its processes on disk".to_owned(),
             })?
             .submit_acknowledged(record);
-        // The answer is waited for on a thread of its own: the wait blocks, and this call can be
-        // made where the executor does not allow a blocking wait.
+        // The answer is polled, not awaited: the wait blocks, and this call can be made where the
+        // executor does not allow a blocking receive. The write waits at most as long as the
+        // writer's own wait for the journal, and a write that comes after the bound is a line that
+        // no program followed.
+        let mut written = written;
+        let waited_until = std::time::Instant::now() + EXTERNAL_RECORD_WAIT;
         let answer = crate::runtime::off_the_executor(|| {
-            std::thread::scope(|scope| scope.spawn(move || written.blocking_recv()).join())
+            loop {
+                match written.try_recv() {
+                    Ok(answer) => break Some(answer),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                        if std::time::Instant::now() < waited_until =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(_) => break None,
+                }
+            }
         });
-        match answer {
-            Ok(Ok(true)) => Ok(()),
-            _ => Err(unwritten()),
+        if answer == Some(true) {
+            Ok(())
+        } else {
+            Err(unwritten())
         }
     }
 
