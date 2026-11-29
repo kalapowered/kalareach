@@ -124,7 +124,7 @@ pub struct Config {
     pub member: AcpMember,
     /// The version the agent must report, from the binding it was started under. The agent is
     /// ended when it reports another.
-    pub expected_version: Option<String>,
+    pub expected_version: String,
 }
 
 /// The client's state.
@@ -400,18 +400,17 @@ impl Core {
     }
 
     fn on_initialized(&mut self, frame: &Value, failed: bool, now: ContinuousInstant) {
+        if failed {
+            self.end("the agent answered initialize with an error");
+            return;
+        }
         let result = &frame["result"];
-        if failed || result["protocolVersion"].as_u64() != Some(u64::from(PROTOCOL_VERSION)) {
+        if result["protocolVersion"].as_u64() != Some(u64::from(PROTOCOL_VERSION)) {
             self.end("the agent does not speak the protocol version the host speaks");
             return;
         }
         let agent_version = result["agentInfo"]["version"].as_str().map(str::to_owned);
-        if self
-            .config
-            .expected_version
-            .as_ref()
-            .is_some_and(|expected| agent_version.as_ref() != Some(expected))
-        {
+        if agent_version.as_deref() != Some(self.config.expected_version.as_str()) {
             self.end("the agent reports a version other than the one it was started as");
             return;
         }

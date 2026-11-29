@@ -75,17 +75,17 @@ fn notices(events: &[Event]) -> usize {
         .count()
 }
 
-fn start(dialect: AcpDialect, expected_version: Option<&str>) -> Harness {
+fn start(dialect: AcpDialect, expected_version: &str) -> Harness {
     start_with(member(dialect), expected_version)
 }
 
-fn start_with(member: AcpMember, expected_version: Option<&str>) -> Harness {
+fn start_with(member: AcpMember, expected_version: &str) -> Harness {
     let clock = ManualClock::new();
     let core = Core::new(
         Config {
             cwd: "/work".to_owned(),
             member,
-            expected_version: expected_version.map(str::to_owned),
+            expected_version: expected_version.to_owned(),
         },
         clock.now(),
     );
@@ -98,7 +98,7 @@ fn open(dialect: AcpDialect) -> Harness {
 }
 
 fn open_with(member: AcpMember) -> Harness {
-    let mut agent = start_with(member, Some("1.1.63"));
+    let mut agent = start_with(member, "1.1.63");
     agent.feed(&json!({"jsonrpc": "2.0", "id": 1, "result": {
         "protocolVersion": 1, "agentInfo": {"name": "agent", "version": "1.1.63"}}}));
     agent.feed(&json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": SESSION}}));
@@ -130,7 +130,7 @@ fn once_and_cancel() -> Vec<(&'static str, &'static str)> {
 
 #[test]
 fn the_handshake_advertises_exactly_the_closed_capabilities() {
-    let mut agent = start(AcpDialect::Qoder, None);
+    let mut agent = start(AcpDialect::Qoder, "1.1.63");
     assert_eq!(
         agent.frames(),
         [
@@ -142,7 +142,8 @@ fn the_handshake_advertises_exactly_the_closed_capabilities() {
             }}})
         ]
     );
-    agent.feed(&json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1}}));
+    agent.feed(&json!({"jsonrpc": "2.0", "id": 1, "result": {
+        "protocolVersion": 1, "agentInfo": {"version": "1.1.63"}}}));
     assert_eq!(
         agent.frames(),
         [json!({"jsonrpc": "2.0", "id": 2, "method": "session/new",
@@ -152,14 +153,14 @@ fn the_handshake_advertises_exactly_the_closed_capabilities() {
 
 #[test]
 fn a_protocol_version_or_an_agent_version_that_does_not_match_ends_the_agent() {
-    let mut agent = start(AcpDialect::Gemini, None);
+    let mut agent = start(AcpDialect::Gemini, "1.1.63");
     agent.feed(&json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 2}}));
     assert!(
         agent
             .ended()
             .is_some_and(|why| why.contains("protocol version"))
     );
-    let mut agent = start(AcpDialect::Gemini, Some("0.60.0"));
+    let mut agent = start(AcpDialect::Gemini, "0.60.0");
     agent.feed(&json!({"jsonrpc": "2.0", "id": 1, "result": {
         "protocolVersion": 1, "agentInfo": {"version": "9.9.9"}}}));
     assert!(
@@ -171,7 +172,7 @@ fn a_protocol_version_or_an_agent_version_that_does_not_match_ends_the_agent() {
 
 #[test]
 fn each_step_of_the_handshake_has_thirty_seconds() {
-    let mut agent = start(AcpDialect::Qoder, None);
+    let mut agent = start(AcpDialect::Qoder, "1.1.63");
     agent
         .clock
         .advance(HANDSHAKE_DEADLINE - Duration::from_secs(1));
@@ -181,9 +182,10 @@ fn each_step_of_the_handshake_has_thirty_seconds() {
     agent.core.expire(agent.clock.now());
     assert!(agent.ended().is_some_and(|why| why.contains("sign-in")));
 
-    let mut agent = start(AcpDialect::Qoder, None);
+    let mut agent = start(AcpDialect::Qoder, "1.1.63");
     agent.clock.advance(Duration::from_secs(20));
-    agent.feed(&json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1}}));
+    agent.feed(&json!({"jsonrpc": "2.0", "id": 1, "result": {
+        "protocolVersion": 1, "agentInfo": {"version": "1.1.63"}}}));
     agent.clock.advance(Duration::from_secs(29));
     agent.core.expire(agent.clock.now());
     assert_eq!(agent.ended(), None, "session/new has its own 30 seconds");
@@ -897,4 +899,37 @@ fn a_line_over_the_frame_bound_given_whole_to_the_core_is_taken_by_its_form() {
         matches!(events.as_slice(), [Event::Notice(_)]),
         "an update over the bound is skipped with a notice, not {events:?}"
     );
+}
+
+#[test]
+fn an_error_reply_to_initialize_ends_the_agent_with_a_reason_of_its_own() {
+    let mut agent = start(AcpDialect::Gemini, "1.1.63");
+    agent.feed(&json!({"jsonrpc": "2.0", "id": 1,
+        "error": {"code": -32000, "message": "sign in first"}}));
+    let why = agent.ended().expect("the agent is ended");
+    assert!(why.contains("initialize"), "{why}");
+    assert!(
+        !why.contains("protocol version"),
+        "an error is no version mismatch: {why}"
+    );
+}
+
+#[test]
+fn the_command_prefixes_are_refused_whatever_the_members_list_holds() {
+    let mut empty = member(AcpDialect::Qoder);
+    empty.text_prefixes = Vec::new();
+    let mut agent = open_with(empty);
+    for text in ["/rewind", "  $x"] {
+        assert_eq!(
+            agent.core.submit(text),
+            Err(Refusal::Text(TextRefusal::AgentCommand)),
+            "submit {text:?}"
+        );
+        assert_eq!(
+            agent.core.queue(text),
+            Err(Refusal::Text(TextRefusal::AgentCommand)),
+            "queue {text:?}"
+        );
+    }
+    assert!(agent.frames().is_empty());
 }
