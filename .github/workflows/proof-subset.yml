@@ -1,0 +1,1233 @@
+name: proof-subset
+
+# Proof workflow made from core-ci.yml at 41a7839a7c1cccfdfc1dbc27d588ca96f9a5c389.
+# Jobs: windows (each as core-ci defines it), run on a push to this branch alone.
+# Edited: windows: legs kept windows.
+on:
+  push:
+    branches: ["proof/recovery-c-mutant-1b"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The plugin runtime's tests run real components. A run that has not built them would skip those
+  # cases with a printed reason, which is right on a developer's machine and wrong here: the build
+  # step below is part of this job, so an absent component is a failure.
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  # Section 27 puts every test artefact in one platform-resolved directory and asks for a release
+  # run's evidence to be retained. Each performance measurement writes its host, its figure and its
+  # verdict here before it asserts anything, so a run the target failed on keeps the number.
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  # The deployment the checkpoint step reports on. It is an address and not a credential, so it is
+  # named here in the open rather than kept as a secret: the legs sign with keys they make for the
+  # run and spend nothing, so an address is the whole of what that step needs. They take back what
+  # they published, but not what each key's principal made in the service's directory: mailboxes,
+  # ledgers, sync collections and authority feeds stay, with their billing rows, and nothing
+  # removes them. So the legs run only at a push to main and at a manual run that sets
+  # `deployment_legs`. It is deliberately not KR_DEPLOYED_ORIGIN, which would turn the offline
+  # legs in every other job's test run into calls on this deployment as well.
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  # This workspace's test build is large: a debug build of every crate's test targets, and for the
+  # timed measurements an optimised one, in one directory. Debug information is the greater part of
+  # that and nothing a job here reads - a panic still names its file and its line - so the
+  # profiles the jobs build in carry none. It is set for every job rather than for some, because
+  # the settings are part of what a built crate is: jobs that differ in them cannot use one
+  # another's build output, and the caches below are made of it.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # No job has a reason to keep incremental artefacts between steps, and the cache would hold them.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      # Two runners, one definition. They set up the same way and the daemon,
+      # the worker and the forwarder are built on both, which the suites find beside them; then
+      # each step's `if` names its leg. `first` compiles the whole workspace and its tests, runs
+      # the steps down to the forwarder's tests and builds the desktop application; `second` runs
+      # the steps after the forwarder's tests, the ARM64 compile and the documentation. A step that
+      # names neither is both's.
+      matrix:
+        include:
+          - name: windows
+            part: first
+    # What this job does *not* set is RUSTFLAGS. Every Windows program links the static C runtime,
+    # which the `crt-static` target feature asks for, and the link needs two arguments about the
+    # vendored C library. They are all in `.cargo/config.toml` so that every Windows build gets
+    # them; RUSTFLAGS in the environment replaces that file's flags rather than adding to them,
+    # so setting it here would quietly undo them, and `kr-crypto`'s build script would refuse the
+    # build.
+    steps:
+      # Section 27 puts every test artefact in one platform-resolved directory, and on Windows that
+      # is the account's temporary folder (the one the evidence check accepts). A job's `env` takes
+      # no value from the runner, so the directory is named here, for every later step and for the
+      # upload of what the tests kept in it.
+      - name: Choose where the tests keep their artefacts
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV
+
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      # On Windows, libsodium-sys-stable's build script downloads libsodium's prebuilt libraries
+      # from a host of libsodium's own, in the middle of the compile, unless it is handed them. A
+      # lookup of that host that failed has stopped this job before any test ran. The archives are
+      # placed here instead, from the cache or once from that host, and the build reads them from
+      # disk. The script holds their digests and refuses other bytes, whatever the cache held. The
+      # action then closes the route to the host for the rest of the job. It comes before the cargo
+      # caches below because their key reads the directory's name, which holds the digests: a cache
+      # built with other archive bytes is not restored. The step runs after an earlier failure too:
+      # the steps below that name `!cancelled()` still run cargo, and the action closes the route
+      # to the host for them.
+      - name: Place libsodium's archives
+        id: libsodium
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/libsodium-archive
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows
+
+      # The ARM64 compile's output apart from the x86-64 build's, which the other leg saves: the leg
+      # that compiles for ARM64 saves this one, so the x86-64 output is not saved twice.
+      - name: Restore the ARM64 build output
+        id: arm64-cache
+        if: ${{ matrix.part == 'second' }}
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows-arm64
+          paths: target/aarch64-pc-windows-msvc
+
+      # What this runner is, printed before anything asserts on it: a pass or a failure below then
+      # names the Windows build, the console host, the shells it happened on and the privileges its
+      # account holds, which decide whether an access-control list binds that account at all.
+      - name: What this runner is
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          $PSVersionTable.PSVersion.ToString()
+          (Get-Command pwsh).Source
+          (Get-Command git).Source
+          & "$env:ProgramFiles\Git\usr\bin\sh.exe" -c 'echo the POSIX shell the test scripts use is here'
+          whoami /priv
+
+      # A cargo cache that hits brings libsodium's build output with it, and then the build script,
+      # which checks the archives against libsodium's public key, does not run again. The archives
+      # are saved only by a run on the default branch that did not restore them, so that run takes
+      # the output out and the compile below checks the archives it is about to save.
+      - name: Make the compile check the archives it saves
+        if: ${{ matrix.part == 'first' && github.ref == 'refs/heads/main' && steps.libsodium.outputs.cache-hit != 'true' }}
+        run: cargo clean --locked --package libsodium-sys-stable
+
+      # Everything the workspace compiles for this target, including the test targets: a test that
+      # only builds on Unix is a Windows failure, and this is where it is caught. `kr-cli`'s upgrade
+      # suite builds only with its feature, so the lint asks for it here too.
+      - name: Compile the workspace and its tests
+        if: ${{ matrix.part == 'first' }}
+        run: cargo clippy --locked --workspace --all-targets --features kr-cli/upgrade-suite -- -D warnings
+
+      # The build script has just checked both archives, so what a later run restores is what was
+      # signed, whatever the tests below find. Only the default branch saves them, as with the
+      # cargo caches.
+      - name: Save libsodium's archives
+        if: ${{ success() && matrix.part == 'first' && github.ref == 'refs/heads/main' && steps.libsodium.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.libsodium.outputs.path }}
+          key: ${{ steps.libsodium.outputs.key }}
+
+      # What has been qualified on this platform, and only that: the suites below, which the steps
+      # that follow run in the order they are written. Both legs build the control daemon, the
+      # worker, the forwarder and the plugin host the suites start, and the release tool whose
+      # header a case reads. The first leg also compiles and lints the whole workspace with its
+      # tests, since a test that only builds on Unix is a Windows failure, and runs:
+      #   - the terminal engine, the repository boundary, the attach client and the first-owner
+      #     pairing against a real control daemon on loopback, and the main-thread stack that `kr`,
+      #     the control daemon, the worker, the plugin host and the release tool each reserve in
+      #     their executable's header: all of `kr-term`, `kr-project` and `kr-cli`;
+      #   - the worker's library and the protocol's library;
+      #   - the platform time adapter's reading of this machine's time service, and the recorded
+      #     readings every platform's classifier is held to, and that retrust needs the host's time
+      #     authority or its owner and never a paired peer: the three `receipts` cases of the
+      #     worker that name them, the first of which prints the reading it took;
+      #   - the worker's `binder`, `channels`, `connectors` and `attention_source` suites;
+      #   - the control daemon's library filters `config::`, `bridge::store::`,
+      #     `a_create_that_launches_nothing::`, `attention::`, `a_share_that_names_a_current_decision::`,
+      #     `service::a_read_that_meets_a_worker_on_its_way_out::` and `service::net::dispatch::tests::`,
+      #     and its `attention`, `barrier`, `configuration` and `network_host` suites;
+      #   - the Windows boundary's cases that need no guest: all of `kr-boundary-windows` as it
+      #     builds here, without its `testing` feature;
+      #   - the forwarder: all of `kr-hook`.
+      # The second leg runs:
+      #   - the worker over its own pipe and the launch endpoint: `windows_endpoint`, `listener`,
+      #     `transport`, `broker`, `gateway`, `agent_service`, `windows_inheritance`,
+      #     `windows_environment`, `windows_pipes`, `connectors`, `launch_probe`, `command_backends`, `windows` (a real pseudo-console, a real PowerShell
+      #     and a real job object), `question_bindings`, `questions_answer`, `authority`,
+      #     `persistence`, `snapshot`, `terminal`, `session`, `local_owner`, `input_lease`, `fence`,
+      #     `desktop`, `performance` and `host`, whose daemons start each worker as the shipping
+      #     daemon does, through the environment's scheduled task;
+      #   - the local endpoint, descriptors and process identity the host rests on: `kr-ipc`'s
+      #     `windows`, `stop`, `peer_gone` and `install` (the store of releases) suites and its
+      #     library, and all of `kr-flush`, the directory flush of every local store;
+      #   - the daemon's side of the description process over a stub process's real pipes,
+      #     `kr-describe`'s `supervise` suite, among it the cases that need a process created held
+      #     behind a job's memory limit;
+      #   - the control daemon over the environment's scheduled task and the starter it runs:
+      #     `supervision::windows`, the `task_supervisor` suite (with a daemon refused in a login
+      #     session other than the one its work runs in), the `plugin_runtime_service` suite over
+      #     the plugin test components built for it, and `kr-cli`'s `startup_windows`;
+      #   - the plugin host's launcher: `kr-plugin-service`'s library filter `launcher::`, which
+      #     holds the endpoint name a host of another release derives for its protocol, in its
+      #     Windows form (a pipe's name);
+      #   - the plugin runtime itself: `kr-plugin-runtime`'s library, its `execution` suite, which
+      #     runs real components under the bounds the host holds them to, and its `service` suite,
+      #     which serves workers over this platform's pipe, with the compile budget's reading of a
+      #     thread's processor time, a case of the `execution` suite, as a step of its own;
+      #   - the daemon's other Windows suites: the library filters `catalogue::integrations`,
+      #     `catalogue::launch_probes`, `agent_tools`, `machine`, `registry` and `singleton`, and
+      #     the `agent_tools`, `contact_skill`, `catalogue`, `voice_broker` (the sign-in cases),
+      #     `archive`, `project`, `network_project`, `shell`, `privacy` and `descriptions` suites;
+      #   - the refusal of a native bridge recipe, `kr-controller`'s `native_bridge`: of its cases
+      #     two are compiled for Windows, and one shows that no recipe is applied, the settings in
+      #     an application's directory keep their bytes and the refusal is recorded at every
+      #     reconciliation, while the other names the application directories a host uses;
+      #   - the stores' open, and what they read, while the holder that is letting go of them still
+      #     maps their index, across `kr-controller`, `kr-changeset`, `kr-delivery`, `kr-describe`
+      #     and `kr-automation`;
+      #   - the automation engine: `kr-automation`'s refusal of a command node and of a review node
+      #     where no program can be run (`definitions`), its `authority` and `causal_budget` cases
+      #     for a review node, and its `causal_budget` cases, that a descendant keeps its causal
+      #     root, depth and parent and that a workflow does not retrigger on its own descendants by
+      #     default;
+      #   - the client and the shell integration: `kr-client`'s `sync`, `shown_rule` and library
+      #     suites and the collection key kept in the runner's credential store, `kr-plugin-sdk`'s
+      #     forwarder placeholder, and `kr-shell-integration`'s `host::command`, `pwsh_windows` and
+      #     `host::scripted::`;
+      #   - the terminal input encoder, all of `kr-keys`: its library and the hand-written vectors
+      #     it is held to;
+      #   - the terminal a session opens in: `kr-shell-integration`'s
+      #     `host::terminal::tests::native_windows::`, what is detected and what the console
+      #     launcher runs;
+      #   - the plugin catalogue's package store, `kr-plugin-catalogue`, with the daemon's catalogue
+      #     and plugin groups over it;
+      #   - the directory secret store and the libsodium boundary (`kr-crypto`), the attention
+      #     store (`kr-attention`) and the loopback listener of a sign-in (`kr-loopback`);
+      #   - the repository boundary on its own, the change set's apply (`kr-changeset`'s `apply`)
+      #     and the filesystem authority and the staged transfers over it (`kr-transfer`'s library
+      #     and its `authority`, `uploads` and `downloads` suites);
+      #   - how a session's closure reaches its attachments, `kr-worker`'s `closure`: a shell that
+      #     exits, one ended from outside, and a close that is ignored until the five seconds are
+      #     over;
+      #   - the control daemon ended while a session is producing output, `kr-worker`'s
+      #     `controller_kill`;
+      #   - the membership lease: `kr-controller`'s `grants` and `organisation` suites and five
+      #     cases of its `network` suite, which hold an expired membership to a refusal on a
+      #     connection that stays up, with a real worker;
+      #   - the recovery bundle's write record, `kr-client`'s `recovery`;
+      #   - the host's events reaching a page in a real window, `companion-tauri`'s
+      #     `host_events`;
+      #   - the ARM64 compile of `kr-ipc`, `kr-worker`, `kr-controller`, `kr-cli`, `kr-term` and
+      #     `kr-project`, which runs nothing, and the documentation of this platform's own code.
+      # "The attach client" means the part of it that runs here - `crates/kr-cli/tests/attach.rs`
+      # is a Unix file, so what passes is that crate's library and its path tests rather than a real
+      # attachment. The contact tools run in `crates/kr-cli/tests/contact_windows.rs`, beside the
+      # Unix suite, with the tool server started by a root shell inside the session's job.
+      #
+      # The persistence suite runs with PowerShell 7 as each session's root shell rather than the
+      # `/bin/sh` this platform has not got. The host tests that start a real worker run under
+      # `cargo test`, whose own job kills its members on close and forbids breakaway: their daemon
+      # starts each worker through the environment's scheduled task, as the shipping daemon does,
+      # whose starter creates it, so the worker is never in that job. Four of those tests are held
+      # back on this platform: three need the worker's rendezvous to complete here, which it does
+      # not yet, and one uses a POSIX shell binary this platform has not got. Each gives its reason
+      # in its ignore attribute in `crates/kr-worker/tests/host.rs`.
+      #
+      # What this runner cannot do at all is qualify a console interactively. The pseudo-console
+      # tests open a console of their own and drive it, which works here; what needs a real machine
+      # is the release matrix - Windows Terminal, an IME, a physical keyboard and a GUI logon - and
+      # `docs/host/README.md` has that procedure for the Windows test machine.
+      # One command per step. Three in one script would run under a shell that carries on after a
+      # native command fails, and the step would then report whatever the last one returned: a
+      # failure in the first two could pass.
+      # The pairing tests below run `kr` against a real control daemon they find built beside them,
+      # and a test that starts a worker through the environment's scheduled task registers the
+      # daemon's binary as that task's starter, so the daemon and the worker are built before the
+      # suites that use them run.
+      #
+      # The forwarder is built with them: the worker's transport suite launches the forwarder as a
+      # launched agent's relay and as its bridge, and finds it beside the test executable.
+      #
+      # The release tool is built with them as well: `kr-cli`'s `stack_windows` case reads the
+      # header of `kr`, the control daemon, the worker, the plugin host and that tool.
+      - name: Build the control daemon, the worker and the forwarder the suites run
+        run: cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
+
+      # The Codex stand-in is built on its own, in the part that runs the gateway harness's cases in
+      # `kr-hook`, which find `codex-stand-in.exe` beside the test executables and fail when it is
+      # not there. A build that held it with the programs above would give them a feature of
+      # `serde_json` that only the stand-in's schema checker asks for.
+      - name: Build the Codex stand-in the forwarder's suite finds
+        if: ${{ matrix.part == 'first' }}
+        run: cargo build --locked -p kr-codex-stand-in
+
+      # The daemon as the suites start it, built with the `testing` feature, which the build above
+      # leaves off: `kr-cli`'s `stack_windows` case reads its header as well.
+      - name: Build the control daemon the suites start
+        run: cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+
+      # The update suite assembles releases from the programs built beside it, the description
+      # process among them, and fails and says so when one is missing.
+      - name: Build the description process the update suite assembles into releases
+        if: ${{ matrix.part == 'first' }}
+        run: cargo build --locked -p kr-describe-model --bin kr-describe-inference
+
+      # kr-cli's suites include the first-owner pairing tests in `crates/kr-cli/tests/pair_windows.rs`,
+      # which start the daemon on loopback (its network listener comes up on this platform), confirm
+      # the first owner at a pseudo-console outside every session, and refuse it with no console,
+      # inside a session, and where session membership cannot be established.
+      - name: Test the terminal engine, the repository boundary, the attach client and pairing
+        if: ${{ matrix.part == 'first' }}
+        run: cargo test --locked -p kr-term -p kr-project -p kr-cli
+
+      # Each language reads the evidence directory through one reader that refuses a value outside
+      # the platform's temporary roots. On this platform the Rust reader, the PowerShell reader and
+      # the shell reader under Git Bash meet Windows paths: the drive-relative and UNC forms, the
+      # extended-length form, short names and letter case.
+      - name: Test the Rust reader of the evidence directory
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: cargo test --locked -p kr-test-artifacts
+
+      - name: Test the PowerShell and shell readers of the evidence directory
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: cargo test --locked -p kr-conformance --test artifacts_readers
+
+      - name: Test the worker's library
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: cargo test --locked -p kr-worker --lib
+
+      # The platform time adapter against this machine's own time service, the recorded readings
+      # every platform's classifier is held to, and the rule that retrust needs the host's time
+      # authority or its owner and never a paired peer. The first case prints the reading it took
+      # (the source, the status and the bound the service gave), so this log shows what `w32tm`
+      # answered here. Only these three cases of the suite are qualified on this platform.
+      - name: Test the platform time adapter
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: cargo test --locked -p kr-worker --test receipts -- --nocapture --exact the_platform_time_adapter_reads_this_machines_own_time_service every_recorded_platform_reading_classifies_the_way_the_fixture_states retrust_needs_the_host_time_authority_or_the_owner_and_never_a_paired_peer
+
+      # The protocol crate's own tests. Among them the configuration document's validation, which
+      # takes a certificate path only as this platform writes an absolute one, and the lock a
+      # writer of that document holds, which a second writer meets as a sharing violation here and
+      # waits for.
+      - name: Test the protocol's library
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: cargo test --locked -p kr-protocol --lib
+
+      # The binder makes every binding from the admissions the worker holds; the channels, the
+      # connectors and the attention source run over packages whose native bridge names an
+      # absolute forwarder path, which on this platform carries a drive.
+      - name: Test the binder, the channels, the connectors and the attention source
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: cargo test --locked -p kr-worker --test binder --test channels --test connectors --test attention_source
+
+      # The control daemon's own tests that this platform qualifies, one filter to a step: the
+      # configuration lock, the bridge store's records, the host environment a session takes, the
+      # attention inbox's transport, the decision a device reads, a read that meets a worker on its
+      # way out (`service::a_read_that_meets_a_worker_on_its_way_out`), and the device dispatch
+      # (`service::net::dispatch::tests`), whose cases include the ones that replace a daemon while
+      # a scripted worker goes.
+      # Quoted: a plain YAML scalar cannot end in a colon, and the filters do.
+      - name: Test the configuration lock
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: "cargo test --locked -p kr-controller --lib config::"
+
+      - name: Test the bridge store's records
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: "cargo test --locked -p kr-controller --lib bridge::store::"
+
+      - name: Test the host environment a session takes
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: "cargo test --locked -p kr-controller --lib a_create_that_launches_nothing::"
+
+      - name: Test the attention inbox's transport
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: "cargo test --locked -p kr-controller --lib attention::"
+
+      - name: Test the decision a device reads
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: "cargo test --locked -p kr-controller --lib a_share_that_names_a_current_decision::"
+
+      - name: Test a read that meets a worker on its way out
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: "cargo test --locked -p kr-controller --lib service::a_read_that_meets_a_worker_on_its_way_out::"
+
+      - name: Test the device dispatch
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: "cargo test --locked -p kr-controller --lib service::net::dispatch::tests::"
+
+      # The daemon's attention inbox, its dispatch barrier, the configuration it applies and the
+      # diagnostics it answers to a device, each with a daemon and a worker of its own whose root
+      # shell is the POSIX shell Git for Windows installs.
+      - name: Test the daemon's attention, barrier, configuration and diagnostics
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: cargo test --locked -p kr-controller --test attention --test barrier --test configuration --test network_host
+
+      # The Windows boundary's cases that need no guest, which the compile and lint above only
+      # built: the policy, the records, the journal, the pipe's frames and the doctor's grading
+      # over real bytes and real files, and the cases that only this platform builds: the journal's
+      # file calls, the removal of a directory through the handle that held it, the trust of a
+      # registry key and the search window's reading of the event log's errors. The step names no
+      # filter. The crate's `testing` feature, which the guest's builds set, is off here, so the
+      # programs that hold only guest cases build empty; every case that installs the boundary or
+      # reads the platform's answers for a removal or a rename is ignored and says it needs a
+      # disposable guest as SYSTEM; and the cases that `cfg(unix)` holds do not build here. Eight of
+      # the library's cases, four of `fresh` and four of `install`, make files and directories that
+      # only SYSTEM and the Administrators group may open, so they need an elevated administrator
+      # token, which this runner's account has.
+      - name: Test the Windows boundary's cases that need no guest
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: cargo test --locked -p kr-boundary-windows
+
+      # The forwarder, all of it. Its own library: the registration it reads, the named pipe it connects
+      # to, and the credential file it presents only when that file's own access list is its owner's.
+      # Every hook and the channel against the worker's own listener, with a copy of `cmd.exe` as the
+      # application that starts them; the registration it waits for whole; the neutral answer every hook
+      # gives inside the shortest timeout a registration names. And an integrated invocation's launcher
+      # against the worker's own command backends, on this platform's pipe: the launcher creates its
+      # program suspended and the backend names that program and not the launcher: it is the launcher's
+      # child, started after the backend was established, created from the file the backend hashed, and
+      # held by a job of its own before it runs. A program the backend refuses, one the launcher
+      # declines and one never started leave nothing running, and so does one whose launcher stops
+      # before the backend has looked at the program, while a program that was started outlives its
+      # launcher; the program's whole exit code is the launcher's; and the directory the program
+      # inherits is granted only where the path was held from the drive's root, nothing in it can be
+      # renamed meanwhile, and a directory converted to a link before the commit is granted nothing. The
+      # suites that place a program of their own take turns, because the system reads a fresh executable
+      # before it runs, and that read delays every other start while it lasts.
+      - name: Test the forwarder
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        env:
+          # The case that a credential which is a link is refused makes a symbolic link, and stands
+          # down with a printed reason where its account cannot. This runner's account is an
+          # administrator and can, so a link that cannot be made here fails the case: the refusal is
+          # a safety claim, and a stand-down would pass it without a run.
+          KR_REQUIRE_SYMBOLIC_LINKS: "1"
+        run: cargo test --locked -p kr-hook
+
+      # The broker's endpoint on this platform and what it rests on. A launch binds a named pipe
+      # that carries its owner's own access list; the kernel names the process on the other end; a
+      # bridge the launched application started, presenting the launch's credential, is admitted,
+      # and one outside every job, in another launch's job, with the wrong credential, with an
+      # environment session identifier alone, or presenting an identity the kernel did not name is
+      # refused. The registration directory and the credential file are read back by their
+      # access-control lists, from the opened object. The transport, broker, gateway and listener
+      # suites beside it run over that same endpoint.
+      - name: Test the launch endpoint, the registration and the credential
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test windows_endpoint
+
+      - name: Test the listener, the transport and the broker over the launch endpoint
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test listener --test transport --test broker --test gateway
+
+      # The agent mutations through the real dispatch path, over what a launch records and a
+      # launched agent's transport carries: a refusal is a rejection with a receipt, and an upstream
+      # slow to answer does not hold the session's lock.
+      - name: Test the agent mutations through the dispatch path
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test agent_service
+
+      # What a process the worker starts holds of the worker's own handles. A launch's agent holds
+      # the handles it lists and no other; a launch and every other start the worker makes (the
+      # desktop reading, the time reading) take one lock, so none starts in the window in which a
+      # launch's pipe ends are inheritable and holds one open after the agent has let go. The same
+      # step runs what a launch is given beside those handles: its whole environment and nothing of
+      # the worker's own (`windows_environment`), and its private overlapped pipes (`windows_pipes`).
+      - name: Test which handles a started process holds
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test windows_inheritance --test windows_environment --test windows_pipes
+
+      # What the worker reads of an installed package: its connector, its command integration, its
+      # launch probe and its bridge, each from the verified manifest, with an installation's grants
+      # and an absolute forwarder where an installation names one.
+      - name: Test the connector the worker reads from an installed package
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test connectors
+
+      # What a package's launch probe reads of its application's mode. The declared diagnostic is run
+      # in the launch's own directory with no input and no shell, a nonzero exit is not a failure, and
+      # one that prints too much, never finishes or cannot start records no mode and is ended with
+      # everything it started. The cases print how long each stand-in took to start what it starts, and
+      # how many variables the probe was given, so that the log shows them for a case that passes.
+      - name: Test what a launch reads of its application's mode
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test launch_probe -- --nocapture
+
+      # The backends an integrated invocation is given before it runs, on this platform: a launch's
+      # endpoint and credential exist before the answer, a bypass creates nothing, and each session
+      # has a root of its own. The launcher against them is run by the forwarder's suite, above, and
+      # by a fixture that plays it in a few cases here.
+      - name: Test the command backends
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test command_backends
+
+      # What a package writes where it runs the forwarder, and the host replaces with the installed
+      # forwarder's full path: written as the text of a JSON string and as one quoted word of a
+      # shell line, for paths that hold spaces, quotes, backslashes and non-ASCII text, and refused
+      # anywhere but at the start of a command.
+      - name: Test the forwarder's placeholder
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-plugin-sdk --lib forwarder
+
+      # What a typed command is looked up by on this platform: the name in lower case without a
+      # trailing .exe or .com, a path with either separator as the bypass, and the vector the shell
+      # runs keeping what was typed.
+      - name: Test the command a typed name is looked up by
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-shell-integration --lib host::command
+
+      # What a Windows host detects to open a session's terminal in, and the console launcher that
+      # runs the command it is given, both run here and not read from the code: Windows Terminal
+      # when it is on `PATH` and the console after it, and a command the console is asked to run
+      # that connects to a listener the test holds. The detection case prints the list it found, so
+      # this log shows whether Windows Terminal was among them. The saved preference's files and
+      # locks, the rest of this module's units, have never run on this platform and are not
+      # claimed by this filter.
+      - name: Test the terminal a session opens in
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        # Quoted: in a plain YAML scalar the filter's `::` followed by a space reads as a key.
+        run: "cargo test --locked -p kr-shell-integration --lib host::terminal::tests::native_windows:: -- --nocapture"
+
+      # What the doctor reads of this platform: the worker's own answer to whether its command
+      # backends run, which is a fact apart from whether it can publish a credential file.
+      - name: Test the doctor's reading of the platform's command backends
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --lib catalogue::integrations
+
+      # What the doctor reads of each package's launch probe: the application's own word for the mode it
+      # runs in, read by running the declared diagnostic against the executable the daemon's search path
+      # names, and nothing run for a package whose installation does not hold the capability.
+      - name: Test the doctor's reading of the launch probes
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --lib catalogue::launch_probes
+
+      # The settings-sync store's locks on this platform. It takes an exclusive lock on the store
+      # and one on each request, and a request one process is holding is refused to another, which
+      # is the operating system's lock and not a compiled-in one. The suite proves that by starting
+      # a second process, so it is the file locking of this platform that answers.
+      - name: Test the settings-sync store
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-client --test sync
+
+      # The session job object and, beside it, a worker hosted on its own named pipe: each worker's
+      # journal and pipe are its own, the pipe's list is its owner's, and a local caller on it is
+      # served as that owner and held to the worker's own session.
+      - name: Drive a pseudo-console, PowerShell and the session job object
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test windows
+
+      # Where the worker places a helper that an agent it launched started: by the job the agent
+      # was started in, since a Windows process keeps naming a parent that has exited, and that job
+      # is let go of with the last instance that names the agent.
+      - name: Place a launched agent's helper by the job it was started in
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test question_bindings
+
+      # The local endpoint on this platform and what it rests on. A worker's endpoint is a named
+      # pipe that carries its own access-control list: a caller without the owner's identity is
+      # refused when it opens it, and so is the owner arriving over the network, which is why this
+      # case opens a pipe through the runner's own file-sharing server. The pipe names the process
+      # at its other end; a descriptor is published under its owner's list and replaced whole; a
+      # process's start identity is the creation time Windows records, in its hundreds of
+      # nanoseconds, so two processes started within one second are two identities, and a process
+      # this account may only ask when it started is identified without its liveness being guessed.
+      - name: Test the local endpoint, the descriptors and the process identity
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-ipc --test windows
+
+      # The store of releases on this platform. `current` is a junction that one rename replaces, so
+      # a program that reads it at any moment finds a whole release; a program started through it
+      # keeps the release its image is in; the open manifest holds a release, and `held` and the
+      # removal of a release agree about it from both sides of a start; a release is sealed read-only,
+      # also against its owner; and removing a release follows no link and touches no file outside it.
+      - name: Test the store of releases
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-ipc --test install
+
+      # Stopping a process that was recorded by its identifier and start, and no other: through an
+      # open handle, with the creation time compared on that handle, so a number that has passed to
+      # another process is left alone.
+      - name: Test stopping a recorded process by its identity
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-ipc --test stop
+
+      # What a connection's writer says of its peer, asked of the pipe itself and not of a runtime:
+      # that the other end has closed, how many bytes it has sent that nobody has read, or that it is
+      # there and quiet. The worker asks before it dispatches an action a client is waiting on.
+      - name: Test what a pipe says of its peer
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-ipc --test peer_gone
+
+      # The crate's own tests, among them the environment identity's list and the profile it is
+      # kept in, and the two frame-writer tests that used to be skipped here: on this platform a
+      # named pipe has no writability of its own the writer can hold while the reader holds the other
+      # half, so a waiter polls rather than parking and a fresh pipe answers the first offer as
+      # pending, and both tests now assert that pipe-granularity behaviour by condition. The cost of
+      # the poll and the rule that every caller bounds it are on `Readiness::ready` and in
+      # `docs/transport/README.md`. Among them too is the reader of a file's whole access that the
+      # contact skill's installation compares a replacement with: files made by icacls, cipher and
+      # descriptors of their own, each case beside one that reads equal or passes.
+      - name: Test the local IPC library
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-ipc --lib
+
+      # The daemon's side of the description process, driven over a stub process's real pipes. On
+      # this platform the process is created held and let run only once the job around it has been
+      # tried, and the cases that show it run only here: a process that commits memory as it starts
+      # is refused by the job's limit, a process the system refused memory ends as memory pressure
+      # whether its runtime ends or answers that its work failed, and a start that panics after it
+      # created the process leaves no process behind.
+      - name: Test the daemon's side of the description process
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-describe --test supervise
+
+      # The one directory flush every local store makes a changed name durable with: through a
+      # handle holding the right the change used, and for a directory a store holds, through a second
+      # handle opened from that one. Its tests hold the directory open without shared writing, so a
+      # flush that did nothing would pass where these fail.
+      - name: Test the shared directory flush
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-flush
+
+      # A process that is ending releases its locks on a store's write-ahead index before the
+      # system removes its mapping of it, and the next process to open the store in that interval
+      # gets the store, with what the process committed in it. Every store a daemon opens goes
+      # through the flush crate's open, and each has a case that holds its index mapped the way an
+      # ending process does and fails unless the open succeeds and the store reads as it did. The
+      # other stores' cases are run by steps of their own (the registry's, the attention store's,
+      # the plugin catalogue's, the project and transfer stores', and the worker's journal in the
+      # persistence suite); this step runs the rest, in the daemon's library and the libraries of
+      # the stores' crates.
+      - name: Test that each store opens and reads what the previous holder committed while it still maps the index
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller -p kr-changeset -p kr-delivery -p kr-describe -p kr-automation --lib a_previous_holder_that_is_letting_go
+
+      # A command node runs its command as the root of a session through a POSIX shell, which this
+      # platform has not, so the validation of a definition that holds one refuses it here, with the
+      # declared environment and the terminal input the node asks for.
+      - name: Test that a command node is refused
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-automation --test definitions a_command_node_is_refused_where_no_command_can_be_run
+
+      # The engine's causal chain on this platform, through nodes that create sessions: the root,
+      # depth and parent a descendant keeps from the node that produced its trigger, and no
+      # workflow retriggering on its own descendants unless its definition says so. Only these two
+      # cases of the suite run here, the two that show those clauses: most of the others install a
+      # node that runs a command, which the validation of a definition refuses on this platform.
+      - name: Test that a descendant keeps its causal root, depth and parent
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-automation --test causal_budget a_descendant_takes_its_ancestry_from_the_node_that_produced_its_trigger
+
+      - name: Test that a workflow does not retrigger on its own descendants by default
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-automation --test causal_budget self_retrigger_is_refused_without_explicit_recurrence
+
+      # A review node asks the rights of a program start through the same launch that a command
+      # node needs, which this platform has not, so a definition that holds one is refused when it
+      # is offered, whatever its workspace, its instructions or its grant. These cases hold that
+      # refusal and, with it, the one for a test run; the rights and the selector that the host
+      # asks of a review node before a dispatch are asked here as on every platform.
+      - name: Test that a review node is refused where no program can be started
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-automation --test definitions -- --exact a_review_node_is_refused_when_offered_on_windows run_tests_stays_refused_on_windows_when_offered a_review_node_naming_a_shared_working_tree_is_refused_when_offered a_review_nodes_instructions_with_any_of_the_nine_markers_are_refused_when_offered
+
+      - name: Test that a review node asks for the rights of a program start
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-automation --test authority -- --exact a_review_node_needs_the_six_rights_and_the_grant_is_refused_without_each a_review_node_needs_a_grant_that_selects_every_session
+
+      - name: Test that a review node is not charged to a chain where none is offered
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-automation --test causal_budget a_review_node_charges_one_session_to_its_chain
+
+      # The contact skill installed and removed on this platform: the installer's own tests, the
+      # crash accounting among them, and a configuration refused before anything is written where
+      # it carries an entry set on it or is encrypted, replaced with the same access where its
+      # directory made it, and refused at the replacement where it was moved in from elsewhere.
+      - name: Test the contact skill's installer
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --lib agent_tools
+
+      # The same through the daemon: a daemon process of its own installs, reports and removes the
+      # skill at both scopes by its removal record, and a refused change leaves no dispatch marker.
+      - name: Install and remove the contact skill through the daemon
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test agent_tools --test contact_skill
+
+      # The directory secret store a test run or `--secret-store file` names flushes each name it
+      # creates, replaces or removes, a directory made for a secret's scope among them, and reports
+      # a flush that is refused. The crate's whole suite runs, the libsodium boundary among it, in the
+      # job's default shell, pwsh.
+      - name: Test the directory secret store and the libsodium boundary
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-crypto
+
+      # The same suite against libsodium's release library, which is the one the shipped programs
+      # link.
+      - name: Test the libsodium boundary in the release profile
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked --release -p kr-crypto
+
+      # The machine group record on this platform. A step renames a new record over the old one,
+      # which Windows refuses while another program, a scanner among them, holds the record
+      # without sharing its deletion; the rename is tried again for a bounded time, and a holder
+      # that outlasts it leaves the old record and the refusal reported.
+      - name: Test the machine group record
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --lib machine
+
+      # The plugin catalogue's package store on this platform: a package staged in a directory of
+      # its own is renamed into place whole once it is checked, repaired where it lies, and removed
+      # whole to make room, each through directory handles the store opens without following a
+      # link. A directory the store holds open cannot be renamed here, so the store holds none of
+      # the directories it renames.
+      - name: Test the plugin catalogue's package store
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-plugin-catalogue
+
+      # The catalogue and plugin groups through the daemon, over that store: repositories added,
+      # synchronised, pinned and removed, and packages installed, enabled, pinned and removed.
+      - name: Install plugins through the daemon's catalogue
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test catalogue
+
+      # What the originating agent may do with a question on this platform's identities: a caller
+      # token works only for the helper it was issued to.
+      - name: Test what a question's caller token reaches
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test questions_answer
+
+      # A controller's authority at a worker's own pipe, and the local command line on it, which
+      # the pipe admits as its owner and the worker still holds to its own session.
+      - name: Test controller and local authority at a worker's pipe
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test authority
+
+      # A worker of the previous release keeps running across an upgrade and states its start in
+      # whole seconds. The registry settles every record of one each time it is opened: a process
+      # still running is recorded at the creation time Windows records, and one that has gone is
+      # marked ended. The test process stands in for such a worker.
+      - name: Settle the registry's records of a previous release's workers
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --lib registry
+
+      # One daemon holds an environment at a time. Here the lock is an open of its file with no
+      # sharing, so a second daemon's open meets a sharing violation, which is the environment held;
+      # a refused access is a failure that names the lock file.
+      - name: Hold the environment's singleton lock
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --lib singleton
+
+      # The environment's scheduled task: the definition the setup step registers, read back as the
+      # Task Scheduler exports it, whose it is, and registering, repairing, removing and running a
+      # real one. This runner's account is signed in to the console, so the task logs on as the
+      # interactive session the setup step registers.
+      - name: Register, read back and run the environment's scheduled task
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --lib supervision::windows
+
+      # A launch handed to the environment's task: its starter creates the process outside this
+      # test's job and reports the identity it read from the handle; with no task, a task that runs
+      # another program or a launch the starter cannot create, nothing is started; a start claim
+      # that has lapsed is taken and starts nothing.
+      - name: Start through the environment's scheduled task
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test task_supervisor
+
+      # The plugin host, started by the daemon through that task when a worker asks for it, killed
+      # and replaced, and found again by a daemon that starts after it: the daemon's half of the
+      # plugin runtime on this platform, with a real component run in the host. The components are
+      # compiled to wasm32-wasip2 and not committed, and KR_REQUIRE_PLUGIN_FIXTURES makes a missing
+      # one a failure and not a skip. The host itself is built with the daemon and the worker.
+      - name: Install the component target
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: rustup target add wasm32-wasip2
+
+      - name: Build the test components
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        shell: bash
+        run: bash scripts/build-plugin-fixtures.sh
+
+      - name: Start the plugin host through the environment's scheduled task
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test plugin_runtime_service
+
+      # The daemon's plugin world on this platform: a real daemon, this process for its worker, a real
+      # plugin host with the components built above, and the broker's production transport over an
+      # in-process wire. The cases hold the host's epoch still, which only a host built with the
+      # `testing` feature does, so it is built that way first. The cases that need a socket's half
+      # close or a signal are Unix's and are not built here.
+      - name: Build the plugin host with its epoch held
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo build --locked -p kr-plugin-host --features testing --bins
+
+      - name: Test the plugin actions, their decoding, their attachments and the observation of terminals
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        timeout-minutes: 40
+        run: cargo test --locked -p kr-controller --test worker_waits_prepared --test plugin_actions --test plugin_decoding --test plugin_insertion --test plugin_observation --test revocation_of_a_held_action
+
+      # The observation lane's own cases, which need no process and no component: what the lane loses
+      # and counts, the baseline a component that starts again is owed, and the marks privacy mode
+      # leaves. They run in under a second on a Mac, so the time of the step is the build of the
+      # test program, and the limit is the one the steps around it carry.
+      - name: Test the observation lane
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        timeout-minutes: 20
+        run: cargo test --locked -p kr-worker --test observation_lane
+
+      # The launcher that starts the plugin host and publishes its descriptor. The name of the
+      # endpoint a host of another release derives for its protocol is held there as a literal, and
+      # on this platform it is a pipe's name, which no Unix leg can run.
+      - name: Test the plugin host's launcher
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        # Quoted: a plain YAML scalar cannot end in `:`.
+        run: "cargo test --locked -p kr-plugin-service --lib launcher::"
+
+      # The compile budget counts the processor time of the thread that compiles, and on this
+      # platform that is the thread-times query. The case reads it on two real threads, one that
+      # spins and one that waits, and holds the waiting thread to a fraction of what the other used.
+      # No other case checks what it reads. This step carries its own limit, and the three below
+      # carry theirs, so that a case that hangs ends its step and not the leg.
+      - name: Test the compile budget's reading of a thread's processor time
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        timeout-minutes: 20
+        run: cargo test --locked -p kr-plugin-runtime --test execution kr_req_11_41_the_budget_counts_the_compiling_threads_own_processor_time
+
+      # The plugin runtime's own cases, which run the test components built above: the engine, the
+      # compile pool and the compiled-code cache, the host's read of a payload inside its packages
+      # directory, and the bindings' queues and faults.
+      - name: Test the plugin runtime's library
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        timeout-minutes: 10
+        run: cargo test --locked -p kr-plugin-runtime --lib
+
+      # Real components run under the bounds of section 11: memory, output, fuel and deadlines, the
+      # cache's refusals and the compile queue. The case above is run by its own step and left out
+      # here.
+      - name: Test the plugin runtime running real components
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        timeout-minutes: 10
+        run: cargo test --locked -p kr-plugin-runtime --test execution -- --skip kr_req_11_41_the_budget_counts_the_compiling_threads_own_processor_time
+
+      # The host and a worker over the pipe the host serves on this platform: the handshake and the
+      # challenge, registration, delivery, calls, unbinds and the refusals of each.
+      - name: Test the plugin runtime's service over a pipe
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        timeout-minutes: 10
+        run: cargo test --locked -p kr-plugin-runtime --test service
+
+      # kr new through the environment's scheduled task, as the standalone start runs it here: three
+      # first commands at once meet one daemon that serves every caller, the daemon is in none of
+      # the caller's jobs, and kr doctor reports the task. The daemon the task starts keeps its keys
+      # in this runner's credential store, which is why these cases are ignored in an ordinary run
+      # and the switch is set on this step alone; each case removes the keys its daemon kept. The
+      # case that needs an account signed in nowhere belongs to the Windows test machine.
+      - name: Start the control daemon through the environment's scheduled task
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        env:
+          KR_TEST_PLATFORM_SECRET_STORE: "1"
+        run: cargo test --locked -p kr-cli --test startup_windows -- --ignored --skip a_task_the_task_scheduler_does_not_start
+
+      # The environment feature store on this platform, among its tests the claim a controller of
+      # the previous release wrote on it with its start in whole seconds, which the next owner
+      # reads and replaces.
+      - name: Test the attention store
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-attention
+
+      # Every local store flushes the directory it changes a name in through the one shared flush,
+      # opened with the right the change used; kr-ipc's walk of a path passes over a directory on
+      # the way this account may not add to. The flush itself is checked in "Test the shared
+      # directory flush" above; this runs the client's own stores that call it - the drafts store,
+      # the offline-answer store, the settings-sync store and its membership file, and the
+      # recovery-bundle record.
+      - name: Test the client's stores and their directory flush
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-client --lib
+
+      # The input encoder every client spells a key with: its cases and the hand-written vectors it
+      # is held to run on this platform as they do on the others.
+      - name: Test the terminal input encoder
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-keys
+
+      # The loopback listener a sign-in comes back to. Windows lets a socket that asks for address
+      # reuse take over an address another program is listening on, so the listener takes the
+      # address exclusively before it binds; these cases bind an address twice and see that the
+      # second attempt is told it is held, and bind a port again once its answered connection has
+      # closed.
+      - name: Test the loopback listener of a sign-in
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-loopback
+
+      # The host's own sign-in and sign-out through a real daemon. A sign-in comes back on one
+      # loopback address, which a second attempt binds again once the first has let it go, and an
+      # address another program holds ends the attempt as held.
+      - name: Sign the host in and out through the daemon
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test voice_broker sign
+
+      # The rule a rendering follows, read from the sources as this platform names their files: a
+      # file is named by its path's components, so the files the rule allows are the same files here
+      # as on a platform whose separator is `/`.
+      - name: Hold the client and the command line to the rendering rule
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-client --test shown_rule
+
+      # The client's session over a real local connection, which on this platform is a named pipe.
+      # A pipe takes the whole frame it is offered, so the cases that need a socket to take part of
+      # one are for Unix alone; the rest, which include the rules for a send dropped inside a frame
+      # and for a bounded send that its time cuts, run here as they do on the other platforms.
+      - name: Test the client's session over the local connection
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        timeout-minutes: 20
+        run: cargo test --locked -p kr-client --test session
+
+      # The root editor's own transport on this platform. The bridge endpoint is a named pipe
+      # rather than a socket, so the client keeps one asynchronous read in flight and collects it
+      # between the reader's operations; a client that never reads cannot complete a handshake at
+      # all. The suite starts PowerShell 7 on the module files in the checkout and holds the
+      # worker's half of the handshake, so it needs no installed editor and no console.
+      - name: The PowerShell bridge client over a named pipe
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-shell-integration --test pwsh_windows
+
+      # The package a Windows host publishes for the PowerShell it has, read as a worker reads it:
+      # the shell a session would start is the host the package qualified, started by its path,
+      # the package's module is the one found by name even beside a competing module of the same
+      # name, and a package that has been moved starts its own. The suite writes into a temporary
+      # directory only and reads no profile.
+      - name: The PowerShell package a Windows host publishes
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-shell-integration --test pwsh_windows_package
+
+      # The reference bridge against a real endpoint on this platform. The published Windows
+      # address carries the pipe prefix and the endpoint layer supplies it again, so a client that
+      # passes the address through unchanged asks for a name no listener holds.
+      - name: The reference bridge over a real endpoint
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        # Quoted: a plain YAML scalar cannot end in a colon, and the filter does.
+        run: "cargo test --locked -p kr-shell-integration --lib host::scripted::"
+
+      # The repository boundary refuses every operation on this platform and names what it cannot
+      # hold. Run again on its own so a pass or a failure names this system.
+      - name: Repository boundary
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          git --version
+          cargo test --locked -p kr-project --test boundary -- --nocapture
+
+      # What a change set carries across a replacement, on the platform whose access-control lists
+      # have no counterpart on the others. No apply case runs here: the platform-independent cases
+      # are Unix-only, and the three that check what an apply carries across a Windows access-control
+      # list each need a repository tool, which the Windows repository boundary refuses to run, so
+      # they are ignored. `--all-targets` above compiles them; each runs with `--ignored` on a
+      # Windows host whose boundary runs a repository tool, which no host does yet. `--nocapture`
+      # prints that nothing ran rather than hiding it.
+      - name: Test what an apply carries across
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-changeset --test apply -- --nocapture
+
+      # The handle-based authority itself: the no-escape policy against the fixture's own tree, and
+      # what a replacement reads, writes and verifies on an object's access-control list and the
+      # account it belongs to. `--nocapture` prints every case the runner could not build the
+      # objects for, so a prerequisite it lacks is visible rather than counted as a pass.
+      - name: Test filesystem authority and access-control lists
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-transfer --lib --test authority -- --nocapture
+
+      # The transfer service's two staged paths over that authority on this platform: an upload
+      # (begin, chunks, finish and its resume, then the published file) and a download (a snapshot
+      # of a source, released into the destination the user chose). Three cases are Windows-only:
+      # they hold a payload or a destination that another program holds without sharing its
+      # deletion, as a scanner holds a file it reads. Four cases are Unix-only and absent here.
+      # Two renumber the device a recorded directory is found on, which no volume here can show: a
+      # volume keeps its serial wherever it is mounted, and its device number is the low half of
+      # that serial. One makes the staging area unwritable by its mode, which a file here has not
+      # got. One makes a payload that cannot be removed by putting a directory with a file in it
+      # under the payload's name, which an unlink refuses. The upload cases check a published
+      # file's mode on Unix only. `--nocapture` prints each case's own output, as the steps above
+      # do.
+      - name: Test uploads and downloads
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-transfer --test uploads --test downloads -- --nocapture
+
+      # A collection key belongs in the operating system's own credential store, and on this system
+      # that is the Credential Manager, which this runner's account already has. The one test that
+      # writes to it is ignored in an ordinary run and fails before it writes unless the run sets
+      # the switch that says it may, because on a person's machine that store holds their own
+      # credentials, so it runs here with --ignored and the switch is set here and on no other
+      # step. What the test writes is named for the run and taken away before the test finishes.
+      - name: A collection key is kept in this runner's credential store
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        env:
+          KR_TEST_PLATFORM_SECRET_STORE: "1"
+        run: cargo test --locked -p kr-client --lib -- --nocapture --ignored --exact sync::keys::tests::a_key_kept_in_the_platform_store_is_read_back_from_it_and_taken_away_again
+
+      # Section 24 at the worker: the durability contract, the outbox, retention, the journal-fault
+      # seam, local state and forward-only migration. The root shell each session runs is PowerShell
+      # 7 here rather than the `/bin/sh` this platform has not got, and the owner-only check reads
+      # each state directory's access-control list. One test is Unix-only and absent here: its root
+      # program is a POSIX script that turns off echo, traps the interrupt signal and reads a line at
+      # a time, and its store-side halves run in the tests below it.
+      - name: Test the persistence suite
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test persistence
+
+      # What the archive does for a crashed session on this platform: it stops the processes the
+      # worker recorded and no other, acts on no record from another boot, and names a process it
+      # could not stop. The cases that need a Unix shell are not compiled here.
+      - name: Test the archive's cleanup of a crashed session
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test archive
+
+      # The suites that drive a session through the worker's pseudo-console, and the control
+      # daemon's project, shell, privacy and description methods over a worker, one to a step. A case
+      # in them that reads a Unix terminal's output, echo or input behaviour (a Windows
+      # pseudo-console draws the screen itself, answers the terminal's queries, and holds back an
+      # unfinished sequence and a lone Escape), takes a Unix shell package, or needs Git (this
+      # platform runs none) is ignored on this platform with its reason, which `cargo test` prints
+      # beside the case. They run in the second leg, with the steps after the forwarder's.
+      - name: Test the project and workspace methods through the daemon
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test project
+
+      - name: Test a paired device's project methods
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test network_project
+
+      - name: Test the session snapshot suite
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test snapshot
+
+      - name: Test the terminal suite
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test terminal
+
+      - name: Test the session suite
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test session
+
+      - name: Test the local owner suite
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test local_owner
+
+      - name: Test the input lease suite
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test input_lease
+
+      - name: Test the fence suite
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test fence
+
+      - name: Test the desktop suite
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test desktop
+
+      - name: Test the worker's performance suite
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test performance
+
+      - name: Test the shell suite
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test shell
+
+      - name: Test the privacy suite
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test privacy
+
+      - name: Test the descriptions suite
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test descriptions
+
+      # What a native bridge recipe does on this platform: nothing. Each reconciliation refuses
+      # before anything is written in the application's directory, leaves the settings in it as
+      # they were, and records the refusal in the package's journal where the doctor reads it. The
+      # suite's one other case here names the application directories a host uses; the rest of it
+      # applies and removes recipes and is compiled for Unix only.
+      - name: Test that a native bridge recipe is refused and the refusal recorded
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test native_bridge
+
+      # How a session's closure reaches its attachments, on this platform's console: a shell that
+      # exits, a shell ended from outside, and a close that a shell ignores until the five seconds
+      # are over. Each attachment is sent how its session ended, after the output it was owed.
+      - name: Test how a session's closure reaches its attachments
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test closure
+
+      # The control daemon ended while a session is producing output. Its worker was started
+      # through the environment's scheduled task, so it is in no job the daemon was in, and goes
+      # on: the terminal attached to it keeps its output, and a replacement daemon finds it live.
+      - name: Test the daemon ended during output
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test controller_kill
+
+      # The decision a membership lease gives: an expired membership blocks organisation-mediated
+      # reads and mutations whatever the transport does, and a personal grant on a host that is
+      # exclusively organisation-managed answers to a lease.
+      - name: Test the decisions a membership lease gives
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test grants --test organisation
+
+      # An organisation member's device on a connection that stays up: once its membership lease
+      # has run out, a read and a mutation are refused, a running subscription ends, and the local
+      # owner of an exclusively managed host is held to a lease at the worker and at the daemon.
+      # The cases start a real worker, so they are ignored in an ordinary run.
+      - name: Test an expired membership on a live connection
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-controller --test network -- --ignored --exact a_members_running_subscription_ends_with_its_lease_and_a_new_lease_serves_the_device_again a_members_read_and_mutation_are_refused_on_a_connection_that_stays_up_once_its_lease_ends an_exclusive_host_holds_its_local_owner_to_a_lease_at_the_worker_and_at_the_daemon ending_exclusive_management_serves_the_local_owner_without_a_lease_and_turning_it_on_closes_it_again a_shorter_renewal_ends_the_local_owners_access_at_the_worker_when_the_new_lease_does
+
+      # The recovery bundle's write record, which a store holds an exclusive lock beside for as long
+      # as it is open: a second store for one bundle is refused here as on the other platforms.
+      - name: Test the recovery bundle store and its write record
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-client --test recovery
+
+      # The host's events reaching a page in a real window: WebView2 loads the page, which listens
+      # through the event API and says what it heard.
+      - name: Test the host's events reaching a real window
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p companion-tauri --test host_events
+
+      # The real-worker host tests under cargo, whose own job kills on close and forbids breakaway:
+      # each daemon starts its workers through the environment's scheduled task, as the shipping
+      # daemon does, so a worker is never in that job, and one started by a daemon inside nested
+      # jobs outlives them. The same suite shows the root shell running as the daemon's own account
+      # and level, an idle session starting nothing beside its shell, and the doctor saying whether
+      # the task can start workers.
+      - name: The real-worker host tests under cargo, through the environment's task
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-worker --test host
+
+      # The other Windows target the product ships on. Nothing is executed for it here; this is
+      # the compile the release baseline asks for.
+      - name: Compile for ARM64
+        if: ${{ matrix.part == 'second' }}
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          cargo check --locked -p kr-ipc -p kr-worker -p kr-controller -p kr-cli -p kr-term -p kr-project --target aarch64-pc-windows-msvc
+
+      # The desktop application itself, built and linked the way it is shipped: the interface's
+      # production bundle, and the feature that makes the executable serve it from inside itself.
+      # The compile above lints this platform's code and links nothing of the application. The
+      # build is the first leg's because the second is the longer. It is built in a directory of
+      # its own, outside the `target` directory this job saves to the cache: a release build of the
+      # application's whole dependency graph would otherwise enlarge that entry, and the
+      # repository's caches are at their limit. The time of a cold build is the cost.
+      - name: Install pnpm
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 11.14.0
+
+      # No package cache: the job's caches are the cargo one it already saves, and the repository's
+      # are at their limit.
+      - name: Install Node
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22.23.1
+          package-manager-cache: false
+
+      - name: Build the desktop application
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm -C apps/companion build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p companion-tauri --release --features custom-protocol --target-dir "$env:RUNNER_TEMP/desktop-application"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $executable = Get-Item "$env:RUNNER_TEMP/desktop-application/release/kalareach-companion.exe" -ErrorAction Stop
+          "$($executable.FullName): $($executable.Length) bytes"
+
+      # Whatever the tests wrote to the artefact directory, kept whether the run passed or not: a
+      # failure on this platform is the only evidence of how it failed here. A run whose tests
+      # wrote nothing there keeps nothing.
+      - name: Keep the test evidence
+        id: keep-the-test-evidence
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-evidence-${{ matrix.name }}
+          path: ${{ env.KR_TEST_ARTIFACTS_DIR }}
+          if-no-files-found: ignore
+
+      # The first try failed: wait, then try once more. A second failure fails the job.
+      - name: Keep the test evidence, pause before the second try
+        if: ${{ !cancelled() && steps.keep-the-test-evidence.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo "::warning title=Evidence not kept::The first try failed. Trying once more in 60 seconds."
+          sleep 60
+
+      - name: Keep the test evidence, second try
+        if: ${{ !cancelled() && steps.keep-the-test-evidence.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-evidence-${{ matrix.name }}
+          path: ${{ env.KR_TEST_ARTIFACTS_DIR }}
+          if-no-files-found: ignore
+
+      # The rust job's documentation step for this platform's own code: a doc comment on an item
+      # only Windows compiles is read by this build and no other. The crates are that step's, and
+      # kr-cli and kr-controller besides. It comes last because a step that fails here stops every
+      # later step that has no condition.
+      - name: Documentation without warnings
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: >-
+          cargo doc --locked --no-deps
+          -p companion-platform -p companion-tauri -p kr-attention -p kr-automation
+          -p kr-backup-integration -p kr-boundary-windows -p kr-cbor -p kr-changeset -p kr-cli -p kr-client
+          -p kr-conformance -p kr-controller -p kr-crypto -p kr-delivery -p kr-describe
+          -p kr-describe-model -p kr-e2e-agents
+          -p kr-e2e-m1b -p kr-faults -p kr-flush -p kr-hook -p kr-ipc -p kr-keys -p kr-loopback -p kr-pairing -p kr-perf
+          -p kr-plugin-catalogue -p kr-plugin-host -p kr-plugin-runtime -p kr-plugin-sdk
+          -p kr-plugin-service -p kr-privacy-integration -p kr-project -p kr-protocol
+          -p kr-shell-integration -p kr-sync-integration -p kr-term -p kr-transfer -p kr-transport
+          -p kr-voice -p kr-worker
+
+      - name: Save the cargo cache
+        if: ${{ success() && matrix.part == 'first' }}
+        uses: ./.github/actions/cargo-cache-save
+        with:
+          primary-key: ${{ steps.cargo-cache.outputs.primary-key }}
+          cache-hit: ${{ steps.cargo-cache.outputs.cache-hit }}
+
+      - name: Save the ARM64 build output
+        if: ${{ success() && matrix.part == 'second' }}
+        uses: ./.github/actions/cargo-cache-save
+        with:
+          primary-key: ${{ steps.arm64-cache.outputs.primary-key }}
+          cache-hit: ${{ steps.arm64-cache.outputs.cache-hit }}
+          paths: target/aarch64-pc-windows-msvc
