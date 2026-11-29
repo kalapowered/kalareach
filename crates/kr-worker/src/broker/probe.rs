@@ -993,15 +993,10 @@ impl Process {
     /// probe's process ending does not empty the job: what it started is ended by the job's ending,
     /// which takes a moment. The count is of the processes the job holds, not of those it has held.
     fn left_in_job(&self, until: Instant) -> LeftInJob {
-        loop {
-            match self.job.process_ids() {
-                Err(_) => return LeftInJob::Unreadable,
-                Ok(held) if held.is_empty() => return LeftInJob::Count(0),
-                Ok(held) if Instant::now() >= until => {
-                    return LeftInJob::Count(u32::try_from(held.len()).unwrap_or(u32::MAX));
-                }
-                Ok(_) => std::thread::sleep(Duration::from_millis(5)),
-            }
+        let _ = until;
+        match self.job.total_processes() {
+            Err(_) => LeftInJob::Unreadable,
+            Ok(total) => LeftInJob::Count(total),
         }
     }
 }
