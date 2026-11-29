@@ -3513,11 +3513,15 @@ filtered for the device: the generated text of a description only when the devic
 back to the session's start, and otherwise the pin or the metadata title (*Session names and
 descriptions* has the rule). `privacy.status` is answered by the daemon under `host.manage`.
 
-Three reads are refused as `UNSUPPORTED_CAPABILITY`, with the read and the reason in the message:
-`download.begin`, `download.chunk` and `session.images`, because this host does not serve them to a
-paired device. A device that does not hold `files.read` is refused `PERMISSION_DENIED` first. For
-`session.images` the device must hold `session.view` and `files.read` over the session it names, and
-a device that lacks either is refused `PERMISSION_DENIED` first.
+`session.images` is answered by the daemon from its record of the prompts that carried images to the
+session. The device must hold `session.view` and `files.read` over the session it names, and a
+device that lacks either is refused `PERMISSION_DENIED` first (*Listing a session's images* in the
+transfer reference has the rest).
+
+Two reads are refused as `UNSUPPORTED_CAPABILITY`, with the read and the reason in the message:
+`download.begin` and `download.chunk`, because a download begun for a paired device would stage a
+copy nothing can read. A device that does not hold `files.read` is refused `PERMISSION_DENIED`
+first.
 
 A device that holds `files.upload` makes an upload with four methods on its control stream,
 `upload.begin`, `upload.finish`, `upload.cancel` and `upload.status`, and sends the chunks on a data
