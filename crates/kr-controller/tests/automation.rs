@@ -11089,9 +11089,9 @@ fn proposals_in(environment: &kr_ipc::paths::EnvironmentPaths) -> i64 {
 /// left running whose apply node was never dispatched. The new daemon pauses the revision when it
 /// opens the journal; the run it finds running ends paused with no proposal written, and the case
 /// waits for that before the owner acts, so it shows the enable that comes after the recovery. The
-/// run waiting for a place keeps waiting. Once the owner enables the revision the waiting run starts
-/// and writes exactly one proposal, which names that run, and the run that ended paused stays
-/// paused.
+/// run waiting for a place keeps waiting. Once the owner enables the revision the waiting run
+/// starts and writes exactly one proposal, which names that run, and the run that ended paused
+/// stays paused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stored_apply_node_applies_only_after_the_owner_enables_it() {
     let host = host().await;
