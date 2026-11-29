@@ -5042,8 +5042,9 @@ mod tests {
         );
     }
 
-    /// How many rows each table of the journal at `path` holds.
-    fn row_counts(path: &std::path::Path) -> Vec<(String, i64)> {
+    /// Every row of every table of the journal at `path`, each rendered with SQLite's `quote`,
+    /// the tables in name order and the rows in the order of their text.
+    fn table_rows(path: &std::path::Path) -> Vec<(String, Vec<String>)> {
         let connection = rusqlite::Connection::open(path).expect("opens");
         let names: Vec<String> = connection
             .prepare(
@@ -5058,11 +5059,25 @@ mod tests {
         names
             .into_iter()
             .map(|name| {
+                let columns: Vec<String> = connection
+                    .prepare(&format!("SELECT name FROM pragma_table_info('{name}')"))
+                    .expect("prepares")
+                    .query_map([], |row| row.get(0))
+                    .expect("reads")
+                    .collect::<std::result::Result<_, _>>()
+                    .expect("columns");
+                let rendered = columns
+                    .iter()
+                    .map(|column| format!("quote(\"{column}\")"))
+                    .collect::<Vec<_>>()
+                    .join(" || '|' || ");
                 let rows = connection
-                    .query_row(&format!("SELECT COUNT(*) FROM \"{name}\""), [], |row| {
-                        row.get(0)
-                    })
-                    .expect("counts the rows");
+                    .prepare(&format!("SELECT {rendered} FROM \"{name}\" ORDER BY 1"))
+                    .expect("prepares")
+                    .query_map([], |row| row.get(0))
+                    .expect("reads the rows")
+                    .collect::<std::result::Result<_, _>>()
+                    .expect("rows");
                 (name, rows)
             })
             .collect()
@@ -5107,7 +5122,7 @@ mod tests {
                 !PromptMarkers::beside(&path).exists(),
                 "version {version}: no store of prompt markers beside the journal yet"
             );
-            let before = row_counts(&path);
+            let before = table_rows(&path);
 
             let store = Store::open(&path, environment()).expect("opens");
             let side = rusqlite::Connection::open(PromptMarkers::beside(&path))
@@ -5131,17 +5146,21 @@ mod tests {
                 Ok(0),
                 "version {version}: the fence reads nought"
             );
-            let after = row_counts(&path);
-            for (table, rows) in &before {
-                assert_eq!(
-                    after
-                        .iter()
-                        .find(|(name, _)| name == table)
-                        .map(|(_, rows)| *rows),
-                    Some(*rows),
-                    "version {version}: the open of the store of markers changes no row of {table}"
-                );
+            // The open adds nothing to the journal and changes no value in it, except that the
+            // step from the column version moves the recorded version to the current one.
+            let mut expected = before;
+            if version == COLUMN_VERSION {
+                let versions = expected
+                    .iter_mut()
+                    .find(|(name, _)| name == "schema_version")
+                    .expect("the journal records its version");
+                versions.1 = vec![format!("{SCHEMA_VERSION}")];
             }
+            assert_eq!(
+                table_rows(&path),
+                expected,
+                "version {version}: the open of the store of markers changes no row of the journal"
+            );
             assert_eq!(recorded_version(&path), SCHEMA_VERSION);
             assert_eq!(revision_of(&store, 1), Some(7), "version {version}");
             assert_eq!(revision_of(&store, 2), None, "version {version}");
