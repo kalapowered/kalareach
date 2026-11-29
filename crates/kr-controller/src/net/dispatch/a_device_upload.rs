@@ -106,7 +106,7 @@ fn the_walk_serves_the_upload_methods_and_the_reads_that_go_with_them() {
     }
 }
 
-/// KR-REQ-13.22: a paired device that holds every right `session.images` asks for, over a session
+/// KR-REQ-23.41: a paired device that holds every right `session.images` asks for, over a session
 /// of this host, is refused the list by name, with the code a device acts on and not the refusal
 /// the routing keeps for a method it cannot place. The route is the one `download.begin` has.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
