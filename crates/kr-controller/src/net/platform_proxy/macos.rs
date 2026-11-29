@@ -14,11 +14,24 @@ use system_configuration::dynamic_store::SCDynamicStoreBuilder;
 
 use super::{MacOsSettings, Raw, Source};
 
+/// Reads the current proxy dictionary within [`super::READ_BOUND`], on a thread of its own, and
+/// with no second read while one has not returned (see [`super::platform_read_within`]): a store that does
+/// not answer is an unreadable setting.
+pub(super) fn read() -> Raw {
+    static GATE: super::ReadGate = super::ReadGate::new();
+    super::platform_read_within(
+        &GATE,
+        super::READ_BOUND,
+        Raw::Unreadable(Source::MacOs),
+        read_store,
+    )
+}
+
 /// Reads the current proxy dictionary. A dictionary that cannot be had, or a key that holds a
 /// value of another type than the store documents, is an unreadable setting: the store cannot say
 /// the difference between an error and no settings, and a Mac with no proxy still returns a
 /// dictionary.
-pub(super) fn read() -> Raw {
+fn read_store() -> Raw {
     let unreadable = Raw::Unreadable(Source::MacOs);
     let Some(store) = SCDynamicStoreBuilder::new("kalareach").build() else {
         return unreadable;
@@ -67,14 +80,51 @@ mod tests {
     use kr_protocol::hostinfo::configuration::NetworkSelection;
     use kr_protocol::scalars::Nullable;
 
-    /// What `scutil --proxy` prints for each key of the dictionary, at the top level.
+    /// What `scutil --proxy` prints for each key of the dictionary, at the top level. The command
+    /// is given [`SCUTIL_BOUND`] to end and its output is read to at most [`SCUTIL_OUTPUT`]
+    /// bytes; one that is still running at the bound is ended and collected before the case
+    /// fails.
     fn scutil_keys() -> std::collections::BTreeMap<String, String> {
-        let output = std::process::Command::new("/usr/sbin/scutil")
+        use std::io::Read;
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        const SCUTIL_BOUND: Duration = Duration::from_secs(30);
+        const SCUTIL_OUTPUT: u64 = 1 << 20;
+        let mut child = std::process::Command::new("/usr/sbin/scutil")
             .arg("--proxy")
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
             .expect("scutil runs");
-        assert!(output.status.success(), "scutil --proxy answers");
-        String::from_utf8_lossy(&output.stdout)
+        let stdout = child.stdout.take().expect("scutil's output is piped");
+        let reader = std::thread::spawn(move || {
+            let mut text = Vec::new();
+            stdout
+                .take(SCUTIL_OUTPUT)
+                .read_to_end(&mut text)
+                .map(|_| text)
+        });
+        let deadline = Instant::now() + SCUTIL_BOUND;
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("scutil is waited for") {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                panic!("scutil --proxy did not end within {SCUTIL_BOUND:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let printed = reader
+            .join()
+            .expect("the reader of scutil's output ends")
+            .expect("scutil's output is read");
+        assert!(status.success(), "scutil --proxy answers");
+        String::from_utf8_lossy(&printed)
             .lines()
             .filter_map(|line| line.strip_prefix("  "))
             .filter(|line| !line.starts_with(' '))
@@ -102,7 +152,11 @@ mod tests {
             number("ProxyAutoDiscoveryEnable")
         );
         assert_eq!(settings.https_port, number("HTTPSPort"));
-        assert_eq!(settings.https_host.as_ref(), keys.get("HTTPSProxy"));
+        // The host may hold user information: neither value is printed when they differ.
+        assert!(
+            settings.https_host.as_ref() == keys.get("HTTPSProxy"),
+            "the reader's HTTPSProxy equals the one scutil prints (neither is shown: it may hold user information)"
+        );
         assert_eq!(
             settings.holds_exceptions,
             keys.contains_key("ExceptionsList")
