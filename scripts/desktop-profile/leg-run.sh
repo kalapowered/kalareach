@@ -29,34 +29,57 @@ status=0
 
 note() { [ "$status" -ne 0 ] || status=$1; }
 
-# The end of the run, on every exit: the half's shell is let go, the session is closed by the
-# command line (only when its shell's group holds nothing foreign), and the daemon is ended.
+# The state of the recorded session in the list file $1 (which holds closed sessions when it was asked
+# for them), or "unknown" when the file does not show that session exactly once.
+session_state() {
+    "$PY" -I "$DP_DIR/session-state.py" "$session_id" <"$1" 2>/dev/null || echo unknown
+}
+
+# The end of the run, on every exit. The session is closed by the command line, only when the product
+# has not begun its own closure and its shell's group holds nothing foreign; the shell is let go only
+# AFTER that close was answered (its exit would start the product's own closure first), and not at all
+# when the group read refuses or fails (the product would then stop the group and what is in it).
+# The daemon is ended, the table is listed, and the report is written last.
 cleanup() {
     status=$?
     trap '' EXIT
     if [ -n "$RUN_STARTED" ]; then
-        : >"$RUN/release"
+        released=yes
         if [ -n "$session_id" ]; then
-            dp_kr list --json >"$EVID/list-before-close.json" 2>&1
-            if grep -q -E '"state" *: *"closed"' "$EVID/list-before-close.json"; then
-                echo "SESSION CLOSED BY THE PRODUCT BEFORE THE LEG'S CLOSE (see list-before-close.json)"
-                closed=yes
-            fi
+            dp_kr list --json --include-closed >"$EVID/list-before-close.json" 2>&1  # guard:list-includes-closed
+            before=$(session_state "$EVID/list-before-close.json")
+            echo "session $display: state before the close: $before"
+            case "$before" in
+                closing|closed)
+                    echo "SESSION WAS ALREADY $before WHEN THE LEG READ IT: the product's own closure came first (see list-before-close.json)"
+                    closed=yes ;;
+            esac
             if [ "$closed" = no ]; then
                 group_out=$(guard_group "$shell_pgid" "$shell_pid"); rc=$?
                 echo "$group_out"
                 if [ "$rc" -eq 0 ]; then
-                    dp_kr close "$display" >"$EVID/close.txt" 2>&1 || note 6
-                    echo "session $display closed by the command line"
+                    dp_kr close "$display" >"$EVID/close.txt" 2>&1; crc=$?
+                    if [ "$crc" -eq 0 ]; then
+                        echo "session $display: the close command answered: $(head -n 1 "$EVID/close.txt")"
+                    else
+                        echo "SESSION $display: THE CLOSE COMMAND FAILED (status $crc): $(head -n 1 "$EVID/close.txt")"
+                        note 6
+                    fi
+                    dp_kr list --json --include-closed >"$EVID/list-after-close.json" 2>&1
+                    echo "session $display: state after the close: $(session_state "$EVID/list-after-close.json")"
                 else
                     note "$rc"
+                    released=no  # guard:hold-on-refusal
+                    echo "THE SHELL IS HELD, NOT RELEASED: it ends by its own bound, and the leg asks for nothing more of the session"
                 fi
             fi
         fi
+        [ "$released" = no ] || : >"$RUN/release"  # guard:release-after-close
         if [ -n "$dpid" ]; then
             guard_end_daemon "$dpid" "$DAEMON" "$RUN" || note 6
         fi
         list_run_processes
+        report
     fi
     echo "== exit status $status"
     exit "$status"
@@ -140,13 +163,15 @@ main() {
     report_remaining_browsers
     [ ! -f "$RUN/camoufox.txt" ] || cp "$RUN/camoufox.txt" "$EVID/camoufox.txt"
     cp "$RUN"/ready-* "$RUN"/closed-* "$EVID"/ 2>/dev/null
-    report
     return "$verdicts"
 }
 
 # A worker of the session is a child of the daemon: its number, or the refusal, goes to the evidence.
 worker_child_evidence() {
-    guard_worker_child "$dpid" "$WORKER" >"$EVID/worker-child.txt"
+    local out rc
+    out=$(guard_worker_child "$dpid" "$WORKER"); rc=$?
+    printf '%s\n' "$out" | tee "$EVID/worker-child.txt"
+    return "$rc"
 }
 
 wait_file() { # wait_file <file> <seconds>
@@ -189,53 +214,126 @@ page_words() {
     echo "no page within ${DP_PAGE_WAIT:-600} seconds"
 }
 
-# The processes whose command line names $1: pid, parent, group and command, one per line.
-# The table is read once. A line of awk is dropped from it: the leg's own readers name the folders
-# in their arguments, and no browser or worker is an awk.
+# The process table: pid, parent, group and command, one per line. A line of awk is dropped: the
+# leg's own readers name the folders in their arguments, and no browser or worker is an awk. A read
+# that failed prints the words below and fails: the table is then unknown, never empty.
+process_table() {
+    local table=""
+    table=$("$PS" -axo pid=,ppid=,pgid=,command=) || { echo "THE PROCESS TABLE COULD NOT BE READ"; return 1; }  # guard:table-read
+    table=$(printf '%s\n' "$table" | awk '$4 !~ /(^|\/)awk$/')  # guard:own-awk
+    printf '%s\n' "$table"
+}
+
+# The processes whose command line names $1, one per line; fails (with the words of process_table)
+# when the table could not be read.
 naming_processes() {
     local table
-    table=$("$PS" -axo pid=,ppid=,pgid=,command=)
-    table=$(printf '%s\n' "$table" | awk '$4 !~ /(^|\/)awk$/')  # guard:own-awk
+    table=$(process_table) || { echo "$table"; return 1; }
     printf '%s\n' "$table" | awk -v p="$1" 'index($0, p)'
 }
 
-# Reads the table until nothing names the run folder, or $1 seconds have passed. A worker ends once
-# its shell has ended (15 seconds at most) and every attachment has the closure (5 more), so the
-# bound is longer than the sum; the leg only reads.
+# The members of the process group $1, one per line; fails when the table could not be read.
+group_members() {
+    local table
+    table=$(process_table) || { echo "$table"; return 1; }
+    printf '%s\n' "$table" | awk -v g="$1" '$3 == g'
+}
+
+# True when the table was read and nothing names the run folder.
+quiet_now() {
+    local out
+    out=$(naming_processes "$RUN") && [ -z "$out" ]
+}
+
+# Reads the table until it is quiet, or $1 seconds have passed, and sets quiet_took. This is an
+# observation window, not a promise about the product: after a close is accepted a worker waits for
+# the closure's confirmations (5 s), the shell's grace (5 s) and drain (2 s), its servers (10 s), the
+# closure notices (5 s) and its diagnostics (2 s), about 29 s together, and then for its output to be
+# ingested, which has no bound. A worker that still stands at the end is an observed process, not
+# proof of a leak. A table that cannot be read is not quiet. The leg only reads.
 wait_quiet() {
-    local end=$((SECONDS + $1))
-    while [ "$SECONDS" -lt "$end" ] && [ -n "$(naming_processes "$RUN")" ]; do sleep 1; done  # guard:wait-for-workers
+    local start=$SECONDS end=$((SECONDS + $1))
+    while [ "$SECONDS" -lt "$end" ] && ! quiet_now; do sleep 1; done  # guard:wait-for-workers
+    quiet_took=$((SECONDS - start))
 }
 
-# After the daemon has ended: the processes that still name the run folder, read and not ended.
+# After the daemon has ended: the processes that still name the run folder, read and not ended, with
+# how long the poll waited and why it stopped. A final read that fails is unknown evidence.
 list_run_processes() {
-    wait_quiet "${DP_QUIET_WAIT:-30}"
-    naming_processes "$RUN" >"$EVID/processes-naming-the-run.txt" 2>&1
-    echo "== processes that still name the run folder (read, not ended):"
-    cat "$EVID/processes-naming-the-run.txt"
+    local listed rc
+    wait_quiet "${DP_QUIET_WAIT:-60}"
+    listed=$(naming_processes "$RUN"); rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "== waited $quiet_took s: $listed"
+        echo "UNKNOWN: $listed" >"$EVID/processes-naming-the-run.txt"
+        echo "== processes that still name the run folder: UNKNOWN (no claim about what remains)"
+        note 6
+    elif [ -z "$listed" ]; then
+        echo "== waited $quiet_took s: nothing names the run folder"
+        : >"$EVID/processes-naming-the-run.txt"
+        echo "== processes that still name the run folder (read, not ended): none"
+    else
+        echo "== waited $quiet_took s: the bound of ${DP_QUIET_WAIT:-60} s passed"
+        printf '%s\n' "$listed" >"$EVID/processes-naming-the-run.txt"
+        echo "== processes that still name the run folder (read, not ended):"
+        cat "$EVID/processes-naming-the-run.txt"
+    fi
 }
 
-# After both browsers were closed: the processes that still name the profile folders.
+# After both browsers were closed: the processes that still name the profile folders, and the members
+# of each browser's own process group (a helper whose arguments name no folder is found that way). A
+# read that fails is unknown, and a browser in the session shell's group has no group of its own.
 report_remaining_browsers() {
+    local listed members name group remain=no
     echo "== processes that name the profile folders after both browsers were closed:"
-    naming_processes "$RUN/profiles" | tee "$EVID/after-close-processes.txt"
-    [ -s "$EVID/after-close-processes.txt" ] && echo "BROWSER PROCESSES REMAIN (listed above; Playwright owns their end, the leg leaves them)"
+    if listed=$(naming_processes "$RUN/profiles"); then
+        [ -z "$listed" ] || remain=yes
+    else
+        listed="UNKNOWN: $listed"
+        note 6
+    fi
+    : >"$EVID/after-close-processes.txt"
+    [ -z "$listed" ] || printf '%s\n' "$listed" | tee "$EVID/after-close-processes.txt"
+    echo "== members of the browsers' own process groups after both browsers were closed:"
+    : >"$EVID/after-close-groups.txt"
+    for name in chromium firefox; do
+        group=$(cat "$EVID/$name-group.txt" 2>/dev/null)
+        case "$group" in ''|*[!0-9]*) continue ;; esac
+        [ "$group" -gt 1 ] || continue
+        if [ "$group" = "$shell_pgid" ]; then echo "the $name browser shares the session shell's group: its group is not listed"; continue; fi  # guard:own-group
+        if members=$(group_members "$group"); then
+            [ -z "$members" ] || { printf '%s\n' "$members" | tee -a "$EVID/after-close-groups.txt"; remain=yes; }
+        else
+            echo "UNKNOWN: $members" | tee -a "$EVID/after-close-groups.txt"
+            note 6
+        fi
+    done
+    [ "$remain" = no ] || echo "BROWSER PROCESSES REMAIN (listed above; Playwright owns their end, the leg leaves them)"
 }
 
-# The main process of the browser called $1: its arguments name the profile folder, and it is not a
-# helper (a Chromium helper has --type= or is the crash handler, a Firefox one -contentproc).
+# The line of the main process of the browser called $1 (pid, parent, group, command): its arguments
+# name the profile folder, and it is not a helper (a Chromium helper has --type= or is the crash
+# handler, a Firefox one -contentproc).
+browser_main_line() {
+    local table
+    table=$(naming_processes "$RUN/profiles/$1") || return 1
+    printf '%s\n' "$table" | awk '!index($0, "--type=") && !index($0, "-contentproc") && !index($0, "crashpad") {print; exit}'
+}
+
 browser_main_pid() {
-    naming_processes "$RUN/profiles/$1" | awk '!index($0, "--type=") && !index($0, "-contentproc") && !index($0, "crashpad") {print $1; exit}'
+    browser_main_line "$1" | awk '{print $1}'
 }
 
 # Reads and pictures for one browser, from outside the session. Writes its verdict to the evidence.
 capture() {
-    local name=$1 pid why="" verdict loaded=no
+    local name=$1 pid line why="" verdict loaded=no
     if ! wait_page "$name" "${DP_PAGE_WAIT:-600}"; then
         why="the page did not load: $(page_words "$name")"
     else
         loaded=yes
-        pid=$(browser_main_pid "$name")
+        line=$(browser_main_line "$name")
+        pid=$(printf '%s\n' "$line" | awk '{print $1}')
+        printf '%s\n' "$line" | awk '{print $3}' >"$EVID/$name-group.txt"
         naming_processes "$RUN/profiles/$name" >"$EVID/$name-processes.txt"
         if [ -z "$pid" ]; then why="no process of the browser was found by its profile folder"; fi
         if [ -n "$pid" ]; then
@@ -259,11 +357,20 @@ capture() {
     [ -z "$why" ]
 }
 
+# The row's evidence, written by the end of the run after the last listing: the verdicts, what remained
+# after both browsers were closed, and what still named the run folder after the daemon's end.
 report() {
     {
         echo "browsers half, row evidence"
+        [ ! -s "$EVID/stop.txt" ] || echo "stopped: $(head -c 300 "$EVID/stop.txt")"
         cat "$EVID/chromium-verdict.txt" "$EVID/firefox-verdict.txt" 2>/dev/null
         echo "camoufox: $(cat "$EVID/camoufox.txt" 2>/dev/null)"
+        echo "processes that named the profile folders after both browsers were closed:"
+        cat "$EVID/after-close-processes.txt" 2>/dev/null
+        echo "members of the browsers' own process groups after both browsers were closed:"
+        cat "$EVID/after-close-groups.txt" 2>/dev/null
+        echo "processes that still named the run folder after the daemon's end:"
+        cat "$EVID/processes-naming-the-run.txt" 2>/dev/null
         echo "not covered by this leg: the simulator half, the Parallels guest, the shipped launchd path"
     } | tee "$EVID/report.txt"
 }
