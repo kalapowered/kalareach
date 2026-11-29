@@ -2906,8 +2906,17 @@ async fn a_stop_whose_clear_is_refused_answers_with_the_stores_words() {
     );
     drop(fault);
     released(device).await;
-    // The host used the first invitation's code up, so the retry comes with a new invitation: it
-    // writes its own file over the stopped one.
+    // The host still offers the first invitation, and its code was spent on the attempt that was
+    // stopped; the owner withdraws it and issues another, and the retry with that one writes its
+    // own file over the stopped one.
+    calls::cancel(
+        real.environment,
+        &mut real.client,
+        real.invited.invitation_id,
+        false,
+    )
+    .await
+    .expect("the owner withdraws the first invitation");
     let again = invite_code(
         real.environment,
         &mut real.client,
