@@ -123,8 +123,8 @@ pub async fn run(
 
     // Armed before the first question: on Windows, Ctrl-C and Ctrl-Break end the process by the
     // default handler until this, which skips every destructor.
+    #[allow(unused_mut)]
     let mut interrupt = Interrupt::install()?;
-    interrupt.arm()?;
     let mut dialogue = Dialogue {
         interrupt,
         stage: Stage::Asking,
