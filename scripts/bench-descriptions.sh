@@ -88,6 +88,13 @@ chmod +x "$binary" "$inference"
 
 echo "=== assets ==="
 manifest="$run_dir/manifest.tsv"
+# With KR_DESCRIBE_OFFLINE=1 a model file is only ever used as it stands: one that is missing, of the wrong size or
+# of the wrong digest ends the run before anything is removed, fetched or moved, so a measured window never
+# changes its own weights.
+offline_refusal() {
+  echo "$1: not held and verified, and this run is offline" >&2
+  exit 2
+}
 "$binary" --manifest "${profile_args[@]}" > "$manifest"
 while IFS=$'\t' read -r name url bytes digest; do
   [ -z "$name" ] && continue
@@ -101,9 +108,11 @@ while IFS=$'\t' read -r name url bytes digest; do
       echo "$name: already held and verified ($bytes bytes)"
       continue
     fi
+    [ "${KR_DESCRIBE_OFFLINE:-}" = 1 ] && offline_refusal "$name"
     echo "$name: cached copy does not match $digest, fetching again"
     rm -f "${target:?}"
   fi
+  [ "${KR_DESCRIBE_OFFLINE:-}" = 1 ] && offline_refusal "$name"
   echo "$name: fetching $bytes bytes from $url"
   rm -f "${target:?}.partial"
   curl --fail --location --show-error --silent --retry 3 --output "$target.partial" "$url"

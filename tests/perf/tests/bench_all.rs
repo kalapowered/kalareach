@@ -525,3 +525,163 @@ fn the_other_steps_neither_build_the_bundles_nor_run_the_spec() {
         "{calls}"
     );
 }
+
+// B9: an offline run of the descriptions benchmark never removes or fetches a model file.
+
+/// What a run of `scripts/bench-descriptions.sh` did, on a cache the case set up.
+struct Descriptions {
+    directory: tempfile::TempDir,
+}
+
+/// The five bytes `hello`, and their digest.
+const WEIGHTS_DIGEST: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+impl Descriptions {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().expect("a directory");
+        for each in ["checkout/scripts", "bin", "cache", "target/release", "tmp"] {
+            std::fs::create_dir_all(directory.path().join(each)).expect("a directory");
+        }
+        std::fs::copy(
+            repository().join("scripts/bench-descriptions.sh"),
+            directory
+                .path()
+                .join("checkout/scripts/bench-descriptions.sh"),
+        )
+        .expect("the script");
+        let bin = directory.path().join("bin");
+        // The three programs that remove or fetch a file only record what they were asked, and never do it.
+        for name in ["rm", "curl", "mv"] {
+            kr_ipc::testing::place_script(
+                &bin.join(name),
+                &format!("#!/bin/sh\necho \"{name} $*\" >> \"$STAND_IN_STATE/removals\"\n"),
+            );
+        }
+        kr_ipc::testing::place_script(&bin.join("cargo"), "#!/bin/sh\nexit 0\n");
+        let release = directory.path().join("target/release");
+        kr_ipc::testing::place_script(
+            &release.join("kr-describe-bench"),
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *--manifest*) printf 'w.gguf\\thttps://example.invalid/w\\t5\\t{WEIGHTS_DIGEST}\\n' ;; esac\nexit 0\n"
+            ),
+        );
+        kr_ipc::testing::place_script(
+            &release.join("kr-describe-inference"),
+            "#!/bin/sh\nexit 0\n",
+        );
+        Descriptions { directory }
+    }
+
+    fn weights(&self) -> PathBuf {
+        self.directory.path().join("cache/w.gguf")
+    }
+
+    fn removals(&self) -> String {
+        std::fs::read_to_string(self.directory.path().join("removals")).unwrap_or_default()
+    }
+
+    fn run(&self, offline: bool) -> (Option<i32>, String) {
+        let mut command = Command::new("/bin/bash");
+        command
+            .arg(
+                self.directory
+                    .path()
+                    .join("checkout/scripts/bench-descriptions.sh"),
+            )
+            .env(
+                "PATH",
+                format!(
+                    "{}:/usr/bin:/bin:/usr/sbin:/sbin",
+                    self.directory.path().join("bin").display()
+                ),
+            )
+            .env("KR_DESCRIBE_CACHE", self.directory.path().join("cache"))
+            .env("CARGO_TARGET_DIR", self.directory.path().join("target"))
+            .env("STAND_IN_STATE", self.directory.path())
+            .env_remove("KR_DESCRIBE_OFFLINE")
+            .stdin(std::process::Stdio::null());
+        if offline {
+            command.env("KR_DESCRIBE_OFFLINE", "1");
+        }
+        let output = command.output().expect("the script runs");
+        (
+            output.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        )
+    }
+
+    fn partial_exists(&self) -> bool {
+        self.directory.path().join("cache/w.gguf.partial").exists()
+    }
+}
+
+const OFFLINE_REFUSAL: &str = "w.gguf: not held and verified, and this run is offline";
+
+#[test]
+fn an_offline_run_refuses_a_corrupt_copy_of_the_right_size_and_leaves_it() {
+    let case = Descriptions::new();
+    std::fs::write(case.weights(), "HELLO").expect("a copy");
+    let (status, printed) = case.run(true);
+    assert_eq!(status, Some(2), "{printed}");
+    assert!(printed.contains(OFFLINE_REFUSAL), "{printed}");
+    assert_eq!(
+        std::fs::read_to_string(case.weights()).expect("the copy"),
+        "HELLO"
+    );
+    assert_eq!(case.removals(), "", "nothing was removed, fetched or moved");
+}
+
+#[test]
+fn an_offline_run_refuses_a_copy_of_the_wrong_size_and_leaves_it() {
+    let case = Descriptions::new();
+    std::fs::write(case.weights(), "hi").expect("a copy");
+    let (status, printed) = case.run(true);
+    assert_eq!(status, Some(2), "{printed}");
+    assert!(printed.contains(OFFLINE_REFUSAL), "{printed}");
+    assert_eq!(
+        std::fs::read_to_string(case.weights()).expect("the copy"),
+        "hi"
+    );
+    assert!(!case.partial_exists());
+    assert_eq!(case.removals(), "", "nothing was removed, fetched or moved");
+}
+
+#[test]
+fn an_offline_run_refuses_a_missing_file_and_makes_nothing() {
+    let case = Descriptions::new();
+    let (status, printed) = case.run(true);
+    assert_eq!(status, Some(2), "{printed}");
+    assert!(printed.contains(OFFLINE_REFUSAL), "{printed}");
+    assert!(!case.weights().exists() && !case.partial_exists());
+    assert_eq!(case.removals(), "", "nothing was removed, fetched or moved");
+}
+
+#[test]
+fn an_offline_run_goes_on_with_a_verified_copy() {
+    let case = Descriptions::new();
+    std::fs::write(case.weights(), "hello").expect("a copy");
+    let (status, printed) = case.run(true);
+    assert_eq!(status, Some(0), "{printed}");
+    assert!(
+        printed.contains("w.gguf: already held and verified (5 bytes)"),
+        "{printed}"
+    );
+    assert_eq!(case.removals(), "");
+}
+
+#[test]
+fn a_run_that_is_not_offline_still_fetches_a_corrupt_copy() {
+    let case = Descriptions::new();
+    std::fs::write(case.weights(), "HELLO").expect("a copy");
+    let (_, printed) = case.run(false);
+    assert!(printed.contains("cached copy does not match"), "{printed}");
+    assert!(
+        case.removals().contains("curl "),
+        "the stand-in fetch was asked for: {}",
+        case.removals()
+    );
+}
