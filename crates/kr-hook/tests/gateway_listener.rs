@@ -18,9 +18,12 @@ use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use common::LIVENESS;
+use common::client_state;
 use common::credential::LaunchCredential;
-use common::gateway::{COMMAND, Gateway, Launched, directory_of, eventually};
+use common::gateway::{COMMAND, Gateway, Launched, Ledger, directory_of, eventually};
 use common::session::session;
+#[cfg(target_os = "linux")]
+use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
 use kr_protocol::ids::ApplicationInstanceId;
 use kr_protocol::root::CommandBackend;
 
@@ -37,7 +40,11 @@ struct Up {
 }
 
 fn up() -> Up {
-    let shell = Gateway::new();
+    up_in(Gateway::new())
+}
+
+/// The same launch, in a session the caller built.
+fn up_in(shell: Gateway) -> Up {
     let created = shell.placed.host.root().join("created");
     std::fs::create_dir(&created).expect("the folder of the creation record");
     shell
@@ -263,25 +270,67 @@ fn kr_req_12_14_no_registration_record_or_address_a_launch_publishes_carries_its
     assert!(urls >= 1, "the terminal's URL was among what was read");
 }
 
-/// The environment of one process, as `(name, value)` pairs, from the process's own record in
-/// `/proc`. The cases that read it print a variable's name and never its value.
+/// The entries of the environment of the process that `recorded` names, as the kernel keeps them in
+/// `/proc`, each entry whole (`NAME=value`, or a text with no `=`).
+///
+/// The process's directory is opened once. The start identity that the case recorded is checked
+/// against the directory's own `stat`, and the environment is read through the same directory
+/// handle, so what is read is the process whose identity was checked, whatever number the system
+/// has given since. A process that has ended is a failed read and not an empty environment: its
+/// directory no longer opens, or it answers no environment, or its start does not match. An
+/// environment that is read and is empty is also refused, since a process the case started has at
+/// least what the launch passed it. A failure prints the process's number and never an entry.
 #[cfg(target_os = "linux")]
-fn environment_of(pid: u64) -> Vec<(String, Vec<u8>)> {
-    std::fs::read(format!("/proc/{pid}/environ"))
-        .expect("the process's environment is readable")
+fn environment_of(recorded: &ProcessStartIdentity) -> Vec<Vec<u8>> {
+    use rustix::fs::{CWD, Mode, OFlags, openat};
+    use std::io::Read as _;
+
+    let pid = recorded.pid.get();
+    let directory = openat(
+        CWD,
+        format!("/proc/{pid}"),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .unwrap_or_else(|error| panic!("the directory of process {pid} opens: {error}"));
+    let read = |name: &str| -> std::io::Result<Vec<u8>> {
+        let file = openat(
+            &directory,
+            name,
+            OFlags::RDONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let mut bytes = Vec::new();
+        std::fs::File::from(file).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let stat = String::from_utf8_lossy(&read("stat").unwrap_or_else(|error| {
+        panic!("the start of process {pid} is read through its directory: {error}")
+    }))
+    .into_owned();
+    let started: Option<u64> = stat
+        .rfind(')')
+        .and_then(|close| stat.get(close + 1..))
+        .and_then(|rest| rest.split_whitespace().nth(19))
+        .and_then(|ticks| ticks.parse().ok());
+    assert!(
+        recorded.source == ProcessStartSource::LinuxProcStat
+            && stat.split_whitespace().next() == Some(pid.to_string().as_str())
+            && started == Some(recorded.start_value.get()),
+        "the directory of process {pid} is the process whose start the case recorded"
+    );
+    let environment = read("environ")
+        .unwrap_or_else(|error| panic!("the environment of process {pid} is read: {error}"));
+    let entries: Vec<Vec<u8>> = environment
         .split(|byte| *byte == 0)
         .filter(|entry| !entry.is_empty())
-        .map(|entry| {
-            let at = entry
-                .iter()
-                .position(|byte| *byte == b'=')
-                .unwrap_or(entry.len());
-            (
-                String::from_utf8_lossy(&entry[..at]).into_owned(),
-                entry.get(at + 1..).unwrap_or_default().to_vec(),
-            )
-        })
-        .collect()
+        .map(<[u8]>::to_vec)
+        .collect();
+    assert!(
+        !entries.is_empty(),
+        "the environment of process {pid} was read, and it ended or holds nothing"
+    );
+    entries
 }
 
 /// KR-REQ-12.14: the credential is in no argument of the terminal, the server or what the server
@@ -292,15 +341,21 @@ fn environment_of(pid: u64) -> Vec<(String, Vec<u8>)> {
 /// What is read, of a launch that is up: the arguments of the terminal, which the launcher
 /// became; of the one server the backend started for it; and of each process the session records
 /// below the server, each from the process listing, asked for that one process by its number. On
-/// Linux, the environment of the terminal and of the server, from each process's own record in
-/// `/proc`; a failed assertion names the variable and never prints a value. And the record of
-/// creations that the worker's places of creation (the server's start, the backend's probe)
-/// write before they make a process, which holds what ended before the case reads. The credential
-/// is searched for in all its forms. The control for the reading is the terminal's own arguments,
-/// which hold the terminal's address as the product passes it, where a credential in a URL would
-/// be, the server's, which hold the server's own mode, the terminal's environment, which holds
-/// what the shell exported, and the creation record, which holds the server's start. The control
-/// for the search is each form planted in a text of its own.
+/// Linux, the environment of the terminal and of the server, each entry whole (names and entries
+/// with no `=` too), read through one handle on the process's directory in `/proc`, opened once
+/// and checked against the start identity that the case recorded for the process (the session's
+/// record for the server, the case's own reading for the terminal); a process that has ended is a
+/// failed read, and a failed assertion prints a variable's name only where the name does not hold
+/// the credential, and never a value. And the record of creations that the worker's places of
+/// creation write before they make a process: in this launch it holds the server's start, the
+/// one creation the case begins the record before, and no probe, question or check, which this
+/// launch does not run. The credential is searched for in all its forms. The control for the
+/// reading is the terminal's own arguments, which hold the terminal's address as the product
+/// passes it, where a credential in a URL would be, the server's, which hold the server's own
+/// mode, the terminal's environment, which holds the variable the shell exported, the server's
+/// environment, which holds the variable its start passes (the command it runs), and the creation
+/// record, which holds the server's start. The control for the search is each form planted in a
+/// text of its own.
 ///
 /// Not read: the launcher's arguments before it became the terminal (the shell's answer sets
 /// them, and the case for the addresses reads that answer), a process the terminal starts (the
@@ -317,6 +372,11 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_the_terminal_the_server_or_w
         );
     }
     let terminal_process = u64::from(up.launched.child.id());
+    // The terminal's start, recorded while the case holds the child, which it does not collect
+    // before the launch is dropped.
+    #[cfg(target_os = "linux")]
+    let terminal_identity = kr_ipc::identity::process_start_identity(up.launched.child.id())
+        .expect("the terminal's start identity");
     let terminal = arguments_of(terminal_process);
     let gateway = format!("unix://{}", up.directory().join("gw.sock").display());
     assert!(
@@ -353,29 +413,36 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_the_terminal_the_server_or_w
     #[cfg(target_os = "linux")]
     {
         let exported = &up.answer.environment[0];
-        for (what, process) in [
-            ("the terminal", terminal_process),
-            ("the server", server_process),
+        // What each environment must hold for the read to count: the variable the shell exported
+        // for the terminal, and the variable the server's start passes for the server, which it
+        // takes the command it runs from.
+        let passed = format!("STAND_IN_COMMAND={COMMAND}");
+        for (what, identity, control) in [
+            (
+                "the terminal",
+                &terminal_identity,
+                format!("{}={}", exported.name, exported.value),
+            ),
+            ("the server", &servers[0], passed),
         ] {
-            let environment = environment_of(process);
-            if what == "the terminal" {
+            let environment = environment_of(identity);
+            assert!(
+                environment
+                    .iter()
+                    .any(|entry| entry.as_slice() == control.as_bytes()),
+                "the control: the environment of {what} holds the variable it was given at its start"
+            );
+            for (index, entry) in environment.iter().enumerate() {
+                let at = entry.iter().position(|byte| *byte == b'=');
+                let name = &entry[..at.unwrap_or(entry.len())];
                 assert!(
-                    environment.iter().any(|(name, value)| {
-                        *name == exported.name && value.as_slice() == exported.value.as_bytes()
-                    }),
-                    "the control: the environment of {what} holds {} as the shell exported it",
-                    exported.name
-                );
-            } else {
-                assert!(
-                    !environment.is_empty(),
-                    "the control: the environment of {what} was read"
-                );
-            }
-            for (name, value) in &environment {
-                assert!(
-                    up.credential.found_in(value).is_none(),
-                    "the variable {name} of the environment of {what} holds the credential"
+                    up.credential.found_in(entry).is_none(),
+                    "entry {index} of the environment of {what} holds the credential (its name: {})",
+                    if at.is_some() && up.credential.found_in(name).is_none() {
+                        String::from_utf8_lossy(name).into_owned()
+                    } else {
+                        "not printed, since it may hold the credential or is no variable".to_owned()
+                    }
                 );
             }
         }
@@ -401,127 +468,97 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_the_terminal_the_server_or_w
     }
 }
 
-/// Everything the session's view is sent until `stop` says that an announcement is the last one
-/// wanted, serialised, and the announcements themselves. An announcement is serialised as the JSON
-/// it travels as, output as its bytes, and anything else as its debug text.
-fn told_until(
-    shell: &Gateway,
-    stop: impl Fn(&kr_protocol::projection::AgentInstanceEvent) -> bool,
-) -> (
-    Vec<(&'static str, Vec<u8>)>,
-    Vec<kr_protocol::projection::AgentInstanceEvent>,
-) {
-    use kr_worker::output::OutputDelivery;
-
-    let mut stream = shell.view.stream.lock().expect("the view's stream");
-    let mut told = Vec::new();
-    let mut announced = Vec::new();
-    shell.runtime.block_on(async {
-        loop {
-            let Ok(Some(delivery)) = tokio::time::timeout(LIVENESS, stream.recv()).await else {
-                panic!("the view was not told what the case waits for");
-            };
-            stream.written(delivery.len());
-            match delivery {
-                OutputDelivery::AgentInstance { event, .. } => {
-                    told.push((
-                        "an instance announcement",
-                        serde_json::to_vec(&*event).expect("an announcement is JSON"),
-                    ));
-                    let last = stop(&event);
-                    announced.push(*event);
-                    if last {
-                        return;
-                    }
-                }
-                OutputDelivery::Bytes { bytes, .. } | OutputDelivery::Screen { bytes, .. } => {
-                    told.push(("terminal output", bytes.to_vec()));
-                }
-                other => told.push(("another delivery", format!("{other:?}").into_bytes())),
-            }
-        }
-    });
-    (told, announced)
-}
-
 /// What a paired device pulls of one instance while it is up, as the worker's methods answer it:
 /// the answers of `agent.snapshot`, `agent.capabilities`, `agent.commands`,
 /// `agent.approval.inspect` (for each pending resource, and for one the broker does not hold, whose
-/// refusal is the answer) and `agent.instances`. Each is made with the broker's own function that
-/// serves the method, and the answer is serialised as the JSON it travels as (a refusal as its
-/// debug text). What the service adds around an answer, its frame, is not read.
-fn pulled(shell: &Gateway, instance: ApplicationInstanceId) -> Vec<(&'static str, Vec<u8>)> {
-    use kr_protocol::agent::{
-        AgentApprovalInspectParams, AgentCapabilitiesParams, AgentCommandsParams,
-        AgentSnapshotParams,
-    };
-    use kr_protocol::ids::PendingResourceId;
-    use kr_protocol::scalars::{Nullable, Uuid};
-    use kr_worker::history_filter::{HistoryFilter, ViewerScope};
-
-    fn json<T: serde::Serialize, E: std::fmt::Debug>(answer: Result<T, E>) -> Vec<u8> {
-        match answer {
-            Ok(answer) => serde_json::to_vec(&answer).expect("an answer is JSON"),
-            Err(refusal) => format!("{refusal:?}").into_bytes(),
-        }
-    }
-
-    let subject = || kr_worker::broker::subject(session(), instance);
-    let filter = HistoryFilter::new(ViewerScope::owner());
-    let broker = &shell.broker;
-    let snapshot = broker.agent_snapshot(
-        &AgentSnapshotParams {
-            subject: subject(),
-            from_node: Nullable::null(),
-        },
-        &filter,
-        kr_protocol::limits::MAX_CONTROL_FRAME_LEN,
-    );
-    let capabilities = broker.agent_capabilities(&AgentCapabilitiesParams { subject: subject() });
-    let commands = broker.agent_commands(&AgentCommandsParams { subject: subject() });
+/// refusal is the answer) and `agent.instances`. The first four are made with the broker's own
+/// function that serves the method; `agent.instances` is the whole result the worker's service
+/// returns to a local client over its own endpoint, the page of agent resources included. Each
+/// answer is serialised as JSON (a refusal as its debug text). What the service adds around an
+/// answer, its frame, is not read.
+///
+/// The session's package decodes approvals, so the inspection of a pending resource answers with
+/// its record, and that record is searched. What is refused in this launch is the inspection of a
+/// resource the broker does not hold, and the case asserts that refusal.
+fn pulled(shell: &Gateway, instance: ApplicationInstanceId) -> client_state::Read {
+    let mut pulled = client_state::pulled_from_the_broker(&shell.broker, instance, true);
+    let result = agent_instances(shell);
     assert!(
-        snapshot.is_ok() && capabilities.is_ok() && commands.is_ok(),
-        "the control: the worker answers the three methods for a running instance"
-    );
-    let mut pulled = vec![
-        ("the answer to agent.snapshot", json(snapshot)),
-        ("the answer to agent.capabilities", json(capabilities)),
-        ("the answer to agent.commands", json(commands)),
-    ];
-    let mut pending: Vec<PendingResourceId> = broker
-        .pending_resources()
-        .iter()
-        .map(|resource| resource.resource_id)
-        .collect();
-    let absent = PendingResourceId::new(Uuid::from_bytes([0xab; 16]));
-    pending.push(absent);
-    for resource_id in pending {
-        let inspected = broker.inspect_approval(
-            &AgentApprovalInspectParams {
-                subject: subject(),
-                resource_id,
-            },
-            &filter,
-        );
-        assert!(
-            resource_id != absent || inspected.is_err(),
-            "the control: a resource the broker does not hold is refused"
-        );
-        pulled.push(("the answer to agent.approval.inspect", json(inspected)));
-    }
-    let instances = shell.view.runtime.session().agent_instances();
-    assert!(
-        instances
+        result
+            .agent_instances
             .instances
             .iter()
             .any(|listed| listed.application_instance_id == instance),
         "the control: the list of instances holds the running one"
     );
+    assert!(
+        shell.broker.resource_snapshot().resources.is_empty()
+            || !result.agent_resources.resources.is_empty(),
+        "the control: the page of resources holds what the broker holds"
+    );
     pulled.push((
         "the answer to agent.instances",
-        serde_json::to_vec(&instances).expect("the list is JSON"),
+        serde_json::to_vec(&result).expect("the result is JSON"),
     ));
     pulled
+}
+
+/// The result of `agent.instances` as the worker's service answers a local client of the session:
+/// the call goes over the service's own endpoint, so the page of agent resources the service
+/// cuts and the list of instances are both in what is returned.
+fn agent_instances(shell: &Gateway) -> kr_protocol::recovery::AgentInstancesResult {
+    use kr_ipc::client::LocalClient;
+    use kr_protocol::hello::ReceiveLimits;
+    use kr_protocol::ids::BuildId;
+    use kr_protocol::local::LocalClientKind;
+    use kr_protocol::method::Method;
+    use kr_protocol::recovery::{AgentInstancesParams, AgentInstancesResult};
+    use kr_protocol::scalars::Nullable;
+    use kr_protocol::session::DisplayNumber;
+
+    let service = shell
+        .service
+        .as_ref()
+        .expect("the session is served by a worker service");
+    let endpoint = shell
+        .placed
+        .host
+        .environment()
+        .worker_endpoint(DisplayNumber::new(1))
+        .expect("the service's endpoint");
+    shell.runtime.block_on(async {
+        let listener = kr_ipc::endpoint::Listener::bind(&endpoint).expect("the endpoint binds");
+        tokio::spawn(std::sync::Arc::clone(service).serve(listener));
+        let mut client = tokio::time::timeout(
+            LIVENESS,
+            LocalClient::connect_receiving(
+                &endpoint,
+                LocalClientKind::Cli,
+                BuildId::new("kr-hook-test/0").expect("a build identifier"),
+                ReceiveLimits::default(),
+            ),
+        )
+        .await
+        .expect("the service answers a local client in time")
+        .expect("a local client connects");
+        let answer = tokio::time::timeout(
+            LIVENESS,
+            client.request(
+                Method::AgentInstances,
+                &AgentInstancesParams {
+                    session_id: session(),
+                    agent_resources_from: Nullable::null(),
+                },
+            ),
+        )
+        .await
+        .expect("the service answers agent.instances in time")
+        .expect("the call reaches the service")
+        .expect("the service serves agent.instances");
+        answer
+            .to_typed::<AgentInstancesResult>()
+            .expect("the result decodes")
+    })
 }
 
 /// KR-REQ-12.14: the credential is in no record a client is told of a launch, and in no answer a
@@ -532,17 +569,34 @@ fn pulled(shell: &Gateway, instance: ApplicationInstanceId) -> Vec<(&'static str
 /// the JSON they travel as, the resource events, any other delivery as its debug text, and the
 /// output the session streams, which this launch's terminal does not write: its output is read by
 /// the case for the addresses, from the file the harness keeps); the answers a paired device pulls
-/// while the launch is up (`pulled`); and the launch profile the broker holds for the instance (as
-/// JSON), the instance's binding, the live bindings, the pending resources and the resource
-/// snapshot. The credential is searched for in all its forms. The control for the search is each
-/// form planted in a text of its own, and the control for the reading is that the view was told the
-/// instance began and ended, each pulled method answers, and the profile names the arguments the
-/// program ran, which hold the terminal's address. Not read: the frames the worker's service
-/// writes around these answers, what the controller sends over the transport, the controller's
-/// attention and push items, and anything on Windows, where no gateway runs.
+/// while the launch is up (`pulled`: `agent.instances` as the service returns it whole, the other
+/// four as the broker's functions answer them); and the launch profile the broker holds for the
+/// instance (as JSON), the instance's binding, the live bindings, the pending resources and the
+/// resource snapshot. The credential is searched for in all its forms, in three scans in this
+/// order: what the broker holds, what is pulled, and what the view is told. The control for the
+/// search is each form planted in a text of its own, and the control for the reading is that the
+/// view was told the instance began and ended, the pending approval's inspection answers with its
+/// record while the inspection of a resource the broker does not hold is refused, and the profile
+/// names the arguments the program ran, which hold the terminal's address.
+///
+/// In this launch the session's package decodes approvals and the session is served by a worker
+/// service. The instance's start summary stays in the session's live list, so a credential in it
+/// is found by the scan of what is pulled; the end summary leaves that list, so a credential in it
+/// is found only by the scan of what the view is told.
+///
+/// Not read: the frames the worker's service writes around these answers, what the controller
+/// sends over the transport, the controller's attention and push items, and anything on Windows,
+/// where no gateway runs.
 #[test]
 fn kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_launch() {
-    let mut up = up();
+    // A session served by a worker service, whose package decodes approvals: the inspection of a
+    // pending approval answers, and `agent.instances` can be pulled whole.
+    let mut up = up_in(Gateway::shaped(
+        true,
+        "",
+        Ledger::Service,
+        &kr_worker::broker::connectors::fixture::Shape::codex_backend_answering(),
+    ));
     for (form, planted) in up.credential.planted() {
         assert_eq!(
             up.credential.found_in(&planted),
@@ -550,7 +604,7 @@ fn kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_launch() {
             "the search finds the {form} form of a credential"
         );
     }
-    let (mut told, began) = told_until(&up.shell, |_| true);
+    let (mut told, began) = client_state::told_until(&up.shell.runtime, &up.shell.view, |_| true);
     let instance = began[0].instance.application_instance_id;
     assert!(
         !began[0].instance.ended_at.is_present(),
@@ -568,7 +622,7 @@ fn kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_launch() {
         "the profile holds the arguments the program ran: {:?}",
         profile.arguments
     );
-    let mut held: Vec<(&str, Vec<u8>)> = vec![
+    let held: Vec<(&str, Vec<u8>)> = vec![
         (
             "the launch profile",
             serde_json::to_vec(&profile).expect("a profile is JSON"),
@@ -590,11 +644,13 @@ fn kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_launch() {
             format!("{:?}", up.shell.broker.resource_snapshot()).into_bytes(),
         ),
     ];
-    held.extend(pulled(&up.shell, instance));
+    let pulled = pulled(&up.shell, instance);
 
     let _ = up.launched.child.kill();
     let _ = up.launched.ends();
-    let (rest, ended) = told_until(&up.shell, |event| event.instance.ended_at.is_present());
+    let (rest, ended) = client_state::told_until(&up.shell.runtime, &up.shell.view, |event| {
+        event.instance.ended_at.is_present()
+    });
     told.extend(rest);
     assert!(
         ended
@@ -602,12 +658,28 @@ fn kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_launch() {
             .is_some_and(|event| event.instance.ended_at.is_present()),
         "the view was told the instance ended"
     );
-    held.extend(told.iter().map(|(what, bytes)| (*what, bytes.clone())));
+    // Three scans, in this order, so that the line that fails names what carried the credential:
+    // what the broker holds, what a paired device pulls while the instance is up, and what the
+    // view is told from the start to the end.
     for (what, bytes) in held {
         assert_eq!(
             up.credential.found_in(&bytes),
             None,
             "{what} carries the credential"
+        );
+    }
+    for (what, bytes) in pulled {
+        assert_eq!(
+            up.credential.found_in(&bytes),
+            None,
+            "{what}, which a paired device pulls, carries the credential"
+        );
+    }
+    for (what, bytes) in told {
+        assert_eq!(
+            up.credential.found_in(&bytes),
+            None,
+            "{what}, which the view is told, carries the credential"
         );
     }
 }

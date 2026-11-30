@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod client_state;
 pub mod credential;
 pub mod gateway;
 pub mod launched;
