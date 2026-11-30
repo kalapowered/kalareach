@@ -372,12 +372,15 @@ fn reach(
     let arguments = match probe.invocation(launch) {
         Ok(arguments) => arguments,
         Err(why) => {
+            // What the caller asked to keep is let go before the end is noted, as the thread does.
+            drop(keep);
             ended_without_a_process(run);
             return Reached::Over(conclude(Probed::unread(why), run));
         }
     };
     // A call that waited for a thread until its deadline has passed starts nothing.
     if run.expired() {
+        drop(keep);
         ended_without_a_process(run);
         return Reached::Over(conclude(late(executable, run), run));
     }
