@@ -9,6 +9,7 @@ mod net_support;
 
 use std::time::Duration;
 
+use kr_crypto::keys::DeviceKeys;
 use kr_ipc::client::LocalClient;
 use kr_protocol::attachment::{
     AttachMode, AttachmentCapability, SessionAttachParams, SessionAttachResult,
@@ -25,7 +26,7 @@ use kr_protocol::scalars::{Nullable, TimestampMs};
 use kr_protocol::session::{Dimensions, SessionOpenParams};
 
 use net_support::worker::{Adopted, Worker};
-use net_support::{Device, RawDevice, on_the_session, pair_with, proposal};
+use net_support::{Device, Host, RawDevice, on_the_session, pair_with, proposal};
 
 /// How long a test waits for a step that the daemon or the worker takes.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -35,6 +36,10 @@ const QUIET: Duration = Duration::from_secs(3);
 
 /// A last resort that only ends a stalled run, long because a loaded runner is slow.
 const LAST_RESORT: Duration = Duration::from_secs(180);
+
+/// Parameters of a method that takes none.
+#[derive(serde::Serialize)]
+struct NoParams {}
 
 /// Waits for `step` for at most [`LAST_RESORT`]. A step that has not ended by then fails the case
 /// with `what`, the state the case was waiting for.
@@ -66,7 +71,11 @@ async fn a_device_that_watches(adopted: &Adopted, session_id: SessionId) -> (Dev
     let mut grant = proposal(&[ActionRight::SessionView, ActionRight::TerminalInput]);
     grant.history.lower_bound_ms = Nullable::some(TimestampMs::new(0));
     let record = pair_with(&adopted.host, &device, &adopted.owner, grant).await;
-    let connection = RawDevice::connect(&adopted.host, &device, &record).await;
+    // The answer to the subscription can follow the first frames of its stream, the launch event
+    // among them, so the calls of this setup keep what they pass over for the wait for that event.
+    let connection = RawDevice::connect(&adopted.host, &device, &record)
+        .await
+        .keeping_what_a_wait_passes_over();
     connection
         .read(
             Method::SessionOpen,
@@ -325,4 +334,43 @@ async fn after_a_host_ceiling_removes_the_subscribe_right_no_event_reaches_the_d
         }
     }
     within("the daemon did not stop", adopted.stop()).await;
+}
+
+/// A frame the host sends before the answer to a read, which that read passes over, is given back to
+/// a connection that keeps what its waits pass over.
+///
+/// The host serves a connection's reads in the order it receives them, so its answer to the first
+/// read is on the control stream before its answer to the second. The second read, which waits
+/// for its own answer, passes over the first's: the answer to a subscription can follow the first
+/// frames of the stream it begins in the same way, and a device that watches for one of them would
+/// otherwise wait for a frame that was already read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_for_an_answer_keeps_the_frame_it_passed_over_when_the_connection_keeps_them() {
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let host = within("the daemon did not start", Host::start(&owner)).await;
+    let device = Device::create().await;
+    let record = pair_with(
+        &host,
+        &device,
+        &owner,
+        proposal(&[ActionRight::SessionView]),
+    )
+    .await;
+    let connection = RawDevice::connect(&host, &device, &record)
+        .await
+        .keeping_what_a_wait_passes_over();
+
+    let first = connection.submit_read(Method::HostInfo, &NoParams {}).await;
+    connection
+        .read(Method::HostInfo, &NoParams {})
+        .await
+        .expect("the second read is answered");
+    let (answered, _) = connection.next_answer(PATIENCE).await.expect(
+        "the answer to the first read was not given back after the second read passed it over",
+    );
+    assert_eq!(
+        answered, first,
+        "the frame given back is the answer to the first read"
+    );
+    within("the daemon did not stop", host.stop()).await;
 }

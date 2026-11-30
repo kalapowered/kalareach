@@ -2482,6 +2482,10 @@ pub struct RawDevice {
     next_request: std::sync::atomic::AtomicU64,
     /// The frames the reading task has found, in the order they arrived.
     heard: tokio::sync::Mutex<Heard>,
+    /// Whether a wait for an answer keeps the frames it passes over, for [`Self::next_frame`].
+    keeps: bool,
+    /// The frames a wait for an answer passed over, which [`Self::next_frame`] gives back first.
+    kept: std::sync::Mutex<std::collections::VecDeque<kr_protocol::envelope::ControlFrame>>,
     reading: tokio::task::JoinHandle<()>,
     /// How long a mutation this connection sends asks to stand, from the moment the host receives it,
     /// and how long [`Self::mutate_in`] waits for its answer.
@@ -2585,9 +2589,36 @@ impl RawDevice {
             windows,
             next_request: std::sync::atomic::AtomicU64::new(1),
             heard: tokio::sync::Mutex::new(heard),
+            keeps: false,
+            kept: std::sync::Mutex::new(std::collections::VecDeque::new()),
             reading,
             request_life: Duration::from_secs(120),
         })
+    }
+
+    /// Makes the waits of this connection for an answer keep every frame they pass over, in the
+    /// order the frames arrived, and [`Self::next_frame`] and [`Self::next_answer`] give those back
+    /// before anything that arrives later.
+    ///
+    /// A call is answered by the frame that names it, and a wait for that answer reads past every
+    /// other frame. The host may send the first frames of a subscription before it answers the call
+    /// that began it, so a suite that watches for one of them keeps what the call passes over. A
+    /// connection that does not ask drops them: a frame kept for a suite that never reads it would
+    /// be taken for a later one.
+    #[must_use]
+    pub fn keeping_what_a_wait_passes_over(mut self) -> Self {
+        self.keeps = true;
+        self
+    }
+
+    /// Keeps `frame`, which a wait for an answer has read past, when this connection keeps them.
+    fn passed_over(&self, frame: kr_protocol::envelope::ControlFrame) {
+        if self.keeps {
+            self.kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push_back(frame);
+        }
     }
 
     /// Has the mutations this connection sends ask to stand for `life` from the moment the host
@@ -2700,7 +2731,7 @@ impl RawDevice {
                         Outcome::Error(error) => Err(error),
                     };
                 }
-                Some(_) => {}
+                Some(other) => self.passed_over(other),
                 None => panic!("the host ended the control stream instead of answering"),
             }
         }
@@ -2911,7 +2942,7 @@ impl RawDevice {
                 ControlFrame::Receipt(response) if response.request_id == request_id => {
                     return Some(frame);
                 }
-                _ => {}
+                _ => self.passed_over(frame),
             }
         }
     }
@@ -2961,11 +2992,21 @@ impl RawDevice {
     ///
     /// A task reads the stream, so a call that gives up loses nothing: a read of the stream that is
     /// dropped part way through a frame cannot be resumed. A frame read here is gone for
-    /// [`Self::read`] and [`Self::mutate`], which look for the answer to their own request.
+    /// [`Self::read`] and [`Self::mutate`], which look for the answer to their own request. A
+    /// connection that keeps what its waits pass over ([`Self::keeping_what_a_wait_passes_over`])
+    /// gives those frames back first, in the order they arrived.
     pub async fn next_frame(
         &self,
         within: Duration,
     ) -> Option<kr_protocol::envelope::ControlFrame> {
+        let kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop_front();
+        if kept.is_some() {
+            return kept;
+        }
         tokio::time::timeout(within, self.heard_next()).await.ok()?
     }
 
@@ -3017,14 +3058,14 @@ impl RawDevice {
             let frame = tokio::time::timeout_at(deadline, self.heard_next())
                 .await
                 .expect("the host answers in time");
-            let frame = frame?;
-            if let ControlFrame::Response(response) = frame
-                && response.request_id == request_id
-            {
-                return Some(match response.outcome {
-                    Outcome::Ok(value) => Ok(value),
-                    Outcome::Error(error) => Err(error),
-                });
+            match frame? {
+                ControlFrame::Response(response) if response.request_id == request_id => {
+                    return Some(match response.outcome {
+                        Outcome::Ok(value) => Ok(value),
+                        Outcome::Error(error) => Err(error),
+                    });
+                }
+                other => self.passed_over(other),
             }
         }
     }
@@ -3126,13 +3167,14 @@ impl RawDevice {
                 .await
                 .expect("the host answers in time")
                 .expect("the control stream is open");
-            if let ControlFrame::Response(response) = frame
-                && response.request_id == request_id
-            {
-                return match response.outcome {
-                    Outcome::Ok(value) => Ok(value),
-                    Outcome::Error(error) => Err(error),
-                };
+            match frame {
+                ControlFrame::Response(response) if response.request_id == request_id => {
+                    return match response.outcome {
+                        Outcome::Ok(value) => Ok(value),
+                        Outcome::Error(error) => Err(error),
+                    };
+                }
+                other => self.passed_over(other),
             }
         }
     }
