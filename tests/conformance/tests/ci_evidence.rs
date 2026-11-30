@@ -4246,6 +4246,14 @@ const LIST: &[Listed] = &[
             1,
         )],
     ),
+    // The cases set the variable for the backup script they start, under their own temporary folder.
+    lines(
+        "tests/conformance/tests/launcher_callers.rs",
+        &[(
+            r#".env("KR_TEST_ARTIFACTS_DIR", root.join("scratch/artefacts"))"#,
+            1,
+        )],
+    ),
     // The case that holds a plan to refuse the names the report sets lists this one among them.
     lines(
         "tests/conformance/tests/plan_file.rs",
