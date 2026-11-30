@@ -17,8 +17,10 @@ use std::time::{Duration, Instant};
 
 use kr_crypto::keys::AuthorisationKeyPair;
 use kr_protocol::account::MEMBERSHIP_LEASE_MAX_LIFETIME_MS;
-use kr_protocol::ids::{AccountId, ActorId};
-use kr_protocol::scalars::{DurationMs, Nullable, TimestampMs};
+use kr_protocol::confirmation::ConfirmationDisplay;
+use kr_protocol::ids::{AccountId, ActionId, ActorId};
+use kr_protocol::pairing::SensitiveAction;
+use kr_protocol::scalars::{CanonicalSet, Digest256, DurationMs, Nullable, TimestampMs};
 use kr_protocol::sharing::OfflineValidityPolicy;
 use kr_transport::clock::ManualClock;
 
@@ -29,6 +31,7 @@ use crate::error::ControllerError;
 use crate::grants::organisation::LEASE_CLOCK_MARGIN_MS;
 use crate::grants::organisation::testing::TestOrganisation;
 use crate::service::net::devices::ObservedUtc;
+use crate::service::net::owner::Resolved;
 use crate::service::net::tests::{daemon_on, manual_clocks};
 
 /// How long a wait of these cases lasts before the case fails. Nothing is decided by it: a case
@@ -159,6 +162,97 @@ fn a_policy_commit_and_an_answer_to_the_owner_do_not_wait_for_each_other() {
     assert!(
         heard.iter().all(|(_, met)| *met),
         "each side held its lock when the other did: {heard:?}"
+    );
+    finish(rig);
+}
+
+/// The request a case of this file asks for: the establishment of the clock, which a caller no
+/// lease serves may still confirm.
+fn establishing() -> Resolved {
+    Resolved {
+        action: SensitiveAction::ChangeHostAuthority,
+        digest: Digest256::from_bytes([9; 32]),
+        destination: None,
+        rights: CanonicalSet::new(),
+        display: ConfirmationDisplay::EstablishClock,
+        bootstrap: false,
+    }
+}
+
+/// KR-REQ-24.15, section 10: a policy commit that holds the policy's lock, and the authority feed's
+/// ask that the record of an owner's request makes inside its transaction on the device
+/// directory, do not wait for each other. The record holds the directory's connection while it asks
+/// the feed, which takes the connection table's lock and the connection's shares lock, and a policy
+/// commit holds the policy's lock across its storage writes, which wait for that connection. The
+/// caller and its landing are made before the two threads start, as the door makes them. One thread
+/// holds the policy's lock inside a change before the record begins; the record is then run and
+/// stopped where its feed ask has returned, which it reaches while the commit still holds the
+/// policy's lock. Both are let go there, and both finish. A feed ask that waited for the policy's
+/// lock would not return, and the case would fail at the record's stop.
+#[test]
+fn a_policy_commit_and_the_feed_ask_of_an_owners_request_do_not_wait_for_each_other() {
+    let rig = Rig::new(daemon());
+    let controller = Arc::clone(&rig.controller);
+    let synchronised = kr_ipc::now_ms().get();
+    controller
+        .update_policy(|policy| policy.set_offline_validity(Some(offline_bound(synchronised))))
+        .expect("a bounded offline validity is chosen");
+    let door = rig.runtime.block_on(Door::open(&rig.temp, &controller));
+    let revision = controller.admitted_revision(door.connection_id()).ok();
+    let deadline = controller
+        .clock
+        .now()
+        .checked_add(Duration::from_secs(3600))
+        .expect("a deadline");
+    let caller = controller
+        .local_caller(door.actor_id())
+        .landed(controller.pairing_landing(door.connection_id(), revision, Some(deadline)));
+    let (asked_the_feed, go_on) = controller.pause_after_the_record_asks_the_feed();
+
+    let (policy_held_tx, policy_held) = mpsc::channel::<()>();
+    let (release_tx, release) = mpsc::channel::<()>();
+    let (done_tx, done) = mpsc::channel::<(&'static str, bool)>();
+    {
+        let (controller, done_tx) = (Arc::clone(&controller), done_tx.clone());
+        std::thread::spawn(move || {
+            let committed = controller.update_policy(|policy| {
+                let _ = policy_held_tx.send(());
+                let _ = release.recv_timeout(BOUND);
+                policy.note_feed_synchronised(synchronised + 1);
+            });
+            let _ = done_tx.send(("the policy commit", committed.is_ok()));
+        });
+    }
+    policy_held
+        .recv_timeout(BOUND)
+        .expect("the policy commit holds the policy's lock");
+    {
+        let owner = Arc::clone(controller.owner_authority());
+        std::thread::spawn(move || {
+            let action = (
+                ActionId::new(kr_ipc::new_uuid()),
+                Digest256::from_bytes([3; 32]),
+            );
+            let requested = owner.request(&caller, establishing(), action, &AtomicBool::new(false));
+            let _ = done_tx.send(("the owner's request", requested.is_ok()));
+        });
+    }
+    asked_the_feed.recv_timeout(BOUND).expect(
+        "the record's feed ask did not return while the policy commit held the policy's lock",
+    );
+    release_tx.send(()).expect("the policy commit goes on");
+    go_on.send(()).expect("the record goes on");
+
+    let heard = reports(&done, 2);
+    let names: Vec<_> = heard.iter().map(|(name, _)| *name).collect();
+    assert!(
+        names.contains(&"the policy commit") && names.contains(&"the owner's request"),
+        "the policy commit holds the policy's lock and waits for the directory's connection, and \
+         the record holds the connection; finished: {names:?}"
+    );
+    assert!(
+        heard.iter().all(|(_, ok)| *ok),
+        "both ended well: {heard:?}"
     );
     finish(rig);
 }
