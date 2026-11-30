@@ -152,20 +152,33 @@ impl Run {
         true
     }
 
-    /// Writes `text` into the directory where only this user can read it.
+    /// Writes `text` into the directory where only this user can read it. The whole text is written
+    /// to `<name>.tmp` and moved to `name`, so a script that waits for the name and then reads it
+    /// finds all of the text.
     fn write(&self, name: &str, text: &str) {
+        self.write_holding(name, text, || {});
+    }
+
+    /// [`Run::write`], which calls `between` once the whole text is in `<name>.tmp` and `name`
+    /// does not exist yet.
+    fn write_holding(&self, name: &str, text: &str, between: impl FnOnce()) {
         use std::io::Write as _;
         use std::os::unix::fs::OpenOptionsExt as _;
 
+        let temporary = self.file(&format!("{name}.tmp"));
         let mut open = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(self.file(name))
+            .open(&temporary)
             .expect("a file in the harness directory");
         open.write_all(text.as_bytes())
             .expect("the file is written");
+        open.sync_all().expect("the file is on disk");
+        drop(open);
+        between();
+        std::fs::rename(&temporary, self.file(name)).expect("the file is moved to its name");
     }
 
     /// Asks the script for a step on the phone, without waiting for it.
@@ -1737,4 +1750,46 @@ fn the_real_provider_report_is_written_from_one_destination_record() {
             && !never.contains_key("sender_record_id_after_negative"),
         "a negative step that did not run reports nothing of what followed it: {never:?}"
     );
+}
+
+/// A script waits for a control file's name and then reads it once, so the name must not exist until
+/// the whole text is in the file.
+#[test]
+fn a_control_file_has_its_whole_text_when_its_name_first_exists() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::TempDir::new().expect("a directory");
+    let run = Run {
+        directory: directory.path().to_path_buf(),
+        end: Instant::now() + Duration::from_secs(60),
+    };
+    let text = json!({ "n": 1, "kind": "challenge", "note": "x".repeat(70_000) }).to_string();
+    let mut held = false;
+    run.write_holding("inject-1.json", &text, || {
+        held = true;
+        assert!(
+            !run.file("inject-1.json").exists(),
+            "the name exists before the text is whole"
+        );
+        assert_eq!(
+            std::fs::read_to_string(run.file("inject-1.json.tmp")).expect("the temporary file"),
+            text,
+            "the temporary file does not hold the whole text"
+        );
+    });
+    assert!(held, "the write did not stop between the text and the name");
+    assert_eq!(
+        std::fs::read_to_string(run.file("inject-1.json")).expect("the file"),
+        text,
+        "the file does not hold the whole text"
+    );
+    assert!(
+        !run.file("inject-1.json.tmp").exists(),
+        "the temporary file stays"
+    );
+    let mode = std::fs::metadata(run.file("inject-1.json"))
+        .expect("its metadata")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "another user can read the file");
 }

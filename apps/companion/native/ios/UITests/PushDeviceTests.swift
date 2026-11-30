@@ -47,17 +47,19 @@ final class PushDeviceTests: DeviceTestCase {
 
     private func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: path(name)) }
 
-    private func touch(_ name: String) {
-        FileManager.default.createFile(atPath: path(name), contents: Data("1\n".utf8))
+    /// A file the script waits for is written beside its name and moved onto it, so the script finds
+    /// all of its text the moment the name exists.
+    private func put(_ name: String, _ text: String) {
+        try? Data(text.utf8).write(to: URL(fileURLWithPath: path(name)), options: .atomic)
     }
+
+    private func touch(_ name: String) { put(name, "1\n") }
 
     private func read(_ name: String) -> String {
         (try? String(contentsOfFile: path(name), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    private func write(_ name: String, _ text: String) {
-        FileManager.default.createFile(atPath: path(name), contents: Data((text + "\n").utf8))
-    }
+    private func write(_ name: String, _ text: String) { put(name, text + "\n") }
 
     private func eventually(_ message: String, timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(timeout)
