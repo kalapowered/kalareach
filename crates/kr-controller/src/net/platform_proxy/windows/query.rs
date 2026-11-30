@@ -4,12 +4,32 @@
 //! The type and the count of that query are the value's: nothing is allocated from a size the
 //! registry reports, nothing is asked again, and nothing is asked twice, so a value that changes
 //! between two queries cannot be read with the type or the length of the first.
+//!
+//! This is the one module of the crate that holds unsafe code: the registry crate's safe calls
+//! that read a value ask its size first and allocate it before any limit is checked, and keep the
+//! type and the length of that first query.
 
-#![allow(dead_code)]
+#![expect(
+    unsafe_code,
+    reason = "the registry crate reads a value into a buffer of the caller's size only through an unsafe call"
+)]
 
 use windows_registry::{Key, Type};
+use windows_strings::PCWSTR;
 
 use super::VALUE_LIMIT;
+
+/// `HRESULT_FROM_WIN32` of `ERROR_FILE_NOT_FOUND`.
+const FILE_NOT_FOUND: u32 = 0x8007_0002;
+
+/// `HRESULT_FROM_WIN32` of `ERROR_PATH_NOT_FOUND`.
+const PATH_NOT_FOUND: u32 = 0x8007_0003;
+
+/// `HRESULT_FROM_WIN32` of `ERROR_ACCESS_DENIED`.
+const ACCESS_DENIED: u32 = 0x8007_0005;
+
+/// `HRESULT_FROM_WIN32` of `ERROR_MORE_DATA`: the buffer is shorter than the value.
+const MORE_DATA: u32 = 0x8007_00EA;
 
 /// What the one query of a value gave.
 #[derive(Debug, PartialEq, Eq)]
@@ -40,25 +60,55 @@ pub(super) enum Failure {
     Other,
 }
 
-/// What the `HRESULT` of a registry error says.
-pub(super) const fn failure(_code: i32) -> Failure {
-    Failure::Other
+/// What the `HRESULT` of a registry error says: only the two not-found errors are absent.
+pub(super) const fn failure(code: i32) -> Failure {
+    match code as u32 {
+        FILE_NOT_FOUND | PATH_NOT_FOUND => Failure::Absent,
+        MORE_DATA => Failure::Over,
+        ACCESS_DENIED => Failure::Refused,
+        _ => Failure::Other,
+    }
 }
 
 /// Asks for the value `name` once, through `query`, which is given the name as terminated UTF-16
-/// and the whole buffer, and answers with the type and the count of its one query.
+/// and the whole buffer, and answers with the type and the count of its one query. The bytes are
+/// the buffer up to that count. A name with a NUL in it is not asked for: the registry would read
+/// it up to that NUL, as another name.
 fn query_with<'a>(
-    _name: &str,
-    _buffer: &'a mut [u8; VALUE_LIMIT],
-    _query: impl FnOnce(&[u16], &mut [u8]) -> Result<(Type, usize), i32>,
+    name: &str,
+    buffer: &'a mut [u8; VALUE_LIMIT],
+    query: impl FnOnce(&[u16], &mut [u8]) -> Result<(Type, usize), i32>,
 ) -> Queried<'a> {
-    Queried::Failed
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    if wide[..wide.len() - 1].contains(&0) {
+        return Queried::Failed;
+    }
+    match query(&wide, buffer.as_mut_slice()) {
+        Ok((kind, count)) => buffer
+            .get(..count)
+            .map_or(Queried::Failed, |bytes| Queried::Held(kind, bytes)),
+        Err(code) => match failure(code) {
+            Failure::Absent => Queried::Absent,
+            Failure::Over => Queried::Over,
+            Failure::Refused => Queried::Refused,
+            Failure::Other => Queried::Failed,
+        },
+    }
 }
 
-/// Asks for the value `name` of `key` with one query into `buffer`.
+/// Asks for the value `name` of `key` with one query into `buffer`: the one place that reaches
+/// the registry for a value.
 pub(super) fn query<'a>(key: &Key, name: &str, buffer: &'a mut [u8; VALUE_LIMIT]) -> Queried<'a> {
-    let _ = (key, name, buffer);
-    Queried::Failed
+    query_with(name, buffer, |wide, slot| {
+        // SAFETY: `raw_get_bytes` needs a name that is valid for reads up to and including its
+        // next NUL. `wide` is the name as UTF-16 with one NUL, at its end: `query_with` refused
+        // a name with a NUL in it, and holds `wide` until this closure has returned. The call
+        // writes into `slot` only, which it is given with its length, and the registry crate
+        // keeps the count it returns inside that slice.
+        let (kind, bytes) = unsafe { key.raw_get_bytes(PCWSTR::from_raw(wide.as_ptr()), slot) }
+            .map_err(|error| error.code().0)?;
+        Ok((kind, bytes.len()))
+    })
 }
 
 #[cfg(test)]

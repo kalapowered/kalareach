@@ -1047,7 +1047,11 @@ mod tests {
     fn a_blob_of_the_version_alone_is_not_a_record_and_has_no_zero_tail() {
         let version = 0x46_u32.to_le_bytes().to_vec();
         let alone = with_blob(WindowsSettings::default(), version.clone());
-        assert_eq!(reason_recognising(&alone, HELD), Reason::Unreadable);
+        let followed = route_recognising(&alone, HELD);
+        assert!(
+            matches!(&followed, Followed::Closed(closed) if closed.reason == Reason::Unreadable),
+            "a blob of the version alone: {followed:?}"
+        );
         let named = with_blob(manual("proxy.example.com:8080"), version.clone());
         assert!(matches!(
             route_recognising(&named, HELD),
