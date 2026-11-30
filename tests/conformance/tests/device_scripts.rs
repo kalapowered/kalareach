@@ -2624,6 +2624,30 @@ fn kept_run_folders(run: &Run) -> Vec<PathBuf> {
     found
 }
 
+/// Asserts that the push script said that it kept its run folder, and that its line says each of
+/// `fields`: the line gives the exit status and, for each condition of the folder's removal, whether
+/// it held (`device ended: no`, `scan clean: 1`), so a case that names a field names the one
+/// condition that kept the folder or the one that held.
+fn assert_kept_with(run: &Run, fields: &[&str]) {
+    let line = run
+        .output
+        .lines()
+        .find(|line| line.contains("the run's folder is kept:"))
+        .unwrap_or_else(|| {
+            panic!(
+                "the script did not say that it kept the folder:\n{}",
+                run.output
+            )
+        });
+    for field in fields {
+        assert!(
+            line.contains(field),
+            "the line that names the kept folder does not say `{field}`: {line}\n{}",
+            run.output
+        );
+    }
+}
+
 fn push_artefacts(run: &Run) -> PathBuf {
     run.directory
         .path()
@@ -2681,6 +2705,17 @@ fn a_run_that_ended_early_stops_the_gateway_then_scans_then_ends_the_device_and_
         1,
         "a run that failed keeps its folder, though it ended everything: {}",
         run.output
+    );
+    assert_kept_with(
+        &run,
+        &[
+            "processes ended: 1",
+            "gateway stopped: 1",
+            "launcher ended: 1",
+            "scan clean: 1",
+            "device ended: 1",
+            "simulator deleted: 1",
+        ],
     );
 }
 
@@ -2807,6 +2842,7 @@ fn a_file_with_a_mark_is_not_copied_to_the_artefacts_and_keeps_the_run_folder() 
     assert!(push_artefacts(&marked).join("run.log").exists());
     assert!(!push_artefacts(&marked).join("gateway-start.json").exists());
     assert_eq!(kept_run_folders(&marked).len(), 1, "{}", marked.output);
+    assert_kept_with(&marked, &["scan clean: no"]);
 
     let clean = push_run(Setup {
         driver: Some(("echo nothing; exit 1", DRIVER_STOPS)),
@@ -2817,6 +2853,7 @@ fn a_file_with_a_mark_is_not_copied_to_the_artefacts_and_keeps_the_run_folder() 
         "a clean file is copied:\n{}",
         clean.output
     );
+    assert_kept_with(&clean, &["scan clean: 1"]);
 }
 
 #[test]
@@ -2853,6 +2890,7 @@ fn only_an_application_this_run_installed_is_uninstalled_and_its_absence_is_read
         ..Setup::default()
     });
     assert_eq!(kept_run_folders(&stays).len(), 1, "{}", stays.output);
+    assert_kept_with(&stays, &["device ended: no"]);
     assert!(
         matches!(stays.status, Some(code) if code != 0) && stays.output.contains("is still on"),
         "{:?}\n{}",
@@ -2870,6 +2908,7 @@ fn an_emulator_that_is_still_up_after_it_was_asked_to_stop_keeps_the_run_folder(
         ..Setup::default()
     });
     assert_eq!(kept_run_folders(&run).len(), 1, "{}", run.output);
+    assert_kept_with(&run, &["device ended: no"]);
     assert!(
         matches!(run.status, Some(code) if code != 0) && run.output.contains("has not ended"),
         "{:?}\n{}",
@@ -2886,6 +2925,7 @@ fn a_serial_that_is_still_listed_after_its_emulator_process_ended_keeps_the_run_
         ..Setup::default()
     });
     assert_eq!(kept_run_folders(&run).len(), 1, "{}", run.output);
+    assert_kept_with(&run, &["device ended: no"]);
     assert!(
         matches!(run.status, Some(code) if code != 0) && run.output.contains("is still listed"),
         "{:?}\n{}",
@@ -2908,6 +2948,7 @@ fn an_emulator_that_does_not_end_with_its_script_is_ended_by_the_number_the_scri
         "the script asked the process it started to end:\n{}",
         run.output
     );
+    assert_kept_with(&run, &["device ended: 1"]);
 }
 
 /// The calls to the debug bridge that are not reads: what installs, sets or stops something.
@@ -2937,6 +2978,7 @@ fn an_emulator_whose_process_ended_and_whose_serial_another_device_took_is_not_t
         "nothing is installed, set or stopped on a serial once the process that held it has ended: {changes:?}\n{}",
         run.output
     );
+    assert_kept_with(&run, &["device ended: 1"]);
 }
 
 #[test]
@@ -2967,6 +3009,7 @@ fn an_emulator_whose_process_ends_right_after_the_check_is_sent_nothing_and_its_
         run.status,
         run.output
     );
+    assert_kept_with(&run, &["device ended: 1"]);
 }
 
 #[test]
@@ -2991,6 +3034,7 @@ fn an_emulator_whose_process_ends_during_the_cleanup_is_sent_nothing_more() {
         run.output
     );
     assert_eq!(kept_run_folders(&run).len(), 1, "{}", run.output);
+    assert_kept_with(&run, &["device ended: no"]);
     assert!(
         matches!(run.status, Some(code) if code != 0)
             && run.output.contains("its absence could not be read"),
@@ -3036,6 +3080,7 @@ fn a_device_that_does_not_answer_a_read_is_not_taken_to_be_clear_of_the_applicat
         ..Setup::default()
     });
     assert_eq!(kept_run_folders(&packages).len(), 1, "{}", packages.output);
+    assert_kept_with(&packages, &["device ended: no"]);
     assert!(
         packages.output.contains("its absence could not be read"),
         "{}",
@@ -3047,6 +3092,7 @@ fn a_device_that_does_not_answer_a_read_is_not_taken_to_be_clear_of_the_applicat
         ..Setup::default()
     });
     assert_eq!(kept_run_folders(&empty).len(), 1, "{}", empty.output);
+    assert_kept_with(&empty, &["device ended: no"]);
     assert!(
         empty.output.contains("its absence could not be read"),
         "{}",
@@ -3058,6 +3104,7 @@ fn a_device_that_does_not_answer_a_read_is_not_taken_to_be_clear_of_the_applicat
         ..Setup::default()
     });
     assert_eq!(kept_run_folders(&devices).len(), 1, "{}", devices.output);
+    assert_kept_with(&devices, &["device ended: no"]);
     assert!(
         devices.output.contains("could not be listed"),
         "{}",
@@ -3073,6 +3120,7 @@ fn a_host_that_does_not_end_when_asked_keeps_the_run_folder_and_the_script_says_
         ..Setup::default()
     });
     assert_eq!(kept_run_folders(&run).len(), 1, "{}", run.output);
+    assert_kept_with(&run, &["processes ended: no"]);
     assert!(
         matches!(run.status, Some(code) if code != 0)
             && run.output.contains("a process of this run has not ended"),
