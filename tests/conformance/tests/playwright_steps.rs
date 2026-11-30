@@ -149,3 +149,43 @@ fn a_playwright_step_that_does_not_set_the_output_variable_to_output_is_refused(
         );
     }
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a step
+/// that reads Playwright's report takes a `package` and no `lane`, and no `config`, since its own
+/// command names the configuration it runs with; and a `covers` pattern that the plan's patterns do
+/// not have is refused, as for any step that reads a package's tests.
+#[test]
+fn a_playwright_step_takes_a_package_and_covers_and_no_config_or_lane() {
+    let refused = |text: String, words: &str| {
+        let refusal = steps_of(&text).expect_err(words);
+        assert!(refusal.contains(words), "{words}: {refusal}");
+    };
+    refused(
+        plan("'--reporter=json'", VARIABLE, "").replace("package = 'apps/companion'\n", ""),
+        "reads playwright",
+    );
+    refused(
+        plan("'--reporter=json'", VARIABLE, "lane = 'junit'\n"),
+        "reads playwright",
+    );
+    refused(
+        plan(
+            "'--reporter=json'",
+            VARIABLE,
+            "config = 'playwright.config.ts'\n",
+        ),
+        "`config`",
+    );
+    refused(
+        plan("'--reporter=json'", VARIABLE, "covers = []\n"),
+        "`covers`",
+    );
+    refused(
+        plan(
+            "'--reporter=json'",
+            VARIABLE,
+            "covers = ['apps/companion/e2e/*.spec.*']\n",
+        ),
+        "more than one `*`",
+    );
+}
