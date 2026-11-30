@@ -1,0 +1,198 @@
+//! How the result reads the report of a step with the `playwright` reading: its projects, the command
+//! that reproduces a test, and which steps cover a test's file.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use kr_conformance::id::Identifier;
+use kr_conformance::js::{self, Case, Report};
+use kr_conformance::map::{Binding, Key, Map, Place};
+use kr_conformance::plan::{Platform, Reading, Step};
+use kr_conformance::plan_file::{Plan, Values};
+use kr_conformance::report::{self, Document, Gathered, Options, Outcome};
+use kr_conformance::run::Executed;
+
+const PACKAGE: &str = "apps/companion";
+const FILE: &str = "apps/companion/e2e/forms.spec.ts";
+const ROW: &str = "KR-REQ-29.01";
+
+fn core_plan() -> Plan {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    Plan::load(&repository, None).expect("core's plan file")
+}
+
+/// The step of core's plan that runs the companion's unit tests, which covers the whole package.
+fn vitest_step() -> Step {
+    core_plan()
+        .steps(
+            Platform::Linux,
+            &["typescript".to_owned()],
+            &Values::evidence("/tmp/e"),
+            None,
+        )
+        .into_iter()
+        .find(|step| matches!(&step.reading, Reading::Vitest { directory, .. } if directory == PACKAGE))
+        .expect("the companion's Vitest step")
+}
+
+/// A step that reads Playwright's report of the companion's end-to-end tests: its command, the
+/// variable that names the report, which holds a placeholder, and one that does not.
+fn playwright_step(words: &[&str], covers: &[&str]) -> Step {
+    Step {
+        id: "e2e".to_owned(),
+        command: words.iter().map(|word| (*word).to_owned()).collect(),
+        reading: Reading::Playwright {
+            directory: PACKAGE.to_owned(),
+            covers: covers.iter().map(|cover| (*cover).to_owned()).collect(),
+        },
+        env: vec![
+            (
+                "PLAYWRIGHT_JSON_OUTPUT_FILE".to_owned(),
+                "/tmp/e/conformance/e2e.json".to_owned(),
+            ),
+            ("KR_E2E_BROWSERS".to_owned(), "1".to_owned()),
+        ],
+        placeholder_env: vec!["PLAYWRIGHT_JSON_OUTPUT_FILE".to_owned()],
+        placeholder_words: Vec::new(),
+        output: Some("/tmp/e/conformance/e2e.json".to_owned()),
+        ..vitest_step()
+    }
+}
+
+/// The companion's wrapper with the JSON reporter beside the list.
+const WRAPPER: [&str; 5] = [
+    "pnpm",
+    "-C",
+    "apps/companion",
+    "e2e",
+    "--reporter=list,json",
+];
+
+/// A step that ran to its end and wrote `report`.
+fn ran(step: Step, report: Report) -> Executed {
+    Executed {
+        step,
+        exit: Some(0),
+        seconds: 0,
+        log: "conformance/logs/x.log".to_owned(),
+        binaries: Vec::new(),
+        built: Vec::new(),
+        listed: BTreeMap::new(),
+        js: Some(report),
+        lane: None,
+        tools: Vec::new(),
+        error: None,
+        blocked: None,
+        observation: None,
+        timed_out: false,
+    }
+}
+
+fn case(line: usize, title: &str, project: Option<&str>, outcome: js::Outcome) -> Case {
+    Case {
+        file: FILE.to_owned(),
+        line,
+        titles: vec![title.to_owned()],
+        project: project.map(str::to_owned),
+        identity: None,
+        outcome,
+        reason: None,
+        flaky: false,
+    }
+}
+
+fn report_of(cases: Vec<Case>) -> Report {
+    Report {
+        cases,
+        errors: Vec::new(),
+    }
+}
+
+/// The result of a Linux run of the typescript group over a map that keys the test of `title` at
+/// `line` to the requirement, and the steps that ran.
+fn assembled(line: usize, title: &str, executed: &[Executed]) -> Document {
+    let mut map = Map::default();
+    map.keys
+        .entry(ROW.parse::<Identifier>().expect("an identifier"))
+        .or_default()
+        .insert(
+            Place::TypeScript {
+                package: PACKAGE.to_owned(),
+                file: FILE.to_owned(),
+                line,
+                title: title.to_owned(),
+            },
+            Key {
+                binding: Binding::Title,
+                source: format!("{FILE}:{line}"),
+            },
+        );
+    let groups = vec!["typescript".to_owned()];
+    let options = Options {
+        root: PathBuf::from("/tmp/r"),
+        evidence: PathBuf::from("/tmp/e"),
+        selection: Some(groups.clone()),
+        all_terminals: false,
+        platform: Platform::Linux,
+        plan: core_plan(),
+        typescript_compiler: None,
+        applications: None,
+        lister: PathBuf::from("/tmp/l"),
+        environment: Vec::new(),
+        part: None,
+        runner_base: PathBuf::new(),
+    };
+    report::assemble(
+        &options,
+        &groups,
+        &map,
+        executed,
+        Gathered::default(),
+        "2026-11-30T00:00:00Z".to_owned(),
+    )
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// that two projects run is a record for each project, named for its project and read from the
+/// Playwright step's report, though the companion's other step covers the same file and holds no
+/// such test.
+#[test]
+fn each_project_of_one_spec_is_a_record_of_its_own_naming_its_project() {
+    use js::Outcome::{Failed, Passed};
+    let document = assembled(
+        12,
+        "submits",
+        &[
+            ran(
+                vitest_step(),
+                report_of(vec![case(99, "unit", None, Passed)]),
+            ),
+            ran(
+                playwright_step(&WRAPPER, &["apps/companion/e2e/**"]),
+                report_of(vec![
+                    case(12, "submits", Some("one"), Passed),
+                    case(12, "submits", Some("two"), Failed),
+                ]),
+            ),
+        ],
+    );
+    let identifier = &document.identifiers[ROW];
+    let found: Vec<(Outcome, Vec<usize>)> = identifier
+        .tests
+        .iter()
+        .map(|test| {
+            (
+                test.outcome.clone(),
+                test.runs.iter().map(|run| run.step).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [(Outcome::Passed, vec![2]), (Outcome::Failed, vec![2])],
+        "{identifier:?}"
+    );
+    assert!(identifier.tests[0].test.ends_with("(project one)"));
+    assert!(identifier.tests[1].test.ends_with("(project two)"));
+    assert_eq!((identifier.counts.passed, identifier.counts.failed), (1, 1));
+}
