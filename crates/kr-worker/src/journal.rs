@@ -7304,4 +7304,201 @@ mod tests {
             "and the connection holds no transaction"
         );
     }
+
+    /// Writes a value of any storage class into the two evidence columns of a row, through a
+    /// connection of the test's own.
+    fn stamp_raw(
+        path: &std::path::Path,
+        table: &str,
+        sequence: i64,
+        epoch: &rusqlite::types::Value,
+        ms: &rusqlite::types::Value,
+    ) {
+        Connection::open(path)
+            .expect("the file opens")
+            .execute(
+                &format!(
+                    "UPDATE {table} SET produced_boot_epoch = ?1, produced_boot_ms = ?2
+                     WHERE sequence = ?3"
+                ),
+                params![epoch, ms, sequence],
+            )
+            .expect("the row takes its evidence");
+    }
+
+    /// One cell of a storage class the format does not keep in its column, beside a right one in
+    /// the other: what it is, the epoch's cell and the reading's cell.
+    fn cells_of_the_wrong_class()
+    -> Vec<(&'static str, rusqlite::types::Value, rusqlite::types::Value)> {
+        use rusqlite::types::Value;
+
+        let eight = || Value::Blob(0x0102_u64.to_be_bytes().to_vec());
+        vec![
+            (
+                "an epoch stored as text",
+                Value::Text("abcdefgh".to_owned()),
+                Value::Integer(5),
+            ),
+            (
+                "an epoch stored as an integer",
+                Value::Integer(5),
+                Value::Integer(5),
+            ),
+            (
+                "an epoch stored as a real",
+                Value::Real(1.5),
+                Value::Integer(5),
+            ),
+            (
+                "a reading stored as text",
+                eight(),
+                Value::Text("abc".to_owned()),
+            ),
+            ("a reading stored as a real", eight(), Value::Real(1.5)),
+            ("a reading stored as bytes", eight(), Value::Blob(vec![5])),
+        ]
+    }
+
+    #[test]
+    fn a_host_event_cell_of_the_wrong_storage_class_is_no_evidence_and_leaves_the_journal_healthy()
+    {
+        let (path, directory) = a_journal_file();
+        let mut journal = Journal::open(&path).expect("a journal");
+        journal
+            .record_host_events(
+                (1..=7).map(bell).collect::<Vec<_>>().iter(),
+                TimestampMs::new(7),
+            )
+            .expect("records seven host events");
+        let cells = cells_of_the_wrong_class();
+        for (sequence, (_, cell_epoch, cell_ms)) in (1_i64..).zip(&cells) {
+            stamp_raw(&path, "host_events", sequence, cell_epoch, cell_ms);
+        }
+        stamp(&path, "host_events", 7, epoch(0x0102), Some(5));
+
+        assert_eq!(
+            as_numbers(journal.host_event_evidence(7)),
+            Ok(Some((0x0102, 5))),
+            "the control: a row whose cells are of the right class gives its evidence"
+        );
+        for (sequence, (name, _, _)) in (1_u64..).zip(&cells) {
+            assert_eq!(
+                as_numbers(journal.host_event_evidence(sequence)),
+                Ok(None),
+                "{name} is no evidence, and no failure of the read"
+            );
+        }
+        assert!(
+            journal.health.is_healthy(),
+            "and no cell of the wrong class faults the journal"
+        );
+        assert!(
+            journal.host_event(1).expect("reads").is_some(),
+            "the row itself is served whatever its cells hold"
+        );
+        drop(journal);
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_question_transition_cell_of_the_wrong_storage_class_is_no_evidence_and_leaves_the_journal_healthy()
+     {
+        let (path, directory) = a_journal_file();
+        let journal = Journal::open(&path).expect("a journal");
+        drop(the_ledger(&path));
+        transitions_of_an_earlier_ledger(&path, 7);
+        let cells = cells_of_the_wrong_class();
+        for (sequence, (_, cell_epoch, cell_ms)) in (1_i64..).zip(&cells) {
+            stamp_raw(&path, "question_events", sequence, cell_epoch, cell_ms);
+        }
+        stamp(&path, "question_events", 7, epoch(0x0304), Some(11));
+
+        assert_eq!(
+            as_numbers(journal.question_event_evidence(7)),
+            Ok(Some((0x0304, 11))),
+            "the control: a transition whose cells are of the right class gives its evidence"
+        );
+        for (sequence, (name, _, _)) in (1_u64..).zip(&cells) {
+            assert_eq!(
+                as_numbers(journal.question_event_evidence(sequence)),
+                Ok(None),
+                "{name} is no evidence, and no failure of the read"
+            );
+        }
+        assert!(
+            journal.health.is_healthy(),
+            "and no cell of the wrong class faults the journal"
+        );
+        drop(journal);
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_sequence_above_the_largest_integer_names_no_host_event_row() {
+        let (path, directory) = a_journal_file();
+        let journal = Journal::open(&path).expect("a journal");
+        Connection::open(&path)
+            .expect("the file opens")
+            .execute(
+                "INSERT INTO host_events
+                     (sequence, kind, detail, output_cursor, recorded_at_ms,
+                      produced_boot_epoch, produced_boot_ms)
+                 VALUES (?1, 'bell', '', 0, 1, ?2, 5)",
+                params![i64::MAX, 0x0102_u64.to_be_bytes().to_vec()],
+            )
+            .expect("a row at the largest sequence a row can have");
+        let largest = u64::try_from(i64::MAX).expect("it fits");
+
+        assert_eq!(
+            as_numbers(journal.host_event_evidence(largest)),
+            Ok(Some((0x0102, 5))),
+            "the control: the row at the largest sequence gives its evidence"
+        );
+        for above in [largest + 1, u64::MAX] {
+            assert_eq!(
+                as_numbers(journal.host_event_evidence(above)),
+                Ok(None),
+                "sequence {above} names no row, and not the one at the largest sequence"
+            );
+        }
+        drop(journal);
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_sequence_above_the_largest_integer_names_no_question_transition() {
+        let (path, directory) = a_journal_file();
+        let journal = Journal::open(&path).expect("a journal");
+        drop(the_ledger(&path));
+        Connection::open(&path)
+            .expect("the file opens")
+            .execute(
+                "INSERT INTO question_events
+                     (sequence, kind, question_id, record, recorded_at_ms,
+                      produced_boot_epoch, produced_boot_ms)
+                 VALUES (?1, 'question.created', ?2, x'a0', 1, ?3, 11)",
+                params![
+                    i64::MAX,
+                    [3_u8; 16].as_slice(),
+                    0x0304_u64.to_be_bytes().to_vec()
+                ],
+            )
+            .expect("a transition at the largest sequence a row can have");
+        let largest = u64::try_from(i64::MAX).expect("it fits");
+
+        assert_eq!(
+            as_numbers(journal.question_event_evidence(largest)),
+            Ok(Some((0x0304, 11))),
+            "the control: the transition at the largest sequence gives its evidence"
+        );
+        for above in [largest + 1, u64::MAX] {
+            assert_eq!(
+                as_numbers(journal.question_event_evidence(above)),
+                Ok(None),
+                "sequence {above} names no transition, and not the one at the largest sequence"
+            );
+        }
+        drop(journal);
+        std::fs::remove_dir_all(&directory).ok();
+    }
 }
