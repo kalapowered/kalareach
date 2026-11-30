@@ -2691,30 +2691,39 @@ async fn a_function_key_a_chord_and_ctrl_c_reach_an_application_with_bracketed_p
     .await;
 }
 
-/// KR-REQ-08.56: `kr attach` writes the Windows console it runs in no auto repeat, DEC mode 8 in
-/// either spelling, however often it paints the modes of the session's screen.
+/// KR-REQ-08.56: `kr attach` never writes the Windows console it runs in the reset of auto repeat,
+/// DEC mode 8, whether the session's screen or the application asked for it, and a click and a
+/// paste reach the application whole.
 ///
 /// A Windows console that is written `CSI ? 8 l` hands the reader of its input only the escape and
 /// the final byte of the sequences of a paste and of a mouse report, so a paste reaches an
-/// application without its markers. The session's own mode 8 stays in the session; the console is
-/// not painted it.
+/// application without its markers. A fresh session starts with auto repeat set, so the screen it
+/// restores holds the set and not the reset, the painter leaves the mode out of what it writes this
+/// console, and the console is written the set each time it spells its keys.
 ///
-/// An application in the session asks for bracketed paste, which has the command paint the modes of
-/// the screen again, and is given the letter that ends what it reads. The console was written the
-/// modes of the screen with the reset of reverse video and the set of the cursor blink, the writes
-/// either side of mode 8, and neither `ESC [ ? 8 l` nor `ESC [ ? 8 h`.
+/// An application in the session asks for bracketed paste and for clicks in the original encoding,
+/// which has the command paint the modes of the screen again. The console is written a press, a
+/// paste, a release and the letter that ends what the application reads, and the application is
+/// given them whole. The console was written the modes of the screen with the reset of reverse
+/// video and the set of the cursor blink, the writes either side of mode 8, and no
+/// `ESC [ ? 8 l`. It may be written `ESC [ ? 8 h`, which keeps it in auto repeat.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_console_attached_with_kr_attach_is_written_no_auto_repeat_after_the_application_asks_for_its_modes()
+async fn a_console_attached_with_kr_attach_is_never_written_an_auto_repeat_reset_after_the_application_asks_for_its_modes()
  {
     if std::env::var_os(BYTES_READER).is_some() {
         bytes_reader_in_the_session();
         return;
     }
     let shown = what_an_application_that_asked_for_is_given(
-        "a_console_attached_with_kr_attach_is_written_no_auto_repeat_after_the_application_asks_for_its_modes",
-        "2004",
-        &[b"Z"],
-        b"Z",
+        "a_console_attached_with_kr_attach_is_never_written_an_auto_repeat_reset_after_the_application_asks_for_its_modes",
+        "2004,1000",
+        &[
+            b"\x1b[<0;10;5M",
+            b"\x1b[200~12\x1b[201~",
+            b"\x1b[<0;10;5m",
+            b"Z",
+        ],
+        b"\x1b[M\x20\x2a\x25\x1b[200~12\x1b[201~\x1b[M\x23\x2a\x25Z",
     )
     .await;
     for set in ["\x1b[?5l", "\x1b[?12h"] {
@@ -2725,15 +2734,12 @@ async fn a_console_attached_with_kr_attach_is_written_no_auto_repeat_after_the_a
             end_of(&shown)
         );
     }
-    for auto_repeat in ["\x1b[?8l", "\x1b[?8h"] {
-        assert!(
-            !shown.contains(auto_repeat),
-            "the console was written the session's auto repeat, {auto_repeat:?}, which a Windows \
-             console takes as the end of the sequences of a paste and of the mouse; the end of what \
-             it shows: {:?}",
-            end_of(&shown)
-        );
-    }
+    assert!(
+        !shown.contains("\x1b[?8l"),
+        "the console was written the reset of auto repeat, which a Windows console takes as the end \
+         of the sequences of a paste and of the mouse; the end of what it shows: {:?}",
+        end_of(&shown)
+    );
 }
 
 /// The variable that makes this test binary, started in a console of its own, run the console half
