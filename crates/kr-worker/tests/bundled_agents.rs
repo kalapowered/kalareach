@@ -604,19 +604,87 @@ fn an_opencode_program_is_found_as_a_native_terminal_bound_to_neither_of_its_two
     );
 }
 
+/// KR-REQ-12.19: the two shipped OpenCode packages are each pinned to one build, and a build
+/// outside both pins ties them as a build inside both does. The signed records of both packages
+/// name a patch build one above the pins, so each package's range refuses its version, the two
+/// rank equally, and the host binds neither: the program is found running as a native terminal
+/// instance bound to no package, and the announcement names both packages and says that each
+/// refuses the version. The tie leaves the person's own program running as typed in the terminal
+/// they typed it in. That is terminal access, not the selection of an adapter: the host gives no
+/// typed OpenCode controls for it.
+///
+/// What this shows is what the shipped pins do with a build outside them. The packages are the
+/// shipped ones, but the program is a stand-in and the build records are synthetic, so the case
+/// says nothing about any other OpenCode release line, and nothing about which API family a build
+/// serves.
+#[test]
+fn kr_req_12_19_the_shipped_opencode_pair_each_refuse_a_version_outside_their_pins() {
+    let mut setup = Setup::new();
+    let (_, resolution) = decided("opencode");
+    let Resolution::Bypassed {
+        arguments, reason, ..
+    } = resolution
+    else {
+        panic!("opencode is run as typed under the default configuration");
+    };
+    let (typed, program) = setup.typed_at("named/bin/opencode", &arguments[1..]);
+    setup.name_the_build(2, &["opencode", "opencode-attach"], &program, "1.18.32");
+    assert_eq!(
+        tied_plugins(
+            &setup
+                .broker
+                .recognise(&program.display().to_string(), Some(&digest_of(&program)))
+        ),
+        Some(vec![plugin("opencode"), plugin("opencode-attach")]),
+        "both profiles refuse the version the records name, so neither is preferred"
+    );
+    let told = setup.adopt(&foreground(&typed, &program, reason));
+    assert_eq!(told.len(), 1, "the program is found running: {told:?}");
+    let summary = &told[0];
+    assert_eq!(
+        summary.mode,
+        IntegrationMode::NativeTerminal,
+        "the program runs as typed in the native terminal"
+    );
+    assert!(
+        summary.plugin_id.as_ref().is_none(),
+        "no profile is named as the one that recognised it: {summary:?}"
+    );
+    let instance = summary.application_instance_id;
+    assert!(
+        setup
+            .broker
+            .live_bindings()
+            .into_iter()
+            .all(|live| live.application_instance_id != instance),
+        "bound to neither profile"
+    );
+    let notice = summary
+        .refusal
+        .as_ref()
+        .unwrap_or_else(|| panic!("the announcement says why nothing is bound"));
+    for tied in ["kalareach/opencode", "kalareach/opencode-attach"] {
+        assert!(notice.contains(tied), "names {tied}: {notice}");
+    }
+    assert!(
+        notice.contains("each refuse version 1.18.32"),
+        "says that each refuses the version: {notice}"
+    );
+}
+
 /// KR-REQ-12.19, KR-REQ-12.23, KR-REQ-12.24: when the signed records name a build for the OpenCode
 /// profile alone, that profile covers the build's version and the other, whose records name
 /// nothing of the build, does not, so the rank of packages of one publisher chooses the first. The
 /// program is still the person's own agent and runs as typed: it is found running as a native
 /// terminal instance bound to `kalareach/opencode`, with the observation the ceiling gives that
 /// profile and no right to act. The profile it is observed running names the version its records
-/// name, and no binding names `kalareach/opencode-attach`. The case above shows the two states in
-/// which the packages still tie: a build that no record names and a build that both packages'
-/// records name. A build that only `opencode-attach`'s records name, or that only `opencode`'s
-/// records name at a version outside its pin, selects `kalareach/opencode-attach`: in the first
-/// state its own records alone cover the build, and in the second a package that declares nothing
-/// of a build ranks above one whose range excludes its version. No ordinary generation makes
-/// either state.
+/// name, and no binding names `kalareach/opencode-attach`. The two cases above show the states in
+/// which the packages still tie: a build that no record names, a build that both packages'
+/// records name inside their pins, and a build that both name outside them. A build that only
+/// `opencode-attach`'s records name, or that only `opencode`'s records name at a version outside
+/// its pin, selects `kalareach/opencode-attach`: in the first state its own records alone cover
+/// the build, and in the second a package that declares nothing of a build ranks above one whose
+/// range excludes its version. No ordinary generation makes either state.
 #[test]
 fn an_opencode_build_that_only_the_opencode_profile_names_is_bound_to_it_alone() {
     let mut setup = Setup::new();
