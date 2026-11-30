@@ -3344,6 +3344,49 @@ mod reader {
         run.ends();
     }
 
+    /// A change asked while the reader has still not answered the request the switch gave up on
+    /// fails and changes nothing: the console is neither asked nor given back, and the request
+    /// that is outstanding is not forgotten, so that once the reader has answered it the next
+    /// change is decided from where the console stands.
+    #[test]
+    fn a_change_asked_while_the_reader_is_still_silent_changes_nothing_and_keeps_the_request() {
+        let mut run = Run::paused("held", Vec::new(), Vec::new());
+        assert!(
+            change_the_reader_does_not_finish_in_time(&run.switch, &run.held, |switch| switch
+                .follow_paste(true))
+            .is_err(),
+            "the reader did not answer in time"
+        );
+        // The reader is still held inside the request, so it has not answered.
+        let before = run.steps.lock().expect("steps").clone();
+        assert!(
+            run.switch.follow_paste(false).is_err(),
+            "the reader has not answered the request before, so nothing is decided"
+        );
+        let after = run.steps.lock().expect("steps").clone();
+        assert_eq!(after, before, "the console was not touched: {after:?}");
+        assert_eq!(times(&after, "give back"), 0, "{after:?}");
+        run.release.send(()).expect("the reader is held");
+        // The reader has finished the first request once it reads what the console spells.
+        run.bytes.send(b"x".to_vec()).expect("the reader waits");
+        run.has_input();
+        assert_eq!(run.next(), TerminalInput::Bytes(b"x".to_vec()));
+        assert!(
+            run.mode.spelled.load(std::sync::atomic::Ordering::SeqCst),
+            "the console spells its keys, as the reader made it"
+        );
+        run.switch
+            .follow_paste(false)
+            .expect("the reader has answered, and the console is given its records back");
+        assert!(
+            !run.mode.spelled.load(std::sync::atomic::Ordering::SeqCst),
+            "the request the switch had given up on was kept, so the end of bracketed paste gave \
+             the console its records back"
+        );
+        let steps = run.ends();
+        assert_eq!(times(&steps, "give back"), 1, "{steps:?}");
+    }
+
     /// A console whose write failed and whose records could not be given back spells its keys
     /// without what that input needs. A request that comes after that is not answered as done: it
     /// writes the console again, whichever of the two reasons asked.
