@@ -5,7 +5,9 @@
 //! request arrived from the network is refused, inside the container, before anything is
 //! connected. That is what this suite drives, over the container's own standard streams.
 //!
-//! Where the machine has no container runtime the suite says so by name and stops.
+//! Where the machine has no container runtime, or the sandbox the suite runs in refuses the runtime
+//! its user namespace, a case stands down with a line that names it and says why; a run that sets
+//! `KR_REQUIRE_CONTAINER_RUNTIME` fails those cases instead.
 
 #![cfg(unix)]
 
@@ -31,24 +33,27 @@ const MOUNTED_HELPER: &str = "/kr/kr";
 /// How long the runtime is given to answer `--version`, and then to be collected when it has not.
 const VERSION_BOUND: Duration = Duration::from_secs(60);
 
-/// Returns false and says why when this machine has no container runtime.
-fn runtime_available(suite: &str) -> bool {
-    available_through(RUNTIME, suite)
+/// Returns false and stands the case down, saying why, when this machine cannot run containers for
+/// it, and fails the case instead where the run requires a runtime.
+fn runtime_available() -> bool {
+    available_through(RUNTIME)
 }
 
-/// [`runtime_available`], for the program `runtime`. Only a program that is not there is a reason
-/// to skip: one that is there and fails its `--version` is a broken install, and one that does not
-/// answer it is a stall. Both fail the case, where a skip would pass every case that needs the
-/// runtime.
-fn available_through(runtime: &str, suite: &str) -> bool {
-    available_within(runtime, suite, VERSION_BOUND)
+/// [`runtime_available`], for the program `runtime`. Only a program that is not there, or one that
+/// the sandbox refuses its user namespace, is a reason to stand down: one that is there and fails
+/// its `--version` is a broken install, and one that does not answer it is a stall. Both fail the
+/// case, where a skip would pass every case that needs the runtime.
+fn available_through(runtime: &str) -> bool {
+    available_within(runtime, VERSION_BOUND)
 }
 
 /// [`available_through`], giving the runtime `bound` to answer `--version`.
-fn available_within(runtime: &str, suite: &str, bound: Duration) -> bool {
+fn available_within(runtime: &str, bound: Duration) -> bool {
     match asked_its_version(runtime, bound) {
         Version::NotThere => {
-            eprintln!("{suite}: skipped, because {runtime} is not installed on this machine");
+            kr_ipc::testing::container_runtime::unavailable(&format!(
+                "{runtime} is not installed on this machine"
+            ));
             false
         }
         Version::Ended(status) => {
@@ -56,7 +61,15 @@ fn available_within(runtime: &str, suite: &str, bound: Duration) -> bool {
                 status.success(),
                 "{runtime} is installed and `--version` ended with {status}"
             );
-            true
+            match kr_ipc::testing::container_runtime::namespace_refusal(std::ffi::OsStr::new(
+                runtime,
+            )) {
+                None => true,
+                Some(why) => {
+                    kr_ipc::testing::container_runtime::unavailable(&why);
+                    false
+                }
+            }
         }
         Version::Stalled { collected } => panic!(
             "{runtime} `--version` did not end within {bound:?}{}",
@@ -126,7 +139,7 @@ fn mountable_command() -> (tempfile::TempDir, PathBuf) {
 
 #[test]
 fn the_helper_inside_a_container_refuses_a_handshake_that_declares_a_network_actor() {
-    if !runtime_available("the_helper_inside_a_container") {
+    if !runtime_available() {
         return;
     }
     let (directory, _binary) = mountable_command();
@@ -204,13 +217,14 @@ fn the_helper_inside_a_container_refuses_a_handshake_that_declares_a_network_act
     );
 }
 
-/// Only a runtime that is not there is a reason to skip the suite. One that is there and fails its
-/// `--version` is a broken install, and fails the case that asks.
+/// Only a runtime that is not there, or one that the sandbox refuses its user namespace, is a reason
+/// to stand a case down. One that is there and fails its `--version` or its namespace step in any
+/// other way is a broken install, and fails the case that asks.
 #[test]
 fn only_a_runtime_that_is_not_there_is_a_reason_to_skip() {
-    assert!(!available_through(
-        "/nonexistent-runtime/podman",
-        "the_cases_of_a_machine_with_none"
+    assert!(matches!(
+        asked_its_version("/nonexistent-runtime/podman", VERSION_BOUND),
+        Version::NotThere
     ));
 
     let directory = tempfile::tempdir().expect("a directory");
@@ -222,14 +236,10 @@ fn only_a_runtime_that_is_not_there_is_a_reason_to_skip() {
         program.display().to_string()
     };
     let working = runtime_that("working", "exit 0");
-    assert!(available_through(
-        &working,
-        "the_cases_of_a_machine_with_one"
-    ));
+    assert!(available_through(&working));
 
     let broken = runtime_that("broken", "exit 3");
-    let failed =
-        std::panic::catch_unwind(|| available_through(&broken, "the_cases_of_a_broken_one"));
+    let failed = std::panic::catch_unwind(|| available_through(&broken));
     let said = failed.expect_err("a runtime that fails its version fails the case");
     let said = said.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(
@@ -239,19 +249,23 @@ fn only_a_runtime_that_is_not_there_is_a_reason_to_skip() {
 
     // One that does not answer is a stall, ended at the bound it was given, and fails the case.
     let stalled = runtime_that("stalled", "exec sleep 120");
-    let failed = std::panic::catch_unwind(|| {
-        available_within(
-            &stalled,
-            "the_cases_of_a_stalled_one",
-            Duration::from_secs(2),
-        )
-    });
+    let failed = std::panic::catch_unwind(|| available_within(&stalled, Duration::from_secs(2)));
     let said = failed.expect_err("a runtime that does not answer fails the case");
     let said = said.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(
         said.contains("`--version` did not end within 2s"),
         "the call is named with the bound it was given: {said}"
     );
+    // One whose namespace step fails in any way but the sandbox's refusal fails the case, with what
+    // it said.
+    let unshares_badly = runtime_that(
+        "unshares_badly",
+        "case \"$1\" in unshare) echo 'Error: the stand-in cannot' >&2; exit 125 ;; esac",
+    );
+    let failed = std::panic::catch_unwind(|| available_through(&unshares_badly));
+    let said = failed.expect_err("a namespace step that fails otherwise fails the case");
+    let said = said.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(said.contains("the stand-in cannot"), "{said}");
     // And it does not outlast the case: a runtime left running is left on a machine others share.
     // The case reads whether the helper collected the child it ended, and no process number, which
     // the kernel may give to another process once the child is collected.
@@ -260,6 +274,44 @@ fn only_a_runtime_that_is_not_there_is_a_reason_to_skip() {
         matches!(asked, Version::Stalled { collected: true }),
         "the runtime that did not answer was not ended and collected: {asked:?}"
     );
+}
+
+/// What a child of the case below runs: a case on a machine with no container runtime, which
+/// stands down where the run does not require one and fails where it does.
+#[test]
+#[ignore = "run by a child of the case that reads what it writes"]
+fn the_fixture_of_a_machine_with_no_runtime() {
+    assert!(!available_through("/nonexistent-runtime/podman"));
+}
+
+/// A case that finds no runtime says so in one line with its whole name, which a plain run shows,
+/// and a run that requires a runtime fails the case instead, naming the variable.
+#[test]
+fn a_run_that_requires_a_runtime_fails_where_a_case_would_stand_down() {
+    use kr_ipc::testing::account_launchd::run_fixture_as;
+    use kr_ipc::testing::container_runtime::REQUIRE_VARIABLE;
+
+    let program = std::env::current_exe().expect("this test program's path");
+    let fixture = concat!(module_path!(), "::the_fixture_of_a_machine_with_no_runtime");
+    let optional = run_fixture_as(&program, fixture, &[(REQUIRE_VARIABLE, None)]);
+    assert!(optional.passed, "{}", optional.log);
+    assert_eq!(
+        optional
+            .log
+            .matches("stood down the_fixture_of_a_machine_with_no_runtime: ")
+            .count(),
+        1,
+        "{}",
+        optional.log
+    );
+    let required = run_fixture_as(
+        &program,
+        fixture,
+        &[(REQUIRE_VARIABLE, Some(std::ffi::OsStr::new("1")))],
+    );
+    assert!(!required.passed, "{}", required.log);
+    assert!(required.log.contains(REQUIRE_VARIABLE), "{}", required.log);
+    assert!(!required.log.contains("stood down "), "{}", required.log);
 }
 
 fn read_exact(source: &mut impl Read, buffer: &mut [u8]) -> std::io::Result<()> {

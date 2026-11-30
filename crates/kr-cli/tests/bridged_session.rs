@@ -4153,14 +4153,15 @@ async fn an_export_of_a_session_on_this_host_is_the_same_file() {
     );
 }
 
-/// Whether this machine has the container runtime. A case skips itself where it has not, and says
-/// so on a line that starts with the suite's name and goes on `: skipped, because `, which is the
-/// form the conformance report reads as a case that did not run, never as one that passed.
+/// Whether this machine can run containers for a case. A case stands itself down where it cannot,
+/// on the line every stood-down case writes, which the conformance report reads as a case that did
+/// not run, never as one that passed; a run that sets `KR_REQUIRE_CONTAINER_RUNTIME` fails it
+/// instead.
 fn runtime_available() -> bool {
     match Runtime::podman().why_unavailable() {
         None => true,
         Some(why) => {
-            eprintln!("bridged_session: skipped, because {why}");
+            kr_ipc::testing::container_runtime::unavailable(&why);
             false
         }
     }
@@ -4228,10 +4229,11 @@ impl Runtime {
         })
     }
 
-    /// Why a case that needs this runtime cannot run here, or nothing where it can. Only a program
-    /// that is not there is a reason: one that is there and fails `--version` is a broken install,
-    /// and one that does not answer it is a stall, and both fail the case that asks, where a skip
-    /// would pass every case that needs the runtime.
+    /// Why a case that needs this runtime cannot run here, or nothing where it can. A program that
+    /// is not there is a reason, and so is a sandbox that refuses the runtime its user namespace
+    /// (the step `kr_ipc::testing::container_runtime` makes on its own): one that is there and
+    /// fails `--version` is a broken install, and one that does not answer it is a stall, and both
+    /// fail the case that asks, where a skip would pass every case that needs the runtime.
     fn why_unavailable(&self) -> Option<String> {
         if !self.installed() {
             return Some(format!(
@@ -4246,7 +4248,7 @@ impl Runtime {
             self.program.display(),
             answered.status
         );
-        None
+        kr_ipc::testing::container_runtime::namespace_refusal(self.program.as_os_str())
     }
 
     /// Whether this machine has the runtime: [`Runtime::why_unavailable`] has nothing to say.
