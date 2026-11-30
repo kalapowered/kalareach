@@ -41,6 +41,7 @@ import { promptTextProblem } from '@kalareach/protocol'
 
 import { useApp, useKeptPlace, useSession, useWaitingHolds } from '../../app/state'
 import { useSessionAgent } from '../../app/agent'
+import { useSessionImages } from '../../app/session-images'
 import { useSessionOpening } from '../../app/opening'
 import { useHeldConnection } from '../../app/rights'
 import { AttachmentPaths } from '../../components/AttachmentPaths'
@@ -141,6 +142,7 @@ import { moveFocus, useProgramKeyboard, type Latched } from '../../terminal/keyb
 import { focusEscape, readingOf, SENTINEL } from '../../terminal/keys'
 import { FALLBACK_GRID, useTerminalView } from '../../terminal/view'
 import { AccessoryRow } from '../components/keys'
+import { SessionImagesPanel } from '../components/session-images'
 import { AttachmentPicker } from '../components/picker'
 import { useCameraControl } from '../model/camera'
 import { afterKey, held as holds, NO_LATCH, pressModifier, rowKey, type Latch } from '../model/accessory'
@@ -277,6 +279,8 @@ export function MobileSession({
     [token, standingOpen]
   )
   const { unread } = useSessionAgent(sessionId, { gate })
+  // The pictures the host lists for this session, read only while the person has the list open.
+  const images = useSessionImages({ sessionId, token: token ?? null, running: standingOpen && !over })
   const read = session.loaded || unread !== null ? { refusal: unread } : null
   const nodes = useMemo(
     () => session.conversation.nodes.slice(-80).map(readNode),
@@ -1474,6 +1478,7 @@ export function MobileSession({
       <div className="m-pane" ref={paneRef} tabIndex={-1} onScroll={remember}>
         {pane === 'semantic' ? (
           <div className="m-stream" data-testid="mobile-conversation">
+            {standingOpen && !over ? <SessionImagesPanel images={images} target={target} /> : null}
             {approvalNotice === null ? null : (
               <ApprovalOffer
                 notice={approvalNotice}
