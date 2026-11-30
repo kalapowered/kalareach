@@ -5,7 +5,8 @@
 //! started, a real plugin host with a real component, and a scripted upstream behind the production
 //! transport. The drafts and the uploads are made through the daemon's own transfer service, and
 //! the worker reads and claims them over the daemon's rendezvous endpoint, as it does in the
-//! product. Nothing else is played.
+//! product. What the world replaces is what the top of the plugin-action suite names: the worker's
+//! program, the binding, the connection and the upstream.
 
 use std::sync::Arc;
 

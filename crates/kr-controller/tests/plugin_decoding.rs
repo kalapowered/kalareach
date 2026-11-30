@@ -2,11 +2,13 @@
 //! is trusted to decode it, and nothing the component says is believed.
 //!
 //! The same world as the observation suite: a real daemon, this test process as the worker it
-//! started, a real plugin host started by the daemon, and real components. The upstream is the one
-//! thing played, behind the production gateway transport; the native terminal on the other end reads
-//! everything the worker forwards to it and answers the requests it is asked. Everything between
-//! them is the product: the broker, the decode queue and the task that asks components, the link,
-//! the plugin service protocol, and the engine that runs the component.
+//! started, a real plugin host started by the daemon, and real components. What the world replaces
+//! is what the top of the observation suite names: the worker's program, the binding, the
+//! connection and the upstream. The upstream is played behind the production gateway transport; the
+//! native terminal on the other end reads everything the worker forwards to it and answers the
+//! requests it is asked. Between them stand the product's broker, the decode queue and the task
+//! that asks components, the link, the plugin service protocol, and the engine that runs the
+//! component.
 
 mod plugin_world;
 

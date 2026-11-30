@@ -9,14 +9,22 @@
 //! What the world replaces, which a shipped worker gets another way:
 //!
 //! * the worker's program: this test process is the worker the daemon started, with its own
-//!   journal and broker;
-//! * the binding: the instance, the binding, its grants, the instance's capability records and the
-//!   declared actions are set with calls that exist only under the `testing` feature, where a
-//!   package a person installed is bound from the catalogue; a case registers the component on a
-//!   connection of its own, or lets the worker's own link do it where the case says so;
-//! * the connection: the broker takes a native connection and a dispatch over a socket pair that
-//!   the test makes, where a gateway run admits a launched program's connection and binds the
-//!   dispatch;
+//!   journal and broker, and an empty file stands in for the worker's program where the daemon
+//!   looks for the plugin host beside it;
+//! * the binding: the test sets the instance, the binding and its grants, the instance's capability
+//!   records, the installed tables and what the connector spells, and the declared actions, where
+//!   a package a person installed is bound from the catalogue. Of the calls that set them,
+//!   `bind_descriptor`, `pin_reading` and `ship_component` exist only under the `testing`
+//!   feature; the others are every build's. A case registers the component on a connection of its
+//!   own, or lets the worker's own link do it where the case says so;
+//! * the connection: the broker takes a native connection (`open_native_connection`, which exists
+//!   only under the `testing` feature) and a dispatch over an in-process pipe that the test
+//!   makes, where a gateway run admits a launched program's connection and binds the dispatch;
+//! * the plugin host's epoch: a start holds it still with `--hold-epoch`, a flag that exists only
+//!   under the `testing` feature, so that a loaded machine cannot end a call at its deadline; a
+//!   case that needs the host's deadline lets the epoch run;
+//! * the worker's clock: a start may put a manual one in its place (`on_clock`, which exists only
+//!   under the `testing` feature), so that an action's own deadline does not pass while it waits;
 //! * the upstream: a scripted peer on the other end of the production transport, which records the
 //!   frames the worker writes and answers them as a vendor's server would.
 //!
@@ -749,11 +757,13 @@ fn deadline_given(refusal: &kr_protocol::error::ProtocolError) -> Option<u64> {
 /// call.
 ///
 /// KR-REQ-27.05, plugin timeouts: this case shows the worker's bound on a preparation, which is the
-/// shorter of five seconds and the action's accepted deadline (1.5 s here), by the refusal naming
-/// that deadline as the one the call was given. The worker's clock stays where it is, so the
-/// action's own deadline never passes and the receipt is not an expiry; not claimed: a shipped
-/// package's route (the binding is made by the test), and Windows, where an action reaches its
-/// preparation only through the gateway route, which is Unix only.
+/// shorter of five seconds and what is left of the action's accepted deadline (all of its 1.5 s
+/// here), by the refusal naming the deadline the call was given: more than the 500 ms that the
+/// round trip is allowed and not more than 1.5 s, so the five second ceiling did not end it. The
+/// worker's clock is a manual one that stays where it is, so the action's own deadline never
+/// passes and the receipt is not an expiry. The evidence ran on Linux only. Not claimed: a shipped
+/// package's route (the binding is made by the test), and Windows, where a shipped worker reaches
+/// an action's preparation only through the gateway route, which is Unix only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_23_30_a_component_that_does_not_answer_costs_its_action_and_nothing_else() {
     let Some(acting) = Acting::start_on(Arc::new(kr_transport::clock::ManualClock::new())).await
@@ -866,11 +876,15 @@ async fn kr_req_11_31_the_native_terminal_goes_on_while_a_call_to_the_component_
 /// as one that was gone before the call does.
 ///
 /// KR-REQ-27.05, the plugin host kill: the host is killed while a call to it is outstanding, and
-/// the refusal is the plugin service's unavailable error, which a connection that ended gives, and
-/// not the caller's deadline, which a call held too long gives. Not claimed: a shipped package's
-/// route (the binding is made by the test), Windows, where an action reaches its preparation only
-/// through the gateway route, which is Unix only, and what else the kill leaves running, which
-/// the plugin runtime suite shows with the real worker and a real shell.
+/// the refusal is the plugin runtime service's unavailable error, which a connection that ended
+/// gives, and not the caller's deadline, which a call held too long gives. The case runs on the
+/// system clock with a 60 s lifetime, so the bound that can end the call first is the worker's
+/// five second ceiling on a preparation: a kill that has not ended the connection within it leaves
+/// the call to that ceiling, whose refusal is the caller's deadline, and the case fails. The
+/// evidence ran on Linux only. Not claimed: a shipped package's route (the binding is made by the
+/// test), Windows, where a shipped worker reaches an action's preparation only through the gateway
+/// route, which is Unix only, and what else the kill leaves running, which the plugin runtime
+/// suite shows with the real worker and a real shell.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_23_30_a_runtime_that_ends_during_the_call_costs_its_action_a_retryable_code() {
     let Some(acting) = Acting::start().await else {
@@ -1002,9 +1016,12 @@ async fn kr_req_23_30_an_action_whose_component_is_not_there_is_rejected_for_the
 ///
 /// KR-REQ-27.05, plugin timeouts: this case shows the plugin host's own deadline, the epoch's, by
 /// the reason the binding is disabled for naming the deadline and not the fuel as what ended the
-/// component's last call; not claimed: a shipped package's route (the binding is made by the test),
-/// and Windows, where an action reaches its preparation only through the gateway route, which is
-/// Unix only.
+/// component's last call; the earlier calls are not read. The two bounds race: a call has a 10 ms
+/// deadline and 1e9 units of fuel, and a host whose epoch thread gets no time for long enough lets
+/// the fuel end the call, which fails this case with the fuel in the reason. The worker's clock is
+/// a manual one, so no deadline of an action passes. The evidence ran on Linux only. Not claimed: a
+/// shipped package's route (the binding is made by the test), and Windows, where a shipped worker
+/// reaches an action's preparation only through the gateway route, which is Unix only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_11_31_a_component_that_faults_disables_its_binding_and_the_native_terminal_goes_on()
 {
@@ -1099,8 +1116,9 @@ async fn kr_req_11_31_a_component_that_faults_disables_its_binding_and_the_nativ
         .rich_disabled(binding())
         .expect("the binding is disabled");
     assert!(!reason.is_empty(), "and it says why");
-    // The component never returns, and the epoch runs: the deadline ends each call. Fuel is a
-    // second bound that would end it too, so the reason is read for the bound that did.
+    // The component never returns, and the epoch runs: the deadline ended the last call, which is
+    // the one the reason reports. Fuel is a second bound that would end a call too, so the reason
+    // is read for the bound that did.
     assert!(
         reason.contains("used its whole deadline allowance"),
         "the call that was the last fault was ended by the deadline: {reason}"
