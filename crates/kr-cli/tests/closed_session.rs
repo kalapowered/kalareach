@@ -870,10 +870,21 @@ fn a_number_nothing_holds() -> u32 {
 }
 
 /// Makes `directory` as a run that is going keeps its own, with its lock held for as long as the
-/// returned handle is. Dropping the handle is the run ending, which is what the system does to the
-/// lock of a process that ends, whichever way it ends.
+/// returned handle is held and the lock is not let go.
 fn a_run_that_is_going(directory: &Path) -> std::fs::File {
     support::make_directory_of_a_run_that_is_going(directory).expect("a run's directory")
+}
+
+/// Makes `directory` as a run that has ended leaves it: its lock file is there and its lock is free.
+///
+/// The lock belongs to the open file, not to a handle: a program another case's thread starts while the
+/// lock is held keeps a copy of the file until its exec, and closing the handle here would leave the
+/// lock held for as long as that copy lasts. Letting go of the lock frees it for every copy, which is
+/// what the system does to the lock of a process that ends, whichever way it ends.
+fn a_run_that_has_ended(directory: &Path) {
+    a_run_that_is_going(directory)
+        .unlock()
+        .expect("the run lets its lock go");
 }
 
 /// A run that was ended without its watcher seeing it, which is how a harness that ends the whole
@@ -892,7 +903,7 @@ fn a_worker_an_earlier_run_left_is_ended_when_its_directory_is_swept() {
         .path()
         .join(a_runs_name("sweep-ended", std::process::id()));
     let _held = a_run_that_is_going(&ours);
-    drop(a_run_that_is_going(&theirs));
+    a_run_that_has_ended(&theirs);
     let mut going = StandIn::start(&ours, &sandbox.path().join("kr-0000"));
     let left = StandIn::start(&theirs, &sandbox.path().join("kr-0000"));
 
@@ -952,13 +963,13 @@ fn a_directory_the_sweep_cannot_judge_is_left_alone() {
     let ours = sandbox
         .path()
         .join(a_runs_name("sweep", std::process::id()));
-    drop(a_run_that_is_going(&ours));
+    a_run_that_has_ended(&ours);
     let unlocked = sandbox
         .path()
         .join(a_runs_name("sweep-unlocked", a_number_nothing_holds()));
     std::fs::create_dir(&unlocked).expect("a run's directory");
     let other = sandbox.path().join("kalareach-command-tests-sweep-other");
-    drop(a_run_that_is_going(&other));
+    a_run_that_has_ended(&other);
 
     support::remove_what_earlier_runs_left(sandbox.path(), &ours);
 

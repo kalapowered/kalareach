@@ -175,8 +175,9 @@ fn make_this_runs_directory(root: &Path) {
 }
 
 /// Makes `root` as the directory of a run that is going, and returns the open file whose lock says
-/// so: the run goes for as long as the file is held, and has ended once it is dropped or the process
-/// that holds it ends.
+/// so: the run goes for as long as the lock is held, and has ended once it is let go with `unlock` or
+/// the process that holds the file ends. Dropping the file only closes this handle, and a program
+/// started meanwhile can keep a copy of the file, and so the lock, until its exec.
 ///
 /// The lock is taken before the file has the name the sweep looks for. A sweep takes a directory with
 /// no such file to be one it cannot judge, so it finds either no file or a lock that is held, and
