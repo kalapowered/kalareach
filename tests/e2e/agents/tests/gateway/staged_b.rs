@@ -688,19 +688,22 @@ fn runs_of(reader: &FifoReader, tag: &str) -> (usize, usize) {
     (ran, lines.len() - ran)
 }
 
-/// KR-REQ-12.32, KR-REQ-11.27 and KR-REQ-12.13, case 3, part 3: the agent raises its approval dialog
-/// for a shell command, and the local terminal, which refuses it, and the paired device, whose rich
-/// answer allows it and is dispatched through the gateway, answer it at the same moment. One
-/// resolution: exactly one answer reaches the server, and the command runs once if the device's
-/// answer is the one carried and not at all if the terminal's is, so the agent's own record holds
-/// one answer to it; the host holds no approval pending after it. After the device connects again
-/// nothing either typed is typed again: the counts are as they were. The control, on a real route,
-/// breaks the property: a second approval is answered by the local terminal alone, the command
-/// never runs, and the check that says the device's allow ran it fails on that command.
+/// KR-REQ-12.32, KR-REQ-11.27 and KR-REQ-12.13. Case 3, part 3: the agent raises its approval
+/// dialog for a shell command, and the local terminal, which refuses it, and the paired device,
+/// whose rich answer allows it and is dispatched through the gateway, answer it at the same
+/// moment. One resolution: exactly one answer reaches the server, and the command runs once if the
+/// device's answer is the one carried and not at all if the terminal's is, so the agent's own
+/// record holds one answer to it; the host holds no approval pending after it. After the device
+/// connects again nothing either typed is typed again: the counts are as they were. The control,
+/// on a real route, breaks the property: a second approval is answered by the local terminal
+/// alone, the command never runs, and the check that says the device's allow ran it fails on that
+/// command.
 ///
 /// For KR-REQ-11.27 and KR-REQ-12.13 the reconnect is the device's own, and what is shown is one
 /// answer at the server, none pending, and nothing typed again. The terminal may be the answer that
-/// is carried, so the case does not show that the device's allow reached the agent.
+/// is carried, so the case does not show that the device's allow reached the agent. For
+/// KR-REQ-12.13 it does not show identifiers kept apart by connection. For KR-REQ-11.27 it does not
+/// show an upstream reconnect, an uncertain response or the reconciliation of receipts.
 #[test]
 fn gateway_a_local_and_a_remote_answer_raced_to_one_approval_resolve_it_once() {
     const TEST: &str = "gateway_a_local_and_a_remote_answer_raced_to_one_approval_resolve_it_once";
