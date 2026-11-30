@@ -366,6 +366,18 @@ describe("the phone's list of a session's pictures", () => {
     expect(screen.getAllByTestId('session-image-chip').map((chip) => chip.textContent)).toEqual(['foreign.png'])
   })
 
+  it('names each drawn picture by its file, and the caption beside it is not read a second time', async () => {
+    const w = await world()
+    await opened(w, (env) => [
+      listed(env, S, 1, { name: 'first.png' }),
+      listed(env, S, 2, { name: 'foreign.png', environment: OTHER_ENVIRONMENT })
+    ])
+    expect(pictures()).toHaveLength(1)
+    expect(pictures()[0]).toHaveAccessibleName('first.png')
+    expect(screen.getByText('first.png')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getAllByTestId('session-image-chip')[0]).toHaveTextContent('foreign.png')
+  })
+
   it('says the host must be updated and draws nothing when the host does not list the pictures', async () => {
     const w = await world()
     await opened(w, (env) => [listed(env, S, 1)])
