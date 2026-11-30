@@ -3389,14 +3389,24 @@ async fn h0_the_scripted_host_answers_as_a_host_does() {
     );
 
     // An ask that is never answered waits until the host ends the connection, and the read then
-    // says the connection was lost.
+    // says the connection was lost. The proof is by order: a request on a second connection is
+    // answered while the silent read still waits, so a host that logged the ask and answered it
+    // would have answered it before that request was served.
     host.script(Step::Silent);
     let silent = tokio::spawn({
         let (session, record) = (Arc::clone(&session), record.clone());
         async move { read_checkpoint(&session, &record).await }
     });
     host.until_withheld(2).await;
-    assert!(!silent.is_finished(), "a silent host answers nothing");
+    let control = dialled(&device, &host.record).await;
+    let _: HostInfoResult = control
+        .read(Method::HostInfo, &serde_json::json!({}))
+        .await
+        .expect("a second connection is served while the silent ask stands");
+    assert!(
+        !silent.is_finished(),
+        "a silent host answers nothing, not even after a request on another connection is served"
+    );
     host.end_connections();
     assert_eq!(
         tokio::time::timeout(WATCHDOG, silent)
@@ -3406,6 +3416,7 @@ async fn h0_the_scripted_host_answers_as_a_host_does() {
         Err(ReadCause::Lost)
     );
     host.until_ended(1).await;
+    host.until_ended(2).await;
 
     // The peer's device switches from A's to B's, and the log tells the two apart.
     let device_b = DeviceId::new(kr_ipc::new_uuid());
@@ -3416,7 +3427,7 @@ async fn h0_the_scripted_host_answers_as_a_host_does() {
         .await
         .expect("host.info is answered to the second pairing");
     session_b.close();
-    host.until_ended(2).await;
+    host.until_ended(3).await;
 
     // The log: connection, authenticated device, method and instant of each request, the beginning
     // of each connection and its end, in the order they happened.
@@ -3425,17 +3436,17 @@ async fn h0_the_scripted_host_answers_as_a_host_does() {
         log.windows(2).all(|pair| pair[0].at <= pair[1].at),
         "the instants never go back"
     );
-    for connection in [1_u64, 2] {
+    for connection in [1_u64, 2, 3] {
         let lines: Vec<_> = log
             .iter()
             .filter(|seen| seen.connection == connection)
             .collect();
         assert_eq!(lines.first().map(|seen| &seen.event), Some(&Event::Began));
         assert_eq!(lines.last().map(|seen| &seen.event), Some(&Event::Ended));
-        let device_of = if connection == 1 {
-            host.record.device_id
-        } else {
+        let device_of = if connection == 3 {
             device_b
+        } else {
+            host.record.device_id
         };
         assert!(
             lines.iter().all(|seen| seen.device_id == device_of),
@@ -3444,7 +3455,7 @@ async fn h0_the_scripted_host_answers_as_a_host_does() {
     }
     assert_eq!(
         log.iter()
-            .filter(|seen| seen.connection == 2)
+            .filter(|seen| seen.connection == 3)
             .filter_map(|seen| seen.method())
             .collect::<Vec<_>>(),
         vec![Method::HostInfo.entry().name],
@@ -3452,8 +3463,8 @@ async fn h0_the_scripted_host_answers_as_a_host_does() {
     );
     assert_eq!(
         log.iter().filter(|seen| seen.event == Event::Began).count(),
-        2,
-        "two connections were accepted"
+        3,
+        "three connections were accepted"
     );
     host.stop().await;
 }
@@ -3870,6 +3881,74 @@ async fn h6_the_largest_generation_is_still_refused_as_not_proven() {
             .expect("the ask is answered")
             .expect("the read ran"),
         Err(ReadCause::NotProven)
+    );
+    scripted.host.stop().await;
+}
+
+/// KR-REQ-20.12: an ask that the scripted host never answers holds the frames behind it on its
+/// connection until the connection ends, as a host does that awaits an answer before it serves the
+/// next ordinary frame; another connection is served meanwhile, and the end of the connection ends
+/// the requests that were blocked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h8_a_silent_ask_holds_the_later_frames_of_its_connection() {
+    use kr_protocol::hostinfo::HostInfoResult;
+    use support::scripted::Step;
+
+    let scripted = Scripted::start().await;
+    let host = &scripted.host;
+    host.script(Step::Silent);
+    let silent = scripted.reading();
+    host.until_withheld(1).await;
+    // A frame behind the silent ask on the same connection.
+    let later = tokio::spawn({
+        let session = Arc::clone(&scripted.session);
+        async move {
+            session
+                .read::<_, HostInfoResult>(Method::HostInfo, &serde_json::json!({}))
+                .await
+        }
+    });
+    // Another connection is served while the first waits, and its host.info is the only one the
+    // host has read: the later frame of the silent connection is not read.
+    let other = dialled(&scripted.device, &host.record).await;
+    let _: HostInfoResult = other
+        .read(Method::HostInfo, &serde_json::json!({}))
+        .await
+        .expect("the other connection is served while the first waits for a silent ask");
+    let infos = host.asked(Method::HostInfo);
+    assert_eq!(
+        infos.len(),
+        1,
+        "the later frame is not read while a silent ask stands"
+    );
+    assert_eq!(infos[0].connection, 2);
+    assert!(!silent.is_finished(), "a silent host answers nothing");
+    assert!(
+        !later.is_finished(),
+        "the later frame is not answered while a silent ask stands"
+    );
+    // The end of the connections ends the blocked requests, and the later frame was never read.
+    host.end_connections();
+    assert_eq!(
+        tokio::time::timeout(WATCHDOG, silent)
+            .await
+            .expect("the silent read ends with its connection")
+            .expect("the read ran"),
+        Err(ReadCause::Lost)
+    );
+    assert!(
+        tokio::time::timeout(WATCHDOG, later)
+            .await
+            .expect("the blocked request ends with its connection")
+            .expect("the read ran")
+            .is_err(),
+        "a frame that was never read is not answered when the connection ends"
+    );
+    host.until_ended(1).await;
+    assert_eq!(
+        host.asked(Method::HostInfo).len(),
+        1,
+        "the later frame was never read"
     );
     scripted.host.stop().await;
 }
