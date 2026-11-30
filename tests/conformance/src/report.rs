@@ -30,7 +30,7 @@ use crate::limits::Budgets;
 use crate::map::{self, Binding, Declarations, Map, Place, Reference, TypeScriptRead};
 use crate::observe::{self, Observed};
 use crate::plan::{self, ApplicationsPlan, Platform};
-use crate::plan_file::{Plan, Values};
+use crate::plan_file::{Plan, ReadingKind, Values};
 use crate::run::{self, Blocked, Executed};
 use crate::runner_copy;
 use crate::scratch::{self, Scratch};
@@ -1865,27 +1865,33 @@ impl<'a> Resolver<'a> {
         };
         // The command that runs one test with the step that reported it: Vitest's own, with the
         // configuration of the step, or the step's own command for a Playwright test.
-        let command = |reporting: Option<&Executed>, project: Option<&str>, pattern: String| {
-            if let Some(done) = reporting
-                && matches!(done.step.reading, plan::Reading::Playwright { .. })
-            {
-                return playwright_command(&done.step, relative, line, project);
-            }
-            let config = reporting
-                .and_then(|done| match &done.step.reading {
-                    plan::Reading::Vitest { config, .. } => config.as_deref(),
-                    _ => None,
-                })
-                .map_or_else(String::new, |config| {
-                    format!("--config {} ", plan::quote(config))
-                });
+        let vitest = |config: Option<&str>, pattern: &str| {
+            let config = config.map_or_else(String::new, |config| {
+                format!("--config {} ", plan::quote(config))
+            });
             format!(
                 "pnpm --dir {} exec vitest run {config}{} -t {}",
                 plan::quote(package),
                 plan::quote(relative),
-                plan::quote(&pattern)
+                plan::quote(pattern)
             )
         };
+        let command = |reporting: &Executed, project: Option<&str>, pattern: &str, shared: bool| {
+            match &reporting.step.reading {
+                plan::Reading::Playwright { .. } => {
+                    playwright_command(&reporting.step, relative, line, project, shared)
+                }
+                plan::Reading::Vitest { config, .. } => vitest(config.as_deref(), pattern),
+                _ => vitest(None, pattern),
+            }
+        };
+        // The runners that the plan's selected steps, on any platform, run this file with: a test that
+        // no report holds never gets the command of another runner than the one that covers it.
+        let readings = self
+            .options
+            .plan
+            .readings_covering(self.groups, package, file);
+        let planned = |wanted: ReadingKind| readings.contains(&wanted);
         if let Some(lane) = self
             .options
             .plan
@@ -1926,7 +1932,7 @@ impl<'a> Resolver<'a> {
                 Outcome::NotRun,
                 Some(reason),
                 Vec::new(),
-                Some(command(None, None, escape_pattern(title))),
+                (!planned(ReadingKind::Playwright)).then(|| vitest(None, &escape_pattern(title))),
             )];
         };
         // The cases that each step with a readable report holds at this place.
@@ -1939,7 +1945,8 @@ impl<'a> Resolver<'a> {
             })
             .collect();
         if reported.is_empty() {
-            let unreported = command(Some(first_step), None, escape_pattern(title));
+            let unreported = (!(planned(ReadingKind::Vitest) && planned(ReadingKind::Playwright)))
+                .then(|| command(first_step, None, &escape_pattern(title), true));
             return typescript_unreported(&covering, file, title, record, unreported);
         }
         let mut records = Vec::new();
@@ -1977,6 +1984,14 @@ impl<'a> Resolver<'a> {
                     .join("(?: > | )")
             );
             let reporting = reproducing(&runs).map_or(first.step, |run| run.step - 1);
+            // Tests that one call declares share a line, and a command selects them all.
+            let shared = self.executed[reporting].js.as_ref().is_some_and(|report| {
+                report
+                    .at(file, line)
+                    .filter(|case| case.project == first.case.project)
+                    .count()
+                    > 1
+            });
             let (outcome, reason) = combine(&runs).unwrap_or((Outcome::NotRun, None));
             let mut test = record(
                 case_name(
@@ -1990,9 +2005,10 @@ impl<'a> Resolver<'a> {
                 reason,
                 runs,
                 Some(command(
-                    Some(&self.executed[reporting]),
+                    &self.executed[reporting],
                     first.case.project.as_deref(),
-                    pattern,
+                    &pattern,
+                    shared,
                 )),
             );
             test.identity = Identity::Script {
@@ -2100,7 +2116,7 @@ fn typescript_unreported(
     file: &str,
     title: &str,
     record: impl Fn(String, Outcome, Option<String>, Vec<RunRecord>, Option<String>) -> TestRecord,
-    unreported: String,
+    unreported: Option<String>,
 ) -> Vec<TestRecord> {
     let named = |index: usize, reason: String| {
         if covering.len() > 1 {
@@ -2144,7 +2160,7 @@ fn typescript_unreported(
         outcome,
         reason,
         runs,
-        Some(unreported),
+        unreported,
     )]
 }
 
@@ -2250,18 +2266,130 @@ fn case_name(
     }
 }
 
+/// Why a command through a wrapper script may run more than the one test.
+const WRAPPER_NOTE: &str = "may run more than this case: the step runs Playwright through a script, \
+                            and the words of that script may select tests";
+/// Why a command with a project whose name has a `*` may run more than the one test.
+const WILDCARD_NOTE: &str =
+    "may run more than this case: Playwright reads * in a project name as a wildcard";
+/// What a command that selects a place, not a test, runs.
+const SHARED_NOTE: &str = "this command runs every case at this line";
+
+/// The options of `playwright test` that take a value, which the value after them is not a file
+/// filter of (an option with an optional value takes the next word when it is not an option).
+const VALUE_OPTIONS: [&str; 29] = [
+    "--add-reporter",
+    "--browser",
+    "-c",
+    "--config",
+    "--debug",
+    "--global-timeout",
+    "-g",
+    "--grep",
+    "-G",
+    "--grep-invert",
+    "--last-failed-file",
+    "--max-failures",
+    "--only-changed",
+    "--output",
+    "--repeat-each",
+    "--retries",
+    "--run-agents",
+    "--test-list",
+    "--test-list-invert",
+    "--timeout",
+    "--trace",
+    "--tsconfig",
+    "--ui-host",
+    "--ui-port",
+    "-u",
+    "--update-snapshots",
+    "--update-source-method",
+    "-j",
+    "--workers",
+];
+
+/// What follows a word of a step's command.
+#[derive(Clone, Copy)]
+enum Next {
+    /// Any word.
+    Any,
+    /// The value of an option that the test's command does not repeat.
+    Dropped,
+    /// The value of an option that stays.
+    Kept,
+    /// The names of projects, which `--project` takes up to the next option.
+    Projects,
+}
+
+/// The words of a step's command that stay in the command of one test, and whether the command is
+/// a wrapper that names no `test` subcommand, whose own words cannot be read. Out go the reporter's
+/// options, the words that hold a placeholder, the `--project` and `--shard` words, and, after the
+/// `test` subcommand, every word that is no option and no option's value, which is a file filter:
+/// Playwright adds filters and projects together, so each would widen the run, and a shard can leave
+/// the test out. Words after `--` are the tests' own and stay.
+fn kept_words(step: &plan::Step) -> (Vec<String>, bool) {
+    let test_at = step.command.iter().position(|word| word == "test");
+    let mut kept = Vec::new();
+    let mut next = Next::Any;
+    let mut after_dashes = false;
+    for (index, word) in step.command.iter().enumerate() {
+        let own = std::mem::replace(&mut next, Next::Any);
+        if step.placeholder_words.contains(&index) {
+            continue;
+        }
+        if after_dashes {
+            kept.push(word.clone());
+            continue;
+        }
+        match own {
+            Next::Dropped => continue,
+            Next::Kept if !word.starts_with('-') => {
+                kept.push(word.clone());
+                continue;
+            }
+            Next::Projects if !word.starts_with('-') => {
+                next = Next::Projects;
+                continue;
+            }
+            _ => {}
+        }
+        let after_test = test_at.is_some_and(|at| index > at);
+        match word.as_str() {
+            "--reporter" | "--shard" => next = Next::Dropped,
+            "--project" => next = Next::Projects,
+            _ if ["--reporter=", "--shard=", "--project="]
+                .iter()
+                .any(|prefix| word.starts_with(prefix)) => {}
+            "--" => {
+                after_dashes = true;
+                kept.push(word.clone());
+            }
+            _ if after_test && VALUE_OPTIONS.contains(&word.as_str()) => {
+                kept.push(word.clone());
+                next = Next::Kept;
+            }
+            _ if after_test && !word.starts_with('-') => {}
+            _ => kept.push(word.clone()),
+        }
+    }
+    (kept, test_at.is_none())
+}
+
 /// The command that runs one Playwright test with the step that reported it: `cd <directory> && `
 /// where the step runs in a directory, then the step's variables that hold no placeholder, then its
-/// command without the reporter's options and the words that hold a placeholder (a command that
-/// reproduces a test cannot repeat their values, and the reporter's words would write a report), and
-/// then the test's project and its file and line, the file as a pattern relative to the package, as
-/// Playwright matches a file filter. The project is one word with `=`, since `--project` takes every
-/// word after it as a project's name.
+/// words that stay (see [`kept_words`]), and then the test's project and its file and line. The
+/// project is one word with `=`, since `--project` takes every word after it as a project's name. The
+/// file is a pattern relative to the package that starts at a folder and ends at the file's end, since
+/// Playwright reads a filter as an unanchored expression. A command that can run more than the test,
+/// `shared` for tests that one call declares at one line, a wildcard in the project's name, or a
+/// wrapper's own words, says so in a note in front of it that every shell runs as nothing.
 fn playwright_command(
     step: &plan::Step,
     relative: &str,
     line: usize,
     project: Option<&str>,
+    shared: bool,
 ) -> String {
     let mut text = String::new();
     if !step.directory.is_empty() {
@@ -2272,22 +2400,11 @@ fn playwright_command(
             text.push_str(&format!("{variable}={} ", plan::quote(value)));
         }
     }
-    let mut words: Vec<String> = Vec::new();
-    let mut value_of_reporter = false;
-    for (index, word) in step.command.iter().enumerate() {
-        if std::mem::take(&mut value_of_reporter) {
-            continue;
-        }
-        if word == "--reporter" {
-            value_of_reporter = true;
-        } else if !word.starts_with("--reporter=") && !step.placeholder_words.contains(&index) {
-            words.push(word.clone());
-        }
-    }
+    let (mut words, wrapper) = kept_words(step);
     if let Some(project) = project {
         words.push(format!("--project={project}"));
     }
-    words.push(format!("{}:{line}", escape_pattern(relative)));
+    words.push(format!("(^|/){}$:{line}", escape_pattern(relative)));
     text.push_str(
         &words
             .iter()
@@ -2295,7 +2412,21 @@ fn playwright_command(
             .collect::<Vec<_>>()
             .join(" "),
     );
-    text
+    let mut notes = Vec::new();
+    if wrapper {
+        notes.push(WRAPPER_NOTE);
+    }
+    if project.is_some_and(|project| project.contains('*')) {
+        notes.push(WILDCARD_NOTE);
+    }
+    if shared {
+        notes.push(SHARED_NOTE);
+    }
+    if notes.is_empty() {
+        text
+    } else {
+        format!(": {} && {text}", plan::quote(&notes.join("; ")))
+    }
 }
 
 /// The directory of a step's workspace as a package names it: `.` for the repository's root.

@@ -1813,6 +1813,27 @@ impl Plan {
             .any(|step| step.reading.reads_package())
     }
 
+    /// The readings of the selected steps, on any platform, that cover `file` of the package in
+    /// `directory`: the runners that a test of that file may be run by.
+    #[must_use]
+    pub fn readings_covering(
+        &self,
+        groups: &[String],
+        directory: &str,
+        file: &str,
+    ) -> Vec<ReadingKind> {
+        self.selected(None, groups)
+            .filter(|step| {
+                step.reading.reads_package()
+                    && step.package.as_deref() == Some(directory)
+                    && covered(step)
+                        .iter()
+                        .any(|pattern| crate::plan::matches(pattern, file))
+            })
+            .map(|step| step.reading)
+            .collect()
+    }
+
     /// Whether a TypeScript place of the package in `directory` belongs to the selection: a
     /// selected step, on any platform, reads that package's tests.
     #[must_use]
