@@ -386,8 +386,9 @@ impl StartPoint {
     ///
     /// # Errors
     ///
-    /// Returns [`ControllerError::RegistryUnavailable`] when the read fails or the row holds a boot
-    /// epoch of the wrong size.
+    /// Returns [`ControllerError::RegistryUnavailable`] when the read fails, or the row holds a boot
+    /// epoch of the wrong size or a negative wall value or reading. A negative value is refused and
+    /// not read as 0, which is the widest reading a point can hold.
     pub(crate) fn stored(connection: &Connection, grant_id: &[u8]) -> Result<Option<Self>> {
         let row: Option<(i64, Vec<u8>, i64)> = connection
             .query_row(
@@ -401,10 +402,15 @@ impl StartPoint {
             let epoch = <[u8; 8]>::try_from(epoch.as_slice()).map_err(|_| {
                 ControllerError::registry("a start point holds a boot epoch of the wrong size")
             })?;
+            let counted = |value: i64, what: &str| {
+                u64::try_from(value).map_err(|_| {
+                    ControllerError::registry(format!("a start point holds a negative {what}"))
+                })
+            };
             Ok(Self {
-                wall_ms: u64::try_from(wall_ms).unwrap_or_default(),
+                wall_ms: counted(wall_ms, "wall value")?,
                 boot_epoch: BootEpoch::new(u64::from_be_bytes(epoch)),
-                boot_ms: u64::try_from(boot_ms).unwrap_or_default(),
+                boot_ms: counted(boot_ms, "reading")?,
             })
         })
         .transpose()

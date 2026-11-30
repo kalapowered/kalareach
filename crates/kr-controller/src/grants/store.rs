@@ -8213,7 +8213,8 @@ mod the_reach_of_a_share {
     /// share issued in it stores the reading less the span. A text of the later boot inside the
     /// span is served and one beyond it is withheld. A text of the earlier boot's tail, which the
     /// store cannot tell from the later boot's, is served when it is above the stored reading: the
-    /// reason a share for a session whose worker the host has not reached is refused elsewhere.
+    /// reason a share for a session whose worker the host has not reached is to be refused by a
+    /// rule that comes with a later change. At this head nothing refuses it.
     #[test]
     fn a_span_share_in_a_boot_that_repeats_an_identity_stores_the_reading_less_the_span() {
         let temp = tempfile::tempdir().expect("a directory");
