@@ -6,12 +6,18 @@
 #![cfg(unix)]
 
 use std::ffi::OsStr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kr_ipc::testing::container_runtime::{
-    NAMESPACE_REFUSAL, REQUIRE_VARIABLE, Ran, Said, Standing, Verdict, judge, map_is_identity,
-    namespace_refusal_in, run_unshare, standing_given, step_applies,
+    NAMESPACE_REFUSAL, OUTPUT_LIMIT, REQUIRE_VARIABLE, Ran, Said, Standing, Verdict, judge,
+    map_is_identity, namespace_refusal_in, run_unshare, standing_given, step_applies,
 };
+
+/// What `run_unshare` documents as its least allowance for the output of a call that has ended.
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
+
+/// What a busy host may add to a call's documented time before a case calls it late.
+const SLACK: Duration = Duration::from_secs(5);
 
 /// The map of the initial user namespace, and of a sandbox that maps the account's own id alone.
 const INITIAL: &str = "         0          0 4294967295\n";
@@ -314,18 +320,34 @@ fn output_past_the_limit_fails_the_case_even_when_it_ends_in_the_refusal() {
     }
 }
 
+/// What the file `told` holds once a whole line is in it, read every twentieth of a second until
+/// `within` has passed; `None` where it has not come by then. A file never blocks the reader, so
+/// the wait ends at its deadline on every path.
+fn line_in(told: &std::path::Path, within: Duration) -> Option<String> {
+    let by = Instant::now() + within;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(told)
+            && text.ends_with('\n')
+        {
+            return Some(text);
+        }
+        if Instant::now() >= by {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// The probe stops reading at its deadline: what a descendant prints after the probe has returned
-/// finds the pipe closed. The descendant writes a few bytes every tenth of a second, tells a named
-/// pipe what its write came to, and ends by itself after a minute at the latest.
+/// finds the pipe closed. The descendant writes a few bytes every tenth of a second, tells a file
+/// what its write came to, and ends by itself after a minute at the latest. The probe returns within
+/// its documented time, and the file is read under a deadline: where the descendant says nothing
+/// by then, the case fails.
 #[test]
 fn what_a_descendant_prints_after_the_probe_has_returned_is_not_read() {
     let directory = kr_ipc::testing::PrivateTempDir::create();
     let told = directory.path().join("told");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&told)
-        .status()
-        .expect("mkfifo starts");
-    assert!(made.success(), "mkfifo: {made}");
+    let bound = Duration::from_secs(1);
     let program = stand_in(
         directory.path(),
         "printing-descendant",
@@ -340,27 +362,90 @@ fn what_a_descendant_prints_after_the_probe_has_returned_is_not_read() {
             told = told.display()
         ),
     );
-    // The named pipe is read from before the call starts, so that the descendant's last word never
-    // waits for a reader: whatever the probe does, the descendant ends within its minute, and the
-    // case ends with it.
-    let listener = std::thread::spawn({
-        let told = told.clone();
-        move || std::fs::read_to_string(told)
-    });
-    assert!(matches!(
-        run_unshare(program.as_os_str(), Duration::from_secs(1)),
-        Ran::OutputHeld
-    ));
+    let begun = Instant::now();
+    let ran = run_unshare(program.as_os_str(), bound);
+    let elapsed = begun.elapsed();
+    // The descendant's first failed write comes within a tenth of a second of the probe's return.
+    let word = line_in(&told, Duration::from_secs(10));
+    assert!(matches!(ran, Ran::OutputHeld), "{ran:?}");
+    assert!(
+        elapsed >= bound && elapsed < bound.max(OUTPUT_GRACE) + SLACK,
+        "the probe returned after {elapsed:?}, for a bound of {bound:?}"
+    );
+    let word = word.expect("the descendant said nothing within ten seconds of the probe's return");
     // A shell that failed to write keeps the unwritten byte and puts it in front of the next thing
     // it writes, so the word may follow it.
-    let word = listener
-        .join()
-        .expect("the listener ends")
-        .expect("the descendant's word");
     assert!(
         word.trim().ends_with("closed"),
         "the probe went on reading after it returned: {word:?}"
     );
+}
+
+/// A call that ends with success while a process it started still holds its output has not worked:
+/// the probe says the output is held, within its documented time, as it does for a call that fails.
+#[test]
+fn a_call_that_ends_with_success_while_its_output_is_held_has_not_worked() {
+    let directory = kr_ipc::testing::PrivateTempDir::create();
+    let program = stand_in(directory.path(), "holding-success", "sleep 10 &\nexit 0");
+    let bound = Duration::from_secs(1);
+    let begun = Instant::now();
+    let ran = run_unshare(program.as_os_str(), bound);
+    let elapsed = begun.elapsed();
+    assert!(matches!(ran, Ran::OutputHeld), "{ran:?}");
+    assert!(
+        elapsed >= bound && elapsed < bound.max(OUTPUT_GRACE) + SLACK,
+        "the probe returned after {elapsed:?}, for a bound of {bound:?}"
+    );
+    assert!(matches!(judge(&ran), Verdict::Broken(_)));
+}
+
+/// A call that ends with success has not worked when a process it started goes on to print past the
+/// limit: the output is read to its end, or to the limit, before success is accepted. The process
+/// prints 300000 bytes ten times, a tenth of a second apart, after the call itself has ended.
+#[test]
+fn a_call_that_ends_with_success_has_not_worked_when_its_output_passes_the_limit_after_it() {
+    let directory = kr_ipc::testing::PrivateTempDir::create();
+    let program = stand_in(
+        directory.path(),
+        "wordy-after-success",
+        "( i=0\n\
+         while [ $i -lt 10 ]; do\n\
+         head -c 300000 /dev/zero | tr '\\0' x\n\
+         i=$((i+1)); sleep 0.1\n\
+         done ) &\n\
+         exit 0",
+    );
+    let ran = run_unshare(program.as_os_str(), Duration::from_secs(30));
+    assert!(matches!(ran, Ran::OutputTooLong), "{ran:?}");
+    assert!(matches!(judge(&ran), Verdict::Broken(_)));
+}
+
+/// Output of exactly the limit is read, and one byte more is too much, from a call that ends with
+/// success.
+#[test]
+fn output_of_exactly_the_limit_works_and_one_byte_more_does_not() {
+    let directory = kr_ipc::testing::PrivateTempDir::create();
+    let bound = Duration::from_secs(30);
+    for (name, stream) in [("limit-out", 1), ("limit-err", 2)] {
+        let exact = stand_in(
+            directory.path(),
+            name,
+            &format!("head -c {OUTPUT_LIMIT} /dev/zero | tr '\\0' x >&{stream}\nexit 0"),
+        );
+        let ran = run_unshare(exact.as_os_str(), bound);
+        assert!(matches!(ran, Ran::Worked), "{name}: {ran:?}");
+
+        let one_more = stand_in(
+            directory.path(),
+            &format!("{name}-and-one"),
+            &format!(
+                "head -c {} /dev/zero | tr '\\0' x >&{stream}\nexit 0",
+                OUTPUT_LIMIT + 1
+            ),
+        );
+        let ran = run_unshare(one_more.as_os_str(), bound);
+        assert!(matches!(ran, Ran::OutputTooLong), "{name}: {ran:?}");
+    }
 }
 
 /// The step is asked of a runtime inside another user namespace and not outside one: a runtime that
