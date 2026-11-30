@@ -700,7 +700,7 @@ reason = 'on Windows only the cases named `service::net::dispatch::tests::` of t
 [[step]]
 id = 'rust-the-daemon-s-attention-barrier-configuration-and'
 group = 'rust'
-what = '''the daemon's attention, barrier, configuration and diagnostics'''
+what = '''the daemon's attention, barrier, configuration, diagnostics and apply refusal'''
 platforms = ['windows']
 reading = 'cargo'
 command = [
@@ -717,6 +717,8 @@ command = [
     'configuration',
     '--test',
     'network_host',
+    '--test',
+    'apply_diff_windows',
 ]
 
 [[step]]
@@ -1580,6 +1582,14 @@ what = 'the local owner suite'
 platforms = ['windows']
 reading = 'cargo'
 command = ['cargo', 'test', '--locked', '-p', 'kr-worker', '--test', 'local_owner']
+
+[[step]]
+id = 'rust-the-external-program-suite'
+group = 'rust'
+what = 'the external program suite'
+platforms = ['windows']
+reading = 'cargo'
+command = ['cargo', 'test', '--locked', '-p', 'kr-worker', '--test', 'external_resources']
 
 [[step]]
 id = 'rust-the-input-lease-suite'
