@@ -265,8 +265,8 @@ not one of the four, is refused when the plan loads.
 A step that writes a file for the report to read names it as its `output`, below
 `{evidence}/conformance/` (a directory, for a JUnit lane), and passes it to its tool as `{output}`
 in its command or in one of its variables. A step that names an `output` has to hold `{output}`, and
-a step that holds `{output}` has to name an `output`. A Vitest step and a lane step each name one,
-and the report reads that file and no word of the command. The run makes the directory that holds
+a step that holds `{output}` has to name an `output`. A Vitest step, a Playwright step and a lane
+step each name one, and the report reads that file and no word of the command. The run makes the directory that holds
 the output before the step runs, and the tool makes the output. Two outputs may not be equal or
 nested, and an output may not be in `logs` or be `result.json`, which are the report's own. Each
 part of an output holds only ASCII letters, digits, `.`, `-` and `_`, is not empty, `.` or `..`, does
@@ -755,8 +755,8 @@ step fails with `the report holds no test`.
 
 Vitest's report has no count of retries. A test that passed on a retry has `status: "passed"` and
 keeps the failure messages of the attempt that failed, and this reader does not read that sign: such
-a test reads passed, with no flag, and no Vitest report sets `flaky`. A reader for Playwright's
-report, which does not exist yet, will set it. A reason with the word "flaky" in it does not count.
+a test reads passed, with no flag, and no Vitest report sets `flaky`. A Playwright report does (see
+"What a Playwright step reports"). A reason with the word "flaky" in it does not count.
 
 A case's key is its file, its line, its titles and its project (Vitest has none). Cases with
 different keys pair across steps by key. Cases that share a key in one step are numbered in the
@@ -799,6 +799,68 @@ step attempted and could not read reads failed even when another step never star
 step covers is not run, with the reason of the first selected group that has a Vitest step and runs
 nothing on this platform (its `[[group_absent]]` entry) or, when there is none, the plan's
 `[unrun] typescript` text.
+
+### What a Playwright step reports
+
+A step with the `playwright` reading runs the end-to-end tests of one package, which `package`
+names, and reads the JSON report that Playwright writes. It takes `covers` as a Vitest step does,
+and covers the package's directory when it names none. It takes no `config`, because its command
+names the configuration it runs with. A Playwright step needs two things, and the loader refuses a
+step that lacks either:
+
+- The command selects the JSON reporter: `--reporter=json`, `--reporter json` or a list that holds
+  it, such as `--reporter=list,json`. A reporter named on the command line replaces the
+  configuration's, and the last `--reporter` counts.
+- The step's `env` sets `PLAYWRIGHT_JSON_OUTPUT_FILE` to `{output}`. That variable wins over the
+  configuration's `outputFile` and over `PLAYWRIGHT_JSON_OUTPUT_NAME`, and Playwright resolves a
+  relative value against its working folder, so the value is the absolute output.
+
+A spec's `file` is relative to the report's own `config.rootDir`, which is the folder of the tests
+unless the configuration says otherwise. The report joins the two and makes the path relative to
+the repository. A spec holds a test for each project, and each is a case of its own with the project
+in its key, so a title that two projects run is two records. When Playwright runs in its root
+folder it merges the projects of one spec into one spec of several tests, and from any other folder
+it writes one spec for each project. The reader reads every test of every spec, so both layouts give
+the same cases. The report has no identifier for one test (the `id` of a merged spec is its first
+test's), so a case has no `identity` token, and rows of one title that two steps report stay
+separate.
+
+A test reads by its own `status`, its `expectedStatus` and its attempts:
+
+- `expected` is passed. A test declared with `test.fail()` that failed reads passed.
+- `unexpected` is failed. A test declared to fail that passed reads failed, and the reason says that
+  its author declared that it fails.
+- `flaky` reads passed, with the flag set and the failed attempts named in the reason, when an
+  attempt came to what the test expected. Playwright 1.63.0 also gives `flaky` to a test with a
+  failed attempt and then a skip its author declared, and no pass. That test never passed, so it
+  reads failed with no flag.
+- `skipped` has two meanings. A test whose attempts were all skipped while it expected to be skipped
+  is a declared skip (`test.skip`, `test.fixme`) and reads ignored, with the annotation's kind and
+  the text its author wrote. Every other skipped test reads not run, with a reason that says the
+  runner did not run it: a test with no attempt (the run stopped first), a test with an interrupted
+  attempt, and a test whose attempt was skipped while a pass was expected (the tests after a failure
+  in a serial group).
+
+A test status that is not one of these, or a test with no `expectedStatus`, results or attempt
+status, makes the report unreadable, and its step fails whatever its exit status. Each top-level
+`errors` entry is an error of the step: the first line of its message, without colour codes. A step
+whose report holds one has failed, and the cases it holds still count. A file that throws while it
+loads leaves the report with that error and none of the file's tests. A report that holds no test
+and no error is no report, and its step fails with `the report holds no test`.
+
+A test's `command` is the step's own command with the reporter options and the words that hold a
+placeholder left out. The step's variables that hold no placeholder come in front of it, with
+`cd <directory> && ` before them where the step has a directory. At the end come
+`--project=<project>` and the test's file and line as `<file>:<line>`, with the file relative to the
+package and written as a pattern, which is how Playwright matches a file filter. The project is one
+word because `--project` takes every word after it as a project's name. A test that no report holds
+gets the command without a project. A step whose command is a wrapper that builds and serves the
+pages therefore reproduces a test through that wrapper, with its arguments and its environment.
+A word that holds a placeholder is left out whole, so an option and its value that hold one belong
+in one word (`--output={evidence}/x`).
+
+A file that a `[[lane]]` entry names is shown as not built whatever step covers it, so the plan of a
+tree with a Playwright step names no lane for the files that step covers.
 
 ### Tests another toolchain builds
 
