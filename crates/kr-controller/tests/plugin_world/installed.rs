@@ -27,15 +27,23 @@ use kr_protocol::ids::PluginId;
 #[path = "../../../kr-plugin-catalogue/tests/support/mod.rs"]
 mod generations;
 
-/// The generation of its repository that the installed package comes from.
+/// The generation of its repository that the installed package comes from, as the repository's
+/// index says it.
 pub const REPOSITORY_GENERATION: u64 = 7;
+
+/// The version every signed role of the repository's metadata carries, which is neither the
+/// repository's generation nor a revision the admissions are likely to be at.
+pub const METADATA_VERSION: u64 = 11;
 
 /// The name the repository is enrolled under.
 pub const REPOSITORY: &str = "own-repository";
 
+/// The publisher of the package: a vendor with a repository of its own, not the first party.
+pub const PUBLISHER: &str = "example-vendor";
+
 /// The plugin the installed package is.
 pub fn plugin() -> PluginId {
-    PluginId::new("kalareach/example-preparing").expect("an identifier")
+    PluginId::new("example-vendor/example-preparing").expect("an identifier")
 }
 
 /// What was installed, and where its repository publishes it.
@@ -62,6 +70,7 @@ fn write_package(into: &Path, component: &[u8]) {
         &std::fs::read(example.join("plugin.json")).expect("the example manifest"),
     )
     .expect("a manifest");
+    manifest["publisher_id"] = serde_json::json!(PUBLISHER);
     manifest["plugin_name"] = serde_json::json!("example-preparing");
     manifest["payloads"]
         .as_array_mut()
@@ -115,6 +124,7 @@ pub async fn install_before_the_daemon(tree: &TempHost, component: &[u8]) -> Pub
         published.path(),
         generations::GenerationSpec {
             generation: REPOSITORY_GENERATION,
+            metadata_version: Some(METADATA_VERSION),
             package: Some(package),
             ..generations::GenerationSpec::default()
         },
