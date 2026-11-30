@@ -254,6 +254,18 @@ fn a_refusal_split_across_the_two_streams_is_not_a_refusal() {
         matches!(on_stdout_after, Verdict::Broken(_)),
         "{on_stdout_after:?}"
     );
+
+    // A split inside a word, which no whitespace at the join could set apart.
+    let (inside, tail) = NAMESPACE_REFUSAL.split_at(NAMESPACE_REFUSAL.len() - "mitted".len());
+    let inside_a_word = verdict_of(
+        directory.path(),
+        "split-inside-a-word",
+        &format!("printf '{inside}'; echo '{tail}' >&2; exit 1"),
+    );
+    assert!(
+        matches!(inside_a_word, Verdict::Broken(_)),
+        "{inside_a_word:?}"
+    );
 }
 
 /// A last line with no newline on one stream does not join the first line of the other: a refusal
