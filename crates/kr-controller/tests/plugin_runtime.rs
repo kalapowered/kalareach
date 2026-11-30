@@ -1946,7 +1946,7 @@ async fn a_process_that_is_not_a_sessions_worker_cannot_have_the_plugin_runtime_
 
 /// Only the process the daemon recorded for a session reads, claims or settles what its drafts
 /// hold. This test's own process, which no session's worker is, asks in the name of a live session
-/// and of one nobody recorded, for each of the three questions, and is refused each time; the
+/// and of one nobody recorded, for each of the four questions, and is refused each time; the
 /// draft is as it was, and the refusal for a worker the daemon has not recorded yet tells it to ask
 /// again while the refusal for another process does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -1998,6 +1998,9 @@ async fn a_process_that_is_not_a_sessions_worker_reads_claims_and_settles_nothin
     };
     let steps = [
         DraftStep::Facts {
+            draft_id: draft.draft_id,
+        },
+        DraftStep::Submission {
             draft_id: draft.draft_id,
         },
         DraftStep::Begin(begin.clone()),
