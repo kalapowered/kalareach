@@ -392,8 +392,6 @@ fn every_end_is_seen(witnesses: &mut [Witness], what: &str) {
 ///
 /// A message of the right two descriptors is accepted first, so that a receipt that reads nothing
 /// does not pass for one that refuses what it should.
-///
-/// Red until the receipt reads the message.
 #[test]
 fn kr_req_12_27_the_receipt_reads_the_largest_message_and_closes_what_it_took() {
     let _turn = turn();
@@ -438,8 +436,6 @@ fn kr_req_12_27_the_receipt_reads_the_largest_message_and_closes_what_it_took() 
 ///
 /// The receiving socket stays open while the witnesses are read, because a closed socket closes
 /// the descriptors still in flight and would make the refusal look like the receipt's work.
-///
-/// Red until the receipt reads the message.
 #[test]
 fn kr_req_12_27_a_message_of_three_descriptors_is_refused_and_every_one_is_closed() {
     let _turn = turn();
@@ -481,8 +477,6 @@ fn kr_req_12_27_a_message_of_three_descriptors_is_refused_and_every_one_is_close
 ///
 /// A datagram socket has no end-of-file witness, so its witness is the process's count of
 /// descriptors, equal before the message is read and after the refusal.
-///
-/// Red until the receipt reads the message.
 #[test]
 fn kr_req_12_27_a_datagram_socket_is_refused_for_its_kind_and_closed() {
     let _turn = turn();
@@ -527,8 +521,6 @@ fn kr_req_12_27_a_datagram_socket_is_refused_for_its_kind_and_closed() {
 /// one it did.
 ///
 /// Linux only: its kernel closes what it did not install, so a short buffer is safe there.
-///
-/// Red until the receipt reads the message.
 #[cfg(target_os = "linux")]
 #[test]
 fn kr_req_12_27_a_control_buffer_too_small_for_the_message_is_refused_and_both_are_closed() {
@@ -564,8 +556,6 @@ fn kr_req_12_27_a_control_buffer_too_small_for_the_message_is_refused_and_both_a
 
 /// KR-REQ-11.26: on Linux the receipt's descriptors are marked close-on-exec as they arrive, so
 /// no process the worker starts keeps the agent's stream open.
-///
-/// Red until the receipt reads the message.
 #[cfg(target_os = "linux")]
 #[test]
 fn kr_req_11_26_the_descriptors_the_receipt_accepts_close_on_exec() {
@@ -655,8 +645,6 @@ impl HeldClose {
 ///
 /// The close is held at a seam of the helper. The receipt still returns, the descriptors are all
 /// still open while it is held, and they are closed once it is let go.
-///
-/// Red until the receipt reads the message.
 #[test]
 fn kr_req_12_27_a_refused_messages_descriptors_are_closed_by_the_helpers_thread() {
     let _turn = turn();
@@ -722,8 +710,6 @@ fn kr_req_12_27_a_refused_messages_descriptors_are_closed_by_the_helpers_thread(
 
 /// KR-REQ-12.27: a helper whose thread cannot start refuses the hand-over before the message is
 /// read, and the descriptors stay in the connection for the kernel to close with it.
-///
-/// Red until the receipt reads the message.
 #[test]
 fn kr_req_12_27_a_helper_whose_thread_cannot_start_refuses_before_the_message_is_read() {
     let _turn = turn();
@@ -771,8 +757,6 @@ fn kr_req_12_27_a_helper_whose_thread_cannot_start_refuses_before_the_message_is
 
 /// KR-REQ-12.27: a disposal queued when the helper's thread fails is never closed by the run's
 /// task: the descriptors stay open in the process.
-///
-/// Red until the receipt reads the message.
 #[test]
 fn kr_req_12_27_a_disposal_queued_when_the_thread_fails_is_not_closed_by_the_run() {
     let _turn = turn();
