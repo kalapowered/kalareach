@@ -1004,12 +1004,27 @@ pub enum Woken {
 
 /// What one read of a console's records found, in the order it was reported.
 #[cfg(any(not(unix), test))]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum ConsoleRead {
     /// A run of key records.
     Keys(Vec<kr_term::win32::KeyRecord>),
     /// A mouse record.
     Mouse(crate::mouse::MouseRecord),
+}
+
+#[cfg(any(not(unix), test))]
+impl std::fmt::Debug for ConsoleRead {
+    /// Which kind it is and how many keys a run holds, never what: a read is what a person typed
+    /// or did.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Keys(keys) => formatter
+                .debug_struct("Keys")
+                .field("count", &keys.len())
+                .finish(),
+            Self::Mouse(_) => formatter.debug_struct("Mouse").finish_non_exhaustive(),
+        }
+    }
 }
 
 /// A console, as the thread that reads it needs it.
