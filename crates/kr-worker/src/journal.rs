@@ -1444,8 +1444,9 @@ impl Journal {
 
     /// Returns where in the order of a boot one host event was decided, when its row says.
     ///
-    /// A row that holds neither column, or only one of them, or a journal that has no such column,
-    /// has none.
+    /// A row that holds neither column, or only one of them, or a cell that is not of the class
+    /// the format keeps, or a journal that has no such column, has none. So has a sequence above the
+    /// largest one a row can have.
     ///
     /// # Errors
     ///
@@ -1455,7 +1456,21 @@ impl Journal {
     }
 
     /// Reads the two columns of the row of `table` that has `sequence`, and the evidence they hold.
+    ///
+    /// The check for the columns is for a closed journal that an earlier build wrote: the archive
+    /// does not bring a closed journal of this version forward, so one made before the columns
+    /// existed keeps none for as long as it is retained. Remove the check once no such journal can
+    /// be read.
+    ///
+    /// Only a blob is an epoch and only an integer is a reading. A cell of another class, such as
+    /// an epoch that is text or a reading that is a real, is no evidence, as an empty cell is: the
+    /// row's other words are still served, and one stray row neither fails the page that holds it
+    /// nor marks the journal as faulted.
     fn evidence_of(&self, table: &str, sequence: u64) -> Result<Option<StoredEvidence>> {
+        // A sequence above the largest integer is no row's, and is not the largest one's.
+        let Ok(sequence) = i64::try_from(sequence) else {
+            return Ok(None);
+        };
         if !self.has_column(table, "produced_boot_epoch")?
             || !self.has_column(table, "produced_boot_ms")?
         {
@@ -1468,12 +1483,17 @@ impl Journal {
                     "SELECT produced_boot_epoch, produced_boot_ms FROM {table}
                      WHERE sequence = ?1"
                 ),
-                params![i64::try_from(sequence).unwrap_or(i64::MAX)],
+                params![sequence],
                 |row| {
-                    Ok((
-                        row.get::<_, Option<Vec<u8>>>(0)?,
-                        row.get::<_, Option<i64>>(1)?,
-                    ))
+                    let epoch = match row.get_ref(0)? {
+                        rusqlite::types::ValueRef::Blob(bytes) => Some(bytes.to_vec()),
+                        _ => None,
+                    };
+                    let ms = match row.get_ref(1)? {
+                        rusqlite::types::ValueRef::Integer(value) => Some(value),
+                        _ => None,
+                    };
+                    Ok((epoch, ms))
                 },
             )
             .optional()
