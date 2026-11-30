@@ -18,11 +18,11 @@
       "fixtures": [
         {
           "path": "terminfo-xterm-256color.json",
-          "sha256": "22b238bce4bf69c802b398b0cf1df167861769860f7aeecde840027fa559c39c"
+          "sha256": "fe381d88033d110f73496beb206ae0f9f0e28f656c1efa7ef7dfaa32ea477d4d"
         }
       ],
       "name": "terminfo",
-      "owns": "The pinned xterm-256color database, its compiled bytes, and the class every advertised output capability lands in."
+      "owns": "The pinned xterm-256color database, its compiled bytes, and the class of every advertised capability: the sequence classes an output capability lands in, and the owner that an input, report or data capability equals."
     },
     {
       "fixtures": [

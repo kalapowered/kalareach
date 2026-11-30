@@ -14,195 +14,335 @@
     "xenl"
   ],
   "compiled": {
-    "bytes": "1a0139001d000f0069019d05787465726d2d323536636f6c6f727c787465726d20776974682032353620636f6c6f727320284b616c615265616368206b722d76742f3129000001000001000000010000000001010000000000000000000001000101500008001800ffffffffffffffffffffffffffffffffffffffff0001ff7f000004000600080019001e0026002a002e00ffff39004a004c0050005700ffff59006600ffff6a006e0078007c00ffffffff8000840089008e00ffff97009c00a100ffffa600ab00b000b500be00c200c900ffffd200d700dd00e300ffffffffffffee00fffffffffffff900fffffd00ffffffffffffff00ffff0401ffffffffffffffff08010c01120116011a011e0124012a01300136013c014001ffff4501ffff49014e01530157015e01ffff650169017101ffffffffffffffffffffffffffffffffffffffffffff79018201ffffffff8b0194019d01a601af01b801c101ca01d301dc01ffffffffffffffffffffffffffffe501e801fffffffff301f60101020402060209026602ffff6902ffffffffffffffffffffffff6b02ffffffffffffffff6f02ffffa402ffffffffa802ae02ffffffffffffffffffffffffffffffffffffffffffffb402b802ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffbc02ffffffffc302ffffffffffffffffca02d102d802ffffffffdf02ffffe602ffffffffffffed02fffffffffffffffffffff402fa02000307030e0315031c0324032c0334033c0344034c0354035c0363036a03710378038003880390039803a003a803b003b803bf03c603cd03d403dc03e403ec03f403fc0304040c0414041b042204290430043804400448045004580460046804700477047e048504ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8a0495049a04a404a804ffffb104ffffffffffffffffffffffffffffffffffffffffffff0f05ffffffffffffffffffffffffffffffffffff1405ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff1a05ffffffffffff1e055d051b5b5a0007000d001b5b256925703125643b257032256472001b5b3367001b5b481b5b324a001b5b4b001b5b4a001b5b2569257031256447001b5b256925703125643b257032256448000a001b5b48001b5b3f32356c0008001b5b3f31326c1b5b3f323568001b5b43001b5b41001b5b3f31323b323568001b5b50001b5b4d001b2830001b5b356d001b5b316d001b5b3f3130343968001b5b326d001b5b3468001b5b386d001b5b376d001b5b376d001b5b346d001b5b257031256458001b2842001b28421b5b6d001b5b3f313034396c001b5b346c001b5b32376d001b5b32346d001b5b3f35681b5b3f356c001b5b21701b5b346c1b3e001b5b4c0008001b5b337e001b4f42001b4f50001b5b32317e001b4f51001b4f52001b4f53001b5b31357e001b5b31377e001b5b31387e001b5b31397e001b5b32307e001b4f48001b5b327e001b4f44001b5b367e001b5b357e001b4f43001b5b313b3242001b5b313b3241001b4f41001b5b3f316c1b3e001b5b3f31681b3d001b5b3f313033346c001b5b3f3130333468001b5b257031256450001b5b25703125644d001b5b257031256442001b5b257031256440001b5b257031256453001b5b25703125644c001b5b257031256444001b5b257031256443001b5b257031256454001b5b257031256441001b63001b5b21701b5b346c1b3e001b38001b5b2569257031256464001b37000a001b4d00253f25703925741b283025651b2842253b1b5b30253f25703625743b31253b253f25703525743b32253b253f25703225743b34253b253f257031257033257c25743b37253b253f25703425743b35253b253f25703725743b38253b6d001b480009001b4f4500606061616666676769696a6a6b6b6c6c6d6d6e6e6f6f70707171727273737474757576767777787879797a7a7b7b7c7c7d7d7e7e001b5b5a001b5b3f3768001b5b3f376c001b4f46001b4f4d001b5b333b327e001b5b313b3246001b5b313b3248001b5b323b327e001b5b313b3244001b5b363b327e001b5b353b327e001b5b313b3243001b5b32337e001b5b32347e001b5b313b3250001b5b313b3251001b5b313b3252001b5b313b3253001b5b31353b327e001b5b31373b327e001b5b31383b327e001b5b31393b327e001b5b32303b327e001b5b32313b327e001b5b32333b327e001b5b32343b327e001b5b313b3550001b5b313b3551001b5b313b3552001b5b313b3553001b5b31353b357e001b5b31373b357e001b5b31383b357e001b5b31393b357e001b5b32303b357e001b5b32313b357e001b5b32333b357e001b5b32343b357e001b5b313b3650001b5b313b3651001b5b313b3652001b5b313b3653001b5b31353b367e001b5b31373b367e001b5b31383b367e001b5b31393b367e001b5b32303b367e001b5b32313b367e001b5b32333b367e001b5b32343b367e001b5b313b3350001b5b313b3351001b5b313b3352001b5b313b3353001b5b31353b337e001b5b31373b337e001b5b31383b337e001b5b31393b337e001b5b32303b337e001b5b32313b337e001b5b32333b337e001b5b32343b337e001b5b313b3450001b5b313b3451001b5b313b3452001b5b314b001b5b256925643b256452001b5b366e001b5b3f36323b323263001b5b63001b5b33393b34396d001b5d343b25703125643b7267623a257032257b3235357d252a257b313030307d252f25322e32582f257033257b3235357d252a257b313030307d252f25322e32582f257034257b3235357d252a257b313030307d252f25322e32581b5c001b5b336d001b5b32336d001b5b4d001b5b253f257031257b387d253c25743325703125642565257031257b31367d253c257439257031257b387d252d2564256533383b353b2570312564253b6d001b5b253f257031257b387d253c25743425703125642565257031257b31367d253c25743130257031257b387d252d2564256534383b353b2570312564253b6d00000400000043008a007d0301010101000009001200190025002a003c0043004a0050005b0065006c0073007a00810088008f0096009d00a400ab00b200b900c000c700ce00d500dc00e300ea00f100f800ff0006010d0114011b0122012901300137013e0145014c0153015a01610168016f0176017d0184018b0192019901a001a701ae01b501bc01c301ca01d101d701f2010d020000030007000a000d0010001300160019001c001f002200250028002e00310036003b00400045004a004e00530058005d00620067006d00730079007f0085008b00910097009d00a300a800ad00b200b700bc00c200c800ce00d400da00e000e600ec00f200f800fe0004010a01100116011c01220128012e01340138013d01420147014c01510156015e0166011b5b3f323030346c001b5b3f3230303468001b5d31313207001b5d31323b257031257307001b5b334a001b5d35323b25703125733b257032257307001b5b3230317e001b5b3230307e001b5b302071001b5b343a25703125646d001b5b25703125642071001b5b333b337e001b5b333b347e001b5b333b357e001b5b333b367e001b5b333b377e001b5b313b3242001b5b313b3342001b5b313b3442001b5b313b3542001b5b313b3642001b5b313b3742001b5b313b3346001b5b313b3446001b5b313b3546001b5b313b3646001b5b313b3746001b5b313b3348001b5b313b3448001b5b313b3548001b5b313b3648001b5b313b3748001b5b323b337e001b5b323b347e001b5b323b357e001b5b323b367e001b5b323b377e001b5b313b3344001b5b313b3444001b5b313b3544001b5b313b3644001b5b313b3744001b5b363b337e001b5b363b347e001b5b363b357e001b5b363b367e001b5b363b377e001b5b353b337e001b5b353b347e001b5b353b357e001b5b353b367e001b5b353b377e001b5b313b3343001b5b313b3443001b5b313b3543001b5b313b3643001b5b313b3743001b5b313b3241001b5b313b3341001b5b313b3441001b5b313b3541001b5b313b3641001b5b313b3741001b5b32396d001b5b34383a323a3a25703125643a25703225643a25703325646d001b5b33383a323a3a25703125643a25703225643a25703325646d001b5b396d00415800524742005463005854004244004245004372004373004533004d7300504500505300536500536d756c78005373006b444333006b444334006b444335006b444336006b444337006b444e006b444e33006b444e34006b444e35006b444e36006b444e37006b454e4433006b454e4434006b454e4435006b454e4436006b454e4437006b484f4d33006b484f4d34006b484f4d35006b484f4d36006b484f4d37006b494333006b494334006b494335006b494336006b494337006b4c465433006b4c465434006b4c465435006b4c465436006b4c465437006b4e585433006b4e585434006b4e585435006b4e585436006b4e585437006b50525633006b50525634006b50525635006b50525636006b50525637006b52495433006b52495434006b52495435006b52495436006b52495437006b5550006b555033006b555034006b555035006b555036006b55503700726d78780073657472676262007365747267626600736d787800",
+    "bytes": "1a0139001d000f0069019905787465726d2d323536636f6c6f727c787465726d20776974682032353620636f6c6f727320284b616c615265616368206b722d76742f3129000001000001000000010000000001010000000000000000000001000101500008001800ffffffffffffffffffffffffffffffffffffffff0001ff7f000004000600080019001e0026002a002e00ffff39004a004c0050005700ffff59006600ffff6a006e0078007c00ffffffff8000840089008e00ffff97009c00a100ffffa600ab00b000b500be00c200c900ffffd200d700dd00e300ffffffffffffee00fffffffffffff900fffffd00ffffffffffffff00ffff0401ffffffffffffffff08010c01120116011a011e0124012a01300136013c014001ffff4501ffff49014e01530157015e01ffff650169017101ffffffffffffffffffffffffffffffffffffffffffff79018201ffffffff8b0194019d01a601af01b801c101ca01d301dc01ffffffffffffffffffffffffffffe501e801fffffffff301f60101020402060209026602ffff6902ffffffffffffffffffffffff6b02ffffffffffffffff6f02ffffa402ffffffffa802ae02ffffffffffffffffffffffffffffffffffffffffffffb402ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffb802ffffffffbf02ffffffffffffffffc602cd02d402ffffffffdb02ffffe202ffffffffffffe902fffffffffffffffffffff002f602fc0203030a0311031803200328033003380340034803500358035f0366036d0374037c0384038c0394039c03a403ac03b403bb03c203c903d003d803e003e803f003f80300040804100417041e0425042c0434043c0444044c0454045c0464046c0473047a048104ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff860491049604a004a404ffffad04ffffffffffffffffffffffffffffffffffffffffffff0b05ffffffffffffffffffffffffffffffffffff1005ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff1605ffffffffffff1a0559051b5b5a0007000d001b5b256925703125643b257032256472001b5b3367001b5b481b5b324a001b5b4b001b5b4a001b5b2569257031256447001b5b256925703125643b257032256448000a001b5b48001b5b3f32356c0008001b5b3f31326c1b5b3f323568001b5b43001b5b41001b5b3f31323b323568001b5b50001b5b4d001b2830001b5b356d001b5b316d001b5b3f3130343968001b5b326d001b5b3468001b5b386d001b5b376d001b5b376d001b5b346d001b5b257031256458001b2842001b28421b5b6d001b5b3f313034396c001b5b346c001b5b32376d001b5b32346d001b5b3f35681b5b3f356c001b5b21701b5b346c1b3e001b5b4c007f001b5b337e001b4f42001b4f50001b5b32317e001b4f51001b4f52001b4f53001b5b31357e001b5b31377e001b5b31387e001b5b31397e001b5b32307e001b4f48001b5b327e001b4f44001b5b367e001b5b357e001b4f43001b5b313b3242001b5b313b3241001b4f41001b5b3f316c1b3e001b5b3f31681b3d001b5b3f313033346c001b5b3f3130333468001b5b257031256450001b5b25703125644d001b5b257031256442001b5b257031256440001b5b257031256453001b5b25703125644c001b5b257031256444001b5b257031256443001b5b257031256454001b5b257031256441001b63001b5b21701b5b346c1b3e001b38001b5b2569257031256464001b37000a001b4d00253f25703925741b283025651b2842253b1b5b30253f25703625743b31253b253f25703525743b32253b253f25703225743b34253b253f257031257033257c25743b37253b253f25703425743b35253b253f25703725743b38253b6d001b480009001b4f4500606061616666676769696a6a6b6b6c6c6d6d6e6e6f6f70707171727273737474757576767777787879797a7a7b7b7c7c7d7d7e7e001b5b5a001b5b3f3768001b5b3f376c001b4f46001b5b333b327e001b5b313b3246001b5b313b3248001b5b323b327e001b5b313b3244001b5b363b327e001b5b353b327e001b5b313b3243001b5b32337e001b5b32347e001b5b313b3250001b5b313b3251001b5b313b3252001b5b313b3253001b5b31353b327e001b5b31373b327e001b5b31383b327e001b5b31393b327e001b5b32303b327e001b5b32313b327e001b5b32333b327e001b5b32343b327e001b5b313b3550001b5b313b3551001b5b313b3552001b5b313b3553001b5b31353b357e001b5b31373b357e001b5b31383b357e001b5b31393b357e001b5b32303b357e001b5b32313b357e001b5b32333b357e001b5b32343b357e001b5b313b3650001b5b313b3651001b5b313b3652001b5b313b3653001b5b31353b367e001b5b31373b367e001b5b31383b367e001b5b31393b367e001b5b32303b367e001b5b32313b367e001b5b32333b367e001b5b32343b367e001b5b313b3350001b5b313b3351001b5b313b3352001b5b313b3353001b5b31353b337e001b5b31373b337e001b5b31383b337e001b5b31393b337e001b5b32303b337e001b5b32313b337e001b5b32333b337e001b5b32343b337e001b5b313b3450001b5b313b3451001b5b313b3452001b5b314b001b5b256925643b256452001b5b366e001b5b3f36323b323263001b5b63001b5b33393b34396d001b5d343b25703125643b7267623a257032257b3235357d252a257b313030307d252f25322e32582f257033257b3235357d252a257b313030307d252f25322e32582f257034257b3235357d252a257b313030307d252f25322e32581b5c001b5b336d001b5b32336d001b5b4d001b5b253f257031257b387d253c25743325703125642565257031257b31367d253c257439257031257b387d252d2564256533383b353b2570312564253b6d001b5b253f257031257b387d253c25743425703125642565257031257b31367d253c25743130257031257b387d252d2564256534383b353b2570312564253b6d00000400000043008a007d0301010101000009001200190025002a003c0043004a0050005b0065006c0073007a00810088008f0096009d00a400ab00b200b900c000c700ce00d500dc00e300ea00f100f800ff0006010d0114011b0122012901300137013e0145014c0153015a01610168016f0176017d0184018b0192019901a001a701ae01b501bc01c301ca01d101d701f2010d020000030007000a000d0010001300160019001c001f002200250028002e00310036003b00400045004a004e00530058005d00620067006d00730079007f0085008b00910097009d00a300a800ad00b200b700bc00c200c800ce00d400da00e000e600ec00f200f800fe0004010a01100116011c01220128012e01340138013d01420147014c01510156015e0166011b5b3f323030346c001b5b3f3230303468001b5d31313207001b5d31323b257031257307001b5b334a001b5d35323b25703125733b257032257307001b5b3230317e001b5b3230307e001b5b302071001b5b343a25703125646d001b5b25703125642071001b5b333b337e001b5b333b347e001b5b333b357e001b5b333b367e001b5b333b377e001b5b313b3242001b5b313b3342001b5b313b3442001b5b313b3542001b5b313b3642001b5b313b3742001b5b313b3346001b5b313b3446001b5b313b3546001b5b313b3646001b5b313b3746001b5b313b3348001b5b313b3448001b5b313b3548001b5b313b3648001b5b313b3748001b5b323b337e001b5b323b347e001b5b323b357e001b5b323b367e001b5b323b377e001b5b313b3344001b5b313b3444001b5b313b3544001b5b313b3644001b5b313b3744001b5b363b337e001b5b363b347e001b5b363b357e001b5b363b367e001b5b363b377e001b5b353b337e001b5b353b347e001b5b353b357e001b5b353b367e001b5b353b377e001b5b313b3343001b5b313b3443001b5b313b3543001b5b313b3643001b5b313b3743001b5b313b3241001b5b313b3341001b5b313b3441001b5b313b3541001b5b313b3641001b5b313b3741001b5b32396d001b5b34383a323a3a25703125643a25703225643a25703325646d001b5b33383a323a3a25703125643a25703225643a25703325646d001b5b396d00415800524742005463005854004244004245004372004373004533004d7300504500505300536500536d756c78005373006b444333006b444334006b444335006b444336006b444337006b444e006b444e33006b444e34006b444e35006b444e36006b444e37006b454e4433006b454e4434006b454e4435006b454e4436006b454e4437006b484f4d33006b484f4d34006b484f4d35006b484f4d36006b484f4d37006b494333006b494334006b494335006b494336006b494337006b4c465433006b4c465434006b4c465435006b4c465436006b4c465437006b4e585433006b4e585434006b4e585435006b4e585436006b4e585437006b50525633006b50525634006b50525635006b50525636006b50525637006b52495433006b52495434006b52495435006b52495436006b52495437006b5550006b555033006b555034006b555035006b555036006b55503700726d78780073657472676262007365747267626600736d787800",
     "description": "The binary file a terminfo library loads, from the same data. Numbers are 16 bits wide, and the capabilities the library does not predefine follow the predefined ones in an extended section.",
     "names": "xterm-256color|xterm with 256 colors (KalaReach kr-vt/1)",
-    "size": 3471
+    "size": 3467
   },
   "coverage": [
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5b3f323030346c",
       "name": "BD",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5b3f3230303468",
       "name": "BE",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5d31313207",
       "name": "Cr",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5d31323b7267623a31322f33342f353607",
       "name": "Cs",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b334a",
       "name": "E3",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "S"
       ],
       "direction": "output",
       "expansion": "1b5d35323b633b614756736247383d07",
       "name": "Ms",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "PE",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "PS",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b3230317e",
+      "name": "PE",
+      "owner": "1b5b3230317e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b3230307e",
+      "name": "PS",
+      "owner": "1b5b3230307e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b302071",
       "name": "Se",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b343a336d",
       "name": "Smulx",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b322071",
       "name": "Ss",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "data",
-      "expansion": "",
-      "name": "acsc",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": "table",
+      "classes": [],
+      "direction": "data",
+      "expansion": "606061616666676769696a6a6b6b6c6c6d6d6e6e6f6f70707171727273737474757576767777787879797a7a7b7b7c7c7d7d7e7e",
+      "name": "acsc",
+      "owner": [
+        {
+          "character": "`",
+          "glyph": "◆"
+        },
+        {
+          "character": "a",
+          "glyph": "▒"
+        },
+        {
+          "character": "f",
+          "glyph": "°"
+        },
+        {
+          "character": "g",
+          "glyph": "±"
+        },
+        {
+          "character": "i",
+          "glyph": "␋"
+        },
+        {
+          "character": "j",
+          "glyph": "┘"
+        },
+        {
+          "character": "k",
+          "glyph": "┐"
+        },
+        {
+          "character": "l",
+          "glyph": "┌"
+        },
+        {
+          "character": "m",
+          "glyph": "└"
+        },
+        {
+          "character": "n",
+          "glyph": "┼"
+        },
+        {
+          "character": "o",
+          "glyph": "⎺"
+        },
+        {
+          "character": "p",
+          "glyph": "⎻"
+        },
+        {
+          "character": "q",
+          "glyph": "─"
+        },
+        {
+          "character": "r",
+          "glyph": "⎼"
+        },
+        {
+          "character": "s",
+          "glyph": "⎽"
+        },
+        {
+          "character": "t",
+          "glyph": "├"
+        },
+        {
+          "character": "u",
+          "glyph": "┤"
+        },
+        {
+          "character": "v",
+          "glyph": "┴"
+        },
+        {
+          "character": "w",
+          "glyph": "┬"
+        },
+        {
+          "character": "x",
+          "glyph": "│"
+        },
+        {
+          "character": "y",
+          "glyph": "≤"
+        },
+        {
+          "character": "z",
+          "glyph": "≥"
+        },
+        {
+          "character": "{",
+          "glyph": "π"
+        },
+        {
+          "character": "|",
+          "glyph": "≠"
+        },
+        {
+          "character": "}",
+          "glyph": "£"
+        },
+        {
+          "character": "~",
+          "glyph": "·"
+        }
+      ],
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": null,
       "classes": [
         "S"
       ],
       "direction": "output",
       "expansion": "07",
       "name": "bel",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b356d",
       "name": "blink",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b316d",
       "name": "bold",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b5a",
       "name": "cbt",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5b3f32356c",
       "name": "civis",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D",
         "D"
@@ -210,11 +350,13 @@
       "direction": "output",
       "expansion": "1b5b481b5b324a",
       "name": "clear",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M",
         "M"
@@ -222,242 +364,286 @@
       "direction": "output",
       "expansion": "1b5b3f31326c1b5b3f323568",
       "name": "cnorm",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "0d",
       "name": "cr",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b313b323472",
       "name": "csr",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b3344",
       "name": "cub",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "08",
       "name": "cub1",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b3342",
       "name": "cud",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "0a",
       "name": "cud1",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b3343",
       "name": "cuf",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b43",
       "name": "cuf1",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b363b313148",
       "name": "cup",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b3341",
       "name": "cuu",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b41",
       "name": "cuu1",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5b3f31323b323568",
       "name": "cvvis",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b3350",
       "name": "dch",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b50",
       "name": "dch1",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b326d",
       "name": "dim",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b324d",
       "name": "dl",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b4d",
       "name": "dl1",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b3358",
       "name": "ech",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b4a",
       "name": "ed",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b4b",
       "name": "el",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b314b",
       "name": "el1",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M",
         "M"
@@ -465,132 +651,156 @@
       "direction": "output",
       "expansion": "1b5b3f35681b5b3f356c",
       "name": "flash",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b48",
       "name": "home",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b3647",
       "name": "hpa",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "09",
       "name": "ht",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b48",
       "name": "hts",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b3340",
       "name": "ich",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b324c",
       "name": "il",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b4c",
       "name": "il1",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "0a",
       "name": "ind",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b3253",
       "name": "indn",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5d343b373b7267623a46462f37462f33461b5c",
       "name": "initc",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b386d",
       "name": "invis",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M",
         "M",
@@ -599,1381 +809,1672 @@
       "direction": "output",
       "expansion": "1b5b21701b5b346c1b3e",
       "name": "is2",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kDC",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kDC3",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kDC4",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kDC5",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kDC6",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kDC7",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kDN",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kDN3",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kDN4",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kDN5",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kDN6",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kDN7",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kEND",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kEND3",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kEND4",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kEND5",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kEND6",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kEND7",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kHOM",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kHOM3",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kHOM4",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kHOM5",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kHOM6",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kHOM7",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kIC",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kIC3",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kIC4",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kIC5",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kIC6",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kIC7",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kLFT",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kLFT3",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kLFT4",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kLFT5",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kLFT6",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kLFT7",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kNXT",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kNXT3",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kNXT4",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kNXT5",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kNXT6",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kNXT7",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kPRV",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kPRV3",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kPRV4",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kPRV5",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kPRV6",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kPRV7",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kRIT",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kRIT3",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kRIT4",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kRIT5",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kRIT6",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kRIT7",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kUP",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kUP3",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kUP4",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kUP5",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kUP6",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kUP7",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kb2",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kbs",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kcbt",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kcub1",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kcud1",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kcuf1",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kcuu1",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kdch1",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kend",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kent",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf1",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf10",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf11",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf12",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf13",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf14",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf15",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf16",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf17",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf18",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf19",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf2",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf20",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf21",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf22",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf23",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf24",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf25",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf26",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf27",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf28",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf29",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf3",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf30",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf31",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf32",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf33",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf34",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf35",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf36",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf37",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf38",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf39",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf4",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf40",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf41",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf42",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf43",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf44",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf45",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf46",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf47",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf48",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf49",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf5",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf50",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf51",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf52",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf53",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf54",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf55",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf56",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf57",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf58",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf59",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf6",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf60",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf61",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf62",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf63",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf7",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf8",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kf9",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "khome",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kich1",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kind",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kmous",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "knp",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kpp",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "input",
-      "expansion": "",
-      "name": "kri",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b333b327e",
+      "name": "kDC",
+      "owner": "1b5b333b327e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b333b337e",
+      "name": "kDC3",
+      "owner": "1b5b333b337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b333b347e",
+      "name": "kDC4",
+      "owner": "1b5b333b347e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b333b357e",
+      "name": "kDC5",
+      "owner": "1b5b333b357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b333b367e",
+      "name": "kDC6",
+      "owner": "1b5b333b367e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b333b377e",
+      "name": "kDC7",
+      "owner": "1b5b333b377e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3242",
+      "name": "kDN",
+      "owner": "1b5b313b3242",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3342",
+      "name": "kDN3",
+      "owner": "1b5b313b3342",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3442",
+      "name": "kDN4",
+      "owner": "1b5b313b3442",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3542",
+      "name": "kDN5",
+      "owner": "1b5b313b3542",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3642",
+      "name": "kDN6",
+      "owner": "1b5b313b3642",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3742",
+      "name": "kDN7",
+      "owner": "1b5b313b3742",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3246",
+      "name": "kEND",
+      "owner": "1b5b313b3246",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3346",
+      "name": "kEND3",
+      "owner": "1b5b313b3346",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3446",
+      "name": "kEND4",
+      "owner": "1b5b313b3446",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3546",
+      "name": "kEND5",
+      "owner": "1b5b313b3546",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3646",
+      "name": "kEND6",
+      "owner": "1b5b313b3646",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3746",
+      "name": "kEND7",
+      "owner": "1b5b313b3746",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3248",
+      "name": "kHOM",
+      "owner": "1b5b313b3248",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3348",
+      "name": "kHOM3",
+      "owner": "1b5b313b3348",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3448",
+      "name": "kHOM4",
+      "owner": "1b5b313b3448",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3548",
+      "name": "kHOM5",
+      "owner": "1b5b313b3548",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3648",
+      "name": "kHOM6",
+      "owner": "1b5b313b3648",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3748",
+      "name": "kHOM7",
+      "owner": "1b5b313b3748",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b323b327e",
+      "name": "kIC",
+      "owner": "1b5b323b327e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b323b337e",
+      "name": "kIC3",
+      "owner": "1b5b323b337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b323b347e",
+      "name": "kIC4",
+      "owner": "1b5b323b347e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b323b357e",
+      "name": "kIC5",
+      "owner": "1b5b323b357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b323b367e",
+      "name": "kIC6",
+      "owner": "1b5b323b367e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b323b377e",
+      "name": "kIC7",
+      "owner": "1b5b323b377e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3244",
+      "name": "kLFT",
+      "owner": "1b5b313b3244",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3344",
+      "name": "kLFT3",
+      "owner": "1b5b313b3344",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3444",
+      "name": "kLFT4",
+      "owner": "1b5b313b3444",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3544",
+      "name": "kLFT5",
+      "owner": "1b5b313b3544",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3644",
+      "name": "kLFT6",
+      "owner": "1b5b313b3644",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3744",
+      "name": "kLFT7",
+      "owner": "1b5b313b3744",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b363b327e",
+      "name": "kNXT",
+      "owner": "1b5b363b327e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b363b337e",
+      "name": "kNXT3",
+      "owner": "1b5b363b337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b363b347e",
+      "name": "kNXT4",
+      "owner": "1b5b363b347e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b363b357e",
+      "name": "kNXT5",
+      "owner": "1b5b363b357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b363b367e",
+      "name": "kNXT6",
+      "owner": "1b5b363b367e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b363b377e",
+      "name": "kNXT7",
+      "owner": "1b5b363b377e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b353b327e",
+      "name": "kPRV",
+      "owner": "1b5b353b327e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b353b337e",
+      "name": "kPRV3",
+      "owner": "1b5b353b337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b353b347e",
+      "name": "kPRV4",
+      "owner": "1b5b353b347e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b353b357e",
+      "name": "kPRV5",
+      "owner": "1b5b353b357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b353b367e",
+      "name": "kPRV6",
+      "owner": "1b5b353b367e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b353b377e",
+      "name": "kPRV7",
+      "owner": "1b5b353b377e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3243",
+      "name": "kRIT",
+      "owner": "1b5b313b3243",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3343",
+      "name": "kRIT3",
+      "owner": "1b5b313b3343",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3443",
+      "name": "kRIT4",
+      "owner": "1b5b313b3443",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3543",
+      "name": "kRIT5",
+      "owner": "1b5b313b3543",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3643",
+      "name": "kRIT6",
+      "owner": "1b5b313b3643",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3743",
+      "name": "kRIT7",
+      "owner": "1b5b313b3743",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3241",
+      "name": "kUP",
+      "owner": "1b5b313b3241",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3341",
+      "name": "kUP3",
+      "owner": "1b5b313b3341",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3441",
+      "name": "kUP4",
+      "owner": "1b5b313b3441",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3541",
+      "name": "kUP5",
+      "owner": "1b5b313b3541",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3641",
+      "name": "kUP6",
+      "owner": "1b5b313b3641",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3741",
+      "name": "kUP7",
+      "owner": "1b5b313b3741",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b4f45",
+      "name": "kb2",
+      "owner": "1b4f45",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "7f",
+      "name": "kbs",
+      "owner": "7f",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b5a",
+      "name": "kcbt",
+      "owner": "1b5b5a",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b4f44",
+      "name": "kcub1",
+      "owner": "1b4f44",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b4f42",
+      "name": "kcud1",
+      "owner": "1b4f42",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b4f43",
+      "name": "kcuf1",
+      "owner": "1b4f43",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b4f41",
+      "name": "kcuu1",
+      "owner": "1b4f41",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b337e",
+      "name": "kdch1",
+      "owner": "1b5b337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b4f46",
+      "name": "kend",
+      "owner": "1b4f46",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b4f50",
+      "name": "kf1",
+      "owner": "1b4f50",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32317e",
+      "name": "kf10",
+      "owner": "1b5b32317e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32337e",
+      "name": "kf11",
+      "owner": "1b5b32337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32347e",
+      "name": "kf12",
+      "owner": "1b5b32347e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3250",
+      "name": "kf13",
+      "owner": "1b5b313b3250",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3251",
+      "name": "kf14",
+      "owner": "1b5b313b3251",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3252",
+      "name": "kf15",
+      "owner": "1b5b313b3252",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3253",
+      "name": "kf16",
+      "owner": "1b5b313b3253",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31353b327e",
+      "name": "kf17",
+      "owner": "1b5b31353b327e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31373b327e",
+      "name": "kf18",
+      "owner": "1b5b31373b327e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31383b327e",
+      "name": "kf19",
+      "owner": "1b5b31383b327e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b4f51",
+      "name": "kf2",
+      "owner": "1b4f51",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31393b327e",
+      "name": "kf20",
+      "owner": "1b5b31393b327e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32303b327e",
+      "name": "kf21",
+      "owner": "1b5b32303b327e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32313b327e",
+      "name": "kf22",
+      "owner": "1b5b32313b327e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32333b327e",
+      "name": "kf23",
+      "owner": "1b5b32333b327e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32343b327e",
+      "name": "kf24",
+      "owner": "1b5b32343b327e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3550",
+      "name": "kf25",
+      "owner": "1b5b313b3550",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3551",
+      "name": "kf26",
+      "owner": "1b5b313b3551",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3552",
+      "name": "kf27",
+      "owner": "1b5b313b3552",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3553",
+      "name": "kf28",
+      "owner": "1b5b313b3553",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31353b357e",
+      "name": "kf29",
+      "owner": "1b5b31353b357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b4f52",
+      "name": "kf3",
+      "owner": "1b4f52",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31373b357e",
+      "name": "kf30",
+      "owner": "1b5b31373b357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31383b357e",
+      "name": "kf31",
+      "owner": "1b5b31383b357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31393b357e",
+      "name": "kf32",
+      "owner": "1b5b31393b357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32303b357e",
+      "name": "kf33",
+      "owner": "1b5b32303b357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32313b357e",
+      "name": "kf34",
+      "owner": "1b5b32313b357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32333b357e",
+      "name": "kf35",
+      "owner": "1b5b32333b357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32343b357e",
+      "name": "kf36",
+      "owner": "1b5b32343b357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3650",
+      "name": "kf37",
+      "owner": "1b5b313b3650",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3651",
+      "name": "kf38",
+      "owner": "1b5b313b3651",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3652",
+      "name": "kf39",
+      "owner": "1b5b313b3652",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b4f53",
+      "name": "kf4",
+      "owner": "1b4f53",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3653",
+      "name": "kf40",
+      "owner": "1b5b313b3653",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31353b367e",
+      "name": "kf41",
+      "owner": "1b5b31353b367e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31373b367e",
+      "name": "kf42",
+      "owner": "1b5b31373b367e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31383b367e",
+      "name": "kf43",
+      "owner": "1b5b31383b367e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31393b367e",
+      "name": "kf44",
+      "owner": "1b5b31393b367e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32303b367e",
+      "name": "kf45",
+      "owner": "1b5b32303b367e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32313b367e",
+      "name": "kf46",
+      "owner": "1b5b32313b367e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32333b367e",
+      "name": "kf47",
+      "owner": "1b5b32333b367e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32343b367e",
+      "name": "kf48",
+      "owner": "1b5b32343b367e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3350",
+      "name": "kf49",
+      "owner": "1b5b313b3350",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31357e",
+      "name": "kf5",
+      "owner": "1b5b31357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3351",
+      "name": "kf50",
+      "owner": "1b5b313b3351",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3352",
+      "name": "kf51",
+      "owner": "1b5b313b3352",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3353",
+      "name": "kf52",
+      "owner": "1b5b313b3353",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31353b337e",
+      "name": "kf53",
+      "owner": "1b5b31353b337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31373b337e",
+      "name": "kf54",
+      "owner": "1b5b31373b337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31383b337e",
+      "name": "kf55",
+      "owner": "1b5b31383b337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31393b337e",
+      "name": "kf56",
+      "owner": "1b5b31393b337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32303b337e",
+      "name": "kf57",
+      "owner": "1b5b32303b337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32313b337e",
+      "name": "kf58",
+      "owner": "1b5b32313b337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32333b337e",
+      "name": "kf59",
+      "owner": "1b5b32333b337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31377e",
+      "name": "kf6",
+      "owner": "1b5b31377e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32343b337e",
+      "name": "kf60",
+      "owner": "1b5b32343b337e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3450",
+      "name": "kf61",
+      "owner": "1b5b313b3450",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3451",
+      "name": "kf62",
+      "owner": "1b5b313b3451",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3452",
+      "name": "kf63",
+      "owner": "1b5b313b3452",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31387e",
+      "name": "kf7",
+      "owner": "1b5b31387e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b31397e",
+      "name": "kf8",
+      "owner": "1b5b31397e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b32307e",
+      "name": "kf9",
+      "owner": "1b5b32307e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b4f48",
+      "name": "khome",
+      "owner": "1b4f48",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b327e",
+      "name": "kich1",
+      "owner": "1b5b327e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3242",
+      "name": "kind",
+      "owner": "1b5b313b3242",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b4d",
+      "name": "kmous",
+      "owner": "1b5b4d",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b367e",
+      "name": "knp",
+      "owner": "1b5b367e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b357e",
+      "name": "kpp",
+      "owner": "1b5b357e",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": "key",
+      "classes": [],
+      "direction": "input",
+      "expansion": "1b5b313b3241",
+      "name": "kri",
+      "owner": "1b5b313b3241",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b33393b34396d",
       "name": "op",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b38",
       "name": "rc",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b376d",
       "name": "rev",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b4d",
       "name": "ri",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b3254",
       "name": "rin",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b32336d",
       "name": "ritm",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b2842",
       "name": "rmacs",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5b3f376c",
       "name": "rmam",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5b3f313034396c",
       "name": "rmcup",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5b346c",
       "name": "rmir",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M",
         "M"
@@ -1981,66 +2482,78 @@
       "direction": "output",
       "expansion": "1b5b3f316c1b3e",
       "name": "rmkx",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5b3f313033346c",
       "name": "rmm",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b32376d",
       "name": "rmso",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b32346d",
       "name": "rmul",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b32396d",
       "name": "rmxx",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b63",
       "name": "rs1",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M",
         "M",
@@ -2049,66 +2562,78 @@
       "direction": "output",
       "expansion": "1b5b21701b5b346c1b3e",
       "name": "rs2",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b37",
       "name": "sc",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b34383b353b3230306d",
       "name": "setab",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b33383b353b3230306d",
       "name": "setaf",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b34383a323a3a31323a33343a35366d",
       "name": "setrgbb",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b33383a323a3a31323a33343a35366d",
       "name": "setrgbf",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D",
         "D"
@@ -2116,11 +2641,13 @@
       "direction": "output",
       "expansion": "1b28421b5b303b313b346d",
       "name": "sgr",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D",
         "D"
@@ -2128,66 +2655,78 @@
       "direction": "output",
       "expansion": "1b28421b5b6d",
       "name": "sgr0",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b336d",
       "name": "sitm",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b2830",
       "name": "smacs",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5b3f3768",
       "name": "smam",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5b3f3130343968",
       "name": "smcup",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5b3468",
       "name": "smir",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M",
         "M"
@@ -2195,117 +2734,138 @@
       "direction": "output",
       "expansion": "1b5b3f31681b3d",
       "name": "smkx",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5b3f3130333468",
       "name": "smm",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b376d",
       "name": "smso",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b346d",
       "name": "smul",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b396d",
       "name": "smxx",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "M"
       ],
       "direction": "output",
       "expansion": "1b5b3367",
       "name": "tbc",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "report",
-      "expansion": "",
-      "name": "u6",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": "reply",
+      "classes": [],
+      "direction": "report",
+      "expansion": "1b5b353b313052",
+      "name": "u6",
+      "owner": "1b5b353b313052",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": null,
       "classes": [
         "Q"
       ],
       "direction": "output",
       "expansion": "1b5b366e",
       "name": "u7",
-      "refused": false,
-      "supported": true
-    },
-    {
-      "checked": false,
-      "classes": [],
-      "direction": "report",
-      "expansion": "",
-      "name": "u8",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": "reply",
+      "classes": [],
+      "direction": "report",
+      "expansion": "1b5b3f36323b323263",
+      "name": "u8",
+      "owner": "1b5b3f36323b323263",
+      "refused": false,
+      "supported": true
+    },
+    {
+      "checked": true,
+      "class": null,
       "classes": [
         "Q"
       ],
       "direction": "output",
       "expansion": "1b5b63",
       "name": "u9",
+      "owner": null,
       "refused": false,
       "supported": true
     },
     {
       "checked": true,
+      "class": null,
       "classes": [
         "D"
       ],
       "direction": "output",
       "expansion": "1b5b3664",
       "name": "vpa",
+      "owner": null,
       "refused": false,
       "supported": true
     }
   ],
-  "description": "The private, pinned terminfo database the managed environment supplies, and the class every advertised output capability lands in. A capability whose sequence would be consumed with a diagnostic is not advertised.",
+  "description": "The private, pinned terminfo database the managed environment supplies, and the class of every advertised capability. An output capability lands in the sequence classes its expansion lexes into; an input capability is a key, a report capability a reply and the data capability a table, and each equals what the code that owns its bytes produces: the client's key encoder, the engine's reply, the engine's line-drawing set. `owner` holds those bytes, or the glyph of each pair of the table. A capability whose sequence would be consumed with a diagnostic is not advertised.",
   "name": "terminfo-xterm-256color",
   "numbers": [
     {
@@ -3109,7 +3669,7 @@
       "arguments": [],
       "direction": "input",
       "name": "kbs",
-      "value": "08"
+      "value": "7f"
     },
     {
       "arguments": [],
@@ -3152,12 +3712,6 @@
       "direction": "input",
       "name": "kend",
       "value": "1b4f46"
-    },
-    {
-      "arguments": [],
-      "direction": "input",
-      "name": "kent",
-      "value": "1b4f4d"
     },
     {
       "arguments": [],

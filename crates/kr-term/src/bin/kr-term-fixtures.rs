@@ -332,6 +332,22 @@ fn terminfo_database() -> Value {
                 "checked": entry.checked,
                 "refused": entry.refused,
                 "supported": entry.supported,
+                "class": entry.owner.as_ref().map(terminfo::Owner::class),
+                "owner": match &entry.owner {
+                    Some(terminfo::Owner::Key(bytes) | terminfo::Owner::Reply(bytes)) => {
+                        json!(hex(bytes))
+                    }
+                    Some(terminfo::Owner::Table(glyphs)) => json!(
+                        glyphs
+                            .iter()
+                            .map(|(character, glyph)| json!({
+                                "character": character.to_string(),
+                                "glyph": glyph,
+                            }))
+                            .collect::<Vec<_>>()
+                    ),
+                    None => Value::Null,
+                },
             })
         })
         .collect();
@@ -339,7 +355,12 @@ fn terminfo_database() -> Value {
         "name": "terminfo-xterm-256color",
         "profile": "kr-vt/1",
         "description": "The private, pinned terminfo database the managed environment supplies, \
-                        and the class every advertised output capability lands in. A capability \
+                        and the class of every advertised capability. An output capability lands \
+                        in the sequence classes its expansion lexes into; an input capability is \
+                        a key, a report capability a reply and the data capability a table, and \
+                        each equals what the code that owns its bytes produces: the client's key \
+                        encoder, the engine's reply, the engine's line-drawing set. `owner` \
+                        holds those bytes, or the glyph of each pair of the table. A capability \
                         whose sequence would be consumed with a diagnostic is not advertised.",
         "terminal_name": terminfo::TERMINAL_NAME,
         "booleans": terminfo::booleans(),

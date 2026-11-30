@@ -1242,8 +1242,14 @@ The database is the ncurses `xterm-256color` entry with these deliberate differe
 | Removed | `Setulc` | The underline colour uses an SGR 58 sublist the canonical grid does not implement |
 | Rewritten | `is2`, `rs2` | The reset strings no longer touch DEC private modes 3 or 4; neither is tracked |
 | Rewritten | `u8` | States the DA1 reply the broker actually sends |
+| Rewritten | `kbs` | The client's key encoder sends DEL (0x7f) for Backspace, not BS (0x08) |
+| Removed | `kent` | The keypad's Enter has no application-keypad spelling in the client's key encoder, which sends the ordinary Return for it, so the stock `ESC O M` would never arrive |
 | Added | `Tc`, `RGB`, `setrgbf`, `setrgbb` | The profile declares truecolour |
 | Added | `BE`, `BD`, `PS`, `PE` | The profile supports bracketed paste |
+
+Every advertised capability has a class, is examined, and has to equal the code that owns its
+bytes. Where an entry and its owner differ, the entry changes and the owner stays: the database
+describes what this terminal sends.
 
 Every advertised output capability is expanded, lexed, and has to land in a class the profile
 supports, produce actions the canonical grid recognises, *and* survive the policy layer. Each half
@@ -1260,9 +1266,23 @@ expansion each entry produced is in the fixture. That is the `coverage` section 
 `fixtures/terminal/terminfo-xterm-256color.json` and the test
 `every_advertised_capability_has_a_class`.
 
-Input and report capabilities are not checked there, and the `checked` field says so. A key encoding
-and the documented shape of a reply do not appear in the application's output stream, so there is
-nothing for the class table to say about them.
+An input, report or data capability does not appear in the application's output stream, so the class
+table has nothing to say about it. Its class is its kind, and the code that owns its bytes decides
+what it has to equal. The rule is by name, not a list of entries:
+
+| Class | Entries | Owner | The entry has to equal |
+| --- | --- | --- | --- |
+| `key` | The navigation, editing and function keys, `kmous`, `PS` and `PE` | The client's key encoder, under the ordinary encoding with application cursor keys, which is the mode `smkx` sets | The bytes the encoder sends for the key the name gives: `k` and a base key with a modifier digit of 3 to 7 (none is Shift), `kf1` to `kf63` as F1 to F12 with Shift, Control, Shift and Control, Alt, and for 61 to 63 Shift and Alt, and the plain names. `kmous` is the first three bytes of a mouse report in the original form, and `PS` and `PE` are the bytes `paste` puts before and after a bracketed text |
+| `reply` | `u6`, `u8` | The engine's own answer | `u8` is the reply to the query `u9` expands to, and `u6` is the reply to the query `u7` expands to at a cursor position the check sets, beside the entry's pattern expanded for that position |
+| `table` | `acsc` | The line-drawing set that `smacs` designates, which the grid library draws | Each pair's second character, the one an application sends, draws one glyph that is not the character itself; the first character of a pair is the curses name and is not used |
+
+The record of each of these entries holds the class, the owner's bytes (or, for `acsc`, the glyph of
+each pair) and whether the entry equals them, in the `class`, `owner` and `supported` fields of the
+fixture. The tests are `every_entry_of_the_database_has_a_class_and_is_examined`,
+`every_input_entry_equals_the_clients_key_spelling`, `the_report_entries_equal_the_engines_replies`
+and `the_line_drawing_entry_equals_the_engines_set`. A name that no rule knows is not examined and
+is not covered. The encoder has no application-keypad spelling of the keypad's Enter, which is why
+`kent` is not advertised.
 
 Features negotiated outside terminfo, such as synchronised output through DEC mode 2026, still need
 their own profile capability. There is no terminfo capability for them, and there is no implicit

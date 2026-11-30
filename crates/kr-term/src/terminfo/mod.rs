@@ -8,9 +8,12 @@
 //! [`compiled`] writes the same data as the binary file a terminfo library loads, so the managed
 //! environment can point a session's own libraries at it.
 //!
-//! The database is also the input to the class-coverage check: every capability it advertises is
-//! lexed and must land in a supported class. A capability whose sequence would be consumed with a
-//! diagnostic is not advertised, which is why this database is not the stock entry.
+//! The database is also the input to the class-coverage check: every capability it advertises has a
+//! class. An output capability is lexed and must land in a supported class; an input, report or data
+//! capability is a key, a reply or a table, and must equal what the code that owns its bytes
+//! produces. A capability whose sequence would be consumed with a diagnostic, or that its owner
+//! does not spell the same way, is not advertised, which is why this database is not the stock
+//! entry.
 
 mod compile;
 mod data;
@@ -29,8 +32,10 @@ use crate::lexer::Lexer;
 /// Whether a string capability is something the terminal reads, something the keyboard sends, or
 /// plain data.
 ///
-/// Only the capabilities the terminal reads can be classified, because only those appear in the
-/// application's output stream.
+/// The capabilities the terminal reads are classified by lexing them, because they appear in the
+/// application's output stream. The others have an owner instead, the code that produces their
+/// bytes: the client's key encoder for an input, the engine's reply for a report and the engine's
+/// line-drawing set for the data table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     /// A sequence the application writes to the terminal.
@@ -267,29 +272,33 @@ pub struct Coverage {
     pub direction: Direction,
     /// The bytes its own value produced for the representative arguments.
     pub expansion: Vec<u8>,
-    /// The classes its expansion produced, in order.
+    /// The classes an output capability's expansion produced, in order; empty for the others, whose
+    /// class is the kind of their `owner`.
     pub classes: Vec<SequenceClass>,
     /// Whether this check examined the capability at all.
     pub checked: bool,
     /// Whether the policy layer refused what the expansion asked for.
     pub refused: bool,
-    /// Whether the capability lexes into supported classes and actions the canonical grid knows.
+    /// Whether the capability is covered: an output capability lexes into supported classes and
+    /// actions the canonical grid knows, and any other equals what its owner produced.
     pub supported: bool,
-    /// What the owner of an input, report or data entry produced, which also names its kind.
+    /// What the owner of an input, report or data capability produced, which also names its kind.
+    /// `None` for an output capability, and for a name that no rule knows.
     pub owner: Option<Owner>,
 }
 
-/// Lexes every advertised output capability and reports what the engine does with it.
+/// Examines every advertised capability and reports what the engine does with it.
 ///
-/// A capability is covered when its expansion produces at least one event, no event is `X`, and the
-/// canonical grid recognises every action the approved events adapt to. The second half is what
-/// makes this a check rather than a formality: a capability can lex into a perfectly ordinary
+/// An output capability is covered when its expansion produces at least one event, no event is `X`,
+/// and the canonical grid recognises every action the approved events adapt to. The second half is
+/// what makes this a check rather than a formality: a capability can lex into a perfectly ordinary
 /// control sequence that the grid then does not understand, and advertising that is the same
 /// inconsistency as advertising an `X`.
 ///
-/// A capability the terminal never reads is not classified here. An input capability is a key
-/// encoding and a report capability is the documented shape of a reply, and neither appears in the
-/// application's output stream; `checked` says which entries this check actually examined.
+/// An input, report or data capability never appears in the application's output stream, so it is
+/// held to the code that owns its bytes instead: the client's key encoder, the engine's reply or the
+/// engine's line-drawing set. It is covered when it equals what that owner produces, and the
+/// record carries the owner's bytes or glyphs.
 #[must_use]
 pub fn coverage() -> Vec<Coverage> {
     data::STRINGS

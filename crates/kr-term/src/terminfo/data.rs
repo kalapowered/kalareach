@@ -6,8 +6,9 @@
 //!
 //! Source: the ncurses `xterm-256color` entry, with the kr-vt/1 deltas recorded in
 //! `docs/terminal/README.md`. `arguments` is one representative parameter set; the class-coverage
-//! check expands the capability's own value with them and lexes the result, so every advertised
-//! capability is proved to have a class rather than assumed to have one.
+//! check expands an output capability's own value with them and lexes the result, and holds an
+//! input, report or data capability to the code that owns its bytes, so every advertised capability
+//! is proved to have a class rather than assumed to have one.
 
 use super::expand::Param;
 use super::{Direction, StringCapability};
@@ -716,7 +717,7 @@ pub(crate) const STRINGS: &[StringCapability] = &[
     },
     StringCapability {
         name: "kbs",
-        value: "\x08",
+        value: "\x7f",
         arguments: &[],
         direction: Direction::Input,
     },
@@ -759,12 +760,6 @@ pub(crate) const STRINGS: &[StringCapability] = &[
     StringCapability {
         name: "kend",
         value: "\x1bOF",
-        arguments: &[],
-        direction: Direction::Input,
-    },
-    StringCapability {
-        name: "kent",
-        value: "\x1bOM",
         arguments: &[],
         direction: Direction::Input,
     },

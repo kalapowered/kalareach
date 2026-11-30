@@ -49,8 +49,9 @@ pub const CATEGORIES: [Category; 6] = [
     },
     Category {
         name: "terminfo",
-        owns: "The pinned xterm-256color database, its compiled bytes, and the class every \
-               advertised output capability lands in.",
+        owns: "The pinned xterm-256color database, its compiled bytes, and the class of every \
+               advertised capability: the sequence classes an output capability lands in, and \
+               the owner that an input, report or data capability equals.",
         fixtures: &["terminfo-xterm-256color.json"],
     },
     Category {
