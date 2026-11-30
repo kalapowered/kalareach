@@ -7132,15 +7132,164 @@ async fn a_request_whose_connection_can_write_no_more_is_not_sent_for_the_lost_p
     scene.link.hold_next_request(HostMethod::VoiceDelegate);
     ask(&scene, "d-1", end - 200).await;
     scene.link.until_request_held().await;
-    scene.link.lose_the_write_side(true);
+    scene.link.lose_the_write_side_of_live_connections();
     scene.link.release_request();
 
     let row = row_reaching(&scene, "d-1", "not_sent").await;
 
     assert_eq!(row["cause"], "host_lost", "{row}");
     assert_eq!(at_the_host(&scene), 0, "nothing reached the host");
-    scene.link.lose_the_write_side(false);
     let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    scene.stop_host().await;
+}
+
+/// A stop whose connection can write no more, though it has not ended, is not lost with it: it goes
+/// once on another connection to the host, which revokes the grant, so that nothing is owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_over_a_connection_that_can_write_no_more_goes_once_on_another_and_revokes_the_grant()
+ {
+    let mut scene = own_scene(own_timings()).await;
+    start_own_call(&scene).await;
+    scene.link.lose_the_write_side_of_live_connections();
+
+    scene
+        .call("voice_stop", json!({ "voiceSessionId": null }))
+        .expect("the call ends");
+    let ended = scene
+        .state_where("the end", |state| {
+            state["ended"]["cause"] == "requested" && state["setting_up"] == false
+        })
+        .await;
+
+    assert_eq!(ended["ended"]["host"]["kind"], "revoked", "{ended}");
+    assert_eq!(
+        scene.link.sent(HostMethod::VoiceStop),
+        1,
+        "the stop went once, and on the connection that could write: {ended}"
+    );
+    assert!(
+        !owed_kinds_of(&ended).contains(&"revocation".to_owned()),
+        "the grant was revoked, so no revocation is owed: {ended}"
+    );
+    scene.stop_host().await;
+}
+
+/// A stop that names a voice session when this device holds no call is asked of the host over
+/// another connection when the one in use can write no more, and not sent on that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_stop_with_no_call_held_goes_on_another_connection_when_the_one_in_use_can_write_no_more()
+ {
+    let mut scene = scene().await;
+    let started = scene.start().await;
+    let live: kr_protocol::ids::VoiceSessionId = started["value"]["outcome"]["started"]["session"]
+        ["voice_session_id"]
+        .as_str()
+        .expect("a voice session")
+        .parse()
+        .expect("an identifier");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+    // A device launched again holds no call, so the stop that names the voice session is the host's
+    // to answer alone. The call this scene's own device holds is left running: its control stays
+    // attached, so it sends no stop of its own while the case counts the stops that were sent.
+    let relaunched = calls_on_phone(
+        ScriptedCalls::new() as Arc<dyn companion_platform::call::CallPlatform>,
+        service_at(scene.stand_in.origin()),
+        quick(),
+        Kept::at(scene.phone.data.path().join("relaunch-named-write-lost")),
+    );
+    let reach = companion_tauri::voice::AppReach::new(scene.phone.companion.app.handle().clone());
+    scene.link.lose_the_write_side_of_live_connections();
+
+    let closed = relaunched
+        .stop(Some(live), &reach)
+        .await
+        .expect("the host is asked");
+
+    assert!(
+        matches!(closed.host, companion_tauri::voice::HostEnd::Revoked { .. }),
+        "{closed:?}"
+    );
+    assert_eq!(
+        scene.link.sent(HostMethod::VoiceStop),
+        1,
+        "the stop went once, and on the connection that could write"
+    );
+    scene.stop_host().await;
+}
+
+/// The connection the application uses is handed back as one that reaches the host only while a
+/// frame can be written on it: once it can write no more, though its reader has not seen an end, a
+/// connection that can is made and handed back instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_connection_that_can_write_no_more_is_not_handed_back_as_one_that_reaches_the_host()
+{
+    use companion_tauri::voice::HostReach as _;
+
+    let mut scene = scene().await;
+    let reach = companion_tauri::voice::AppReach::new(scene.phone.companion.app.handle().clone());
+    let host = reach.in_use().expect("the host in use");
+    let before = scene.link.asked();
+
+    let same = reach
+        .session_to(&host.paired, None)
+        .await
+        .unwrap_or_else(|_| panic!("a connection to the host"));
+
+    assert!(
+        Arc::ptr_eq(&same, &host.session),
+        "a connection that can write is the one in use"
+    );
+    assert_eq!(scene.link.asked(), before, "no connection was made");
+
+    scene.link.lose_the_write_side_of_live_connections();
+    let another = reach
+        .session_to(&host.paired, None)
+        .await
+        .unwrap_or_else(|_| panic!("a connection to the host"));
+
+    assert!(
+        !Arc::ptr_eq(&another, &host.session),
+        "the connection that can write no more was handed back"
+    );
+    assert!(another.can_write(), "the connection handed back can write");
+    assert_eq!(scene.link.asked(), before + 1, "one connection was made");
+    scene.stop_host().await;
+}
+
+/// A stop that no connection takes, because the one in use can write no more and none other can be
+/// made, is told as not sent: the revocation stays owed, and the notice says the host will close
+/// the call itself, not that the phone did not hear from it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_no_connection_takes_is_told_as_not_sent_and_the_revocation_is_owed() {
+    let mut scene = own_scene(own_timings()).await;
+    start_own_call(&scene).await;
+    scene.link.lose_the_write_side_of_live_connections();
+    scene.link.unreachable(true);
+
+    scene
+        .call("voice_stop", json!({ "voiceSessionId": null }))
+        .expect("the call ends");
+    let ended = scene
+        .state_where("the end", |state| {
+            state["ended"]["cause"] == "requested" && state["setting_up"] == false
+        })
+        .await;
+
+    assert_eq!(ended["ended"]["host"]["kind"], "not_told", "{ended}");
+    assert!(
+        owed_kinds_of(&ended).contains(&"revocation".to_owned()),
+        "the revocation toward the host is owed: {ended}"
+    );
+    assert_eq!(
+        left_to_host_notice(&ended),
+        Some(json!(LEFT_TO_HOST_WORDS)),
+        "the stop was not sent, so the notice is the host's own rule: {ended}"
+    );
+    scene.link.unreachable(false);
     scene.stop_host().await;
 }
 
