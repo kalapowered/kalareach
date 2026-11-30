@@ -4,8 +4,8 @@
  *
  * A file is a picture where the page could verify its thumbnail and a chip, its name alone, where
  * it could not. The list says nothing of where in the conversation a picture was sent: it is the
- * session's pictures, newest first, in the order the host gives them. A picture is decorative to a
- * screen reader, since its name is beside it.
+ * session's pictures, newest first, in the order the host gives them. A picture is content, so a
+ * screen reader reads it by its file's name, and the caption beside it is not read a second time.
  */
 
 import { useId, type ReactNode } from 'react'
@@ -68,12 +68,14 @@ export function SessionImagesPanel({
                       <img
                         className="m-images-picture"
                         data-testid="session-image"
-                        alt=""
+                        alt={entry.name}
                         src={entry.picture.address}
                         width={entry.picture.width}
                         height={entry.picture.height}
                       />
-                      <span className="m-images-name">{entry.name}</span>
+                      <span className="m-images-name" aria-hidden="true">
+                        {entry.name}
+                      </span>
                     </>
                   )}
                 </li>
