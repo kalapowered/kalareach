@@ -12,8 +12,9 @@
 
 mod query;
 
-use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE, Type, Value};
+use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE, Type};
 
+use self::query::{Failure, Queried, failure, query};
 use super::windows_settings::registry_text;
 use super::{PlatformSettings, Raw, Reading, Setting, Source, WindowsSettings};
 
@@ -30,7 +31,8 @@ const MACHINE_SETTINGS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Inter
 const CONNECTIONS: &str = "Connections";
 
 /// The longest value, in bytes, that is read as a setting. A longer value reads as an unreadable
-/// setting: what a person sets here is a few lines.
+/// setting: what a person sets here is a few lines. Every value is read with one query into a
+/// buffer of this size, so a value is never held in memory at the size the registry reports.
 const VALUE_LIMIT: usize = 64 * 1024;
 
 /// A registry root.
@@ -110,7 +112,9 @@ pub(super) fn read(locations: &Locations) -> Raw {
         })
     };
     // A policy that cannot be read is the machine's setting that fails, not the user's.
-    let Ok(per_machine) = per_machine(&locations.policy) else {
+    // The one buffer every value is read into, one after the other.
+    let mut buffer = [0; VALUE_LIMIT];
+    let Ok(per_machine) = per_machine(&locations.policy, &mut buffer) else {
         return unreadable(true);
     };
     let place = if per_machine {
@@ -118,22 +122,29 @@ pub(super) fn read(locations: &Locations) -> Raw {
     } else {
         &locations.user
     };
-    settings(place, per_machine).map_or_else(|()| unreadable(per_machine), Raw::Windows)
+    settings(place, per_machine, &mut buffer)
+        .map_or_else(|()| unreadable(per_machine), Raw::Windows)
 }
 
 /// Whether the policy makes the settings the machine's: `ProxySettingsPerUser` is 0. Absent, or any
 /// other number, leaves them the user's.
-fn per_machine(policy: &Place) -> Result<bool, ()> {
+fn per_machine(policy: &Place, buffer: &mut [u8; VALUE_LIMIT]) -> Result<bool, ()> {
     let key = open(policy)?;
-    Ok(match number(key.as_ref(), "ProxySettingsPerUser")? {
-        Setting::Set(number) => number == 0,
-        Setting::Absent => false,
-        // A policy that cannot be told is not read as leaving the settings the user's.
-        Setting::WrongType => return Err(()),
-    })
+    Ok(
+        match number(key.as_ref(), "ProxySettingsPerUser", buffer)? {
+            Setting::Set(number) => number == 0,
+            Setting::Absent => false,
+            // A policy that cannot be told is not read as leaving the settings the user's.
+            Setting::WrongType => return Err(()),
+        },
+    )
 }
 
-fn settings(place: &Place, per_machine: bool) -> Result<WindowsSettings, ()> {
+fn settings(
+    place: &Place,
+    per_machine: bool,
+    buffer: &mut [u8; VALUE_LIMIT],
+) -> Result<WindowsSettings, ()> {
     let key = open(place)?;
     let connections = match &key {
         Some(key) => open_below(key, CONNECTIONS)?,
@@ -141,11 +152,11 @@ fn settings(place: &Place, per_machine: bool) -> Result<WindowsSettings, ()> {
     };
     Ok(WindowsSettings {
         per_machine,
-        proxy_enable: number(key.as_ref(), "ProxyEnable")?,
-        proxy_server: text(key.as_ref(), "ProxyServer")?,
-        proxy_override: text(key.as_ref(), "ProxyOverride")?,
-        auto_config_url: text(key.as_ref(), "AutoConfigURL")?,
-        connections_blob: bytes(connections.as_ref(), "DefaultConnectionSettings")?,
+        proxy_enable: number(key.as_ref(), "ProxyEnable", buffer)?,
+        proxy_server: text(key.as_ref(), "ProxyServer", buffer)?,
+        proxy_override: text(key.as_ref(), "ProxyOverride", buffer)?,
+        auto_config_url: text(key.as_ref(), "AutoConfigURL", buffer)?,
+        connections_blob: bytes(connections.as_ref(), "DefaultConnectionSettings", buffer)?,
     })
 }
 
@@ -167,32 +178,37 @@ fn open_below(key: &Key, name: &str) -> Result<Option<Key>, ()> {
 fn found<T>(result: windows_registry::Result<T>) -> Result<Option<T>, ()> {
     match result {
         Ok(found) => Ok(Some(found)),
-        Err(error) if is_absent(error.code().0) => Ok(None),
+        Err(error) if failure(error.code().0) == Failure::Absent => Ok(None),
         Err(_) => Err(()),
     }
 }
 
-/// Whether an `HRESULT` is `ERROR_FILE_NOT_FOUND` or `ERROR_PATH_NOT_FOUND`.
-const fn is_absent(code: i32) -> bool {
-    matches!(code as u32, 0x8007_0002 | 0x8007_0003)
-}
-
-/// The value `name` of `key`, with its type: `None` when it does not exist, and an error for any
-/// other failure or for a value longer than [`VALUE_LIMIT`].
-fn value(key: Option<&Key>, name: &str) -> Result<Option<Value>, ()> {
+/// The value `name` of `key`, with the type and the bytes of its one query: `None` when it does
+/// not exist, and an error for any other failure or for a value longer than [`VALUE_LIMIT`].
+fn value<'a>(
+    key: Option<&Key>,
+    name: &str,
+    buffer: &'a mut [u8; VALUE_LIMIT],
+) -> Result<Option<(Type, &'a [u8])>, ()> {
     let Some(key) = key else {
         return Ok(None);
     };
-    match found(key.get_value(name))? {
-        Some(value) if value.len() > VALUE_LIMIT => Err(()),
-        value => Ok(value),
+    match query(key, name, buffer) {
+        Queried::Held(kind, bytes) => Ok(Some((kind, bytes))),
+        Queried::Absent => Ok(None),
+        Queried::Over | Queried::Refused | Queried::Failed => Err(()),
     }
 }
 
-fn number(key: Option<&Key>, name: &str) -> Result<Setting<u32>, ()> {
-    Ok(match value(key, name)? {
+/// A number: of the number type and of four bytes, and no other.
+fn number(
+    key: Option<&Key>,
+    name: &str,
+    buffer: &mut [u8; VALUE_LIMIT],
+) -> Result<Setting<u32>, ()> {
+    Ok(match value(key, name, buffer)? {
         None => Setting::Absent,
-        Some(value) if value.ty() == Type::U32 => <[u8; 4]>::try_from(&*value)
+        Some((Type::U32, bytes)) => <[u8; 4]>::try_from(bytes)
             .map_or(Setting::WrongType, |bytes| {
                 Setting::Set(u32::from_le_bytes(bytes))
             }),
@@ -200,20 +216,28 @@ fn number(key: Option<&Key>, name: &str) -> Result<Setting<u32>, ()> {
     })
 }
 
-fn text(key: Option<&Key>, name: &str) -> Result<Setting<String>, ()> {
-    Ok(match value(key, name)? {
+fn text(
+    key: Option<&Key>,
+    name: &str,
+    buffer: &mut [u8; VALUE_LIMIT],
+) -> Result<Setting<String>, ()> {
+    Ok(match value(key, name, buffer)? {
         None => Setting::Absent,
-        Some(value) if matches!(value.ty(), Type::String | Type::ExpandString) => {
-            registry_text(&value).map_or(Setting::WrongType, Setting::Set)
+        Some((Type::String | Type::ExpandString, bytes)) => {
+            registry_text(bytes).map_or(Setting::WrongType, Setting::Set)
         }
         Some(_) => Setting::WrongType,
     })
 }
 
-fn bytes(key: Option<&Key>, name: &str) -> Result<Setting<Vec<u8>>, ()> {
-    Ok(match value(key, name)? {
+fn bytes(
+    key: Option<&Key>,
+    name: &str,
+    buffer: &mut [u8; VALUE_LIMIT],
+) -> Result<Setting<Vec<u8>>, ()> {
+    Ok(match value(key, name, buffer)? {
         None => Setting::Absent,
-        Some(value) if value.ty() == Type::Bytes => Setting::Set(value.to_vec()),
+        Some((Type::Bytes, bytes)) => Setting::Set(bytes.to_vec()),
         Some(_) => Setting::WrongType,
     })
 }
