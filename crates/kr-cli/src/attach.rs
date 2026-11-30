@@ -735,9 +735,10 @@ impl InputSwitch {
             .why
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.settle(&mut why)?;
         // A console that already spells its keys is not asked again.
         if *why == Spelled::Not {
-            self.ask_the_console(true)?;
+            self.ask_the_console(true, Spelled::ForRefusal)?;
         }
         *why = Spelled::ForRefusal;
         Ok(())
@@ -756,13 +757,14 @@ impl InputSwitch {
             .why
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.settle(&mut why)?;
         match (*why, wanted) {
             (Spelled::Not, true) => {
-                self.ask_the_console(true)?;
+                self.ask_the_console(true, Spelled::ForPaste)?;
                 *why = Spelled::ForPaste;
             }
             (Spelled::ForPaste, false) => {
-                self.ask_the_console(false)?;
+                self.ask_the_console(false, Spelled::Not)?;
                 *why = Spelled::Not;
             }
             _ => {}
@@ -771,22 +773,45 @@ impl InputSwitch {
     }
 
     /// Asks the console to spell its keys (`spell`) or to report records again, through the reader
-    /// where there is one, which makes the change between two of its reads.
-    fn ask_the_console(&self, spell: bool) -> Result<()> {
+    /// where there is one, which makes the change between two of its reads. `becomes` is what
+    /// `why` says once the change is made.
+    fn ask_the_console(&self, spell: bool, becomes: Spelled) -> Result<()> {
         #[cfg(any(not(unix), test))]
         if let Some(line) = self
             .reader
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
+            .as_mut()
         {
-            return line.ask_the_reader(spell);
+            return line.ask_the_reader(spell, becomes);
         }
+        #[cfg(not(any(not(unix), test)))]
+        let _ = becomes;
         if spell {
             (self.ask)()
         } else {
             (self.give_back)()
         }
+    }
+
+    /// Learns what became of a request the reader had begun on and the switch gave up waiting for,
+    /// before another change is decided: the reader may have made the change since, so that the
+    /// console no longer stands as `why` says. Fails while the reader has not answered it yet, and
+    /// nothing is decided then.
+    fn settle(&self, why: &mut Spelled) -> Result<()> {
+        #[cfg(any(not(unix), test))]
+        if let Some(line) = self
+            .reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+            && let Some(becomes) = line.settle()?
+        {
+            *why = becomes;
+        }
+        #[cfg(not(any(not(unix), test)))]
+        let _ = why;
+        Ok(())
     }
 }
 
@@ -824,17 +849,51 @@ mod request {
     pub const WITHDRAWN: u8 = 3;
 }
 
+/// What the reader said of a request: the answer to the one that was made, nothing within the wait,
+/// or that it has ended.
+#[cfg(any(not(unix), test))]
+enum Heard {
+    Answer(Result<()>),
+    Silence,
+    Gone,
+}
+
+/// A request the reader had begun on when the switch gave up waiting for it.
+#[cfg(any(not(unix), test))]
+struct Late {
+    /// The number the request was made with.
+    number: u64,
+    /// What the switch's reason is once the request has been made.
+    becomes: Spelled,
+}
+
 /// The switch's end of its conversation with the reader.
+///
+/// Every request carries a number, and the reader names it in its answer, so that the answer to
+/// one request is never taken for the answer to another.
 #[cfg(any(not(unix), test))]
 struct ReaderLine {
     /// Wakes the reader out of its wait for the console, so that it hears the request.
     wake: Box<dyn Fn() + Send + Sync>,
-    /// What the reader answers with once it has asked the console.
-    answers: std::sync::mpsc::Receiver<Result<()>>,
+    /// What the reader answers with once it has asked the console, with the number of the request
+    /// it answers.
+    answers: std::sync::mpsc::Receiver<(u64, Result<()>)>,
     /// Where the request is.
     state: std::sync::Arc<std::sync::atomic::AtomicU8>,
     /// What the request is: to spell the keys, or to report them as records again.
     spell: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The number of the request that is made, which the reader answers by.
+    number: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The number of the request made last.
+    last: u64,
+    /// The request the reader had begun on when the switch stopped waiting, until it is answered.
+    late: Option<Late>,
+}
+
+/// The reader that has ended did not answer.
+#[cfg(any(not(unix), test))]
+fn reader_is_gone() -> CliError {
+    CliError::Terminal(shown!("the reader of the console's input did not answer"))
 }
 
 #[cfg(any(not(unix), test))]
@@ -843,31 +902,71 @@ impl ReaderLine {
     ///
     /// A request the reader has not begun on when the wait ends is withdrawn, so that it does not
     /// take effect after the attachment has been told it failed. One the reader is part way through
-    /// is waited for: the console's answer is a call that returns.
-    fn ask_the_reader(&self, spell: bool) -> Result<()> {
+    /// is waited for: the console's answer is a call that returns. When that wait ends as well, the
+    /// request stays outstanding, and [`Self::settle`] says what became of it before anything else
+    /// is decided.
+    fn ask_the_reader(&mut self, spell: bool, becomes: Spelled) -> Result<()> {
         use std::sync::atomic::Ordering::SeqCst;
 
-        let gone =
-            || CliError::Terminal(shown!("the reader of the console's input did not answer"));
+        self.last += 1;
+        let number = self.last;
+        self.number.store(number, SeqCst);
         self.spell.store(spell, SeqCst);
         self.state.store(request::PENDING, SeqCst);
         (self.wake)();
-        match self.answers.recv_timeout(READER_ANSWER_WAIT) {
-            Ok(answer) => answer,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+        match self.answer_to(number) {
+            Heard::Answer(answer) => answer,
+            Heard::Gone => Err(reader_is_gone()),
+            Heard::Silence => {
                 if self
                     .state
                     .compare_exchange(request::PENDING, request::WITHDRAWN, SeqCst, SeqCst)
                     .is_ok()
                 {
-                    Err(gone())
-                } else {
-                    self.answers
-                        .recv_timeout(READER_ANSWER_WAIT)
-                        .unwrap_or_else(|_| Err(gone()))
+                    return Err(reader_is_gone());
+                }
+                match self.answer_to(number) {
+                    Heard::Answer(answer) => answer,
+                    Heard::Gone => Err(reader_is_gone()),
+                    Heard::Silence => {
+                        self.late = Some(Late { number, becomes });
+                        Err(reader_is_gone())
+                    }
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(gone()),
+        }
+    }
+
+    /// What the switch's reason is now that the reader has answered the request it gave up waiting
+    /// for: `Some` when the reader made the change, `None` when there is nothing outstanding or
+    /// the change was not made. Fails while the reader has not answered, and the request stays
+    /// outstanding.
+    fn settle(&mut self) -> Result<Option<Spelled>> {
+        let Some(late) = self.late.take() else {
+            return Ok(None);
+        };
+        match self.answer_to(late.number) {
+            Heard::Answer(Ok(())) => Ok(Some(late.becomes)),
+            Heard::Answer(Err(_)) => Ok(None),
+            Heard::Silence => {
+                self.late = Some(late);
+                Err(reader_is_gone())
+            }
+            Heard::Gone => Err(reader_is_gone()),
+        }
+    }
+
+    /// Waits for the answer to request `number`, and drops the answers of earlier ones.
+    fn answer_to(&self, number: u64) -> Heard {
+        let deadline = std::time::Instant::now() + READER_ANSWER_WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.answers.recv_timeout(left) {
+                Ok((answered, answer)) if answered == number => return Heard::Answer(answer),
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Heard::Silence,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Heard::Gone,
+            }
         }
     }
 }
@@ -879,12 +978,14 @@ struct Switching {
     ask: std::sync::Arc<dyn Fn() -> Result<()> + Send + Sync>,
     /// Asks the console to report its keys as records again.
     give_back: std::sync::Arc<dyn Fn() -> Result<()> + Send + Sync>,
-    /// Where the console's answer goes.
-    answers: std::sync::mpsc::Sender<Result<()>>,
+    /// Where the console's answer goes, with the number of the request it answers.
+    answers: std::sync::mpsc::Sender<(u64, Result<()>)>,
     /// Where the request is.
     state: std::sync::Arc<std::sync::atomic::AtomicU8>,
     /// What the request is.
     spell: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The number of the request.
+    number: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// What ended a wait of the reader.
@@ -1061,12 +1162,14 @@ pub(crate) fn start_reader<C: ConsoleInput + Send + 'static>(
     let (answer_to, answers) = std::sync::mpsc::channel();
     let state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(request::IDLE));
     let spell = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let number = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let switching = Switching {
         ask: std::sync::Arc::clone(&switch.ask),
         give_back: std::sync::Arc::clone(&switch.give_back),
         answers: answer_to,
         state: std::sync::Arc::clone(&state),
         spell: std::sync::Arc::clone(&spell),
+        number: std::sync::Arc::clone(&number),
     };
     *switch
         .reader
@@ -1076,6 +1179,9 @@ pub(crate) fn start_reader<C: ConsoleInput + Send + 'static>(
         answers,
         state,
         spell,
+        number,
+        last: 0,
+        late: None,
     });
     let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let thread = {
@@ -1341,6 +1447,9 @@ fn read_console(
                     );
                     continue;
                 }
+                // The request that was taken is the one whose number is read now: the switch sets
+                // it before it asks, and asks again only once this one is answered or settled.
+                let number = switching.number.load(SeqCst);
                 let answer = if switching.spell.load(SeqCst) {
                     // The half of a character the reader held, with the records after it, is the
                     // last it will read, and it is handed on to be dropped with the others and
@@ -1387,7 +1496,7 @@ fn read_console(
                 // The request is over before its answer can be heard, so that the next one is not
                 // taken for this one.
                 switching.state.store(request::IDLE, SeqCst);
-                let _ = switching.answers.send(answer);
+                let _ = switching.answers.send((number, answer));
             }
             Ok(Woken::Stop) | Err(_) => break,
         }
