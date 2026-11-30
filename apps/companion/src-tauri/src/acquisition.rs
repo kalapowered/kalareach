@@ -26,11 +26,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use kr_client::pairing::checkpoint::{
-    Acquisition, Answer, PairingId, ReadCause, Settled, SnapshotCause, Unsettled,
+    Acquisition, Answer, Outcome, PairingId, ReadCause, Settled, SnapshotCause, Unsettled,
 };
 use kr_protocol::ids::DeviceId;
 use tokio::task::JoinError;
 use tokio::time::timeout;
+
+/// The most times a failure count doubles [`Rates::owed_every`]. The exponent stops here, so no
+/// count of failures overflows; the longest delay is reached long before.
+const MOST_DOUBLINGS: u32 = 16;
 
 /// How often the watcher visits, asks and looks. The application passes [`Rates::PRODUCT`]; a suite
 /// passes shorter ones.
@@ -84,7 +88,6 @@ pub enum Ended {
 }
 
 /// One pairing's schedule.
-#[expect(dead_code, reason = "the stub keeps no times")]
 struct Next {
     /// When the pairing is due.
     due: Instant,
@@ -98,10 +101,8 @@ struct State {
     /// The schedule of each pairing. `prune` drops entries.
     entries: BTreeMap<PairingId, Next>,
     /// The number of the turn that holds each host. `prune` never touches it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the stub holds no host"))]
     marks: BTreeMap<DeviceId, u64>,
     /// The turns started, which numbers them.
-    #[expect(dead_code, reason = "the stub numbers no turn")]
     turns: u64,
 }
 
@@ -109,7 +110,6 @@ struct State {
 /// every clone is the same schedule.
 #[derive(Clone)]
 pub struct Schedule {
-    #[expect(dead_code, reason = "the stub reads no rate")]
     rates: Rates,
     state: Arc<Mutex<State>>,
 }
@@ -137,17 +137,87 @@ impl Schedule {
     /// pairing of the host holds a turn this returns `None` and makes no entry.
     #[must_use]
     pub fn start(&self, id: PairingId, now: Instant) -> Option<Turn> {
-        let _ = now;
+        let number = {
+            let mut state = self.lock();
+            // The host's turn is checked first, so a refused start makes no entry.
+            if state.marks.contains_key(&id.host_device_id) {
+                return None;
+            }
+            let next = state.entries.entry(id).or_insert(Next {
+                due: now,
+                failures: 0,
+            });
+            if next.due > now {
+                return None;
+            }
+            next.due = now + self.rates.owed_every;
+            state.turns += 1;
+            let number = state.turns;
+            state.marks.insert(id.host_device_id, number);
+            number
+        };
         Some(Turn(Arc::new(Held {
             schedule: self.clone(),
             id,
+            number,
+            started: now,
+            end: Mutex::new(None),
         })))
     }
 
     /// Drops the entries of the pairings that `current` no longer holds. It never touches a
     /// host's turn.
     pub fn prune(&self, current: &BTreeSet<PairingId>) {
-        let _ = current;
+        self.lock().entries.retain(|id, _| current.contains(id));
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        locked(&self.state)
+    }
+
+    /// Ends the turn numbered `number` of `id`'s host, and applies `ended` at `at` to the pairing's
+    /// entry if it still has one. Only the start of a turn makes an entry, and a host's turn is
+    /// held until this runs, so the entry found under `id` is the one that this turn's start made
+    /// or found: no other turn can have replaced it.
+    fn end(&self, id: PairingId, number: u64, ended: Ended, at: Instant) {
+        let mut state = self.lock();
+        if state.marks.get(&id.host_device_id) != Some(&number) {
+            return;
+        }
+        state.marks.remove(&id.host_device_id);
+        match ended {
+            Ended::Superseded => {
+                state.entries.remove(&id);
+            }
+            Ended::Settled(again) => {
+                if let Some(next) = state.entries.get_mut(&id) {
+                    next.failures = 0;
+                    next.due = at
+                        + match again {
+                            Again::Recheck => self.rates.recheck_every,
+                            Again::Empty => self.rates.empty_every,
+                        };
+                }
+            }
+            Ended::Failed => {
+                if let Some(next) = state.entries.get_mut(&id) {
+                    next.failures = next.failures.saturating_add(1);
+                    next.due = at + self.back_off(next.failures);
+                }
+            }
+        }
+    }
+
+    /// The delay after `failures` failures in a row: [`Rates::owed_every`] doubled for each failure
+    /// after the first, and never more than [`Rates::owed_backoff_max`].
+    fn back_off(&self, failures: u32) -> Duration {
+        let doublings = failures.saturating_sub(1).min(MOST_DOUBLINGS);
+        self.rates
+            .owed_every
+            .checked_mul(1 << doublings)
+            .map_or(self.rates.owed_backoff_max, |delay| {
+                delay.min(self.rates.owed_backoff_max)
+            })
     }
 }
 
@@ -155,6 +225,25 @@ impl Schedule {
 struct Held {
     schedule: Schedule,
     id: PairingId,
+    /// The turn's number, which is also the host's mark.
+    number: u64,
+    /// The instant the turn started, at which a turn that was never finished ends as a failure.
+    started: Instant,
+    /// What the attempt ended with, and when.
+    end: Mutex<Option<(Ended, Instant)>>,
+}
+
+impl Drop for Held {
+    /// The last holder lets go: the turn ends, as recorded, or as a failure at its start.
+    fn drop(&mut self) {
+        let recorded = self
+            .end
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let (ended, at) = recorded.unwrap_or((Ended::Failed, self.started));
+        self.schedule.end(self.id, self.number, ended, at);
+    }
 }
 
 /// A host's turn: the right to make one attempt, held until the last holder of the handle drops.
@@ -172,19 +261,17 @@ impl Turn {
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
-        tokio::task::spawn_blocking(work).await
+        let held = Arc::clone(&self.0);
+        tokio::task::spawn_blocking(move || {
+            let _held = held;
+            work()
+        })
+        .await
     }
 
     /// Records what the attempt ended with. It takes effect when the last holder of the turn drops.
     pub fn finish(&self, ended: Ended, now: Instant) {
-        let _ = ended;
-        locked(&self.0.schedule.state).entries.insert(
-            self.0.id,
-            Next {
-                due: now,
-                failures: 0,
-            },
-        );
+        *locked(&self.0.end) = Some((ended, now));
     }
 }
 
@@ -227,22 +314,125 @@ pub async fn attempt<S: Steps>(turn: Turn, steps: Arc<S>, rates: Rates) {
 
 /// The three steps in order, and what they end the attempt as.
 async fn run<S: Steps>(turn: &Turn, steps: &Arc<S>, rates: Rates) -> Ended {
+    // The local state first, so that a settled pairing makes no network request.
     let looked = Arc::clone(steps);
-    let _ = turn.blocking(move || looked.look()).await;
-    let Ok(Ok(answer)) = timeout(rates.attempt_within, steps.read()).await else {
-        return Ended::Failed;
+    match turn.blocking(move || looked.look()).await {
+        Ok(Ok(Acquisition::Told | Acquisition::NotAnOwner)) => {
+            return Ended::Settled(Again::Recheck);
+        }
+        Ok(Ok(Acquisition::Owed | Acquisition::NothingPublished)) => {}
+        Ok(Err(cause)) => {
+            tracing::warn!(?cause, "the checkpoints could not be looked at");
+            return Ended::Failed;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the look at the checkpoints did not finish");
+            return Ended::Failed;
+        }
+    }
+    let answer = match timeout(rates.attempt_within, steps.read()).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(failure)) => return ended_by_read(&failure),
+        Err(_) => {
+            tracing::warn!("the host did not answer in time");
+            return Ended::Failed;
+        }
     };
     let settling = Arc::clone(steps);
     match turn.blocking(move || settling.settle(answer)).await {
-        Ok(settled) => into_ended(settled),
-        Err(_) => Ended::Failed,
+        Ok(settled) => {
+            match settled {
+                Ok(Settled {
+                    confirmed: false, ..
+                }) => tracing::warn!(
+                    "the directory could not be confirmed to hold the replaced checkpoints file"
+                ),
+                Ok(Settled {
+                    confirmed: true, ..
+                }) => {}
+                Err(unsettled) => {
+                    tracing::warn!(?unsettled, "the host's answer was not kept");
+                }
+            }
+            into_ended(settled)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the settle of the host's answer did not finish");
+            Ended::Failed
+        }
     }
 }
 
-/// What a settle's result ends the attempt as.
+/// What a read that gave no answer ends the attempt as. Each kind backs off like any failure, and
+/// none is matched by a wildcard, so that a kind added later has to be decided here.
+fn ended_by_read(failure: &ReadFailure) -> Ended {
+    match failure {
+        ReadFailure::Dial(words) => {
+            tracing::warn!(%words, "the host could not be reached");
+            Ended::Failed
+        }
+        ReadFailure::Read(ReadCause::HostLacksIt) => {
+            tracing::warn!(
+                "the host did not serve the method, or the right was withdrawn since the visit"
+            );
+            Ended::Failed
+        }
+        ReadFailure::Read(ReadCause::Refused(code)) => {
+            tracing::warn!(?code, "the host refused to give its checkpoint");
+            Ended::Failed
+        }
+        ReadFailure::Read(ReadCause::Malformed) => {
+            tracing::warn!("the host's answer is not one this release reads");
+            Ended::Failed
+        }
+        ReadFailure::Read(ReadCause::NotProven) => {
+            tracing::warn!("the host's answer does not show that the host made it");
+            Ended::Failed
+        }
+        ReadFailure::Read(ReadCause::Lost) => {
+            tracing::warn!("the connection to the host failed or ended");
+            Ended::Failed
+        }
+        ReadFailure::Read(ReadCause::TimedOut) => {
+            tracing::warn!("the host did not answer in time");
+            Ended::Failed
+        }
+    }
+}
+
+/// What a settle's result ends the attempt as. The match names every value and has no wildcard
+/// arm: a value that the settle gains later must be decided here, not backed off by default.
+///
+/// An answer that was settled counts as settled whether or not the directory was confirmed: the
+/// file is the old one or the new one, whole. If the old one stands, the next look finds the
+/// pairing owed, and the same task asks again.
 fn into_ended(settled: Result<Settled, Unsettled>) -> Ended {
-    let _ = settled;
-    Ended::Failed
+    match settled {
+        Ok(Settled {
+            outcome: Outcome::NothingPublished,
+            ..
+        }) => Ended::Settled(Again::Empty),
+        Ok(Settled {
+            outcome:
+                Outcome::New | Outcome::Raised | Outcome::Same | Outcome::Lower | Outcome::Disagrees,
+            ..
+        }) => Ended::Settled(Again::Recheck),
+        Err(Unsettled::Superseded) => Ended::Superseded,
+        // Not reached through the owner-only start of an attempt, which refuses a record that is no
+        // owner, but mapped like a look's `NotAnOwner`: there is nothing to ask for, so no failure
+        // is counted.
+        Err(Unsettled::NotAnOwner) => Ended::Settled(Again::Recheck),
+        // The file differed from the snapshot just before the replacement and nothing was written:
+        // the next attempt, after the back-off, is the later read that settles it.
+        Err(
+            Unsettled::Changed
+            | Unsettled::Busy
+            | Unsettled::Full
+            | Unsettled::Malformed
+            | Unsettled::WriteFailed
+            | Unsettled::Unreadable(_),
+        ) => Ended::Failed,
+    }
 }
 
 #[cfg(test)]
