@@ -260,7 +260,8 @@ fn a_test_the_runner_did_not_run_reads_not_run_and_says_so() {
                 "{name} {project}"
             );
             assert!(
-                text_of(serial[1]).contains("did not run"),
+                text_of(serial[1]).contains("did not run")
+                    && text_of(serial[1]).contains("skipped before it ran"),
                 "{name} {project}: {:?}",
                 serial[1].reason
             );
@@ -273,7 +274,8 @@ fn a_test_the_runner_did_not_run_reads_not_run_and_says_so() {
         [("has not started when the run stops", Outcome::NotRun)]
     );
     assert!(
-        text_of(never_started[0]).contains("did not run"),
+        text_of(never_started[0]).contains("did not run")
+            && text_of(never_started[0]).contains("no attempt"),
         "{:?}",
         never_started[0].reason
     );
@@ -485,6 +487,15 @@ fn a_top_level_error_is_an_error_of_the_report_with_its_first_line_and_no_colour
         ["Testing stopped early after 1 maximum allowed failures."]
     );
     assert_eq!(stopped.cases.len(), 3);
+    // Playwright writes a message of several lines, with the code frame after the first: only the
+    // first line with text is the error.
+    let directory = tempfile::tempdir().expect("a root");
+    let root = std::fs::canonicalize(directory.path()).expect("its canonical path");
+    let mut several = stored("broken", &root);
+    several["errors"][0]["message"] =
+        json!("\n  Error: first line\n\n  at a.spec.ts:3\n> 3 | throw");
+    let report = playwright::parse(&several, &root).expect("readable");
+    assert_eq!(report.errors, ["Error: first line"]);
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a report
