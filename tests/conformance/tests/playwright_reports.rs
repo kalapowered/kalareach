@@ -59,6 +59,17 @@ fn group<'r>(report: &'r Report, suite: &str, project: &str) -> Vec<&'r Case> {
         .collect()
 }
 
+/// The file of the run that stopped at its first failure.
+const STOPPED: &str = "stopped/e2e/stopped.spec.ts";
+
+/// The cases of the stopped run whose own title is `title`.
+fn stopped<'r>(report: &'r Report, title: &str) -> Vec<&'r Case> {
+    of(report, STOPPED)
+        .into_iter()
+        .filter(|case| case.titles.last().is_some_and(|last| last == title))
+        .collect()
+}
+
 /// The last title of each case, and what it came to.
 fn came_to<'r>(cases: &[&'r Case]) -> Vec<(&'r str, Outcome)> {
     cases
@@ -227,4 +238,42 @@ fn a_declared_skip_reads_ignored_with_the_annotations_kind_and_text() {
             }
         }
     }
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// the runner did not run, which the report holds as `skipped` while a pass was expected (the tests
+/// after a failure in a serial group) or with no result at all (the tests after the run stopped),
+/// reads not run and says that the runner did not run it; it is never a declared skip.
+#[test]
+fn a_test_the_runner_did_not_run_reads_not_run_and_says_so() {
+    for name in ["outcomes-merged", "outcomes-split"] {
+        let report = read(name);
+        for project in ["one", "two"] {
+            let serial = group(&report, "serial", project);
+            assert_eq!(
+                came_to(&serial),
+                [
+                    ("fails first", Outcome::Failed),
+                    ("is not run after the failure", Outcome::NotRun)
+                ],
+                "{name} {project}"
+            );
+            assert!(
+                text_of(serial[1]).contains("did not run"),
+                "{name} {project}: {:?}",
+                serial[1].reason
+            );
+        }
+    }
+    let report = read("stopped");
+    let never_started = stopped(&report, "has not started when the run stops");
+    assert_eq!(
+        came_to(&never_started),
+        [("has not started when the run stops", Outcome::NotRun)]
+    );
+    assert!(
+        text_of(never_started[0]).contains("did not run"),
+        "{:?}",
+        never_started[0].reason
+    );
 }
