@@ -113,20 +113,29 @@ fn what_the_host_lacks_is_told_apart_by_kind() {
 /// does not become a stand-down.
 #[test]
 fn an_answer_that_is_no_refusal_fails_the_case_and_is_not_a_stand_down() {
-    let asked = RefCell::new(Vec::new());
-    let tried = try_groups(1000, &[1000, 65534, 100], Some(MAPS_ONE), |group| {
-        asked.borrow_mut().push(group);
-        Err(io::Error::from_raw_os_error(30))
-    });
-    assert!(
-        matches!(tried, Tried::Failed { group: 65534, .. }),
-        "{tried:?}"
-    );
-    assert_eq!(*asked.borrow(), [65534], "no later group is tried");
-    assert!(matches!(
-        settle_given(tried, None),
-        Settled::Fail(message) if message.contains("65534")
-    ));
+    // A read-only file system, a path that cannot be reached (`EACCES`, which reads as permission
+    // denied like `EPERM` does), and an error that carries no error number.
+    let answers: [fn() -> io::Error; 3] = [
+        || io::Error::from_raw_os_error(30),
+        || io::Error::from_raw_os_error(13),
+        || io::Error::new(io::ErrorKind::PermissionDenied, "no number"),
+    ];
+    for answer in answers {
+        let asked = RefCell::new(Vec::new());
+        let tried = try_groups(1000, &[1000, 65534, 100], Some(MAPS_ONE), |group| {
+            asked.borrow_mut().push(group);
+            Err(answer())
+        });
+        assert!(
+            matches!(tried, Tried::Failed { group: 65534, .. }),
+            "{tried:?}"
+        );
+        assert_eq!(*asked.borrow(), [65534], "no later group is tried");
+        assert!(matches!(
+            settle_given(tried, None),
+            Settled::Fail(message) if message.contains("65534")
+        ));
+    }
 }
 
 /// The groups to try are listed once each, and the process's effective group is among them even

@@ -118,8 +118,9 @@ pub fn group_is_unmapped(group: u32) -> bool {
 /// accepts one: `give` makes the change to a group and answers what the host says. `map` is the
 /// text of this process's group map, where it has one.
 ///
-/// A refusal is `EPERM` or `EINVAL`: the host will not give a file to that group. Any other answer
-/// is [`Tried::Failed`].
+/// A refusal is the error number `EPERM` or `EINVAL`: the host will not give a file to that group.
+/// Any other answer, `EACCES` (a path that cannot be reached, not a group that cannot be given)
+/// and an error with no number among them, is [`Tried::Failed`].
 pub fn try_groups(
     given: u32,
     candidates: &[u32],
@@ -130,12 +131,7 @@ pub fn try_groups(
     for group in candidates.iter().copied().filter(|group| *group != given) {
         match give(group) {
             Ok(()) => return Tried::Another(group),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput
-                ) =>
-            {
+            Err(error) if matches!(error.raw_os_error(), Some(libc::EPERM | libc::EINVAL)) => {
                 refused.push((group, error));
             }
             Err(error) => return Tried::Failed { group, error },
