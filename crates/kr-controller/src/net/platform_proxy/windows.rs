@@ -469,8 +469,11 @@ mod tests {
     }
 
     /// KR-REQ-10.02: a string value of an odd number of bytes is refused before any conversion: a
-    /// one-byte script address or proxy server is no empty string, so the route closes and does
-    /// not go direct.
+    /// script address or proxy server whose last byte is half a character is no string with that
+    /// byte dropped, so the route closes and does not go direct. The registry crate's setter
+    /// checks, in a debug build, that a string ends in a NUL pair, reading the byte before the
+    /// last, so the value written here is three bytes: one character and one more NUL. The pure
+    /// case of `registry_text` holds the one-byte form.
     #[test]
     fn a_string_value_of_an_odd_number_of_bytes_closes_the_route() {
         for name in ["AutoConfigURL", "ProxyServer"] {
@@ -478,7 +481,7 @@ mod tests {
             let locations = scratch.locations();
             scratch
                 .key("user")
-                .set_bytes(name, Type::String, &[0x61])
+                .set_bytes(name, Type::String, &[0x61, 0, 0])
                 .expect("sets");
             let followed = route(&locations);
             assert!(
@@ -486,7 +489,7 @@ mod tests {
                     &followed,
                     Followed::Closed(closed) if closed.reason == Reason::Unreadable
                 ),
-                "{name} of one byte: {followed:?}"
+                "{name} of three bytes: {followed:?}"
             );
         }
     }
