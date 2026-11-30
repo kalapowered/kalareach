@@ -2567,7 +2567,10 @@ mod tests {
             .expect("a number")
     }
 
-    /// A process in this process's own session is in it, and one that is not is not.
+    /// A process in this process's own session is in it, and one that is not is not, and asking
+    /// opens no entry of the process: the walk asks this of every child of the worker, those in
+    /// other sessions included, and an observation of an idle session reads no process outside its
+    /// own tree.
     ///
     /// The assertion that the session is above 1 rests on a run inside a process namespace with
     /// `setsid -w`: the run is then in a session that `setsid` made inside the namespace, numbered
@@ -2579,10 +2582,17 @@ mod tests {
         let text = std::fs::read_to_string("/proc/self/stat").expect("reads this process");
         let session = raw_session(&text);
         assert!(session > 1, "this run is in a session of its own namespace");
-        assert!(in_session(own, session), "this process is in its session");
+        let ((in_its_own, in_another), read) = kr_ipc::identity::processes_read_during(|| {
+            (
+                in_session(own, session),
+                in_session(own, session + 1_000_000),
+            )
+        });
+        assert!(in_its_own, "this process is in its session");
+        assert!(!in_another, "and in no other session");
         assert!(
-            !in_session(own, session + 1_000_000),
-            "and in no other session"
+            read.is_empty(),
+            "asking the session of a process opened an entry: {read:?}"
         );
     }
 
