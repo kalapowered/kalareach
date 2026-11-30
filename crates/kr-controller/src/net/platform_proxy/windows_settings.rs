@@ -1038,6 +1038,31 @@ mod tests {
         );
     }
 
+    /// KR-REQ-10.02: a blob of four bytes, the version alone, is not a record: it reads as an
+    /// unreadable setting, and a proxy that the plain values name stays the route. The reader gives
+    /// a value the bytes of its own query and no zero tail, so a value of four bytes is never read
+    /// as the longer value of the same name that it replaced. That longer value's zeros after the
+    /// version read as a record that names nothing, which is the route direct.
+    #[test]
+    fn a_blob_of_the_version_alone_is_not_a_record_and_has_no_zero_tail() {
+        let version = 0x46_u32.to_le_bytes().to_vec();
+        let alone = with_blob(WindowsSettings::default(), version.clone());
+        assert_eq!(reason_recognising(&alone, HELD), Reason::Unreadable);
+        let named = with_blob(manual("proxy.example.com:8080"), version.clone());
+        assert!(matches!(
+            route_recognising(&named, HELD),
+            Followed::Through(..)
+        ));
+        // The version, the counter, the flags and the three lengths, all zero: an empty record.
+        let mut tailed = version;
+        tailed.resize(24, 0);
+        let tailed = with_blob(WindowsSettings::default(), tailed);
+        assert!(matches!(
+            route_recognising(&tailed, HELD),
+            Followed::Direct(..)
+        ));
+    }
+
     /// KR-REQ-10.02: a recognised blob adds its flags to the plain values and never removes what
     /// they name.
     #[test]

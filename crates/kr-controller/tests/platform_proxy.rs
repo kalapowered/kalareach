@@ -2179,6 +2179,157 @@ fn proxy_port(proxy: &ConnectProxy) -> u16 {
         .expect("the proxy's port")
 }
 
+/// The Rust files below `folder`, each with its path and its text.
+fn sources_below(folder: &Path, found: &mut Vec<(std::path::PathBuf, String)>) {
+    for entry in std::fs::read_dir(folder).expect("reads a source folder") {
+        let path = entry.expect("a directory entry").path();
+        if path.is_dir() {
+            sources_below(&path, found);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let text = std::fs::read_to_string(&path).expect("reads a source file");
+            found.push((path, text));
+        }
+    }
+}
+
+/// Every Rust file of this crate's `src`, by its path from the crate's root, with its text.
+fn crate_sources() -> Vec<(std::path::PathBuf, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut found = Vec::new();
+    sources_below(&root.join("src"), &mut found);
+    found
+        .into_iter()
+        .map(|(path, text)| {
+            let relative = path.strip_prefix(root).expect("below the crate's root");
+            (relative.to_owned(), text)
+        })
+        .collect()
+}
+
+/// The module that holds the one query of a registry value, by its path from the crate's root.
+fn query_module() -> std::path::PathBuf {
+    ["src", "net", "platform_proxy", "windows", "query.rs"]
+        .iter()
+        .collect()
+}
+
+/// KR-REQ-10.02: the crate denies unsafe code, and exactly one module of it relaxes the rule: the
+/// one that holds the single query of a registry value. No other file of the crate names the lint.
+#[test]
+fn only_the_registry_query_module_relaxes_the_crates_unsafe_code_rule() {
+    let holders: Vec<_> = crate_sources()
+        .into_iter()
+        .filter(|(_, text)| text.contains("unsafe_code"))
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(
+        holders,
+        [query_module()],
+        "the files of the crate that name the lint for unsafe code"
+    );
+}
+
+/// KR-REQ-10.02: the crate's own lint table holds every lint of the workspace's table, each at the
+/// same level, and differs from it in one entry: unsafe code is denied here and forbidden there,
+/// so that one module can relax the rule. A lint added to or changed in the workspace's table
+/// fails here until the crate's table follows.
+#[test]
+fn the_crates_lints_are_the_workspaces_but_for_unsafe_code_denied_in_place_of_forbidden() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = |path: std::path::PathBuf| -> toml_edit::DocumentMut {
+        std::fs::read_to_string(&path)
+            .expect("reads a manifest")
+            .parse()
+            .expect("a manifest")
+    };
+    let own = manifest(root.join("Cargo.toml"));
+    let workspace = manifest(root.join("..").join("..").join("Cargo.toml"));
+    let own = own["lints"].as_table().expect("the crate's lint table");
+    let workspace = workspace["workspace"]["lints"]
+        .as_table()
+        .expect("the workspace's lint table");
+    assert!(
+        !own.contains_key("workspace"),
+        "the crate's lints are a table of its own, not the workspace's"
+    );
+    let groups = |lints: &toml_edit::Table| -> std::collections::BTreeSet<String> {
+        lints.iter().map(|(group, _)| group.to_owned()).collect()
+    };
+    assert_eq!(groups(own), groups(workspace), "the groups of lints");
+    // The entries of a group, each as its text without spaces, but for the one for unsafe code.
+    let entries = |lints: &toml_edit::Table, group: &str| -> std::collections::BTreeMap<_, _> {
+        lints[group]
+            .as_table()
+            .unwrap_or_else(|| panic!("the group {group} is a table"))
+            .iter()
+            .filter(|(lint, _)| *lint != "unsafe_code")
+            .map(|(lint, level)| {
+                let level: String = level.to_string().split_whitespace().collect();
+                (lint.to_owned(), level)
+            })
+            .collect()
+    };
+    for group in groups(own) {
+        assert_eq!(
+            entries(own, &group),
+            entries(workspace, &group),
+            "[lints.{group}] against [workspace.lints.{group}]"
+        );
+    }
+    assert_eq!(own["rust"]["unsafe_code"].as_str(), Some("deny"));
+}
+
+/// KR-REQ-10.02: the reader takes no size from the registry. None of the calls of the registry
+/// crate that ask for the size of a value before they read it, or that read a value on their own,
+/// is named in the reader's code, and the raw query that takes a buffer of the reader's own is
+/// named once in the crate, in the module that holds it.
+#[test]
+fn the_reader_names_no_call_that_takes_its_size_from_the_registry() {
+    let folder: std::path::PathBuf = ["src", "net", "platform_proxy"].iter().collect();
+    let reader = [
+        folder.join("windows.rs"),
+        folder.join("windows").join("query.rs"),
+    ];
+    let sources = crate_sources();
+    for path in &reader {
+        let (_, text) = sources
+            .iter()
+            .find(|(found, _)| found == path)
+            .expect("a file of the reader");
+        // The cases below the reader's code read scratch keys through the crate's own calls.
+        let code = text.split("#[cfg(test)]").next().expect("the code");
+        for call in [
+            "get_value",
+            "get_string",
+            "get_hstring",
+            "get_multi_string",
+            "get_u32",
+            "get_u64",
+            "get_type",
+            "raw_get_info",
+            "values",
+        ] {
+            for form in [format!(".{call}("), format!("::{call}(")] {
+                assert!(
+                    !code.contains(&form),
+                    "{} names `{form}`, which takes its size from the registry",
+                    path.display()
+                );
+            }
+        }
+    }
+    let raw: Vec<_> = sources
+        .iter()
+        .map(|(path, text)| (path.clone(), text.matches(".raw_get_bytes(").count()))
+        .filter(|(_, named)| *named > 0)
+        .collect();
+    assert_eq!(
+        raw,
+        [(query_module(), 1)],
+        "the files that name the raw query, and how often"
+    );
+}
+
 /// The chain of the Mac cases `a_daemon_follows_the_proxy_its_machine_names` and
 /// `a_setting_the_host_cannot_follow_closes_the_route_and_nothing_goes_direct` with the real
 /// Windows reader, on a scratch registry key. It runs on Windows only: the key stands in the

@@ -10,6 +10,8 @@
 //! WinINET's proxy password is kept in the Credential Manager, never in these values, and is not
 //! read.
 
+mod query;
+
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE, Type, Value};
 
 use super::windows_settings::registry_text;
@@ -571,6 +573,122 @@ mod tests {
                     unreadable(&followed)
                 },
                 "a script address of {characters} characters: {followed:?}"
+            );
+        }
+    }
+
+    /// KR-REQ-10.02: the one query on a scratch key. A value of each size up to the limit is held
+    /// with the type and the bytes it has, a number of eight bytes and a string are held as they
+    /// are (the query checks no type), a value of one byte more than the limit is over it and
+    /// spoils nothing in the buffer the next query is made into, a name that is not there is
+    /// absent, and a name with a NUL in it is not asked for.
+    #[test]
+    fn the_query_reads_a_value_of_each_size_up_to_the_limit_and_nothing_beyond() {
+        let scratch = Scratch::new();
+        let key = scratch.key("user");
+        let show = |queried: &query::Queried<'_>| match queried {
+            query::Queried::Held(kind, bytes) => format!("held {kind:?}, {} bytes", bytes.len()),
+            other => format!("{other:?}"),
+        };
+        let mut buffer = [0xaa; VALUE_LIMIT];
+        for length in [0, 1, 65_535, 65_536] {
+            let bytes = vec![0x5a; length];
+            key.set_bytes("Blob", Type::Bytes, &bytes).expect("sets");
+            let queried = query::query(&key, "Blob", &mut buffer);
+            assert!(
+                matches!(&queried, query::Queried::Held(Type::Bytes, held) if *held == bytes.as_slice()),
+                "a blob of {length} bytes: {}",
+                show(&queried)
+            );
+        }
+        for length in [65_537, 200_000] {
+            key.set_bytes("Blob", Type::Bytes, &vec![0x5a; length])
+                .expect("sets");
+            let queried = query::query(&key, "Blob", &mut buffer);
+            assert_eq!(queried, query::Queried::Over, "a blob of {length} bytes");
+        }
+        key.set_u32("Number", 1).expect("sets");
+        assert_eq!(
+            query::query(&key, "Number", &mut buffer),
+            query::Queried::Held(Type::U32, &[1, 0, 0, 0]),
+            "a number after a value that was over the limit"
+        );
+        key.set_u64("Wide", 1).expect("sets");
+        assert_eq!(
+            query::query(&key, "Wide", &mut buffer),
+            query::Queried::Held(Type::U64, &[1, 0, 0, 0, 0, 0, 0, 0])
+        );
+        key.set_string("Text", "ab").expect("sets");
+        assert_eq!(
+            query::query(&key, "Text", &mut buffer),
+            query::Queried::Held(Type::String, &[b'a', 0, b'b', 0, 0, 0])
+        );
+        assert_eq!(
+            query::query(&key, "Missing", &mut buffer),
+            query::Queried::Absent
+        );
+        assert_eq!(
+            query::query(&key, "Num\0ber", &mut buffer),
+            query::Queried::Failed
+        );
+    }
+
+    /// KR-REQ-10.02: a number is read as a number of four bytes and of the number type only: a
+    /// number of eight bytes, and four bytes of another type, are a value of the wrong type, so the
+    /// route closes, for the switch of the manual proxy and for the policy alike.
+    #[test]
+    fn a_number_of_eight_bytes_or_of_another_type_closes_the_route() {
+        let scratch = Scratch::new();
+        let locations = scratch.locations();
+        let user = scratch.key("user");
+        user.set_string("ProxyServer", "proxy.example.com:8080")
+            .expect("sets");
+        user.set_u32("ProxyEnable", 1).expect("sets");
+        assert!(matches!(route(&locations), Followed::Through(..)));
+        let unreadable = |followed: &Followed| matches!(followed, Followed::Closed(closed) if closed.reason == Reason::Unreadable);
+        user.set_u64("ProxyEnable", 1).expect("sets");
+        let followed = route(&locations);
+        assert!(
+            unreadable(&followed),
+            "ProxyEnable of eight bytes: {followed:?}"
+        );
+        user.set_bytes("ProxyEnable", Type::Bytes, &1_u32.to_le_bytes())
+            .expect("sets");
+        let followed = route(&locations);
+        assert!(unreadable(&followed), "ProxyEnable as bytes: {followed:?}");
+        user.set_u32("ProxyEnable", 1).expect("sets");
+
+        let policy = scratch.key("policy");
+        policy.set_u32("ProxySettingsPerUser", 0).expect("sets");
+        assert!(matches!(route(&locations), Followed::Direct(..)));
+        policy.set_u64("ProxySettingsPerUser", 0).expect("sets");
+        let followed = route(&locations);
+        assert!(
+            matches!(&followed, Followed::Closed(closed)
+                if closed.reason == Reason::Unreadable && closed.from == Source::WindowsMachine),
+            "ProxySettingsPerUser of eight bytes: {followed:?}"
+        );
+    }
+
+    /// KR-REQ-10.02: a value of no bytes and one of one byte under the bound are read like any
+    /// other: a blob of either says nothing, so the proxy the plain values name is the route.
+    #[test]
+    fn a_blob_of_no_bytes_and_one_of_one_byte_under_the_bound_are_read() {
+        let scratch = Scratch::new();
+        let locations = scratch.locations();
+        let user = scratch.key("user");
+        let connections = scratch.key(r"user\Connections");
+        user.set_u32("ProxyEnable", 1).expect("sets");
+        user.set_string("ProxyServer", "proxy.example.com:8080")
+            .expect("sets");
+        for length in [0, 65_535] {
+            connections
+                .set_bytes("DefaultConnectionSettings", Type::Bytes, &vec![0; length])
+                .expect("sets");
+            let followed = route(&locations);
+            assert!(
+                matches!(&followed, Followed::Through(..)),
+                "a blob of {length} bytes: {followed:?}"
             );
         }
     }
