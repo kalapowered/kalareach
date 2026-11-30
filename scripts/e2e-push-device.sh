@@ -91,6 +91,8 @@ web="${KR_WEB_TREE:-}"
 . "$here/scripts/lib/artifacts-dir.sh"
 # shellcheck source=scripts/lib/host-program.sh
 . "$here/scripts/lib/host-program.sh"
+# shellcheck source=scripts/lib/launcher-holder.sh
+. "$here/scripts/lib/launcher-holder.sh"
 kr_artifacts_dir
 artefacts="$kr_artifacts/push-device-$platform"
 kr_artifacts_shots KR_PUSH_SHOTS push-phone
@@ -109,7 +111,9 @@ app_id=to.kala.reach
 # What the harness and the gateway hold lives on the internal disk, for this run. Every raw output of
 # the run is written to `$raw` and nowhere else: only a scan of that folder (and of the gateway's
 # logs and local folders) lets a file into the artefacts, which `run.log` alone is written to directly.
+# Its device and inode right after it was made: it is removed only while it still has them.
 harness="$(mktemp -d "${TMPDIR:-/tmp}/kr-push-device.XXXXXX")"
+harness_identity="$(launcher_identity "$harness")"
 raw="$harness/raw"
 mkdir -p "${raw:?}"
 # The messages' outcomes are this run's alone: the judge keeps the last line of each message, and a
@@ -117,6 +121,9 @@ mkdir -p "${raw:?}"
 : >"${raw:?}/challenge-outcomes.txt"
 : >"${raw:?}/delivery-outcomes.txt"
 gateway_state="$harness/gateway"
+# Set before the gateway's launcher is run, so that a start that fails after it made state or
+# processes is still ended: a gateway that never started is one that no launch was tried for.
+gateway_launched=""
 run="r$(uuidgen | tr -d - | tr 'A-F' 'a-f' | cut -c1-10)"
 token="kr-device-run-$(uuidgen | tr 'A-F' 'a-f')"
 harness_pid=""
@@ -246,6 +253,13 @@ end_processes() {
             stop_ok=""
             say "the gateway did not stop: $(stop_reasons "$raw/gateway-stop.json" | tr '\n' ' ')"
         fi
+    fi
+    # The gateway's launcher is a job of this shell: after the stop it prints its last line and its job
+    # goes, within one deadline, and only then is it waited for. A launcher that is still there keeps
+    # the run's folder, since it writes into it.
+    if [ -n "$gateway_launched" ] && ! launcher_end_all; then
+        processes_gone=""
+        say "the gateway's launcher did not end ($launcher_why); its answer and its errors are kept in $artefacts/gateway-start.json and gateway-start.log once the scan passes them"
     fi
     return 0
 }
@@ -377,8 +391,9 @@ end_device() {
 # Ends what this script started and removes what it made: the host and the gateway (`end_processes`),
 # the scan, the emulator (`end_device`), the simulator this script made is shut down and deleted, and
 # the two files of the iOS build are put back as they were. The run's folder is removed only when
-# every process ended, the gateway's stop said every deployment ended, the scan copied every file and
-# the device is gone; otherwise it stays, its path is said, and the exit status is not 0.
+# the run passed, every process ended, the gateway's stop said every deployment ended and its
+# launcher is gone, the scan copied every file and the device is gone, and the folder is the one
+# this script made; otherwise it stays, its path is said, and the exit status is not 0.
 finish() {
     local status=$? device_ok=1
     end_processes
@@ -398,10 +413,13 @@ finish() {
         /bin/rm -f "${xcconfig:?}"
     fi
     [ -z "$plist_saved" ] || cp "$plist_saved" "$plist" 2>/dev/null
-    if [ "$processes_gone" = 1 ] && [ "$stop_ok" = 1 ] && [ "$scan_ok" = 1 ] && [ "$device_ok" = 1 ] && [ "$simulator_ok" = 1 ]; then
-        /bin/rm -rf "${harness:?}"
+    if [ "$status" = 0 ] && [ "$processes_gone" = 1 ] && [ "$stop_ok" = 1 ] && launcher_all_gone && [ "$scan_ok" = 1 ] && [ "$device_ok" = 1 ] && [ "$simulator_ok" = 1 ]; then
+        if ! launcher_remove_own_folder "$harness" "$harness_identity"; then
+            say "the run's folder is not the folder this run made, or could not be removed, so it is kept: $harness"
+            [ "$status" != 0 ] || status=2
+        fi
     else
-        say "the run's folder is kept: $harness (processes ended: ${processes_gone:-no}, gateway stopped: ${stop_ok:-no}, scan clean: ${scan_ok:-no}, device ended: ${device_ok:-no}, simulator deleted: ${simulator_ok:-no})"
+        say "the run's folder is kept: $harness (exit status: $status, processes ended: ${processes_gone:-no}, gateway stopped: ${stop_ok:-no}, launcher ended: $(launcher_all_gone && echo 1 || echo no), scan clean: ${scan_ok:-no}, device ended: ${device_ok:-no}, simulator deleted: ${simulator_ok:-no})"
         [ "$status" != 0 ] || status=2
     fi
     exit "$status"
@@ -412,10 +430,11 @@ trap finish EXIT
 
 start_gateway() {
     say "starting the gateway at $gateway_origin, with the provider stand-in on port $fcm_port"
-    node "$web/infra/scripts/testing/local-restore.mjs" start --state "$gateway_state" --name push \
-        --port "$gateway_port" --fcm-stand-in "http://127.0.0.1:$fcm_port" >"$raw/gateway-start.json" 2>&1 \
+    gateway_launched=1
+    launcher_start push "$raw/gateway-start.json" "$raw/gateway-start.log" node "$web/infra/scripts/testing/local-restore.mjs" start \
+        --state "$gateway_state" --name push --port "$gateway_port" --fcm-stand-in "http://127.0.0.1:$fcm_port" \
         || {
-            say "the gateway did not start; its answer is kept in $artefacts/gateway-start.json once the scan passes it"
+            say "the gateway did not start ($launcher_why); its answer and its errors are kept in $artefacts/gateway-start.json and gateway-start.log once the scan passes them"
             return 2
         }
 }
@@ -1014,7 +1033,12 @@ steps_android() { # <adb> <serial>
             android_launch "$adb" "$serial" reissue '{"reissue": true}'
             "$adb" -s "$serial" shell am force-stop "$app_id"
             ended="$("$adb" -s "$serial" shell pidof "$app_id" 2>/dev/null | tr -d '\r')"
-            [ -z "$ended" ] && echo "ended" >"$harness/done-reissue" || echo "running $ended" >"$harness/done-reissue"
+            if [ -z "$ended" ]; then
+                echo "ended" >"$harness/done-reissue.tmp"
+            else
+                echo "running $ended" >"$harness/done-reissue.tmp"
+            fi
+            mv "$harness/done-reissue.tmp" "$harness/done-reissue"
         fi
         if [ -e "$harness/step-tap.json" ] && [ ! -e "$harness/started-tap" ]; then
             : >"$harness/started-tap"
@@ -1075,7 +1099,8 @@ steps_android() { # <adb> <serial>
         if [ -e "$harness/step-newtoken.json" ] && [ ! -e "$harness/started-newtoken" ]; then
             : >"$harness/started-newtoken"
             android_launch "$adb" "$serial" newtoken "{\"token\": \"$token-replaced\", \"enable\": true}"
-            grep -c 'ok=1' "$raw/phone-newtoken.txt" >"$harness/done-newtoken" 2>/dev/null
+            grep -c 'ok=1' "$raw/phone-newtoken.txt" >"$harness/done-newtoken.tmp" 2>/dev/null
+            mv "$harness/done-newtoken.tmp" "$harness/done-newtoken"
         fi
         for choice in off on; do
             if [ -e "$harness/step-previews-$choice.json" ] && [ ! -e "$harness/started-previews-$choice" ]; then
@@ -1083,7 +1108,8 @@ steps_android() { # <adb> <serial>
                 local flag=false
                 [ "$choice" = on ] && flag=true
                 android_launch "$adb" "$serial" "previews-$choice" "{\"token\": \"$token-replaced\", \"previews\": $flag}"
-                grep -c 'ok=1' "$raw/phone-previews-$choice.txt" >"$harness/done-previews-$choice" 2>/dev/null
+                grep -c 'ok=1' "$raw/phone-previews-$choice.txt" >"$harness/done-previews-$choice.tmp" 2>/dev/null
+                mv "$harness/done-previews-$choice.tmp" "$harness/done-previews-$choice"
             fi
         done
         sleep 1
@@ -1225,7 +1251,8 @@ app_pid() { # <udid>
 want_ios() { # foreground|background
     # The place is written before `is` is taken away, since the test serves a place when it finds `is`
     # gone, and must then read this one and not the last.
-    printf '%s\n' "$1" >"$harness/want"
+    printf '%s\n' "$1" >"$harness/want.tmp"
+    mv "$harness/want.tmp" "$harness/want"
     /bin/rm -f "$harness/is"
     local waited=0
     until [ "$(cat "$harness/is" 2>/dev/null)" = "$1" ]; do
@@ -1364,7 +1391,8 @@ act_ios() { # <verb>
     local k waited=0
     k=$(( $(cat "$harness/act-count" 2>/dev/null || echo 0) + 1 ))
     echo "$k" >"$harness/act-count"
-    printf '%s\n' "$1" >"$harness/act-$k"
+    printf '%s\n' "$1" >"$harness/act-$k.tmp"
+    mv "$harness/act-$k.tmp" "$harness/act-$k"
     until [ -s "$harness/acted-$k" ]; do
         sleep 1
         waited=$((waited + 1))
@@ -1376,9 +1404,15 @@ act_ios() { # <verb>
 # What the screen showed after the person tapped the banner of the <k>th question: the test that
 # drives the phone writes it when it has tapped the banner.
 tapped_ios() { # <k>
-    local k="$1" n waited=0
+    local k="$1" n waited=0 complete
     while :; do
-        n="$(sed -n "${k}p" "$harness/tap-order" 2>/dev/null)"
+        # Line k is read only when the file holds k lines that end in a newline: a last line that is
+        # still being written is not one.
+        complete="$(wc -l 2>/dev/null <"$harness/tap-order" | tr -d ' ')"
+        n=""
+        if [ "${complete:-0}" -ge "$k" ]; then
+            n="$(awk -v k="$k" 'NR == k { print; exit }' "$harness/tap-order" 2>/dev/null)"
+        fi
         [ -n "$n" ] && [ -s "$harness/tapped-$n" ] && break
         sleep 1
         waited=$((waited + 1))
@@ -1412,12 +1446,14 @@ steps_ios() { # <udid>
             : >"$harness/started-reissue"
             ios_launch "$udid" reissue '{"reissue": true}'
             xcrun simctl terminate "$udid" "$app_id" >/dev/null 2>&1
-            echo "ended" >"$harness/done-reissue"
+            echo "ended" >"$harness/done-reissue.tmp"
+            mv "$harness/done-reissue.tmp" "$harness/done-reissue"
         fi
         if [ -e "$harness/step-newtoken.json" ] && [ ! -e "$harness/started-newtoken" ]; then
             : >"$harness/started-newtoken"
             ios_launch "$udid" newtoken "{\"token\": \"$token-replaced\", \"enable\": true}"
-            grep -c 'ok=1' "$raw/phone-newtoken.txt" >"$harness/done-newtoken" 2>/dev/null
+            grep -c 'ok=1' "$raw/phone-newtoken.txt" >"$harness/done-newtoken.tmp" 2>/dev/null
+            mv "$harness/done-newtoken.tmp" "$harness/done-newtoken"
         fi
         for choice in off on; do
             if [ -e "$harness/step-previews-$choice.json" ] && [ ! -e "$harness/started-previews-$choice" ]; then
@@ -1425,7 +1461,8 @@ steps_ios() { # <udid>
                 local flag=false
                 [ "$choice" = on ] && flag=true
                 ios_launch "$udid" "previews-$choice" "{\"token\": \"$token-replaced\", \"previews\": $flag}"
-                grep -c 'ok=1' "$raw/phone-previews-$choice.txt" >"$harness/done-previews-$choice" 2>/dev/null
+                grep -c 'ok=1' "$raw/phone-previews-$choice.txt" >"$harness/done-previews-$choice.tmp" 2>/dev/null
+                mv "$harness/done-previews-$choice.tmp" "$harness/done-previews-$choice"
             fi
         done
         sleep 1
@@ -1546,7 +1583,7 @@ run_ios() {
     ( TEST_RUNNER_KR_PUSH_DIR="$harness" xcodebuild test-without-building -xctestrun "$plan" \
         -destination "platform=iOS Simulator,id=$udid" -only-testing:KalaReachUITests/PushDeviceTests \
         -resultBundlePath "$result_bundle" \
-        >"$out" 2>&1; echo $? >"$harness/test-status" ) &
+        >"$out" 2>&1; echo $? >"$harness/test-status.tmp"; mv "$harness/test-status.tmp" "$harness/test-status" ) &
     xcode_pid=$!
     : >"$harness/go-app"
 

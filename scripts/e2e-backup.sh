@@ -50,6 +50,9 @@ export LC_ALL=C
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
+# shellcheck source=scripts/lib/launcher-holder.sh
+. "$root/scripts/lib/launcher-holder.sh"
+
 suite=kr-backup-integration
 
 origin="${1:-${KR_BACKUP_ORIGIN:-}}"
@@ -148,23 +151,33 @@ missed=0
 unfinished=()
 left=()
 
-# The local deployments and the device's stores, all in one directory this run made.
+# The local deployments and the device's stores, all in one directory this run made, and the device
+# and inode that directory had right after it was made: it is removed only while it still has them.
 run=""
+run_identity=""
 state=""
 # Whether every local deployment this run started has been seen to stop.
 stopped=1
 cleanup() {
-  local status=$?
+  local status=$? each
   if [ -n "$state" ] && [ -d "$state" ] &&
     ! node "$driver" stop --state "$state" >>"$evidence/driver.log" 2>&1; then
     stopped=0
   fi
+  # A deployment's launcher is a job of this shell: it is ended, and seen gone, before anything is
+  # removed, and a launcher that is still there counts as a deployment that did not stop.
+  if ! launcher_end_all; then
+    stopped=0
+    echo "at the end of the run: $launcher_why" >>"$evidence/driver.log"
+  fi
+  for each in "$evidence"/launcher-*.log; do
+    [ ! -f "$each" ] || cat "$each" >>"$evidence/driver.log"
+  done
   if [ -n "$run" ] && [ -d "$run" ]; then
     if [ "$stopped" -eq 1 ] && [ "$failed" -eq 0 ] && [ "$missed" -eq 0 ] && [ "$status" -eq 0 ]; then
-      if node "$driver" stop --state "$state" --remove >>"$evidence/driver.log" 2>&1; then
-        rm -rf "${run:?}"
-      else
-        stopped=0
+      if ! launcher_remove_own_folder "$run" "$run_identity"; then
+        echo "the local run directory is not the folder this run made, so it was kept: $run"
+        exit 1
       fi
     fi
     if [ -d "$run" ] && [ "$stopped" -eq 1 ]; then
@@ -181,6 +194,33 @@ trap cleanup EXIT
 step() {
   node "$driver" "$@" --state "$state" 2>>"$evidence/driver.log" | tee -a "$evidence/driver.log" | tail -n 1
   return "${PIPESTATUS[0]}"
+}
+
+# Starts a deployment, `start` or `prepare`, as a job of this shell, which stays in the foreground
+# for as long as the deployment serves; so this is never called inside `$(...)`. Sets `answer` to the
+# line that names its origin, and fails when there is none.
+start_deployment() { # <start|prepare> <name> <step arguments...>
+  local verb="$1" name="$2"
+  shift 2
+  answer=""
+  if launcher_start "$name" "$evidence/launcher-$name.log" "$evidence/driver.log" node "$driver" "$verb" --name "$name" "$@" --state "$state"; then
+    answer="$launcher_answer"
+    return 0
+  fi
+  echo "$launcher_why" >>"$evidence/driver.log"
+  answer="$launcher_first"
+  return 1
+}
+
+# Stops a deployment and waits until its launcher has ended. Fails when either did not.
+stop_deployment() { # <name>
+  local ok=0
+  step stop --name "$1" >/dev/null || ok=1
+  if ! launcher_end "$1"; then
+    echo "$launcher_why" >>"$evidence/driver.log"
+    ok=1
+  fi
+  return "$ok"
 }
 
 # One member of the JSON line a driver step printed.
@@ -302,13 +342,14 @@ if [ "$mode" = deployment ]; then
   printf '  %-7s %-10s %s\n' '-' multi-device "local only: as revocation"
 else
   run="$(mktemp -d "${TMPDIR:-/tmp}/kr-e2e-backup-XXXXXX")"
+  run_identity="$(launcher_identity "$run")"
   state="$run/web"
   # Each local deployment's account tokens, written by its development-only sign-in.
   tokens="$run/tokens.json"
 
   # The bundle, at a local deployment on the given port.
   first=""
-  if answer="$(step start --name first --port "$port")"; then
+  if start_deployment start first --port "$port"; then
     first="$(member "$answer" origin)"
   fi
   if [ "$first" != "$origin" ]; then
@@ -322,7 +363,7 @@ else
 
   # The bundle at two services, then, once the first is stopped, with only the second left.
   second=""
-  if [ -n "$first" ] && answer="$(step start --name second)"; then
+  if [ -n "$first" ] && start_deployment start second; then
     second="$(member "$answer" origin)"
   fi
   if [ -z "$first" ]; then
@@ -340,7 +381,7 @@ else
       report FAILED services "$(reason "$evidence/services-1.log")"
     elif [ "$rc" -ne 0 ]; then
       report 'NOT RUN' services "the leg ran nothing"
-    elif ! step stop --name first >/dev/null; then
+    elif ! stop_deployment first; then
       report FAILED services "the first local deployment did not stop, so its loss could not be shown"
     else
       rc=0
@@ -354,14 +395,14 @@ else
       esac
     fi
   fi
-  step stop --name first >/dev/null || stopped=0
-  step stop --name second >/dev/null || stopped=0
+  stop_deployment first || stopped=0
+  stop_deployment second || stopped=0
 
   # The retention rules: backup storage off until asked for, thirty daily snapshots kept, a deleted
   # object a tombstone for seven days, and the sweep that removes it. The driver moves the window.
   retention_failed=""
   retention=""
-  if answer="$(step start --name retention)"; then
+  if start_deployment start retention; then
     retention="$(member "$answer" origin)"
   else
     retention_failed="the retention deployment did not serve"
@@ -410,14 +451,14 @@ else
   else
     report FAILED retention "$retention_failed"
   fi
-  step stop --name retention >/dev/null || stopped=0
+  stop_deployment retention || stopped=0
 
   # The host's own history, through the daemon's production path: a closed session backed up by the
   # daemon, restored with only the kit through its relay, the generation recorded in the bundle, and
   # the generation pushed out of two daily snapshots deleted by the daemon.
   history=""
   history_failed=""
-  if answer="$(step start --name history)"; then
+  if start_deployment start history; then
     history="$(member "$answer" origin)"
   else
     history_failed="the history deployment did not serve; see $evidence/driver.log"
@@ -437,13 +478,13 @@ else
       *) report 'NOT RUN' history "the leg ran nothing" ;;
     esac
   fi
-  step stop --name history >/dev/null || stopped=0
+  stop_deployment history || stopped=0
 
   # Settings sync across devices, on a deployment of its own: three installations that share one
   # collection, one of them taken out while another is away; and two that change one setting.
   sync_failed=""
   sync=""
-  if answer="$(step start --name sync)"; then
+  if start_deployment start sync; then
     sync="$(member "$answer" origin)"
   else
     sync_failed="the settings-sync deployment did not serve; see $evidence/driver.log"
@@ -465,13 +506,13 @@ else
   }
   sync_leg revocation a_device_taken_out_while_another_is_away_is_answered_as_missing_and_the_other_seals_again_under_the_new_epoch
   sync_leg multi-device two_devices_that_change_a_setting_from_one_revision_keep_both_and_neither_is_chosen_by_a_clock
-  step stop --name sync >/dev/null || stopped=0
+  stop_deployment sync || stopped=0
 
   # The client across a restored deployment: a source, its export, a target restored from it.
   device="$run/device"
   restore_failed=""
   source=""
-  if answer="$(step start --name source)"; then
+  if start_deployment start source; then
     source="$(member "$answer" origin)"
   else
     restore_failed="the source deployment did not serve"
@@ -500,10 +541,10 @@ else
   recovery=""
   if [ -z "$restore_failed" ]; then
     # The source goes out of service before its export is restored, as a replaced deployment does.
-    if ! step stop --name source >/dev/null; then
+    if ! stop_deployment source; then
       stopped=0
       restore_failed="the source deployment did not stop, so no restore was attempted"
-    elif answer="$(step prepare --from source --export "$export_id" --name target)"; then
+    elif start_deployment prepare target --from source --export "$export_id"; then
       target="$(member "$answer" origin)"
     else
       restore_failed="preparing the target: $(member "$answer" error)"
@@ -526,8 +567,8 @@ else
   else
     report FAILED restore "$restore_failed"
   fi
-  step stop --name source >/dev/null || stopped=0
-  step stop --name target >/dev/null || stopped=0
+  stop_deployment source || stopped=0
+  stop_deployment target || stopped=0
 fi
 
 echo
