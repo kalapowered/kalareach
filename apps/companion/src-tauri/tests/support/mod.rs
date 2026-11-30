@@ -3420,13 +3420,13 @@ pub mod scripted {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Form {
         /// The box holds the challenge of another ask.
-        AnotherChallenge,
+        Challenge,
         /// The box names another endpoint than the host's.
-        AnotherEndpoint,
+        Endpoint,
         /// The box holds another checkpoint than the answer names.
-        AnotherCheckpoint,
+        Checkpoint,
         /// The box was sealed by a key other than the one the host's record declares.
-        AnotherKey,
+        Key,
     }
 
     /// What a scripted host answers `backup.checkpoint` with, until the case scripts another step.
@@ -3644,19 +3644,19 @@ pub mod scripted {
                 Step::Unproven(form, named) => {
                     let stranger = StoredEnvelopeKeyPair::generate().expect("a key pair");
                     let (sealer, challenge, endpoint, holds) = match form {
-                        Form::AnotherChallenge => (
+                        Form::Challenge => (
                             &self.envelope,
                             Nonce256::from_bytes([0x5A; 32]),
                             self.endpoint_id,
                             named.clone(),
                         ),
-                        Form::AnotherEndpoint => (
+                        Form::Endpoint => (
                             &self.envelope,
                             ask.challenge,
                             EndpointKey::from_bytes([0x5B; 32]),
                             named.clone(),
                         ),
-                        Form::AnotherCheckpoint => (
+                        Form::Checkpoint => (
                             &self.envelope,
                             ask.challenge,
                             self.endpoint_id,
@@ -3667,9 +3667,7 @@ pub mod scripted {
                                 ..named.clone()
                             },
                         ),
-                        Form::AnotherKey => {
-                            (&stranger, ask.challenge, self.endpoint_id, named.clone())
-                        }
+                        Form::Key => (&stranger, ask.challenge, self.endpoint_id, named.clone()),
                     };
                     ok(&BackupCheckpointResult {
                         checkpoint: Nullable(Some(named)),

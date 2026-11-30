@@ -3296,19 +3296,19 @@ async fn h0_the_scripted_host_answers_as_a_host_does() {
         ),
         (Step::NothingPublished, Ok(Answer::NothingPublished)),
         (
-            Step::Unproven(Form::AnotherChallenge, named.clone()),
+            Step::Unproven(Form::Challenge, named.clone()),
             Err(ReadCause::NotProven),
         ),
         (
-            Step::Unproven(Form::AnotherEndpoint, named.clone()),
+            Step::Unproven(Form::Endpoint, named.clone()),
             Err(ReadCause::NotProven),
         ),
         (
-            Step::Unproven(Form::AnotherCheckpoint, named.clone()),
+            Step::Unproven(Form::Checkpoint, named.clone()),
             Err(ReadCause::NotProven),
         ),
         (
-            Step::Unproven(Form::AnotherKey, named.clone()),
+            Step::Unproven(Form::Key, named.clone()),
             Err(ReadCause::NotProven),
         ),
         (Step::PermissionDenied, Err(ReadCause::HostLacksIt)),
