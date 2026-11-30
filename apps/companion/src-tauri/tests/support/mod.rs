@@ -3449,6 +3449,20 @@ pub mod scripted {
         Held(Box<Step>),
         /// The ask is read and never answered.
         Silent,
+        /// A fault of the stand-in itself, to show that it fails the case that owns the host: the
+        /// task that serves the ask panics.
+        Panic,
+    }
+
+    /// What a scripted host answers `owner.confirmation.pending` with, until the case scripts
+    /// another.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Pending {
+        /// The challenges the host holds, oldest first.
+        Lists,
+        /// The refusal a host gives a caller that is not its owner, while every other method is
+        /// answered as the script says.
+        PermissionDenied,
     }
 
     /// What a scripted host saw on a connection.
@@ -3458,6 +3472,9 @@ pub mod scripted {
         Began,
         /// A request or a mutation arrived, named by its method.
         Asked(String),
+        /// The host holds back the answer to the request of that method that it logged last on the
+        /// connection: it waits for a release, or it never answers.
+        Withheld(String),
         /// The connection ended, whoever ended it.
         Ended,
     }
@@ -3480,7 +3497,7 @@ pub mod scripted {
         pub fn method(&self) -> Option<&str> {
             match &self.event {
                 Event::Asked(method) => Some(method),
-                Event::Began | Event::Ended => None,
+                Event::Began | Event::Withheld(_) | Event::Ended => None,
             }
         }
     }
@@ -3684,6 +3701,7 @@ pub mod scripted {
                 })),
                 Step::Held(_) => unreachable!("every hold was passed above"),
                 Step::Silent => return None,
+                Step::Panic => panic!("the scripted host was scripted to panic"),
             })
         }
 
@@ -4042,9 +4060,13 @@ pub mod scripted {
                 .collect()
         }
 
+        /// Scripts what the host answers `owner.confirmation.pending` with from now on.
+        pub fn script_pending(&self, _pending: Pending) {}
+
         /// Waits until the log is one `wanted` accepts. It decides by what was logged and wakes
-        /// when more is, so it ends when the line is logged and never by a time.
-        pub async fn until(&self, wanted: impl Fn(&[Seen]) -> bool) {
+        /// when more is, so it ends when the line is logged and never by a time. `what` names the
+        /// wait in the failure that the watchdog gives.
+        pub async fn until(&self, what: &str, wanted: impl Fn(&[Seen]) -> bool) {
             tokio::time::timeout(WATCHDOG, async {
                 loop {
                     let noted = self.shared.noted.notified();
@@ -4057,12 +4079,14 @@ pub mod scripted {
                 }
             })
             .await
-            .expect("the scripted host's log reached what the case waits for");
+            .unwrap_or_else(|_| {
+                panic!("the scripted host's log did not reach {what} within the watchdog")
+            });
         }
 
         /// Waits until the host has completed `count` handshakes.
         pub async fn accepted(&self, count: u64) {
-            self.until(|log| {
+            self.until(&format!("{count} accepted connections"), |log| {
                 log.iter().filter(|seen| seen.event == Event::Began).count() as u64 >= count
             })
             .await;
@@ -4070,9 +4094,22 @@ pub mod scripted {
 
         /// Waits until the host has been asked for `method` `count` times.
         pub async fn until_asked(&self, method: Method, count: usize) {
-            self.until(|log| {
+            let name = method.entry().name;
+            self.until(&format!("{count} asks for {name}"), |log| {
                 log.iter()
-                    .filter(|seen| seen.method() == Some(method.entry().name))
+                    .filter(|seen| seen.method() == Some(name))
+                    .count()
+                    >= count
+            })
+            .await;
+        }
+
+        /// Waits until the host has held back `count` answers: asks it holds for a release and asks
+        /// it never answers, each at the point where it holds the answer back.
+        pub async fn until_withheld(&self, count: usize) {
+            self.until(&format!("{count} withheld answers"), |log| {
+                log.iter()
+                    .filter(|seen| matches!(seen.event, Event::Withheld(_)))
                     .count()
                     >= count
             })
@@ -4081,7 +4118,7 @@ pub mod scripted {
 
         /// Waits until the host saw connection `connection` end.
         pub async fn until_ended(&self, connection: u64) {
-            self.until(|log| {
+            self.until(&format!("the end of connection {connection}"), |log| {
                 log.iter()
                     .any(|seen| seen.connection == connection && seen.event == Event::Ended)
             })

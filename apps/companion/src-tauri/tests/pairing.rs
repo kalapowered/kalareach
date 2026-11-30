@@ -25,6 +25,7 @@ use companion_tauri::owner::Owner;
 use companion_tauri::pairing::Source;
 use kr_client::pairing::BoxFuture;
 use kr_client::pairing::candidate::{AttemptState, CandidateRoom};
+use kr_client::pairing::checkpoint::{ReadCause, read_checkpoint};
 use kr_client::pairing::clock::DeviceClock;
 use kr_client::pairing::failure::FailureKind;
 use kr_client::pairing::owner::{Ceremony, CeremonyKind, CeremonyOutcome, ReviewOutcome};
@@ -3181,8 +3182,7 @@ async fn dialled(device: &Device, record: &PairedHost) -> kr_client::session::Se
 async fn h0_the_scripted_host_answers_as_a_host_does() {
     use companion_tauri::device::HOSTS_DIRECTORY;
     use kr_client::pairing::checkpoint::{
-        Acquisition, Answer, Outcome as Standing, ReadCause, SnapshotCause, Unsettled,
-        read_checkpoint,
+        Acquisition, Answer, Outcome as Standing, SnapshotCause, Unsettled,
     };
     use kr_client::pairing::owner::{OwnerConfirmations, SessionChannel};
     use kr_client::session::Settled;
@@ -3330,7 +3330,7 @@ async fn h0_the_scripted_host_answers_as_a_host_does() {
         let (session, record) = (Arc::clone(&session), record.clone());
         async move { read_checkpoint(&session, &record).await }
     });
-    host.until_asked(Method::BackupCheckpoint, asked + 1).await;
+    host.until_withheld(1).await;
     assert!(!held.is_finished(), "a held ask is not answered");
     host.release();
     assert_eq!(
@@ -3391,12 +3391,11 @@ async fn h0_the_scripted_host_answers_as_a_host_does() {
     // An ask that is never answered waits until the host ends the connection, and the read then
     // says the connection was lost.
     host.script(Step::Silent);
-    let before = host.asked(Method::BackupCheckpoint).len();
     let silent = tokio::spawn({
         let (session, record) = (Arc::clone(&session), record.clone());
         async move { read_checkpoint(&session, &record).await }
     });
-    host.until_asked(Method::BackupCheckpoint, before + 1).await;
+    host.until_withheld(2).await;
     assert!(!silent.is_finished(), "a silent host answers nothing");
     host.end_connections();
     assert_eq!(
@@ -3457,4 +3456,420 @@ async fn h0_the_scripted_host_answers_as_a_host_does() {
         "two connections were accepted"
     );
     host.stop().await;
+}
+
+/// A scripted host, this computer as its owner, and a session that this computer dialled to it.
+struct Scripted {
+    host: support::scripted::ScriptedHost,
+    device: Arc<Device>,
+    session: Arc<kr_client::session::Session>,
+    owner_keys: DeviceKeys,
+    _data: tempfile::TempDir,
+}
+
+impl Scripted {
+    async fn start() -> Self {
+        let owner_keys = DeviceKeys::generate().expect("keys");
+        let host = support::scripted::ScriptedHost::start(&owner_keys, "a scripted host").await;
+        let data = tempfile::tempdir().expect("a directory");
+        let device = support::scripted::owner_device(&host, &owner_keys, data.path());
+        let session = Arc::new(dialled(&device, &host.record).await);
+        Self {
+            host,
+            device,
+            session,
+            owner_keys,
+            _data: data,
+        }
+    }
+
+    /// The read of `backup.checkpoint` that the watcher makes, on the session, as a task.
+    fn reading(
+        &self,
+    ) -> tokio::task::JoinHandle<Result<kr_client::pairing::checkpoint::Answer, ReadCause>> {
+        let (session, record) = (Arc::clone(&self.session), self.host.record.clone());
+        tokio::spawn(async move { read_checkpoint(&session, &record).await })
+    }
+}
+
+/// What the host lists as outstanding for its owner, read on `session`.
+async fn outstanding(
+    session: &kr_client::session::Session,
+) -> Result<kr_protocol::confirmation::OwnerConfirmationPendingResult, kr_client::ClientError> {
+    session
+        .read(Method::OwnerConfirmationPending, &serde_json::json!({}))
+        .await
+}
+
+/// The code of a refusal the host gave.
+fn refusal_code(error: &kr_client::ClientError) -> Option<ErrorCode> {
+    match error {
+        kr_client::ClientError::Host(refusal) => Some(refusal.code),
+        _ => None,
+    }
+}
+
+/// KR-REQ-20.12: a request that the scripted host holds holds the frames behind it on the same
+/// connection, as a host does that answers each frame before it reads the next; another connection
+/// is served meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h1_a_held_ask_holds_the_later_frames_of_its_connection() {
+    use kr_client::pairing::checkpoint::Answer;
+    use kr_protocol::hostinfo::HostInfoResult;
+    use support::scripted::{Step, a_checkpoint};
+
+    let scripted = Scripted::start().await;
+    let host = &scripted.host;
+    let named = a_checkpoint(1, 7);
+    host.script(Step::Held(Box::new(Step::Checkpoint(named.clone()))));
+    let held = scripted.reading();
+    host.until_asked(Method::BackupCheckpoint, 1).await;
+    // A frame behind the held one on the same connection.
+    let later = tokio::spawn({
+        let session = Arc::clone(&scripted.session);
+        async move {
+            session
+                .read::<_, HostInfoResult>(Method::HostInfo, &serde_json::json!({}))
+                .await
+        }
+    });
+    // Another connection is served while the first is held, and its host.info is the only one the
+    // host has read: the later frame of the held connection is not read yet.
+    let other = dialled(&scripted.device, &host.record).await;
+    let _: HostInfoResult = other
+        .read(Method::HostInfo, &serde_json::json!({}))
+        .await
+        .expect("the other connection is served while the first is held");
+    let infos = host.asked(Method::HostInfo);
+    assert_eq!(
+        infos.len(),
+        1,
+        "the later frame is not read while one is held"
+    );
+    assert_eq!(infos[0].connection, 2);
+    host.release();
+    assert_eq!(
+        tokio::time::timeout(WATCHDOG, held)
+            .await
+            .expect("the released ask is answered")
+            .expect("the read ran"),
+        Ok(Answer::Checkpoint(named))
+    );
+    tokio::time::timeout(WATCHDOG, later)
+        .await
+        .expect("the later frame is answered once the held ask is")
+        .expect("the read ran")
+        .expect("host.info is answered");
+    let first: Vec<String> = host
+        .log()
+        .iter()
+        .filter(|seen| seen.connection == 1)
+        .filter_map(|seen| seen.method().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        first,
+        [
+            Method::BackupCheckpoint.entry().name,
+            Method::HostInfo.entry().name
+        ],
+        "the frames of a connection are read in the order they were sent"
+    );
+    other.close();
+    scripted.host.stop().await;
+}
+
+/// Runs a case on one thread as a task of its own, so that the case is woken by a line of the
+/// host's log and runs before any task that the host started after it logged that line, as a case
+/// that waits for the line does.
+async fn on_one_thread(case: impl Future<Output = ()> + Send + 'static) {
+    tokio::spawn(case).await.expect("the case ran");
+}
+
+/// KR-REQ-20.12: what the scripted host answers `backup.checkpoint` with is chosen when it reads
+/// the ask, before the log shows the ask: a case that waits for the line and then changes the
+/// script does not change the answer to the ask it waited for.
+#[tokio::test]
+async fn h2_the_script_is_read_when_the_ask_is_read() {
+    on_one_thread(async {
+        use kr_client::pairing::checkpoint::Answer;
+        use support::scripted::{Step, a_checkpoint};
+
+        let scripted = Scripted::start().await;
+        let host = &scripted.host;
+        let (named, later) = (a_checkpoint(1, 7), a_checkpoint(2, 9));
+        host.script(Step::Checkpoint(named.clone()));
+        let reading = scripted.reading();
+        host.until_asked(Method::BackupCheckpoint, 1).await;
+        host.script(Step::Checkpoint(later));
+        assert_eq!(
+            reading.await.expect("the read ran"),
+            Ok(Answer::Checkpoint(named)),
+            "the script that a case sets after the ask was logged is not that ask's answer"
+        );
+        scripted.host.stop().await;
+    })
+    .await;
+}
+
+/// KR-REQ-20.12: the same for the challenges the host lists: one made after the log shows the
+/// ask for the list is not in that answer.
+#[tokio::test]
+async fn h7_the_challenges_are_read_when_the_ask_is_read() {
+    on_one_thread(async {
+        let scripted = Scripted::start().await;
+        let host = &scripted.host;
+        let session = Arc::clone(&scripted.session);
+        let listing = tokio::spawn(async move { outstanding(&session).await });
+        host.until_asked(Method::OwnerConfirmationPending, 1).await;
+        host.ask_owner();
+        let listed = listing
+            .await
+            .expect("the read ran")
+            .expect("pending is answered");
+        assert!(
+            listed.pending.is_empty(),
+            "a challenge made after the ask was logged is not in that ask's answer"
+        );
+        scripted.host.stop().await;
+    })
+    .await;
+}
+
+/// KR-REQ-20.12: a case can have the scripted host refuse `owner.confirmation.pending` while its
+/// checkpoint endpoint still answers, and the host refuses it to a caller that is not its owner as
+/// a host does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h3_a_refused_pending_request_leaves_the_checkpoint_endpoint_answering() {
+    use kr_client::pairing::checkpoint::Answer;
+    use support::scripted::{Pending, Step, a_checkpoint};
+
+    let scripted = Scripted::start().await;
+    let host = &scripted.host;
+    host.script_pending(Pending::PermissionDenied);
+    let refused = outstanding(&scripted.session)
+        .await
+        .expect_err("pending is refused");
+    assert_eq!(refusal_code(&refused), Some(ErrorCode::PermissionDenied));
+    let named = a_checkpoint(1, 7);
+    host.script(Step::Checkpoint(named.clone()));
+    assert_eq!(
+        read_checkpoint(&scripted.session, &host.record).await,
+        Ok(Answer::Checkpoint(named)),
+        "the checkpoint endpoint answers while pending is refused"
+    );
+    host.script_pending(Pending::Lists);
+    outstanding(&scripted.session)
+        .await
+        .expect("pending is listed again");
+
+    // The device is paired again under another identity: the connection of the identity it
+    // replaced is no owner's, and is refused as a caller that is not the owner is.
+    host.pair(&scripted.owner_keys, DeviceId::new(kr_ipc::new_uuid()));
+    let replaced = outstanding(&scripted.session)
+        .await
+        .expect_err("the replaced identity is no owner");
+    assert_eq!(refusal_code(&replaced), Some(ErrorCode::PermissionDenied));
+    scripted.host.stop().await;
+}
+
+/// KR-REQ-20.12: the scripted host takes a completion only as the host's own confirmation check
+/// does: a proof from a key that is no owner's, on a channel that carries no owner confirmation,
+/// signed for another request, presenting a bootstrap key, signed by a device other than the
+/// caller, or other than the proof it already took, is refused, and none of them is recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h4_a_completion_the_host_would_refuse_is_refused() {
+    use kr_client::session::Settled;
+    use kr_protocol::confirmation::OwnerConfirmationCompleteParams;
+    use kr_protocol::envelope::ActionTarget;
+    use kr_protocol::hostinfo::HostInfoResult;
+    use kr_protocol::pairing::ConfirmationChannel;
+    use kr_protocol::scalars::DurationMs;
+
+    let scripted = Scripted::start().await;
+    let (host, session) = (&scripted.host, &scripted.session);
+    let environment = session
+        .read::<_, HostInfoResult>(Method::HostInfo, &serde_json::json!({}))
+        .await
+        .expect("host.info is answered")
+        .environment_id;
+    let (first, second) = (host.ask_owner(), host.ask_owner());
+    let listed = outstanding(session).await.expect("pending is answered");
+    let find = |id| {
+        listed
+            .pending
+            .iter()
+            .find(|each| each.request.confirmation_id == id)
+            .expect("the request is listed")
+            .request
+            .clone()
+    };
+    let (request, other_request) = (find(first), find(second));
+    let sign = |request, channel| {
+        kr_pairing::confirm::sign_confirmation(&scripted.owner_keys.authorisation, request, channel)
+            .expect("a proof")
+    };
+    let complete = |session: Arc<kr_client::session::Session>,
+                    proof: kr_protocol::pairing::OwnerConfirmationProof,
+                    bootstrap_signer| async move {
+        session
+            .mutate(
+                Method::OwnerConfirmationComplete,
+                ActionTarget::environment(environment),
+                None,
+                &serde_json::json!({}),
+                &OwnerConfirmationCompleteParams {
+                    proof,
+                    bootstrap_signer,
+                },
+                DurationMs::new(60_000),
+            )
+            .await
+    };
+    let refused = |outcome: Result<Settled, kr_client::ClientError>, why: &str| {
+        refusal_code(&outcome.expect_err(why))
+    };
+
+    let stranger = DeviceKeys::generate().expect("keys");
+    let from_a_stranger = kr_pairing::confirm::sign_confirmation(
+        &stranger.authorisation,
+        &request,
+        ConfirmationChannel::OwnerDevicePresence,
+    )
+    .expect("a proof");
+    assert_eq!(
+        refused(
+            complete(Arc::clone(session), from_a_stranger, Nullable::null()).await,
+            "a stranger's proof is refused"
+        ),
+        Some(ErrorCode::OwnerConfirmationRequired)
+    );
+    assert_eq!(
+        refused(
+            complete(
+                Arc::clone(session),
+                sign(&request, ConfirmationChannel::Session),
+                Nullable::null()
+            )
+            .await,
+            "a proof on a channel that carries no owner confirmation is refused"
+        ),
+        Some(ErrorCode::OwnerConfirmationRequired)
+    );
+    let mut forged = sign(&other_request, ConfirmationChannel::OwnerDevicePresence);
+    forged.request = request.clone();
+    assert_eq!(
+        refused(
+            complete(Arc::clone(session), forged, Nullable::null()).await,
+            "a signature over another request is refused"
+        ),
+        Some(ErrorCode::PairingAuthFailed)
+    );
+    assert_eq!(
+        refused(
+            complete(
+                Arc::clone(session),
+                sign(&request, ConfirmationChannel::OwnerDevicePresence),
+                Nullable(Some(*scripted.owner_keys.authorisation.public()))
+            )
+            .await,
+            "a proof that presents a bootstrap key is refused"
+        ),
+        Some(ErrorCode::OwnerConfirmationRequired)
+    );
+    assert!(
+        host.completions().is_empty(),
+        "no refused proof is recorded"
+    );
+    assert!(
+        outstanding(session)
+            .await
+            .expect("pending is answered")
+            .pending
+            .iter()
+            .all(|each| !each.answered),
+        "and no challenge is listed as answered"
+    );
+
+    // The proof of the owner's device is taken, the same proof again is answered as before, and
+    // another proof of the same challenge is refused.
+    let proof = sign(&request, ConfirmationChannel::OwnerDevicePresence);
+    let Settled::Result(taken) = complete(Arc::clone(session), proof.clone(), Nullable::null())
+        .await
+        .expect("the owner's proof is taken")
+    else {
+        panic!("the completion is answered with its result");
+    };
+    let again = complete(Arc::clone(session), proof, Nullable::null())
+        .await
+        .expect("the same proof is answered again");
+    let Settled::Result(again) = again else {
+        panic!("the repeated completion is answered with its result");
+    };
+    assert!(again == taken, "the same proof is answered as it was");
+    assert_eq!(host.completions().len(), 1);
+    assert_eq!(
+        refused(
+            complete(
+                Arc::clone(session),
+                sign(&request, ConfirmationChannel::PairedOwnerDevice),
+                Nullable::null()
+            )
+            .await,
+            "another proof of an answered challenge is refused"
+        ),
+        Some(ErrorCode::OwnerConfirmationRequired)
+    );
+    assert_eq!(host.completions().len(), 1);
+
+    // The device is paired again under another identity: a proof signed with its key, carried by
+    // the connection of the identity it replaced, is not the caller's own and is refused.
+    host.pair(&scripted.owner_keys, DeviceId::new(kr_ipc::new_uuid()));
+    assert_eq!(
+        refused(
+            complete(
+                Arc::clone(session),
+                sign(&other_request, ConfirmationChannel::OwnerDevicePresence),
+                Nullable::null()
+            )
+            .await,
+            "a device completes only what it signed itself"
+        ),
+        Some(ErrorCode::OwnerConfirmationRequired)
+    );
+    assert_eq!(host.completions().len(), 1);
+    scripted.host.stop().await;
+}
+
+/// KR-REQ-20.12: a panic of the scripted host fails the case that owns it, at its next look at the
+/// host or at its stop, instead of leaving a client that waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "the scripted host's connection task panicked")]
+async fn h5_a_panic_in_the_scripted_host_fails_the_case_that_owns_it() {
+    use support::scripted::Step;
+
+    let scripted = Scripted::start().await;
+    scripted.host.script(Step::Panic);
+    let _reading = scripted.reading();
+    scripted.host.until_asked(Method::BackupCheckpoint, 1).await;
+    scripted.host.stop().await;
+}
+
+/// KR-REQ-20.12: an answer that names the checkpoint after the largest generation is refused as not
+/// proven, as every other unproven answer is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h6_the_largest_generation_is_still_refused_as_not_proven() {
+    use support::scripted::{Form, Step, a_checkpoint};
+
+    let scripted = Scripted::start().await;
+    scripted
+        .host
+        .script(Step::Unproven(Form::Checkpoint, a_checkpoint(1, u64::MAX)));
+    assert_eq!(
+        tokio::time::timeout(WATCHDOG, scripted.reading())
+            .await
+            .expect("the ask is answered")
+            .expect("the read ran"),
+        Err(ReadCause::NotProven)
+    );
+    scripted.host.stop().await;
 }
