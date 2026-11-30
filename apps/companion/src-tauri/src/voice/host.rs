@@ -375,11 +375,13 @@ impl StopOver {
 /// over the connection the call holds while a frame can be written on it, and over another
 /// connection to the host when it cannot.
 ///
-/// A stop none of which went on the connection the call holds (its writer took no frame within
-/// `Timings::stop_write_within`, or the connection could take none) is sent once more, on another
-/// connection to the host, and on no more than that one. A stop that may have been written is never
-/// sent again, whatever connection could carry it: the host may have carried it out, and the
-/// revocation that stays owed is asked again at each reach. A stop none of which went on a
+/// A stop none of which went on the connection the call holds is sent once more, on another
+/// connection to the host, and on no more than that one. None of it went when the connection's
+/// writer took no frame within `Timings::stop_write_within`, when the connection could take none,
+/// when the stop was not composed on it, and when the session refused it before any of it was
+/// written (for example, at its bound on outstanding mutations). A stop that may have been written
+/// is never sent again, whatever connection could carry it: the host may have carried it out, and
+/// the revocation that stays owed is asked again at each reach. A stop none of which went on a
 /// connection opened for it, because the one the call holds could write no more, is not sent again
 /// either: it ends not sent, with the revocation owed.
 pub(super) async fn revoke_at_host(
