@@ -3048,12 +3048,14 @@ mod tests {
 
     /// KR-REQ-22.04: a daemon starts the description process of the installation's own folder, the
     /// one beside its worker program, in this environment's state directory and with this
-    /// environment's runtime directory, and the files the process downloads stay in a directory
-    /// inside that state directory. The daemon of an installation inside a WSL2 distribution is
-    /// this daemon, so that installation runs its own process, as a Linux host does.
+    /// environment's runtime directory, and the files the daemon fetches for the process stay in a
+    /// directory inside that state directory. The daemon of an installation inside a WSL2
+    /// distribution is this daemon, so that installation runs its own process, as a Linux host
+    /// does.
     ///
-    /// The case builds the host's setup on a started controller and reads it: it starts no
-    /// description process and runs nothing inside a WSL2 distribution.
+    /// The case builds the host's setup on a started controller and reads it, and reads the folder
+    /// of the host that the start gave the same setup: it starts no description process and runs
+    /// nothing inside a WSL2 distribution.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_description_process_is_the_installations_own_and_runs_in_this_environments_directories()
      {
@@ -3091,6 +3093,17 @@ mod tests {
         );
         assert_ne!(built.launch.models, environment.state_dir());
         assert_eq!(built.state_dir, environment.state_dir());
+
+        let host = controller
+            .descriptions
+            .host()
+            .expect("the started daemon runs a description host");
+        assert!(
+            host.models().starts_with(environment.state_dir()),
+            "the host keeps the files it fetches inside this environment's state directory: {:?}",
+            host.models()
+        );
+        assert_ne!(host.models(), environment.state_dir());
     }
 
     /// While the record needs nothing of privacy mode's tick, the tick has no period

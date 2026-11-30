@@ -10,16 +10,36 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item};
 
-/// The packages no phone build of the companion links: the description service, the crate that
-/// holds the model runtime, the runtime and its bindings, and the daemon's own crate, which holds
-/// the description host.
-const NOT_LINKED: [&str; 5] = [
-    "kr-describe",
-    "kr-describe-model",
-    "llama-cpp-2",
-    "llama-cpp-sys-2",
-    "kr-controller",
+/// The crates of this workspace that no phone build of the companion links: the description
+/// service, the crate that holds the model runtime, and the daemon's own crate, which holds the
+/// description host.
+const NOT_LINKED: [&str; 3] = ["kr-describe", "kr-describe-model", "kr-controller"];
+
+/// The families of packages that load and run a model, the same families the worker's trusted-core
+/// test keeps out of the processes that serve a session. A package belongs to a family when it is
+/// the family's name or continues it after a `-` or a `_`, as `llama-cpp-2` and `llama-cpp-sys-2`
+/// continue `llama-cpp`.
+const MODEL_RUNTIMES: [&str; 7] = [
+    "llama-cpp",
+    "candle",
+    "ort",
+    "tract",
+    "whisper",
+    "onnxruntime",
+    "tokenizers",
 ];
+
+fn of_family(name: &str, family: &str) -> bool {
+    name == family
+        || name
+            .strip_prefix(family)
+            .is_some_and(|rest| rest.starts_with('-') || rest.starts_with('_'))
+}
+
+/// Whether no phone build may link the package: one of the crates above, or a model runtime.
+fn is_not_linked(name: &str) -> bool {
+    NOT_LINKED.contains(&name) || MODEL_RUNTIMES.iter().any(|family| of_family(name, family))
+}
 
 /// A build target, with the values a manifest's `cfg(...)` can ask of it.
 struct Target {
@@ -313,7 +333,8 @@ fn reached(
 /// and the target tables in force, and follows every crate of this workspace they name. An optional
 /// dependency counts as linked whether or not a build turns its feature on, so a dependency that
 /// only a feature adds is counted and not missed; the companion's phone builds turn on no feature
-/// of their own but `custom-protocol`, which names a feature of `tauri`.
+/// of their own but `custom-protocol`, which names a feature of `tauri`. A model runtime is a
+/// package of one of the families in `MODEL_RUNTIMES`, whatever name a dependency gives it.
 ///
 /// It does not read: a build script that links a model runtime by another route; the manifests of
 /// crates outside the workspace, so a runtime that such a crate pulls in by its own features is not
@@ -322,6 +343,64 @@ fn reached(
 fn the_companions_phone_builds_link_no_description_service_and_no_model_runtime() {
     let workspace = Workspace::open();
     let companion = workspace.root.join("apps/companion/src-tauri/Cargo.toml");
+
+    // The reader's own decisions, shown on a manifest written here, so that a decision the
+    // companion's manifest does not exercise today is still held: a table named for one target
+    // triple, an optional dependency, a dependency known by the package it names, and `all(..)`.
+    // The tables are read for an Android phone with an `aarch64` processor and for one with an
+    // `arm` processor.
+    let probe: DocumentMut = r#"
+[dependencies]
+optional_one = { version = "1", optional = true }
+renamed_one = { package = "llama-cpp-2", version = "1" }
+
+[target.aarch64-linux-android.dependencies]
+exact_triple = "1"
+
+[target.x86_64-linux-android.dependencies]
+other_triple = "1"
+
+[target.'cfg(all(target_os = "android", target_arch = "aarch64"))'.dependencies]
+all_hold = "1"
+"#
+    .parse()
+    .expect("the probe is a manifest");
+    let known_to = |triple: &str| -> BTreeSet<String> {
+        let target = PHONES
+            .iter()
+            .find(|phone| phone.triple == triple)
+            .expect("a phone target");
+        normal_dependencies(&probe, target)
+            .into_iter()
+            .map(|(key, entry)| resolve(&workspace, &workspace.root, &key, &entry).0)
+            .collect()
+    };
+    let aarch64 = known_to("aarch64-linux-android");
+    let arm = known_to("armv7-linux-androideabi");
+    assert!(
+        aarch64.contains("exact_triple") && !aarch64.contains("other_triple"),
+        "a table named for a target triple is in force for that target and for no other: {aarch64:?}"
+    );
+    assert!(
+        aarch64.contains("optional_one"),
+        "an optional dependency counts as linked: {aarch64:?}"
+    );
+    assert!(
+        aarch64.contains("llama-cpp-2") && !aarch64.contains("renamed_one"),
+        "a dependency is known by the package it names, not by the name it is given: {aarch64:?}"
+    );
+    assert!(
+        aarch64.contains("all_hold") && !arm.contains("all_hold"),
+        "all(..) holds where every part holds and nowhere else: {aarch64:?} and {arm:?}"
+    );
+    assert!(
+        is_not_linked("llama-cpp-sys-2")
+            && is_not_linked("candle-core")
+            && is_not_linked("ort")
+            && !is_not_linked("ortho")
+            && !is_not_linked("kr-client"),
+        "a model runtime is known by its family, and a name that only begins like one is not"
+    );
 
     // The walk reads the target tables: the desktop sign-in's listener is linked on a desktop and
     // not on a phone, and a walk that took every table, or none, would not show it.
@@ -333,6 +412,12 @@ fn the_companions_phone_builds_link_no_description_service_and_no_model_runtime(
 
     for phone in &PHONES {
         let (direct, all) = reached(&workspace, &companion, phone);
+        let linked: Vec<_> = all.iter().filter(|name| is_not_linked(name)).collect();
+        assert!(
+            linked.is_empty(),
+            "{} links {linked:?}, and a phone runs no model",
+            phone.triple
+        );
         assert!(
             all.contains("kr-client") && all.len() > direct.len(),
             "{}: the walk follows the crates it finds: {all:?}",
@@ -341,15 +426,6 @@ fn the_companions_phone_builds_link_no_description_service_and_no_model_runtime(
         assert!(
             !all.contains("kr-loopback"),
             "{}: a phone does not link the desktop sign-in listener",
-            phone.triple
-        );
-        let linked: Vec<_> = NOT_LINKED
-            .iter()
-            .filter(|name| all.contains(**name))
-            .collect();
-        assert!(
-            linked.is_empty(),
-            "{} links {linked:?}, and a phone runs no model",
             phone.triple
         );
     }
