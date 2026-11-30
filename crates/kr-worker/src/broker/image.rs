@@ -1723,6 +1723,7 @@ mod tests {
 #[cfg(all(test, windows))]
 mod windows_files {
     use super::*;
+    use std::io::Seek as _;
     use std::os::windows::process::CommandExt as _;
 
     /// A directory of this test's own, removed with it.
@@ -1837,15 +1838,22 @@ mod windows_files {
         // A duplicate of the handle shares the file's cursor, and reading through it moves it.
         let mut duplicate = file.try_clone().expect("a duplicate of the handle");
         std::io::copy(&mut duplicate, &mut std::io::sink()).expect("the file is read to its end");
-        let hashed = hash_held(
-            &file,
-            &program,
-            &HashedFiles::default(),
-            &AtomicBool::new(false),
-        )
-        .expect("the held file is hashed");
-        assert_eq!(hashed.digest, expected.hashed.digest);
-        assert_eq!(hashed.file, expected.hashed.file);
+        let mut cursor = &file;
+        let at = cursor.stream_position().expect("the held handle's cursor");
+        assert_eq!(
+            at, expected.hashed.file.size,
+            "premise: reading through a duplicate moved the held handle's cursor to the file's end"
+        );
+        assert_eq!(
+            hash_held(
+                &file,
+                &program,
+                &HashedFiles::default(),
+                &AtomicBool::new(false)
+            ),
+            Ok(expected.hashed),
+            "a held file whose cursor is at its end is hashed from its start"
+        );
     }
 
     #[test]

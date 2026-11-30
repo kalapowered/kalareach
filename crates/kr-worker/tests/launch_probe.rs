@@ -528,6 +528,21 @@ fn thread_end(probed: &Probed) -> ThreadEnd {
     }
 }
 
+/// Waits until the probe's thread is held at `point` in `directory` or has ended, whichever comes
+/// first, and says whether it came to the point. A thread that did neither within `THREAD_PATIENCE`
+/// did not come to it either.
+#[cfg(windows)]
+fn came_to(point: probe::seams::Point, directory: &Path, probed: &Probed) -> bool {
+    let started = Instant::now();
+    while !probe::seams::point_reached(point, directory) {
+        if probed.thread.get().is_some() || started.elapsed() >= THREAD_PATIENCE {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
 /// The time the probe's thread took in all, waited for until it has ended.
 fn thread_total(probed: &Probed) -> Duration {
     thread_end(probed).took
@@ -1663,14 +1678,10 @@ fn kr_req_07_64_a_windows_probe_the_system_has_not_let_go_of_keeps_its_handle_an
     );
     let watch = watches.borrow_mut().pop().expect("the last run's watch");
     let pid = written_pid(here.path(), "main.pid").expect("main.pid was written");
-    let waited = Instant::now();
-    while !probe::seams::point_reached(probe::seams::Point::Collect, here.path()) {
-        assert!(
-            waited.elapsed() < THREAD_PATIENCE,
-            "premise: the thread never came to wait for a process the system had not let go of"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(
+        came_to(probe::seams::Point::Collect, here.path(), &probed),
+        "premise: the thread ended without coming to wait for a process the system had not let go of: {probed:?}"
+    );
     assert!(
         kr_ipc::identity::process_start_identity(pid).is_ok(),
         "the process was still running when the thread came to wait for it"
