@@ -3377,6 +3377,7 @@ pub mod scripted {
     use kr_crypto::sealed::seal_stored_envelope;
     use kr_crypto::sign::SigningTranscript;
     use kr_crypto::store::{MemoryStore, SecretStore, store_device_keys};
+    use kr_pairing::confirm::{HostEnrolment, Verifier, verify_confirmation};
     use kr_protocol::backup_checkpoint::{
         BackupCheckpointParams, BackupCheckpointResult, HOST_CHECKPOINT_PROOF_DOMAIN,
         HostCheckpoint, HostCheckpointProof, SealedCheckpointProof,
@@ -3396,18 +3397,18 @@ pub mod scripted {
     };
     use kr_protocol::invitation::{InviteGrantKind, InviteModeKind, issuance_digest};
     use kr_protocol::method::Method;
-    use kr_protocol::pairing::{OwnerConfirmationRequest, SensitiveAction};
+    use kr_protocol::pairing::{OwnerConfirmationProof, OwnerConfirmationRequest, SensitiveAction};
     use kr_protocol::rights::ActionRight;
     use kr_protocol::scalars::{
-        Bytes, Digest256, EndpointKey, Nonce256, Nullable, StoredEnvelopeKey, TimestampMs, U64,
-        Uuid,
+        Bytes, Digest256, EndpointKey, KeyId, Nonce256, Nullable, StoredEnvelopeKey, TimestampMs,
+        U64, Uuid,
     };
     use kr_protocol::service::GatewayOrigin;
     use kr_transport::handshake::{
         Admitted, HostEpochs, LocalIdentity, PairedDirectory, accept as accept_handshake,
     };
 
-    use super::{Capture, NoRoom, WATCHDOG, loopback};
+    use super::{DeviceClock, NoRoom, Parts, WATCHDOG, loopback};
 
     /// A checkpoint of the archive that `archive` names, at `generation`. Its manifest hash is one
     /// value for each pair.
@@ -3524,11 +3525,33 @@ pub mod scripted {
         }
     }
 
-    /// The challenges the host holds open for its owner, and what each was answered with.
+    impl Directory {
+        /// Whether the host takes `device_id` for an owner device now.
+        fn owns(&self, device_id: DeviceId) -> bool {
+            self.0
+                .lock()
+                .expect("the directory")
+                .iter()
+                .any(|peer| peer.device_id == device_id)
+        }
+
+        /// The owner device whose authorisation key is the one `key_id` names.
+        fn signer(&self, key_id: KeyId) -> Option<PairedPeer> {
+            self.0
+                .lock()
+                .expect("the directory")
+                .iter()
+                .find(|peer| Verifier::Key(peer.authorisation).key_id() == key_id)
+                .copied()
+        }
+    }
+
+    /// The challenges the host holds open for its owner, and the proof and result of each one it
+    /// has taken a completion for.
     #[derive(Default)]
     struct Book {
         pending: Vec<PendingConfirmation>,
-        completed: Vec<OwnerConfirmationCompleteResult>,
+        answered: Vec<(OwnerConfirmationProof, OwnerConfirmationCompleteResult)>,
     }
 
     /// What the connections of one scripted host share with its case.
@@ -3540,12 +3563,40 @@ pub mod scripted {
         environment_id: EnvironmentId,
         directory: Directory,
         script: Mutex<Step>,
+        listing: Mutex<Pending>,
         holds: tokio::sync::Semaphore,
         numbered: AtomicU64,
         log: Mutex<Vec<Seen>>,
         noted: tokio::sync::Notify,
         open: Mutex<Vec<(u64, iroh::endpoint::Connection)>>,
         book: Mutex<Book>,
+        /// The clock the host checks a proof's expiry against.
+        clock: DeviceClock,
+        /// The panics of the tasks that serve connections, one line each.
+        faults: Mutex<Vec<String>>,
+    }
+
+    /// What the host decided to answer a frame with when it read the frame, before it logged it.
+    struct Prepared {
+        /// How many releases the answer waits for.
+        holds: usize,
+        /// The answer, or none when the host never answers.
+        answer: Option<ControlFrame>,
+        /// Whether the task serving the frame panics, to show that a fault of the host surfaces.
+        panics: bool,
+    }
+
+    impl Prepared {
+        fn answered(request_id: kr_protocol::ids::RequestId, outcome: Outcome) -> Self {
+            Self {
+                holds: 0,
+                answer: Some(ControlFrame::Response(Response {
+                    request_id,
+                    outcome,
+                })),
+                panics: false,
+            }
+        }
     }
 
     impl Shared {
@@ -3565,6 +3616,41 @@ pub mod scripted {
                 at: Instant::now(),
             });
             self.noted.notify_waiters();
+        }
+
+        /// The last `count` lines of the log, one per line of text, for a failure to show.
+        fn last_lines(&self, count: usize) -> String {
+            let log = self.entries();
+            let from = log.len().saturating_sub(count);
+            log[from..]
+                .iter()
+                .map(|seen| format!("  connection {}: {:?}", seen.connection, seen.event))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+
+        /// Records how a connection's task ended, when it ended by a panic.
+        fn settle(&self, ended: Result<(), tokio::task::JoinError>) {
+            if let Err(error) = ended
+                && error.is_panic()
+            {
+                let payload = error.into_panic();
+                let message = payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "a panic with no message".to_owned());
+                self.faults.lock().expect("the faults").push(format!(
+                    "the scripted host's connection task panicked: {message}"
+                ));
+                self.noted.notify_waiters();
+            }
+        }
+
+        /// Fails the case that owns the host when one of its tasks panicked.
+        fn check(&self) {
+            let faults = self.faults.lock().expect("the faults").join("; ");
+            assert!(faults.is_empty(), "{faults}");
         }
 
         /// The device `keys` belong to is `device_id` to this host from now on.
@@ -3610,43 +3696,54 @@ pub mod scripted {
             }
         }
 
-        /// The answer to a read, or none when the host never answers it.
-        async fn read(&self, request: &Request) -> Option<Outcome> {
+        /// What the host answers a read with, decided now: the script's step, the host's challenges
+        /// and what the case scripted for `owner.confirmation.pending` are the ones of the moment
+        /// the host reads the request, whatever a case does once the log shows it.
+        fn read(&self, request: &Request, caller: DeviceId) -> Prepared {
             let method = request.method.as_str();
+            let answered = |outcome| Prepared::answered(request.request_id, outcome);
             if method == Method::HostInfo.entry().name {
-                return Some(ok(&self.host_info()));
+                return answered(ok(&self.host_info()));
             }
             if method == Method::OwnerConfirmationPending.entry().name {
-                return Some(ok(&OwnerConfirmationPendingResult {
-                    pending: self.book().pending.clone(),
-                }));
+                let refused = *self.listing.lock().expect("the listing")
+                    == Pending::PermissionDenied
+                    || !self.directory.owns(caller);
+                return answered(if refused {
+                    Outcome::Error(ProtocolError::new(
+                        ErrorCode::PermissionDenied,
+                        "only this host's owner reads its outstanding confirmations",
+                    ))
+                } else {
+                    ok(&OwnerConfirmationPendingResult {
+                        pending: self.book().pending.clone(),
+                    })
+                });
             }
             if method == Method::BackupCheckpoint.entry().name {
-                return self.checkpoint(request).await;
+                return self.checkpoint(request);
             }
-            Some(Outcome::Error(ProtocolError::new(
+            answered(Outcome::Error(ProtocolError::new(
                 ErrorCode::PermissionDenied,
                 "this host does not serve the method",
             )))
         }
 
-        /// The answer to `backup.checkpoint`, as the script says: a box made from the functions the
-        /// host's handler makes its own with, the signing transcript of the proof's object and the
-        /// sealing of a stored envelope, never a second copy of the format.
-        async fn checkpoint(&self, request: &Request) -> Option<Outcome> {
+        /// What the host answers `backup.checkpoint` with, as the script says: a box made from the
+        /// functions the host's handler makes its own with, the signing transcript of the proof's
+        /// object and the sealing of a stored envelope, never a second copy of the format.
+        fn checkpoint(&self, request: &Request) -> Prepared {
+            let answered = |outcome| Prepared::answered(request.request_id, outcome);
             let Ok(ask) = request.params.to_typed::<BackupCheckpointParams>() else {
-                return Some(Outcome::Error(ProtocolError::new(
+                return answered(Outcome::Error(ProtocolError::new(
                     ErrorCode::InvalidArgument,
                     "the ask names no challenge and no reply key",
                 )));
             };
             let mut step = self.script.lock().expect("the script").clone();
+            let mut holds = 0;
             while let Step::Held(held) = step {
-                self.holds
-                    .acquire()
-                    .await
-                    .expect("the holds stay open")
-                    .forget();
+                holds += 1;
                 step = *held;
             }
             let proven = |held: Option<HostCheckpoint>| {
@@ -3661,7 +3758,7 @@ pub mod scripted {
                     ),
                 })
             };
-            Some(match step {
+            let outcome = match step {
                 Step::Checkpoint(held) => proven(Some(held)),
                 Step::NothingPublished => proven(None),
                 Step::Unproven(form, named) => {
@@ -3679,17 +3776,21 @@ pub mod scripted {
                             EndpointKey::from_bytes([0x5B; 32]),
                             named.clone(),
                         ),
-                        Form::Checkpoint => (
-                            &self.envelope,
-                            ask.challenge,
-                            self.endpoint_id,
-                            HostCheckpoint {
-                                backup_generation: BackupGeneration::new(
-                                    named.backup_generation.get() + 1,
-                                ),
-                                ..named.clone()
-                            },
-                        ),
+                        Form::Checkpoint => {
+                            // Another checkpoint of the same archive and generation: its manifest
+                            // hash differs, which holds at every generation.
+                            let mut hash = *named.encrypted_manifest_hash.as_bytes();
+                            hash[31] ^= 0xFF;
+                            (
+                                &self.envelope,
+                                ask.challenge,
+                                self.endpoint_id,
+                                HostCheckpoint {
+                                    encrypted_manifest_hash: Digest256::from_bytes(hash),
+                                    ..named.clone()
+                                },
+                            )
+                        }
                         Form::Key => (&stranger, ask.challenge, self.endpoint_id, named.clone()),
                     };
                     ok(&BackupCheckpointResult {
@@ -3706,72 +3807,117 @@ pub mod scripted {
                     ..a_checkpoint(1, 1)
                 })),
                 Step::Held(_) => unreachable!("every hold was passed above"),
-                Step::Silent => return None,
-                Step::Panic => panic!("the scripted host was scripted to panic"),
-            })
+                Step::Silent => {
+                    return Prepared {
+                        holds,
+                        answer: None,
+                        panics: false,
+                    };
+                }
+                Step::Panic => {
+                    return Prepared {
+                        holds,
+                        answer: None,
+                        panics: true,
+                    };
+                }
+            };
+            Prepared {
+                holds,
+                ..answered(outcome)
+            }
         }
 
         /// The answer to a mutation: the completion of a challenge is answered with the method's own
         /// result in one frame, and the challenge stays listed, answered.
-        fn mutate(&self, mutation: &MutationRequest) -> Outcome {
+        ///
+        /// The proof is checked by the product's own function, `verify_confirmation`: the request
+        /// it answers, its channel, the member a channel carries, its expiry, its signer's key
+        /// identifier and its signature. Four things that no product function does for a caller
+        /// outside the host are refused here, as the host refuses them: a proof that presents a
+        /// bootstrap key; a signer that is no owner device; a caller that is not the signer's
+        /// device; another proof for a challenge that has been answered. The same proof again is
+        /// answered with the result it had. What this host does not check: the sweep of challenges
+        /// that ran out, the action that carried the proof (a reused action, a repeat under
+        /// another action), whether the request's display is one the caller may confirm, and the
+        /// environment the mutation targets.
+        fn mutate(&self, mutation: &MutationRequest, caller: DeviceId) -> Outcome {
+            let refused = |code, why: &str| Outcome::Error(ProtocolError::new(code, why));
+            let required = |why: &str| refused(ErrorCode::OwnerConfirmationRequired, why);
             if mutation.method.as_str() != Method::OwnerConfirmationComplete.entry().name {
-                return Outcome::Error(ProtocolError::new(
+                return refused(
                     ErrorCode::PermissionDenied,
                     "this host does not serve the method",
-                ));
+                );
             }
             let Ok(params) = mutation
                 .params
                 .to_typed::<OwnerConfirmationCompleteParams>()
             else {
-                return Outcome::Error(ProtocolError::new(
-                    ErrorCode::InvalidArgument,
-                    "the completion names no proof",
-                ));
+                return refused(ErrorCode::InvalidArgument, "the completion names no proof");
             };
-            let id = params.proof.request.confirmation_id;
+            if params.bootstrap_signer.is_present() {
+                return required("only a bootstrap proof presents its own key");
+            }
+            let proof = &params.proof;
+            let id = proof.request.confirmation_id;
             let mut book = self.book();
             let Some(listed) = book
                 .pending
-                .iter_mut()
-                .find(|listed| listed.request.confirmation_id == id)
-            else {
-                return Outcome::Error(ProtocolError::new(
-                    ErrorCode::OwnerConfirmationRequired,
-                    "the proof answers no outstanding challenge",
-                ));
-            };
-            listed.answered = true;
-            let existing = book
-                .completed
                 .iter()
-                .find(|done| done.confirmation_id == id)
-                .cloned();
-            let result = existing.unwrap_or_else(|| OwnerConfirmationCompleteResult {
-                confirmation_id: id,
-                channel: params.proof.channel,
-                answered_at_ms: TimestampMs::new(kr_ipc::now_ms().get()),
-            });
-            if !book.completed.contains(&result) {
-                book.completed.push(result.clone());
+                .position(|listed| listed.request.confirmation_id == id)
+            else {
+                return required("that challenge is not outstanding on this host");
+            };
+            let Some(owner) = self.directory.signer(proof.signer_key_id) else {
+                return required("the signer is not an owner device of this host");
+            };
+            if owner.device_id != caller {
+                return required("a device completes the confirmations it signed itself");
             }
+            if let Err(error) = verify_confirmation(
+                &self.clock,
+                &book.pending[listed].request,
+                proof,
+                &Verifier::Key(owner.authorisation),
+                HostEnrolment::Enrolled,
+            ) {
+                return refused(error.code(), &error.to_string());
+            }
+            if let Some((taken, result)) = book
+                .answered
+                .iter()
+                .find(|(taken, _)| taken.request.confirmation_id == id)
+            {
+                return if taken == proof {
+                    ok(result)
+                } else {
+                    required("that challenge has already been answered with another proof")
+                };
+            }
+            book.pending[listed].answered = true;
+            let result = OwnerConfirmationCompleteResult {
+                confirmation_id: id,
+                channel: proof.channel,
+                answered_at_ms: TimestampMs::new(kr_ipc::now_ms().get()),
+            };
+            book.answered.push((proof.clone(), result.clone()));
             ok(&result)
         }
 
-        /// The frame that answers `frame`, if the host answers it.
-        async fn answer(&self, frame: ControlFrame) -> Option<ControlFrame> {
+        /// What the host answers `frame` with, decided when the host reads it, or none when `frame`
+        /// is no request and no mutation. `caller` is the device the connection was authenticated
+        /// as.
+        fn prepare(&self, frame: &ControlFrame, caller: DeviceId) -> Option<(String, Prepared)> {
             match frame {
-                ControlFrame::Request(request) => {
-                    let outcome = self.read(&request).await?;
-                    Some(ControlFrame::Response(Response {
-                        request_id: request.request_id,
-                        outcome,
-                    }))
-                }
-                ControlFrame::Mutation(mutation) => Some(ControlFrame::Response(Response {
-                    request_id: mutation.request_id,
-                    outcome: self.mutate(&mutation),
-                })),
+                ControlFrame::Request(request) => Some((
+                    request.method.as_str().to_owned(),
+                    self.read(request, caller),
+                )),
+                ControlFrame::Mutation(mutation) => Some((
+                    mutation.method.as_str().to_owned(),
+                    Prepared::answered(mutation.request_id, self.mutate(mutation, caller)),
+                )),
                 _ => None,
             }
         }
@@ -3829,21 +3975,34 @@ pub mod scripted {
     }
 
     /// Takes connections until the endpoint closes. Each is served by a task of its own, which this
-    /// one owns: when this ends, so do they.
+    /// one owns and collects as each ends: a panic of one is recorded for the case that owns the
+    /// host, and when this task ends it has joined every task it started.
     async fn serve(endpoint: iroh::Endpoint, identity: Arc<LocalIdentity>, shared: Arc<Shared>) {
         let mut connections = tokio::task::JoinSet::new();
-        while let Some(incoming) = endpoint.accept().await {
-            connections.spawn(serve_connection(
-                incoming,
-                Arc::clone(&identity),
-                Arc::clone(&shared),
-            ));
+        loop {
+            tokio::select! {
+                incoming = endpoint.accept() => {
+                    let Some(incoming) = incoming else { break };
+                    connections.spawn(serve_connection(
+                        incoming,
+                        Arc::clone(&identity),
+                        Arc::clone(&shared),
+                    ));
+                }
+                Some(ended) = connections.join_next(), if !connections.is_empty() => {
+                    shared.settle(ended);
+                }
+            }
+        }
+        while let Some(ended) = connections.join_next().await {
+            shared.settle(ended);
         }
     }
 
     /// Serves one connection: the handshake, then the frames of its control stream until it ends.
-    /// A request is answered by a task of its own, so that one the host holds or never answers
-    /// stops nothing else on the connection, and the end of the connection is seen at once.
+    /// Each frame is answered before the next is read, as a host does, so a request that the host
+    /// holds holds the frames behind it on its connection. The end of the connection is seen at
+    /// once, also while an answer is held.
     async fn serve_connection(
         incoming: iroh::endpoint::Incoming,
         identity: Arc<LocalIdentity>,
@@ -3882,48 +4041,81 @@ pub mod scripted {
             .open
             .lock()
             .expect("the connections")
-            .push((number, connection));
-        let served = Served {
+            .push((number, connection.clone()));
+        let _served = Served {
             shared: Arc::clone(&shared),
             connection: number,
             device_id,
         };
         shared.note(number, device_id, Event::Began);
         let mut reader = authorised.control_reader;
-        let writer = Arc::new(tokio::sync::Mutex::new(authorised.control_writer));
-        let mut answers = tokio::task::JoinSet::new();
+        let mut writer = authorised.control_writer;
         loop {
             let frame = match reader.read_message::<ControlFrame>().await {
                 Ok(Some(frame)) => frame,
                 _ => return,
             };
-            let method = match &frame {
-                ControlFrame::Request(request) => request.method.as_str().to_owned(),
-                ControlFrame::Mutation(mutation) => mutation.method.as_str().to_owned(),
-                _ => continue,
+            // What the host answers is decided here, before the log shows the request.
+            let Some((method, prepared)) = shared.prepare(&frame, device_id) else {
+                continue;
             };
-            shared.note(served.connection, served.device_id, Event::Asked(method));
-            let (shared, writer) = (Arc::clone(&shared), Arc::clone(&writer));
-            answers.spawn(async move {
-                if let Some(answer) = shared.answer(frame).await {
-                    let _ = writer.lock().await.write_message(&answer).await;
+            shared.note(number, device_id, Event::Asked(method.clone()));
+            assert!(!prepared.panics, "the scripted host was scripted to panic");
+            for _ in 0..prepared.holds {
+                if let Ok(permit) = shared.holds.try_acquire() {
+                    permit.forget();
+                    continue;
                 }
-            });
+                shared.note(number, device_id, Event::Withheld(method.clone()));
+                tokio::select! {
+                    permit = shared.holds.acquire() => {
+                        permit.expect("the holds stay open").forget();
+                    }
+                    _ = connection.closed() => return,
+                }
+            }
+            let Some(answer) = prepared.answer else {
+                shared.note(number, device_id, Event::Withheld(method));
+                continue;
+            };
+            if writer.write_message(&answer).await.is_err() {
+                return;
+            }
         }
     }
 
     /// A host this computer owns, scripted by the case.
+    ///
+    /// It answers each frame of a connection before it reads the next, as a host does, and decides
+    /// what it answers when it reads the frame, before its log shows the frame. It checks a
+    /// completion as the host's own confirmation check does (see `Shared::mutate`), and does not
+    /// spend a challenge: an answered one stays listed for good, where a host drops it once spent.
+    /// It does not sweep challenges that ran out. A connection that it accepted for an identity
+    /// that `pair` replaced is no owner's: it is refused `owner.confirmation.pending`, and a proof
+    /// carried on it is refused. A panic of one of its tasks fails the case that owns it, at the
+    /// case's next look at the host (`until`, `log`, `asked`) or at `stop`.
     pub struct ScriptedHost {
         /// This computer's record of it, as the device it was started for.
         pub record: PairedHost,
         shared: Arc<Shared>,
         endpoint: iroh::Endpoint,
-        serving: tokio::task::JoinHandle<()>,
+        /// The task that takes connections and has joined every task it started when it ends.
+        serving: Option<tokio::task::JoinHandle<()>>,
+    }
+
+    impl Drop for ScriptedHost {
+        /// A host dropped without `stop` is cancelled with the tasks it started.
+        fn drop(&mut self) {
+            if let Some(serving) = self.serving.take() {
+                serving.abort();
+            }
+        }
     }
 
     impl ScriptedHost {
         /// Starts a host on the loopback network that takes the device holding `device_keys` for its
-        /// owner, and answers nothing until the case scripts it.
+        /// owner. Until the case scripts it, it answers `host.info`, lists no challenge, and answers
+        /// `backup.checkpoint` that it has published nothing, in a box that proves it.
         pub async fn start(device_keys: &DeviceKeys, name: &str) -> Self {
             let host_keys = DeviceKeys::generate().expect("keys");
             let config = kr_transport::config::EndpointConfig {
@@ -3949,15 +4141,22 @@ pub mod scripted {
                 environment_id: EnvironmentId::new(kr_ipc::new_uuid()),
                 directory: Directory::default(),
                 script: Mutex::new(Step::NothingPublished),
+                listing: Mutex::new(Pending::Lists),
                 holds: tokio::sync::Semaphore::new(0),
                 numbered: AtomicU64::new(0),
                 log: Mutex::new(Vec::new()),
                 noted: tokio::sync::Notify::new(),
                 open: Mutex::new(Vec::new()),
                 book: Mutex::new(Book::default()),
+                clock: DeviceClock::current().expect("a clock"),
+                faults: Mutex::new(Vec::new()),
             });
             shared.pair(device_keys, device_id);
-            let serving = tokio::spawn(serve(endpoint.clone(), identity, Arc::clone(&shared)));
+            let serving = Some(tokio::spawn(serve(
+                endpoint.clone(),
+                identity,
+                Arc::clone(&shared),
+            )));
             let mut network_config = config.to_network_config().expect("a configuration");
             network_config.direct_addresses = endpoint
                 .bound_sockets()
@@ -4048,16 +4247,23 @@ pub mod scripted {
 
         /// What the host answered the completions it took with, in order.
         pub fn completions(&self) -> Vec<OwnerConfirmationCompleteResult> {
-            self.shared.book().completed.clone()
+            self.shared
+                .book()
+                .answered
+                .iter()
+                .map(|(_, result)| result.clone())
+                .collect()
         }
 
         /// Everything the host saw, in order.
         pub fn log(&self) -> Vec<Seen> {
+            self.shared.check();
             self.shared.entries().clone()
         }
 
         /// The lines of the log that are requests for `method`, in order.
         pub fn asked(&self, method: Method) -> Vec<Seen> {
+            self.shared.check();
             self.shared
                 .entries()
                 .iter()
@@ -4067,27 +4273,34 @@ pub mod scripted {
         }
 
         /// Scripts what the host answers `owner.confirmation.pending` with from now on.
-        pub fn script_pending(&self, _pending: Pending) {}
+        pub fn script_pending(&self, pending: Pending) {
+            *self.shared.listing.lock().expect("the listing") = pending;
+        }
 
         /// Waits until the log is one `wanted` accepts. It decides by what was logged and wakes
         /// when more is, so it ends when the line is logged and never by a time. `what` names the
         /// wait in the failure that the watchdog gives.
         pub async fn until(&self, what: &str, wanted: impl Fn(&[Seen]) -> bool) {
-            tokio::time::timeout(WATCHDOG, async {
+            let reached = tokio::time::timeout(WATCHDOG, async {
                 loop {
                     let noted = self.shared.noted.notified();
                     tokio::pin!(noted);
                     noted.as_mut().enable();
-                    if wanted(&self.shared.entries()) {
+                    self.shared.check();
+                    // `wanted` sees a copy, so that it may look at the host itself.
+                    let log = self.shared.entries().clone();
+                    if wanted(&log) {
                         return;
                     }
                     noted.await;
                 }
             })
-            .await
-            .unwrap_or_else(|_| {
-                panic!("the scripted host's log did not reach {what} within the watchdog")
-            });
+            .await;
+            assert!(
+                reached.is_ok(),
+                "the scripted host's log did not reach {what} within the watchdog; its last lines:\n{}",
+                self.shared.last_lines(8)
+            );
         }
 
         /// Waits until the host has completed `count` handshakes.
@@ -4138,15 +4351,23 @@ pub mod scripted {
             }
         }
 
-        /// Stops the host and ends its connections.
-        pub async fn stop(self) {
-            self.serving.abort();
+        /// Stops the host: ends its connections and waits until the tasks that served them have
+        /// ended. A panic of one of them fails the case here.
+        pub async fn stop(mut self) {
             self.endpoint.close().await;
+            if let Some(serving) = self.serving.take()
+                && let Err(error) = serving.await
+                && error.is_panic()
+            {
+                std::panic::resume_unwind(error.into_panic());
+            }
+            self.shared.check();
         }
     }
 
     /// This computer as the owner of `host`: the owner's keys in its store and its record of the
-    /// host, whose connections go through the device's own link.
+    /// host, whose connections go through the device's own link. The device reports its changes
+    /// to no one, so nothing it holds refers back to it, and it ends when the case drops it.
     pub fn owner_device(
         host: &ScriptedHost,
         owner_keys: &DeviceKeys,
@@ -4154,12 +4375,21 @@ pub mod scripted {
     ) -> Arc<Device> {
         let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
         store_device_keys(&*secrets, "device", owner_keys).expect("the owner's keys are kept");
-        let device = super::device(
+        let device = Device::with(
             data,
-            secrets,
-            Arc::new(NoRoom),
-            &Arc::new(Capture::default()),
-        );
+            Parts {
+                secrets,
+                room: Arc::new(NoRoom),
+                bind: Some(loopback()),
+                clock: Arc::new(DeviceClock::current().expect("a clock")),
+                link: None,
+                managed: None,
+                leases: None,
+            },
+            || {},
+        )
+        .expect("the device opens");
+        device.start();
         device
             .pairing()
             .hosts
