@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kr_client::services::matrix::reader::{MatrixReader, Observed, Pace, Parts, Seen, Wall};
-use kr_client::services::matrix::{self, Pins, Unread, record};
+use kr_client::services::matrix::{self, Pins, Refusal, Unread, record};
 use kr_client::services::{ServiceFuture, ServiceHeader, ServiceHttp, ServiceHttpAnswer};
 use kr_crypto::keys::AuthorisationKeyPair;
 use kr_protocol::hello::{PACKAGE_VERSION, PackageVersion};
@@ -104,12 +104,24 @@ impl Pace for HeldPace {
 }
 
 /// The stand-in's transport, which holds the read of the matrix after it began until the test lets
-/// it go.
+/// it go, and says when the answer was given to the reader.
 #[derive(Debug)]
 struct HeldRead {
     inner: Arc<ServiceWeb>,
     begun: Notify,
     release: Notify,
+    answered: Notify,
+}
+
+impl HeldRead {
+    fn of(inner: &Arc<ServiceWeb>) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::clone(inner),
+            begun: Notify::new(),
+            release: Notify::new(),
+            answered: Notify::new(),
+        })
+    }
 }
 
 impl ServiceHttp for HeldRead {
@@ -130,7 +142,9 @@ impl ServiceHttp for HeldRead {
         Box::pin(async move {
             self.begun.notify_one();
             self.release.notified().await;
-            self.inner.get_json(url, headers).await
+            let answer = self.inner.get_json(url, headers).await;
+            self.answered.notify_one();
+            answer
         })
     }
 }
@@ -330,11 +344,7 @@ impl Drop for Owner {
 #[tokio::test]
 async fn the_reader_holds_its_owner_through_a_read_and_its_write_and_lets_go_before_it_waits() {
     let rig = Rig::publishing(&supporting("7"));
-    let held = Arc::new(HeldRead {
-        inner: Arc::clone(&rig.web),
-        begun: Notify::new(),
-        release: Notify::new(),
-    });
+    let held = HeldRead::of(&rig.web);
     let reader = rig.reader(Arc::clone(&held) as _);
     let mut passes = reader.passes();
 
@@ -394,6 +404,135 @@ async fn the_reader_holds_its_owner_through_a_read_and_its_write_and_lets_go_bef
         1,
         "nothing was read at the next turn"
     );
+}
+
+/// KR-REQ-17.46: the owner is held until the write of the copy is done, and not only until the
+/// write is started. The test takes the one thread that blocking work runs on, so the write cannot
+/// begin: the reader has its answer and the owner is alive, with no file, until the test lets the
+/// thread go.
+#[test]
+fn the_owner_is_held_while_its_copy_waits_to_be_written() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let rig = Rig::publishing(&supporting("7"));
+        let held = HeldRead::of(&rig.web);
+        let reader = rig.reader(Arc::clone(&held) as _);
+        let mut passes = reader.passes();
+
+        let (taken, is_taken) = tokio::sync::oneshot::channel();
+        let (let_go, waiting) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = taken.send(());
+            let _ = waiting.recv();
+        });
+        is_taken
+            .await
+            .expect("the thread of blocking work is taken");
+
+        let dropped = Arc::new(Mutex::new(None));
+        let owner = Arc::new(Owner {
+            kept: rig.kept_file(),
+            pace: Arc::clone(&rig.pace),
+            dropped: Arc::clone(&dropped),
+        });
+        let weak = Arc::downgrade(&owner);
+        let (gone_sender, mut gone) = watch::channel(());
+        reader.run(move || {
+            let _held_until_the_source_goes = &gone_sender;
+            let owner = weak.upgrade()?;
+            Some(Wall::new(NOW_MS, owner))
+        });
+        tokio::select! {
+            () = held.begun.notified() => {}
+            _ = gone.changed() => {}
+        }
+        let weak = Arc::downgrade(&owner);
+        drop(owner);
+
+        // The reader runs on this thread: once the answer is given it goes on until it can go no
+        // further, which is the write that waits for the thread of blocking work.
+        held.release.notify_one();
+        held.answered.notified().await;
+        assert_eq!(
+            weak.strong_count(),
+            1,
+            "the reader holds the owner while its copy waits to be written"
+        );
+        assert!(
+            dropped.lock().expect("what was seen").is_none() && !rig.kept_file().is_file(),
+            "the copy is not written and the owner is not gone"
+        );
+        assert!(
+            rig.pace.waits().is_empty() && !passes.has_changed().expect("the reader runs"),
+            "the reader does not ask to wait before the copy is written"
+        );
+
+        let_go.send(()).expect("the thread is waiting");
+        blocker.await.expect("the thread is let go");
+        tokio::select! {
+            _ = passes.changed() => {}
+            _ = gone.changed() => {}
+        }
+        assert_eq!(
+            dropped.lock().expect("what was seen").take(),
+            Some(Dropped {
+                file_kept: true,
+                waits_asked: 0,
+            }),
+            "the owner goes after the copy is written and before the reader asks to wait"
+        );
+    });
+}
+
+/// KR-REQ-17.46: the end of a read reports what the read met: that the service did not give a
+/// matrix, or that what it gave was not accepted. The host writes its line from this.
+#[tokio::test]
+async fn the_end_of_a_read_reports_what_it_met_whether_it_failed_or_was_refused() {
+    let stranger = AuthorisationKeyPair::generate().expect("a key pair");
+    for (withdrawn, met) in [
+        (
+            true,
+            Observed {
+                unread: Some(Unread::NoMatrix),
+                ..Observed::default()
+            },
+        ),
+        (
+            false,
+            Observed {
+                refused: Some(Refusal::Signature),
+                ..Observed::default()
+            },
+        ),
+    ] {
+        let rig = Rig::publishing(&supporting("7"));
+        if withdrawn {
+            rig.web.withdraw_release_matrix();
+        } else {
+            rig.web.publish_release_matrix(
+                &serde_json::to_vec(&signed_release_matrix(&supporting("7"), &stranger))
+                    .expect("a reply"),
+            );
+        }
+        let reader = rig.reader(Arc::clone(&rig.web) as _);
+        let mut passes = reader.passes();
+        let (wall, mut source) = source_for(1);
+        reader.run(wall);
+        tokio::select! {
+            _ = passes.changed() => {}
+            _ = source.gone.changed() => {}
+        }
+        let seen = rig.seen.lock().expect("what was seen").clone();
+        assert_eq!(
+            seen.iter().map(|seen| seen.observed).collect::<Vec<_>>(),
+            [met],
+            "withdrawn {withdrawn}: the end of the read carries what it met"
+        );
+    }
 }
 
 /// The copy of a matrix that a build read and kept, signed by `key`.

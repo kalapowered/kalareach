@@ -497,3 +497,26 @@ fn compose(
     };
     (DoctorStatus::Ok, detail.stated(saved), None)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::HeldTimer;
+
+    /// KR-REQ-17.46: the pace asks the timer for its wait when `sleep` is called, before anything
+    /// polls the wait it returns. The reader asks for its wait before it counts the pass, and a
+    /// held timer must have the wait by then.
+    #[test]
+    fn the_daemons_pace_asks_the_timer_for_its_wait_when_it_is_asked_for() {
+        let timer = HeldTimer::held();
+        let pace = DaemonPace(Arc::clone(&timer) as Arc<dyn Timer>);
+        let wait = Duration::from_secs(90);
+        let sleeping = pace.sleep(wait);
+        assert_eq!(
+            timer.asked_for(),
+            vec![wait],
+            "the wait is asked for before anything polls it"
+        );
+        drop(sleeping);
+    }
+}

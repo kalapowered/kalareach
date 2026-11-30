@@ -1113,6 +1113,58 @@ async fn the_matrix_is_read_at_start_and_on_its_schedule() {
     rig.served.web().release_held();
 }
 
+/// Waits until at most `holders` hold the daemon, as the harness waits for a stopped daemon to go:
+/// its other holders let go at their next turns. Panics when the daemon is held that long after.
+async fn until_held_by_at_most(held: impl Fn() -> usize, holders: usize) {
+    let deadline =
+        std::time::Instant::now() + kr_controller::testing::ENVIRONMENT_HANDOVER_DEADLINE;
+    while held() > holders {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the daemon is still held in {} places",
+            held()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// KR-REQ-17.46: the reader's task holds the daemon through a read and lets go of it once the copy
+/// is written, whatever else holds it. The daemon is stopped while the service holds a read: the
+/// read alone keeps the daemon until the answer is given, and the daemon goes when the read ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_holds_the_daemon_until_its_copy_is_written_and_lets_go_before_the_reader_waits() {
+    let rig = Rig::start(Some(&supporting("2"))).await;
+    let daemon = Arc::downgrade(rig.host.controller());
+    let mut passes = rig.passes_of_the_matrix();
+
+    // The next read reaches the service, which holds its answer.
+    rig.served.web().fail(MATRIX, 1, Moment::Gate);
+    rig.matrix_timer.advance(PERIOD);
+    rig.matrix_timer.release_held();
+    tokio::time::timeout(
+        Duration::from_secs(180),
+        rig.served.web().requests_reach(MATRIX, 2),
+    )
+    .await
+    .expect("the read reaches the service");
+
+    let Rig { host, served, .. } = rig;
+    host.stop().await;
+    until_held_by_at_most(|| daemon.strong_count(), 1).await;
+    assert_eq!(
+        daemon.strong_count(),
+        1,
+        "the read holds the daemon after everything else has let it go"
+    );
+
+    served.web().release_held();
+    tokio::time::timeout(Duration::from_secs(180), passes.wait_for(|made| *made >= 2))
+        .await
+        .expect("the reader finishes the read")
+        .expect("the reader runs");
+    until_held_by_at_most(|| daemon.strong_count(), 0).await;
+}
+
 /// KR-REQ-17.46: `kr doctor` reads the matrix when the held copy is older than a quarter of an
 /// hour, never twice at once, and a read that ends in an accepted reply makes the copy recent, so
 /// the next doctor asks for none.
