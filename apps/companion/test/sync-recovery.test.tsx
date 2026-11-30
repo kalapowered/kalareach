@@ -161,7 +161,7 @@ const ANOTHER_BACKUP = (who: string, look: string): string =>
 
 /** The way that exists under each of those sentences. */
 const THE_WAY = (short: string): string =>
-  `On a host computer, kr backup restore restores under the recovery bundle's own record only, and it does not use what ${short} reported. It checks the publication's writer and signature, the hashes of the manifest and of every object, and the bundle's record; with --accept-older N it restores that one older generation. When you confirm its plan it writes the files, then records the generation it restored in the bundle.`
+  `On a host computer, kr backup restore restores under the recovery bundle's own record only, and it does not use what ${short} reported. It checks the publication's writer and signature, the hashes of the manifest and of every object, and the bundle's record; with --accept-older N it restores that one older generation if the recovery bundle records a checkpoint for the archive, and refuses, saying there is nothing to accept past, if it records none. When you confirm its plan it writes the files, then records the generation it restored in the bundle.`
 
 /** An archive the service offers no generation of, for the reason given in `fields`. */
 function withheldArchive(suffix: string, fields: Partial<RecoveryArchive>): RecoveryArchive {

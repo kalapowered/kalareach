@@ -325,7 +325,7 @@ export function describeRestoreCommand(archive: RecoveryArchive): string | null 
     return null
   }
   const { short } = hostWords(archive.host)
-  return `On a host computer, kr backup restore restores under the recovery bundle's own record only, and it does not use what ${short} reported. It checks the publication's writer and signature, the hashes of the manifest and of every object, and the bundle's record; with --accept-older N it restores that one older generation. When you confirm its plan it writes the files, then records the generation it restored in the bundle.`
+  return `On a host computer, kr backup restore restores under the recovery bundle's own record only, and it does not use what ${short} reported. It checks the publication's writer and signature, the hashes of the manifest and of every object, and the bundle's record; with --accept-older N it restores that one older generation if the recovery bundle records a checkpoint for the archive, and refuses, saying there is nothing to accept past, if it records none. When you confirm its plan it writes the files, then records the generation it restored in the bundle.`
 }
 
 /** The summary of the fold that holds the way beneath an archive: it says what the way is for. */
