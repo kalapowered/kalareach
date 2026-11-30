@@ -3046,6 +3046,53 @@ mod tests {
         assert!(launch.system_memory_limit);
     }
 
+    /// KR-REQ-22.04: a daemon starts the description process of the installation's own folder, the
+    /// one beside its worker program, in this environment's state directory and with this
+    /// environment's runtime directory, and the files the process downloads stay in a directory
+    /// inside that state directory. The daemon of an installation inside a WSL2 distribution is
+    /// this daemon, so that installation runs its own process, as a Linux host does.
+    ///
+    /// The case builds the host's setup on a started controller and reads it: it starts no
+    /// description process and runs nothing inside a WSL2 distribution.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_description_process_is_the_installations_own_and_runs_in_this_environments_directories()
+     {
+        let temp = kr_ipc::testing::TempHost::create();
+        let installation = temp.root().join("installation");
+        let setup = ControllerSetup {
+            worker_program: installation.join("kr-worker"),
+            ..crate::service::a_floor_owed_its_record::setup(&temp)
+        };
+        let environment = temp.environment();
+        let controller = crate::service::Controller::start(setup)
+            .await
+            .expect("the daemon starts");
+
+        let built = controller.description_host_setup(controller.description_settings());
+
+        assert_eq!(
+            built.launch.program,
+            installation.join("kr-describe-inference"),
+            "the program is the installation's own, beside the worker"
+        );
+        assert_eq!(
+            built.launch.arguments,
+            [
+                std::ffi::OsString::from("--runtime-dir"),
+                environment.runtime_dir().as_os_str().to_owned()
+            ],
+            "the process is given this environment's runtime directory"
+        );
+        assert_eq!(built.launch.working_directory, environment.state_dir());
+        assert!(
+            built.launch.models.starts_with(environment.state_dir()),
+            "the model directory is inside this environment's state directory: {:?}",
+            built.launch.models
+        );
+        assert_ne!(built.launch.models, environment.state_dir());
+        assert_eq!(built.state_dir, environment.state_dir());
+    }
+
     /// While the record needs nothing of privacy mode's tick, the tick has no period
     /// of its own: it waits for the record to say it changed, however long that is, and begins a
     /// new period from the pass that wake makes. Otherwise it waits for its next period.
