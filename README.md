@@ -18,6 +18,9 @@ code under the Apache License 2.0, and the scripts keep their headers. `fixtures
 holds three test-vector files of the Wycheproof project, unchanged and under the Apache License 2.0,
 with that licence's text beside them.
 
+The Kala typeface, in `apps/companion/src/assets/Kala.woff` and `Kala.woff2`, is an original work
+of KalaReach contributors and is licensed under this repository's BSD 3-Clause License.
+
 ## Repository layout
 
 This is both a Cargo and a pnpm workspace.
