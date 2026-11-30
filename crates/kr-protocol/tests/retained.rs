@@ -544,9 +544,12 @@ fn a_worker_of_the_retained_level_is_neither_sent_nor_sends_the_submission_membe
 
     // The claim of an offer is the frame the retained level reads, byte for byte.
     let offer = a_draft_question(a_claim(false));
-    let written = level
-        .encode(&offer, &limits())
-        .expect("a claim without the flag is written for the level");
+    let written = level.encode(&offer, &limits());
+    assert!(
+        written.is_ok(),
+        "a claim without the flag is written for the level: {written:?}"
+    );
+    let written = written.expect("written for the level");
     assert_eq!(
         written,
         Level::this().encode(&offer, &limits()).expect("written"),

@@ -1627,9 +1627,12 @@ fn a_worker_reads_the_text_and_the_facts_of_the_draft_its_prompt_sent_from_one_r
     let (big, _) = sent_draft(&harness, &long, &[]);
     let whole = harness
         .service
-        .insertion_submission(&harness.actor, session(), big.draft_id)
-        .expect("a text that fits the reply is served whole");
-    assert_eq!(whole.text.len(), long.len());
+        .insertion_submission(&harness.actor, session(), big.draft_id);
+    assert!(
+        whole.is_ok(),
+        "a text that fits the reply is served whole: {whole:?}"
+    );
+    assert_eq!(whole.expect("served").text.len(), long.len());
 }
 
 /// KR-REQ-24.09: the submission read is refused for a draft no prompt has sent, for another actor's
