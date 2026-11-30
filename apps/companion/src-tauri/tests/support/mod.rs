@@ -3357,3 +3357,571 @@ impl Companion {
         .expect("the page is told of the host chosen");
     }
 }
+
+/// A host this computer owns, scripted by the case that starts it.
+///
+/// It takes each connection a paired device makes, completes the authorised handshake, serves the
+/// frames of the control stream and answers as its script says: what the owner's watcher asks of a
+/// host (`host.info`, the owner's pending confirmations and their completion) and the backup
+/// checkpoint a host reports (`backup.checkpoint`), by a script the case changes between visits.
+/// It logs each connection's beginning and end and each request.
+pub mod scripted {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::Instant;
+
+    use companion_tauri::device::Device;
+    use kr_client::pairing::paired::PairedHost;
+    use kr_crypto::connect::PairedPeer;
+    use kr_crypto::keys::DeviceKeys;
+    use kr_crypto::store::{MemoryStore, SecretStore, store_device_keys};
+    use kr_protocol::backup_checkpoint::HostCheckpoint;
+    use kr_protocol::confirmation::{
+        ConfirmationDisplay, OwnerConfirmationCompleteResult, PendingConfirmation,
+    };
+    use kr_protocol::envelope::{ControlFrame, MutationRequest, Outcome, Request, Response};
+    use kr_protocol::error::{ErrorCode, ProtocolError};
+    use kr_protocol::ids::{
+        ArchiveId, BackupGeneration, BootEpoch, BuildId, ClockEpoch, ConfirmationId, DeviceId,
+        DeviceKeyRevision, EnvironmentId, GrantId,
+    };
+    use kr_protocol::invitation::{InviteGrantKind, InviteModeKind, issuance_digest};
+    use kr_protocol::method::Method;
+    use kr_protocol::pairing::{OwnerConfirmationRequest, SensitiveAction};
+    use kr_protocol::rights::ActionRight;
+    use kr_protocol::scalars::{Digest256, EndpointKey, Nullable, TimestampMs, Uuid};
+    use kr_protocol::service::GatewayOrigin;
+    use kr_transport::handshake::{
+        Admitted, HostEpochs, LocalIdentity, PairedDirectory, accept as accept_handshake,
+    };
+
+    use super::{Capture, NoRoom, WATCHDOG, loopback};
+
+    /// A checkpoint of the archive that `archive` names, at `generation`. Its manifest hash is one
+    /// value for each pair.
+    pub fn a_checkpoint(archive: u8, generation: u64) -> HostCheckpoint {
+        let mut manifest = [archive; 32];
+        manifest[..8].copy_from_slice(&generation.to_be_bytes());
+        HostCheckpoint {
+            service_origin: GatewayOrigin::new("https://storage.example").expect("an origin"),
+            archive_id: ArchiveId::new(Uuid::from_bytes([archive; 16])),
+            backup_generation: BackupGeneration::new(generation),
+            encrypted_manifest_hash: Digest256::from_bytes(manifest),
+        }
+    }
+
+    /// The four ways a box fails to show that the host made the answer for this ask.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Form {
+        /// The box holds the challenge of another ask.
+        AnotherChallenge,
+        /// The box names another endpoint than the host's.
+        AnotherEndpoint,
+        /// The box holds another checkpoint than the answer names.
+        AnotherCheckpoint,
+        /// The box was sealed by a key other than the one the host's record declares.
+        AnotherKey,
+    }
+
+    /// What a scripted host answers `backup.checkpoint` with, until the case scripts another step.
+    #[derive(Clone, Debug)]
+    pub enum Step {
+        /// The checkpoint, in a box that proves it.
+        Checkpoint(HostCheckpoint),
+        /// That the host has published nothing, in a box that proves it.
+        NothingPublished,
+        /// An answer that names the checkpoint, in a box that does not prove it, in the given form.
+        Unproven(Form, HostCheckpoint),
+        /// A refusal as a host of an earlier release gives, which does not serve the method.
+        PermissionDenied,
+        /// An answer that names a checkpoint of generation 0, which no host publishes, in a box that
+        /// proves the rest.
+        Malformed,
+        /// The step it holds, answered when the case releases the ask ([`ScriptedHost::release`]):
+        /// each release lets one held ask through, whenever it comes. The step is the script's at
+        /// the time the ask arrives.
+        Held(Box<Step>),
+        /// The ask is read and never answered.
+        Silent,
+    }
+
+    /// What a scripted host saw on a connection.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Event {
+        /// The connection was accepted and its handshake completed.
+        Began,
+        /// A request or a mutation arrived, named by its method.
+        Asked(String),
+        /// The connection ended, whoever ended it.
+        Ended,
+    }
+
+    /// One line of a scripted host's log.
+    #[derive(Clone, Debug)]
+    pub struct Seen {
+        /// Which connection: they are numbered from 1 in the order they were accepted.
+        pub connection: u64,
+        /// The device the host authenticated on the connection, as the host knew it then.
+        pub device_id: DeviceId,
+        /// What happened.
+        pub event: Event,
+        /// When the host saw it.
+        pub at: Instant,
+    }
+
+    impl Seen {
+        /// The method, when this line is a request.
+        pub fn method(&self) -> Option<&str> {
+            match &self.event {
+                Event::Asked(method) => Some(method),
+                Event::Began | Event::Ended => None,
+            }
+        }
+    }
+
+    /// The devices a scripted host knows, by the endpoint each one connects from. A case changes who
+    /// the host takes an endpoint for, as a host does that pairs a device again.
+    #[derive(Debug, Default)]
+    struct Directory(Mutex<Vec<PairedPeer>>);
+
+    impl PairedDirectory for Directory {
+        fn paired_peer(&self, endpoint_id: &EndpointKey) -> Option<PairedPeer> {
+            self.0
+                .lock()
+                .expect("the directory")
+                .iter()
+                .find(|peer| peer.endpoint_id == *endpoint_id)
+                .copied()
+        }
+    }
+
+    /// The challenges the host holds open for its owner, and what each was answered with.
+    #[derive(Default)]
+    struct Book {
+        pending: Vec<PendingConfirmation>,
+        completed: Vec<OwnerConfirmationCompleteResult>,
+    }
+
+    /// What the connections of one scripted host share with its case.
+    struct Shared {
+        host_device_id: DeviceId,
+        endpoint_id: EndpointKey,
+        environment_id: EnvironmentId,
+        directory: Directory,
+        script: Mutex<Step>,
+        holds: tokio::sync::Semaphore,
+        numbered: AtomicU64,
+        log: Mutex<Vec<Seen>>,
+        noted: tokio::sync::Notify,
+        open: Mutex<Vec<(u64, iroh::endpoint::Connection)>>,
+        book: Mutex<Book>,
+    }
+
+    impl Shared {
+        fn entries(&self) -> MutexGuard<'_, Vec<Seen>> {
+            self.log.lock().expect("the log")
+        }
+
+        fn book(&self) -> MutexGuard<'_, Book> {
+            self.book.lock().expect("the book")
+        }
+
+        fn note(&self, connection: u64, device_id: DeviceId, event: Event) {
+            self.entries().push(Seen {
+                connection,
+                device_id,
+                event,
+                at: Instant::now(),
+            });
+            self.noted.notify_waiters();
+        }
+
+        /// The device `keys` belong to is `device_id` to this host from now on.
+        fn pair(&self, keys: &DeviceKeys, device_id: DeviceId) {
+            let peer = PairedPeer {
+                device_id,
+                device_key_revision: DeviceKeyRevision::new(1),
+                authorisation: *keys.authorisation.public(),
+                endpoint_id: *keys.transport.public(),
+            };
+            let mut directory = self.directory.0.lock().expect("the directory");
+            directory.retain(|known| known.endpoint_id != peer.endpoint_id);
+            directory.push(peer);
+        }
+
+        /// The answer to a read, or none when the host never answers it.
+        async fn read(&self, _request: &Request) -> Option<Outcome> {
+            Some(refused())
+        }
+
+        /// The answer to a mutation.
+        fn mutate(&self, _mutation: &MutationRequest) -> Outcome {
+            refused()
+        }
+
+        /// The frame that answers `frame`, if the host answers it.
+        async fn answer(&self, frame: ControlFrame) -> Option<ControlFrame> {
+            match frame {
+                ControlFrame::Request(request) => {
+                    let outcome = self.read(&request).await?;
+                    Some(ControlFrame::Response(Response {
+                        request_id: request.request_id,
+                        outcome,
+                    }))
+                }
+                ControlFrame::Mutation(mutation) => Some(ControlFrame::Response(Response {
+                    request_id: mutation.request_id,
+                    outcome: self.mutate(&mutation),
+                })),
+                _ => None,
+            }
+        }
+    }
+
+    /// A refusal: the host serves no method.
+    fn refused() -> Outcome {
+        Outcome::Error(ProtocolError::new(
+            ErrorCode::HostNotConfigured,
+            "this host serves no method",
+        ))
+    }
+
+    /// Logs the end of a connection, however its serving ends, and forgets the connection.
+    struct Served {
+        shared: Arc<Shared>,
+        connection: u64,
+        device_id: DeviceId,
+    }
+
+    impl Drop for Served {
+        fn drop(&mut self) {
+            self.shared
+                .open
+                .lock()
+                .expect("the connections")
+                .retain(|(number, _)| *number != self.connection);
+            self.shared
+                .note(self.connection, self.device_id, Event::Ended);
+        }
+    }
+
+    /// Takes connections until the endpoint closes. Each is served by a task of its own, which this
+    /// one owns: when this ends, so do they.
+    async fn serve(endpoint: iroh::Endpoint, identity: Arc<LocalIdentity>, shared: Arc<Shared>) {
+        let mut connections = tokio::task::JoinSet::new();
+        while let Some(incoming) = endpoint.accept().await {
+            connections.spawn(serve_connection(
+                incoming,
+                Arc::clone(&identity),
+                Arc::clone(&shared),
+            ));
+        }
+    }
+
+    /// Serves one connection: the handshake, then the frames of its control stream until it ends.
+    /// A request is answered by a task of its own, so that one the host holds or never answers
+    /// stops nothing else on the connection, and the end of the connection is seen at once.
+    async fn serve_connection(
+        incoming: iroh::endpoint::Incoming,
+        identity: Arc<LocalIdentity>,
+        shared: Arc<Shared>,
+    ) {
+        let Ok(connection) = incoming.await else {
+            return;
+        };
+        let clock: Arc<dyn kr_transport::clock::ContinuousClock> =
+            Arc::new(kr_transport::clock::ManualClock::new());
+        let windows = kr_transport::window::ActionWindowIssuer::new(
+            clock,
+            kr_transport::window::MAX_WINDOW_VALIDITY,
+        );
+        let challenges = Arc::new(Mutex::new(kr_crypto::connect::ChallengeLedger::with_limit(
+            16,
+        )));
+        let Ok(Admitted::Authorised(authorised)) = accept_handshake(
+            &connection,
+            &identity,
+            HostEpochs {
+                boot_epoch: BootEpoch::new(1),
+                clock_epoch: ClockEpoch::new(1),
+            },
+            &shared.directory,
+            &challenges,
+            &windows,
+        )
+        .await
+        else {
+            return;
+        };
+        let number = shared.numbered.fetch_add(1, Ordering::SeqCst) + 1;
+        let device_id = authorised.peer_device_id;
+        shared
+            .open
+            .lock()
+            .expect("the connections")
+            .push((number, connection));
+        let served = Served {
+            shared: Arc::clone(&shared),
+            connection: number,
+            device_id,
+        };
+        shared.note(number, device_id, Event::Began);
+        let mut reader = authorised.control_reader;
+        let writer = Arc::new(tokio::sync::Mutex::new(authorised.control_writer));
+        let mut answers = tokio::task::JoinSet::new();
+        loop {
+            let frame = match reader.read_message::<ControlFrame>().await {
+                Ok(Some(frame)) => frame,
+                _ => return,
+            };
+            let method = match &frame {
+                ControlFrame::Request(request) => request.method.as_str().to_owned(),
+                ControlFrame::Mutation(mutation) => mutation.method.as_str().to_owned(),
+                _ => continue,
+            };
+            shared.note(served.connection, served.device_id, Event::Asked(method));
+            let (shared, writer) = (Arc::clone(&shared), Arc::clone(&writer));
+            answers.spawn(async move {
+                if let Some(answer) = shared.answer(frame).await {
+                    let _ = writer.lock().await.write_message(&answer).await;
+                }
+            });
+        }
+    }
+
+    /// A host this computer owns, scripted by the case.
+    pub struct ScriptedHost {
+        /// This computer's record of it, as the device it was started for.
+        pub record: PairedHost,
+        shared: Arc<Shared>,
+        endpoint: iroh::Endpoint,
+        serving: tokio::task::JoinHandle<()>,
+    }
+
+    impl ScriptedHost {
+        /// Starts a host on the loopback network that takes the device holding `device_keys` for its
+        /// owner, and answers nothing until the case scripts it.
+        pub async fn start(device_keys: &DeviceKeys, name: &str) -> Self {
+            let host_keys = DeviceKeys::generate().expect("keys");
+            let config = kr_transport::config::EndpointConfig {
+                bind_addr: Some(loopback()),
+                ..kr_transport::config::EndpointConfig::default()
+            };
+            let endpoint = kr_transport::endpoint::bind_listener(&config, &host_keys.transport)
+                .await
+                .expect("a listening endpoint");
+            let host_device_id = DeviceId::new(kr_ipc::new_uuid());
+            let device_id = DeviceId::new(kr_ipc::new_uuid());
+            let identity = Arc::new(LocalIdentity::new(
+                host_device_id,
+                DeviceKeyRevision::new(1),
+                *host_keys.transport.public(),
+                host_keys.authorisation.clone(),
+                BuildId::new("kr-test/0").expect("a build"),
+            ));
+            let shared = Arc::new(Shared {
+                host_device_id,
+                endpoint_id: *host_keys.transport.public(),
+                environment_id: EnvironmentId::new(kr_ipc::new_uuid()),
+                directory: Directory::default(),
+                script: Mutex::new(Step::NothingPublished),
+                holds: tokio::sync::Semaphore::new(0),
+                numbered: AtomicU64::new(0),
+                log: Mutex::new(Vec::new()),
+                noted: tokio::sync::Notify::new(),
+                open: Mutex::new(Vec::new()),
+                book: Mutex::new(Book::default()),
+            });
+            shared.pair(device_keys, device_id);
+            let serving = tokio::spawn(serve(endpoint.clone(), identity, Arc::clone(&shared)));
+            let mut network_config = config.to_network_config().expect("a configuration");
+            network_config.direct_addresses = endpoint
+                .bound_sockets()
+                .into_iter()
+                .map(|socket| {
+                    kr_protocol::pairing::NetworkHint::new(socket.to_string()).expect("a hint")
+                })
+                .collect();
+            let record = PairedHost {
+                host_device_id,
+                host_key_revision: DeviceKeyRevision::new(1),
+                host_keys: host_keys.public_keys(),
+                host_endpoint_id: *host_keys.transport.public(),
+                network_config,
+                device_id,
+                grant_id: GrantId::new(kr_ipc::new_uuid()),
+                proposed_grant: kr_pairing::grants::personal_owner_grant(),
+                name: Some(name.to_owned()),
+                paired_at_ms: kr_ipc::now_ms().get(),
+                device_key_revision: DeviceKeyRevision::new(1),
+            };
+            Self {
+                record,
+                shared,
+                endpoint,
+                serving,
+            }
+        }
+
+        /// From now on the host takes the device holding `device_keys` for `device_id`, which
+        /// replaces the identity it had for those keys, as a host does that pairs the device again.
+        /// Returns this computer's record of that pairing, which a connection made with it is
+        /// authenticated as.
+        pub fn pair(&self, device_keys: &DeviceKeys, device_id: DeviceId) -> PairedHost {
+            self.shared.pair(device_keys, device_id);
+            PairedHost {
+                device_id,
+                grant_id: GrantId::new(kr_ipc::new_uuid()),
+                ..self.record.clone()
+            }
+        }
+
+        /// Scripts what the host answers `backup.checkpoint` with from now on.
+        pub fn script(&self, step: Step) {
+            *self.shared.script.lock().expect("the script") = step;
+        }
+
+        /// Lets one held ask through.
+        pub fn release(&self) {
+            self.shared.holds.add_permits(1);
+        }
+
+        /// Makes the host hold a challenge for its owner, as a host does that is asked to issue an
+        /// invitation: one the owner's device can check, and which the host lists until it is spent.
+        /// This host never spends one.
+        pub fn ask_owner(&self) -> ConfirmationId {
+            let grant = crate::net_support::proposal(&[ActionRight::SessionView]);
+            let request = OwnerConfirmationRequest {
+                confirmation_id: ConfirmationId::new(kr_ipc::new_uuid()),
+                action: SensitiveAction::IssueInvitation,
+                action_digest: issuance_digest(
+                    InviteModeKind::Direct,
+                    None,
+                    InviteGrantKind::SessionInvitation,
+                    &grant,
+                )
+                .expect("a digest"),
+                destination_keys: Nullable::null(),
+                destination_rights: grant.actions.clone(),
+                host_device_id: self.shared.host_device_id,
+                host_endpoint_id: self.shared.endpoint_id,
+                nonce: kr_transport::random::fresh_nonce().expect("a nonce"),
+                expires_at_ms: TimestampMs::new(kr_ipc::now_ms().get() + 10 * 60 * 1000),
+            };
+            let confirmation_id = request.confirmation_id;
+            self.shared.book().pending.push(PendingConfirmation {
+                request,
+                display: ConfirmationDisplay::IssueInvitation {
+                    mode: InviteModeKind::Direct,
+                    rendezvous_origin: Nullable::null(),
+                    grant_kind: InviteGrantKind::SessionInvitation,
+                    proposed_grant: grant,
+                },
+                answered: false,
+            });
+            confirmation_id
+        }
+
+        /// What the host answered the completions it took with, in order.
+        pub fn completions(&self) -> Vec<OwnerConfirmationCompleteResult> {
+            self.shared.book().completed.clone()
+        }
+
+        /// Everything the host saw, in order.
+        pub fn log(&self) -> Vec<Seen> {
+            self.shared.entries().clone()
+        }
+
+        /// The lines of the log that are requests for `method`, in order.
+        pub fn asked(&self, method: Method) -> Vec<Seen> {
+            self.shared
+                .entries()
+                .iter()
+                .filter(|seen| seen.method() == Some(method.entry().name))
+                .cloned()
+                .collect()
+        }
+
+        /// Waits until the log is one `wanted` accepts. It decides by what was logged and wakes
+        /// when more is, so it ends when the line is logged and never by a time.
+        pub async fn until(&self, wanted: impl Fn(&[Seen]) -> bool) {
+            tokio::time::timeout(WATCHDOG, async {
+                loop {
+                    let noted = self.shared.noted.notified();
+                    tokio::pin!(noted);
+                    noted.as_mut().enable();
+                    if wanted(&self.shared.entries()) {
+                        return;
+                    }
+                    noted.await;
+                }
+            })
+            .await
+            .expect("the scripted host's log reached what the case waits for");
+        }
+
+        /// Waits until the host has completed `count` handshakes.
+        pub async fn accepted(&self, count: u64) {
+            self.until(|log| {
+                log.iter().filter(|seen| seen.event == Event::Began).count() as u64 >= count
+            })
+            .await;
+        }
+
+        /// Waits until the host has been asked for `method` `count` times.
+        pub async fn until_asked(&self, method: Method, count: usize) {
+            self.until(|log| {
+                log.iter()
+                    .filter(|seen| seen.method() == Some(method.entry().name))
+                    .count()
+                    >= count
+            })
+            .await;
+        }
+
+        /// Waits until the host saw connection `connection` end.
+        pub async fn until_ended(&self, connection: u64) {
+            self.until(|log| {
+                log.iter()
+                    .any(|seen| seen.connection == connection && seen.event == Event::Ended)
+            })
+            .await;
+        }
+
+        /// Ends the connections the host has accepted and that still stand, and no other.
+        pub fn end_connections(&self) {
+            for (_, connection) in self.shared.open.lock().expect("the connections").iter() {
+                connection.close(7_u32.into(), b"the scripted host ended the connection");
+            }
+        }
+
+        /// Stops the host and ends its connections.
+        pub async fn stop(self) {
+            self.serving.abort();
+            self.endpoint.close().await;
+        }
+    }
+
+    /// This computer as the owner of `host`: the owner's keys in its store and its record of the
+    /// host, whose connections go through the device's own link.
+    pub fn owner_device(
+        host: &ScriptedHost,
+        owner_keys: &DeviceKeys,
+        data: &std::path::Path,
+    ) -> Arc<Device> {
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+        store_device_keys(&*secrets, "device", owner_keys).expect("the owner's keys are kept");
+        let device = super::device(
+            data,
+            secrets,
+            Arc::new(NoRoom),
+            &Arc::new(Capture::default()),
+        );
+        device
+            .pairing()
+            .hosts
+            .record(host.record.clone())
+            .expect("the host is recorded");
+        device
+    }
+}
