@@ -10,8 +10,13 @@
 //!
 //! On Unix the group holds what the probe started. A descendant that makes a group or a session of
 //! its own, or joins another group, is not in it, and the kill does not reach that descendant. The
-//! probe itself is ended by its own number as well. A probe that the kernel does not release within
-//! [`CLEANUP_BOUND`] is collected later by its thread.
+//! probe itself is ended by its own number as well. On Windows the job holds what the probe started,
+//! and closing it ends what an ending of it left. A probe that the system does not release within
+//! [`CLEANUP_BOUND`] is waited for later by its thread, on both platforms, for as long as the
+//! system takes: the thread keeps the process's handle, and what the caller asked it to keep, until
+//! the process itself has ended. On Windows the thread waits for that one process, after the job
+//! has been closed; what the job's other processes do is not waited for, and `left_in_job` reports
+//! what the job held when the bound passed.
 //!
 //! One absolute deadline covers the whole operation, from the caller's first instant: creating the
 //! process, reading its output, ending it and collecting it. The operation runs on one thread of its
@@ -117,8 +122,8 @@ pub struct Probed {
     pub took: Duration,
     /// How the probe's own thread ended: the run's `end` cell. It is set when that thread ends,
     /// which for a late probe, and for an answer that [`answer_within`] returned, is after the call
-    /// has returned, and on Unix for a process that was not collected within the cleanup bound is
-    /// after the thread has collected it.
+    /// has returned, and for a process that was not collected within the cleanup bound is after the
+    /// thread has collected it.
     pub thread: Arc<OnceLock<ThreadEnd>>,
 }
 
@@ -294,11 +299,12 @@ pub fn run_within(
 ///
 /// The answer is the thread's, or `run.by` for a probe that has not answered by then, which is late
 /// and has the thread told to give up. The thread goes on to end the process and everything it
-/// started, within [`CLEANUP_BOUND`], and then drops `keep`, so that what the caller asks to be kept
-/// until then, such as a permit or a hold on the executable, is not let go while a process of the
-/// probe may still be made or run. Its end, with what the job still held, is set in `run.end`: a
-/// caller that needs the cleanup read waits on that cell, and one that made the cell reads it
-/// whatever became of the call.
+/// started, within [`CLEANUP_BOUND`] where the system lets the process end, and goes on waiting for
+/// the process where it does not. It drops `keep` only after that, so that what the caller asks to
+/// be kept until then, such as a permit or a hold on the executable, is not let go while a process
+/// of the probe may still be made or run. Its end, with what the job still held when the bound
+/// passed, is set in `run.end`: a caller that needs the cleanup read waits on that cell, and one that
+/// made the cell reads it whatever became of the call.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn answer_within(
@@ -510,15 +516,15 @@ fn operate(work: Work, answers: &mpsc::Sender<Message>) {
         process.end(Instant::now() + CLEANUP_BOUND)
     });
     let _ = answers.send(Message::Cleaned);
-    // A process the kernel has not let go of within the bound is collected by the thread that owns
-    // it, when the kernel does, so that none stays uncollected for the rest of this process's life.
-    #[cfg(unix)]
-    if let Some(process) = process.as_mut().filter(|_| !ended.collected_in_bound) {
-        process.collect();
+    // A process the system has not let go of within the bound is waited for by the thread that owns
+    // it, for as long as the system takes, so that none stays running or uncollected for the rest of
+    // this process's life, and what the caller asked to be kept is not let go while it still runs.
+    match process {
+        Some(process) if !ended.collected_in_bound => process.collect(),
+        other => drop(other),
     }
-    drop(process);
-    // What the caller asked to be kept is let go once the process has been ended, and before the
-    // end is noted, so that whoever reads the end finds it let go.
+    // What the caller asked to be kept is let go once the process has ended, and before the end is
+    // noted, so that whoever reads the end finds it let go.
     drop(work.keep);
     let _ = work.run.end.set(ThreadEnd {
         took: work.run.begin.elapsed(),
@@ -724,6 +730,7 @@ pub mod seams {
     /// kernel does not let go of would, or stops doing so. On Unix the wait counts from the
     /// process's creation; on Windows it counts from the call that ends the process, that is, from
     /// the answer, so that it holds for the whole bound after the answer whenever the answer comes.
+    /// On both it holds the thread's wait for the process after the bound, until the hold is over.
     /// Each directory is held on its own.
     pub fn hold_collection(directory: &Path, hold: Option<Duration>) {
         let mut holds = COLLECTION_HOLD
@@ -877,15 +884,16 @@ impl Process {
     }
 
     /// Waits, for as long as the kernel takes, for the probe, which has been ended, so that it is
-    /// not left uncollected.
-    fn collect(&mut self) {
+    /// not left uncollected, and then lets go of it.
+    fn collect(self) {
         #[cfg(feature = "testing")]
         seams::pause_at(seams::Point::Collect, &self.directory);
         #[cfg(feature = "testing")]
         if let Some(held) = self.held_until {
             std::thread::sleep(held.saturating_duration_since(Instant::now()));
         }
-        let _ = self.child.wait();
+        let mut child = self.child;
+        let _ = child.wait();
     }
 }
 
@@ -896,9 +904,15 @@ struct Process {
     output: std::fs::File,
     /// The job the probe runs in: kill-on-close, so nothing it started outlives it.
     job: crate::windows::job::AgentJob,
+    /// The directory the probe runs in, which names it to the cases' seams.
+    #[cfg(feature = "testing")]
+    directory: PathBuf,
     /// How long a case holds the probe's collection back, counted from the call that ends it.
     #[cfg(feature = "testing")]
     held_for: Option<Duration>,
+    /// Until when a case holds it back: set by the call that ends the probe.
+    #[cfg(feature = "testing")]
+    held_until: Option<Instant>,
 }
 
 #[cfg(windows)]
@@ -949,7 +963,11 @@ impl Process {
             output,
             job,
             #[cfg(feature = "testing")]
+            directory: directory.to_path_buf(),
+            #[cfg(feature = "testing")]
             held_for: seams::collection_hold(directory),
+            #[cfg(feature = "testing")]
+            held_until: None,
         })
     }
 
@@ -979,6 +997,7 @@ impl Process {
             // A kernel that does not let go of the process, from this call: the wait is over at the
             // bound, or when the hold is.
             let held_until = Instant::now() + held_for;
+            self.held_until = Some(held_until);
             std::thread::sleep(
                 held_until
                     .min(until)
@@ -1000,6 +1019,23 @@ impl Process {
             collected_in_bound,
             left_in_job: self.left_in_job(until),
         }
+    }
+
+    /// Waits, for as long as the system takes, for the probe's process, which the job's ending was
+    /// asked to end or was refused, and then lets go of it. The job is closed first: its closing ends
+    /// what its ending left, a refused ending included, and the process handle is kept until the
+    /// process has ended, so that what the caller asked to be kept is not let go while the process
+    /// still holds its executable.
+    fn collect(self) {
+        #[cfg(feature = "testing")]
+        seams::pause_at(seams::Point::Collect, &self.directory);
+        #[cfg(feature = "testing")]
+        if let Some(held) = self.held_until {
+            std::thread::sleep(held.saturating_duration_since(Instant::now()));
+        }
+        let Self { mut child, job, .. } = self;
+        drop(job);
+        let _ = child.wait();
     }
 
     /// What the job holds now, read until it holds nothing or `until` has passed, once at least. The
