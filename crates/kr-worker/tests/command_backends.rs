@@ -1712,9 +1712,13 @@ async fn kr_req_07_45_an_establish_reads_the_answer_the_workers_check_kept() {
         .backends
         .establish(&request(&setup, &launch, &integration, 1))
         .expect_err("no gateway is run on this platform yet");
-    assert!(
-        !why.contains("SIO_AF_UNIX_GETPEERPID"),
-        "the answer the check kept was a pass, so the refusal is not the probe's: {why}"
+    assert_eq!(
+        why,
+        format!(
+            "{} declares a backend, and this platform runs none, so this invocation runs as typed",
+            integration.plugin_id
+        ),
+        "the answer the check kept was a pass, so the refusal is the platform's and not the probe's"
     );
     assert_eq!(
         kr_worker::windows::uds::probe_runs(),
