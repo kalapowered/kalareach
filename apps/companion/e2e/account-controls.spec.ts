@@ -518,7 +518,7 @@ const RECOVERY_ARCHIVES = [
     held_generation: null,
     checkpoint_generation: null,
     host: null,
-    pairing: 'none'
+    pairing: 'owed'
   },
   {
     archive_id: 'a2',

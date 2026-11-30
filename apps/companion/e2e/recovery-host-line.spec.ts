@@ -89,7 +89,8 @@ const ARCHIVES = [
     held_generation: null,
     checkpoint_generation: null,
     host: null,
-    pairing: 'none'
+    // The one offered archive: a host this device owns has not given a checkpoint for it yet.
+    pairing: 'owed'
   }
 ] as const
 
@@ -437,6 +438,50 @@ for (const largest of [false, true]) {
       }
     })
   }
+}
+
+/** The test id of the one offered archive's button. */
+const OFFERED_COPY = 'recovery-copy-1a2b3c4d-0000-4000-8000-000000000005'
+
+for (const largest of [false, true]) {
+  const size = largest ? 'largest' : 'default'
+  test(`says once, above the list, that no host has given a checkpoint yet, and says it of the copy saved, at 390px, ${size} text`, async ({
+    page
+  }) => {
+    const { sheet, copies } = await atTheCopies(page, 390, largest, 'light')
+    const viewport = page.viewportSize()
+    expect(viewport).not.toBeNull()
+
+    // Every offered archive is owed (there is one), so the note stands once, above the list.
+    const note = sheet.getByTestId('recovery-standing')
+    await expect(sheet.locator('[data-testid^="recovery-standing"]')).toHaveCount(1)
+    await expect(note).toContainText('This device does not yet hold a backup checkpoint from a host it owns')
+    await expect(note).toContainText('cannot tell whether the service offers an older backup of this archive than a host published')
+    await note.scrollIntoViewIfNeeded()
+    const above = await note.boundingBox()
+    const list = await copies.boundingBox()
+    expect(above).not.toBeNull()
+    expect(list).not.toBeNull()
+    expect(above!.y + above!.height, 'the note ends above the list').toBeLessThanOrEqual(list!.y + 1)
+    expect(above!.x, 'the note starts inside the window').toBeGreaterThanOrEqual(0)
+    expect(above!.x + above!.width, 'the note ends inside the window').toBeLessThanOrEqual(viewport!.width)
+    // It is as large as the card's other warning: the same class, so the same size.
+    await expect(note).toHaveClass(/account-note/)
+    await note.screenshot({ path: shot(`standing-390-${size}`) })
+
+    // The copy that is saved says what this device did not check, and not that it asks again.
+    await copies.getByTestId(OFFERED_COPY).click()
+    const said = sheet.getByTestId('recovery-said')
+    await expect(said).toHaveText(
+      "Offline copy saved. It opens only with the kit. This device holds no backup checkpoint from a host it owns for this archive, so it did not check the copy's generation against one."
+    )
+    await said.scrollIntoViewIfNeeded()
+    const line = await said.boundingBox()
+    expect(line).not.toBeNull()
+    expect(line!.x, 'the line starts inside the window').toBeGreaterThanOrEqual(0)
+    expect(line!.x + line!.width, 'the line ends inside the window').toBeLessThanOrEqual(viewport!.width)
+    await said.screenshot({ path: shot(`saved-copy-390-${size}`) })
+  })
 }
 
 for (const width of [390, 1280]) {

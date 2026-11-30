@@ -161,7 +161,7 @@ const ANOTHER_BACKUP = (who: string, look: string): string =>
 
 /** The way that exists under each of those sentences. */
 const THE_WAY = (short: string): string =>
-  `On a host computer, kr backup restore restores under the recovery bundle's own record only, and it does not use what ${short} reported. It checks the publication's writer and signature, the hashes of the manifest and of every object, and the bundle's record; with --accept-older N it restores that one older generation if the recovery bundle records a checkpoint for the archive, and refuses, saying there is nothing to accept past, if it records none. When you confirm its plan it writes the files, then records the generation it restored in the bundle.`
+  `On a host computer, kr backup restore restores under the recovery bundle's own record only, and it does not use what ${short} reported. It checks the publication's writer and signature, the hashes of the manifest and of every object, and the bundle's record; with --accept-older N it restores that one older generation if the recovery bundle records a checkpoint for the archive, and refuses, saying there is nothing to accept past, if it records none. When you confirm its plan it writes the files. It then records the generation it restored as the recovery bundle's checkpoint for the archive, unless the bundle already holds a higher one (as after an older generation that you accepted) or the restore read an offline copy, which records nothing; if the checkpoint cannot be saved it says so and leaves the restored files in place.`
 
 /** An archive the service offers no generation of, for the reason given in `fields`. */
 function withheldArchive(suffix: string, fields: Partial<RecoveryArchive>): RecoveryArchive {
@@ -218,12 +218,26 @@ function standingOf(recovery: HTMLElement, suffix: string): string | null {
   )
 }
 
-/** The words for an archive that no host's checkpoint covers yet: a host owes this device one. */
+/** The note for an offered archive that no host's checkpoint covers yet: a host owes this device one. */
 const OWED =
-  'This device does not yet hold a backup checkpoint from a host it owns, because the host has not answered, its answer could not be checked or saved, or the host runs a version that cannot answer. It cannot tell whether the service offers an older backup than that host published, and it asks that host again while the host is in contact.'
+  'This device does not yet hold a backup checkpoint from a host it owns, because the host has not answered, its answer could not be checked or saved, or the host runs a version that cannot answer. It asks that host again while the host is in contact. Until a checkpoint arrives, this device cannot tell whether the service offers an older backup of this archive than a host published.'
 
 /** What the page says of an offline copy that has been saved, before anything about the standing. */
 const COPY_SAVED = 'Offline copy saved. It opens only with the kit.'
+
+/** What it adds once a copy of an archive is saved while the archive's standing is owed. */
+const EXPORT_OWED =
+  "This device holds no backup checkpoint from a host it owns for this archive, so it did not check the copy's generation against one."
+
+/** The note that the list says once, above the archives, when every offered archive is owed, or null. */
+function standingAbove(recovery: HTMLElement): string | null {
+  return within(recovery).queryByTestId('recovery-standing')?.textContent ?? null
+}
+
+/** How many notes of the standing the card holds, wherever they stand. */
+function standingNotes(recovery: HTMLElement): number {
+  return recovery.querySelectorAll('[data-testid^="recovery-standing"]').length
+}
 
 /**
  * Presses "Save a copy" on the row that `suffix` names (`bundle` for the recovery bundle alone) and
@@ -755,23 +769,60 @@ describe('recovery', () => {
     ).toBeEnabled()
   })
 
-  it('says, under an offered archive whose standing is owed, that no host has given a checkpoint yet', async () => {
+  it('says once, above the list, that no host has given a checkpoint yet when every offered archive is owed', async () => {
     const { person, controls, sheet } = await openSheet()
     act(() => {
       controls.recovery.set({ state: 'on', kept_at: 'reach.kala.to' })
       controls.account.set(SIGNED_IN)
-      controls.recovery.setArchives([offeredArchive('c1', '4', 'owed')])
+      controls.recovery.setArchives([
+        offeredArchive('c1', '4', 'owed'),
+        offeredArchive('c2', '6', 'owed'),
+        // A withheld archive is not offered, so it neither holds the note back nor carries it.
+        withheldArchive('c3', { withheld: 'nothing', pairing: 'owed' })
+      ])
     })
     const recovery = await within(sheet).findByTestId('recovery')
     await person.click(within(recovery).getByTestId('recovery-export-offline'))
-    await within(recovery).findByTestId('recovery-copies')
+    const copies = await within(recovery).findByTestId('recovery-copies')
 
-    expect(standingOf(recovery, 'c1')).toBe(OWED)
+    expect(standingAbove(recovery)).toBe(OWED)
+    for (const suffix of ['c1', 'c2', 'c3']) {
+      expect(standingOf(recovery, suffix), suffix).toBeNull()
+    }
+    expect(standingNotes(recovery)).toBe(1)
+    // The note stands above the list, not inside it, and is as large as the card's other warning.
+    expect(copies.contains(within(recovery).getByTestId('recovery-standing'))).toBe(false)
+    expect(within(recovery).getByTestId('recovery-standing')).toHaveClass('account-note')
     // The archive's own line is the one it had, and the copy is still offered.
     expect(lineOf(recovery, 'c1')).toBe('Archive 0a1b2c3d, generation 4, backed up 2026-10-12.')
     expect(
       within(recovery).getByTestId('recovery-copy-0a1b2c3d-0000-4000-8000-0000000000c1')
     ).toBeEnabled()
+  })
+
+  it('says it under each owed archive, and not above the list, when another offered archive is not owed', async () => {
+    const { person, controls, sheet } = await openSheet()
+    act(() => {
+      controls.recovery.set({ state: 'on', kept_at: 'reach.kala.to' })
+      controls.account.set(SIGNED_IN)
+      controls.recovery.setArchives([
+        offeredArchive('c4', '4', 'owed'),
+        offeredArchive('c5', '5', 'held'),
+        offeredArchive('c6', '6', 'owed')
+      ])
+    })
+    const recovery = await within(sheet).findByTestId('recovery')
+    await person.click(within(recovery).getByTestId('recovery-export-offline'))
+    await within(recovery).findByTestId('recovery-copies')
+
+    expect(standingAbove(recovery)).toBeNull()
+    expect(standingOf(recovery, 'c4')).toBe(OWED)
+    expect(standingOf(recovery, 'c5')).toBeNull()
+    expect(standingOf(recovery, 'c6')).toBe(OWED)
+    expect(standingNotes(recovery)).toBe(2)
+    expect(within(recovery).getByTestId('recovery-standing-0a1b2c3d-0000-4000-8000-0000000000c4')).toHaveClass(
+      'account-note'
+    )
   })
 
   it('says nothing of the hosts under an archive that is held or has no standing, or that is withheld whatever its standing', async () => {
@@ -795,15 +846,16 @@ describe('recovery', () => {
     })
     const recovery = await within(sheet).findByTestId('recovery')
     // Before the list is read there is no archive and so no note.
-    expect(recovery.querySelector('[data-testid^="recovery-standing-"]')).toBeNull()
+    expect(standingNotes(recovery)).toBe(0)
     await person.click(within(recovery).getByTestId('recovery-export-offline'))
-    const copies = await within(recovery).findByTestId('recovery-copies')
+    await within(recovery).findByTestId('recovery-copies')
 
     for (const suffix of ['d1', 'd2', 'd3', 'd4', 'd5']) {
       expect(standingOf(recovery, suffix), suffix).toBeNull()
     }
-    expect(copies.querySelector('[data-testid^="recovery-standing-"]')).toBeNull()
-    expect(copies).not.toHaveTextContent('does not yet hold a backup checkpoint')
+    expect(standingAbove(recovery)).toBeNull()
+    expect(standingNotes(recovery)).toBe(0)
+    expect(recovery).not.toHaveTextContent('does not yet hold a backup checkpoint')
   })
 
   it('says, once a copy of an archive is saved, that no host has given a checkpoint yet when its standing is owed', async () => {
@@ -817,7 +869,7 @@ describe('recovery', () => {
     await person.click(within(recovery).getByTestId('recovery-export-offline'))
     await within(recovery).findByTestId('recovery-copies')
 
-    expect(await savedCopy(person, recovery, 'e1')).toBe(`${COPY_SAVED} ${OWED}`)
+    expect(await savedCopy(person, recovery, 'e1')).toBe(`${COPY_SAVED} ${EXPORT_OWED}`)
     expect(controls.recovery.exportsMade).toEqual([
       {
         path: '/tmp/kalareach-archive-0a1b2c3d.krexport',
@@ -867,13 +919,80 @@ describe('recovery', () => {
       controls.recovery.setArchives([offeredArchive('g1', '4', 'owed')])
     })
     expect(standingOf(recovery, 'g1')).toBeNull()
-    expect(await savedCopy(person, recovery, 'g1')).toBe(`${COPY_SAVED} ${OWED}`)
+    expect(await savedCopy(person, recovery, 'g1')).toBe(`${COPY_SAVED} ${EXPORT_OWED}`)
 
     // A host then gives its checkpoint: the next copy says nothing of it.
     act(() => {
       controls.recovery.setArchives([offeredArchive('g1', '4', 'held')])
     })
     expect(await savedCopy(person, recovery, 'g1')).toBe(COPY_SAVED)
+  })
+
+  it('refuses the copy of a listed archive that the recovery bundle no longer names, and says so', async () => {
+    const { person, controls, sheet } = await openSheet()
+    act(() => {
+      controls.recovery.set({ state: 'on', kept_at: 'reach.kala.to' })
+      controls.account.set(SIGNED_IN)
+      controls.recovery.setArchives([offeredArchive('k1', '4', 'owed')])
+    })
+    const recovery = await within(sheet).findByTestId('recovery')
+    await person.click(within(recovery).getByTestId('recovery-export-offline'))
+    await within(recovery).findByTestId('recovery-copies')
+
+    // The bundle changes after the list was read, and the old row is still on the page.
+    act(() => {
+      controls.recovery.setArchives([])
+    })
+    const said = await savedCopy(person, recovery, 'k1')
+    expect(said).toContain('the recovery bundle names no such archive at this service')
+    expect(said).not.toContain(COPY_SAVED)
+    expect(controls.recovery.exportsMade).toEqual([])
+  })
+
+  it('refuses the copy of an archive that the service has since withheld, and says so', async () => {
+    const { person, controls, sheet } = await openSheet()
+    act(() => {
+      controls.recovery.set({ state: 'on', kept_at: 'reach.kala.to' })
+      controls.account.set(SIGNED_IN)
+      controls.recovery.setArchives([offeredArchive('k2', '4', 'held')])
+    })
+    const recovery = await within(sheet).findByTestId('recovery')
+    await person.click(within(recovery).getByTestId('recovery-export-offline'))
+    await within(recovery).findByTestId('recovery-copies')
+
+    act(() => {
+      controls.recovery.setArchives([withheldArchive('k2', { withheld: 'nothing' })])
+    })
+    const said = await savedCopy(person, recovery, 'k2')
+    expect(said).toContain('the service holds no generation of that archive')
+    expect(said).not.toContain(COPY_SAVED)
+    expect(controls.recovery.exportsMade).toEqual([])
+  })
+
+  it('refuses the copy of an archive when the checkpoints cannot be read, and still saves the bundle alone', async () => {
+    const { person, controls, sheet } = await openSheet()
+    act(() => {
+      controls.recovery.set({ state: 'on', kept_at: 'reach.kala.to' })
+      controls.account.set(SIGNED_IN)
+      controls.recovery.setArchives([offeredArchive('k3', '4', 'none')])
+    })
+    const recovery = await within(sheet).findByTestId('recovery')
+    await person.click(within(recovery).getByTestId('recovery-export-offline'))
+    await within(recovery).findByTestId('recovery-copies')
+
+    act(() => {
+      controls.recovery.refuseArchives('the backup checkpoints this device kept cannot be read')
+    })
+    const refused = await savedCopy(person, recovery, 'k3')
+    expect(refused).toContain('the backup checkpoints this device kept cannot be read')
+    expect(refused).not.toContain(COPY_SAVED)
+    expect(controls.recovery.exportsMade).toEqual([])
+
+    // The bundle alone reads no checkpoint, so the refusal does not reach it.
+    expect(await savedCopy(person, recovery, 'bundle')).toBe(COPY_SAVED)
+    expect(controls.recovery.exportsMade).toEqual([
+      { path: '/tmp/kalareach-recovery-bundle.krexport', archive: null }
+    ])
   })
 
   it('names the host whose report keeps an archive back, in each form of the host, with the way that exists beneath it', async () => {
