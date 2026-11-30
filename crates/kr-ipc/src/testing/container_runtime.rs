@@ -502,4 +502,37 @@ mod tests {
         assert_eq!(empty.take(), Taken::Closed);
         assert_eq!(empty.take(), Taken::Closed, "a closed stream stays closed");
     }
+
+    /// The limit is checked before the buffer grows: the one byte past it is refused and not kept,
+    /// and a read that reaches past it keeps nothing beyond it. The buffer does not grow either.
+    #[test]
+    fn a_byte_past_the_limit_is_refused_before_it_is_kept() {
+        let mut full = Stream {
+            open: Some(Reading(Ok(1))),
+            text: vec![b'x'; OUTPUT_LIMIT],
+        };
+        let capacity = full.text.capacity();
+        assert_eq!(full.take(), Taken::TooMuch);
+        assert_eq!(
+            full.text.len(),
+            OUTPUT_LIMIT,
+            "the byte past the limit was kept"
+        );
+        assert_eq!(
+            full.text.capacity(),
+            capacity,
+            "the buffer grew for the byte past the limit"
+        );
+
+        let mut wide = Stream {
+            open: Some(Reading(Ok(16 * 1024))),
+            text: vec![b'x'; OUTPUT_LIMIT - 1],
+        };
+        assert_eq!(wide.take(), Taken::TooMuch);
+        assert_eq!(
+            wide.text.len(),
+            OUTPUT_LIMIT,
+            "a read past the limit kept more than the limit allows"
+        );
+    }
 }
