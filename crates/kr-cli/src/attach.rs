@@ -2325,6 +2325,7 @@ mod reader {
         }
 
         fn lone_half(&mut self) -> Vec<u8> {
+            self.steps.lock().expect("steps").push("lone half");
             self.mode
                 .lone_half
                 .lock()
@@ -2907,7 +2908,9 @@ mod reader {
             "the console is written right after it is asked: {steps:?}"
         );
         assert!(
-            steps[asked + 2..given].iter().all(|step| *step == "bytes"),
+            steps[asked + 2..given]
+                .iter()
+                .all(|step| matches!(*step, "bytes" | "lone half")),
             "only text is read while the console spells: {steps:?}"
         );
         assert!(
@@ -2932,7 +2935,7 @@ mod reader {
         let changes: Vec<_> = run
             .ends()
             .into_iter()
-            .filter(|step| !matches!(*step, "bytes" | "write"))
+            .filter(|step| !matches!(*step, "bytes" | "write" | "lone half"))
             .collect();
         assert_eq!(changes, ["ask", "give back", "ask"]);
     }
@@ -2955,7 +2958,7 @@ mod reader {
         let steps: Vec<_> = run
             .ends()
             .into_iter()
-            .filter(|step| *step != "bytes")
+            .filter(|step| !matches!(*step, "bytes" | "lone half"))
             .collect();
         assert_eq!(steps, ["ask", "write", "give back", "ask", "write"]);
 
@@ -3474,6 +3477,12 @@ mod reader {
         );
         let steps = run.ends();
         assert_eq!(times(&steps, "give back"), 1, "{steps:?}");
+        let half = steps.iter().position(|step| *step == "lone half");
+        let given_back = steps.iter().position(|step| *step == "give back");
+        assert!(
+            half.is_some() && half < given_back,
+            "the half was taken from the console before the console was given back: {steps:?}"
+        );
     }
 
     /// The first half of a character that waited for its second in vain is the replacement
