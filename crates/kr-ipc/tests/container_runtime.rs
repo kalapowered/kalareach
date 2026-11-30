@@ -9,7 +9,7 @@ use std::ffi::OsStr;
 use std::time::Duration;
 
 use kr_ipc::testing::container_runtime::{
-    NAMESPACE_REFUSAL, REQUIRE_VARIABLE, Ran, Standing, Verdict, judge, map_is_identity,
+    NAMESPACE_REFUSAL, REQUIRE_VARIABLE, Ran, Said, Standing, Verdict, judge, map_is_identity,
     namespace_refusal_in, run_unshare, standing_given, step_applies,
 };
 
@@ -17,14 +17,22 @@ use kr_ipc::testing::container_runtime::{
 const INITIAL: &str = "         0          0 4294967295\n";
 const SANDBOX: &str = "      1000          0          1\n";
 
+/// What a call that failed printed on its standard error alone.
+fn on_stderr(text: String) -> Said {
+    Said {
+        stdout: String::new(),
+        stderr: text,
+    }
+}
+
 /// What a rootless runtime prints where its sandbox does not let it make a user namespace, and the
 /// code it ends with.
 fn refusal() -> Ran {
     Ran::Failed {
         code: Some(1),
-        said: format!(
+        said: on_stderr(format!(
             "time=\"now\" level=warning msg=\"not a shared mount\"\n{NAMESPACE_REFUSAL}\n"
-        ),
+        )),
     }
 }
 
@@ -46,30 +54,55 @@ fn the_namespace_step_is_made_only_inside_another_user_namespace() {
     assert!(!step_applies(None));
 }
 
-/// The refusal of a namespace stands a case down, and a step that worked does not.
+/// The refusal of a namespace stands a case down, from either stream, and a step that worked does
+/// not.
 #[test]
 fn the_refusal_of_a_namespace_stands_a_case_down() {
     assert_eq!(judge(&Ran::Worked), Verdict::Usable);
-    match judge(&refusal()) {
-        Verdict::StandDown(why) => assert!(why.contains(NAMESPACE_REFUSAL), "{why}"),
-        other => panic!("the refusal read {other:?}"),
+    let on_stdout = Ran::Failed {
+        code: Some(1),
+        said: Said {
+            stdout: NAMESPACE_REFUSAL.to_owned(),
+            stderr: String::new(),
+        },
+    };
+    for ran in [refusal(), on_stdout] {
+        match judge(&ran) {
+            Verdict::StandDown(why) => assert!(why.contains(NAMESPACE_REFUSAL), "{why}"),
+            other => panic!("the refusal read {other:?}"),
+        }
     }
 }
 
 /// Any other end of the step fails the case: a failure that is not the refusal, the refusal's words
-/// inside other words, the refusal from a call that a signal ended, a step that does not end, one
-/// whose output a descendant holds, and one that cannot be started are not a reason to stand down.
+/// inside other words or split across the two streams, the refusal from a call that a signal ended,
+/// a step that does not end, one whose output a descendant holds, one that printed more than the
+/// limit, one whose output could not be read, and one that cannot be started are not a reason to
+/// stand down.
 #[test]
 fn a_step_that_fails_in_any_other_way_fails_the_case() {
-    let failed = |code, said: String| Ran::Failed { code, said };
+    let failed = |code, said: String| Ran::Failed {
+        code,
+        said: on_stderr(said),
+    };
+    let split = Ran::Failed {
+        code: Some(1),
+        said: Said {
+            stdout: "cannot clone: ".to_owned(),
+            stderr: "Operation not permitted".to_owned(),
+        },
+    };
     let others = [
         failed(Some(125), "Error: no space left on device".to_owned()),
         failed(Some(1), format!("Error: {NAMESPACE_REFUSAL}")),
         failed(Some(1), format!("{NAMESPACE_REFUSAL}: and more words")),
         failed(Some(1), format!("not {NAMESPACE_REFUSAL}")),
         failed(None, format!("{NAMESPACE_REFUSAL}\n")),
+        split,
         Ran::NotEnded,
         Ran::OutputHeld,
+        Ran::OutputTooLong,
+        Ran::OutputUnreadable("input/output error".to_owned()),
         Ran::NotStarted("permission denied".to_owned()),
     ];
     for ran in &others {
@@ -129,7 +162,7 @@ fn the_step_reads_what_the_runtime_did() {
         Ran::Failed {
             code: Some(1),
             said,
-        } => assert_eq!(said, NAMESPACE_REFUSAL),
+        } => assert_eq!(said, on_stderr(NAMESPACE_REFUSAL.to_owned())),
         other => panic!("a program that refuses read {other:?}"),
     }
 
@@ -139,7 +172,9 @@ fn the_step_reads_what_the_runtime_did() {
         &format!("echo '{NAMESPACE_REFUSAL}' >&2; kill -KILL $$"),
     );
     match run_unshare(killed.as_os_str(), bound) {
-        Ran::Failed { code: None, said } => assert_eq!(said, NAMESPACE_REFUSAL),
+        Ran::Failed { code: None, said } => {
+            assert_eq!(said, on_stderr(NAMESPACE_REFUSAL.to_owned()));
+        }
         other => panic!("a program that a signal ended read {other:?}"),
     }
 
@@ -155,8 +190,12 @@ fn the_step_reads_what_the_runtime_did() {
             code: Some(1),
             said,
         } => {
-            assert!(said.len() > 200_000, "{} bytes", said.len());
-            assert!(said.ends_with(NAMESPACE_REFUSAL), "the end of what it said");
+            assert!(said.stderr.len() > 200_000, "{} bytes", said.stderr.len());
+            assert!(
+                said.stderr.ends_with(NAMESPACE_REFUSAL),
+                "the end of what it said"
+            );
+            assert_eq!(said.stdout, "", "nothing was printed on the other stream");
         }
         other => panic!("a program that prints much read {other:?}"),
     }
@@ -293,12 +332,12 @@ fn what_a_descendant_prints_after_the_probe_has_returned_is_not_read() {
         run_unshare(program.as_os_str(), Duration::from_secs(1)),
         Ran::OutputHeld
     ));
-    // A read of a named pipe waits for the descendant's word.
+    // A read of a named pipe waits for the descendant's word. A shell that failed to write keeps the
+    // unwritten byte and puts it in front of the next thing it writes, so the word may follow it.
     let word = std::fs::read_to_string(&told).expect("the descendant's word");
-    assert_eq!(
-        word.trim(),
-        "closed",
-        "the probe went on reading after it returned"
+    assert!(
+        word.trim().ends_with("closed"),
+        "the probe went on reading after it returned: {word:?}"
     );
 }
 
