@@ -264,6 +264,19 @@ describe('what the chip and the path say of a file', () => {
     expect(screen.queryByTestId('attachment-thumb')).toBeNull()
   })
 
+  it('draws the next thumbnail of a file after the one it drew could not be decoded, and not that one again', () => {
+    const first = base64url(png(8, 8))
+    const second = base64url(png(8, 8, { size: 401, fill: 7 }))
+    const view = render(<AttachmentThumb attachment={{ ...thumbBase, handle: thumbHandle(first) }} />)
+    fireEvent.error(screen.getByTestId('attachment-thumb'))
+    expect(screen.queryByTestId('attachment-thumb')).toBeNull()
+    // The same thumbnail, read again from the host, is still the one that failed.
+    view.rerender(<AttachmentThumb attachment={{ ...thumbBase, handle: thumbHandle(first) }} />)
+    expect(screen.queryByTestId('attachment-thumb')).toBeNull()
+    view.rerender(<AttachmentThumb attachment={{ ...thumbBase, handle: thumbHandle(second) }} />)
+    expect(screen.queryByTestId('attachment-thumb')?.getAttribute('src') ?? '').toMatch(/^data:image\/png;base64,/)
+  })
+
   it('shows a file sent for another session no path, whatever the window was given for it before', async () => {
     const host = fakeHost()
     const sent = await host.port.attachmentUpload('/tmp/moved.png', SUBJECT)

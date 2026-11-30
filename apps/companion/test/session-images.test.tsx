@@ -221,8 +221,11 @@ describe('a thumbnail whose file is not whole', () => {
   })
 
   it('shows a file that is cut short as a chip that could not be shown', () => {
-    for (const length of [33, data + 3, good.length - 12, good.length - 1]) {
+    // 33 bytes are the header alone. A cut of 34 to 36 leaves one to three bytes of the next chunk,
+    // too few to hold its length: they are not read, and the file is a chip.
+    for (const length of [33, 34, 35, 36, data + 3, good.length - 12, good.length - 1]) {
       const bytes = cut(good, length)
+      expect(() => beside({ preview: { bytes } })).not.toThrow()
       expect(drawnOf({ preview: { bytes } })).toBe(false)
       expect(reasonOf({ preview: { bytes } })).toBe('not-shown')
     }
@@ -287,6 +290,13 @@ describe('the text a thumbnail is sent as', () => {
       expect(reasonOf({ preview: { thumbnail } })).toBe('not-a-png')
     }
   })
+
+  it('is too large, whatever it holds, once it is more than twice the bytes a thumbnail may have', () => {
+    const limit = 2 * 48 * 1024
+    expect(reasonOf({ preview: { thumbnail: '$'.repeat(limit + 1) } })).toBe('too-large')
+    // At the limit the text is read, and this text is not base64url.
+    expect(reasonOf({ preview: { thumbnail: '$'.repeat(limit) } })).toBe('not-a-png')
+  })
 })
 
 describe('a picture the platform could not decode', () => {
@@ -320,8 +330,12 @@ describe('a picture the platform could not decode', () => {
 
   it('changes nothing for a key it does not hold, or a file that is a chip already', () => {
     const listing = beside({ presented: false })
+    const chipKey = listing.entries[1]?.key ?? ''
+    // Neither is read past: no entry is found for the first, and the second has no picture.
+    expect(() => undraw(listing, asDrawn(listing), { generation: 'g' }, 'no-such-key')).not.toThrow()
     expect(undraw(listing, asDrawn(listing), { generation: 'g' }, 'no-such-key')).toBe(listing)
-    expect(undraw(listing, asDrawn(listing), { generation: 'g' }, listing.entries[1]?.key ?? '')).toBe(listing)
+    expect(() => undraw(listing, asDrawn(listing), { generation: 'g' }, chipKey)).not.toThrow()
+    expect(undraw(listing, asDrawn(listing), { generation: 'g' }, chipKey)).toBe(listing)
   })
 })
 
@@ -612,6 +626,31 @@ describe("the phone's list of a session's pictures", () => {
     expect(screen.queryAllByTestId('session-image-chip')).toHaveLength(0)
   })
 
+  it('leaves a drawn picture as it is when the platform fails to decode it after the list was asked for again', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1, { name: 'first.png' }), listed(env, S, 2, { name: 'second.png' })])
+    expect(pictures()).toHaveLength(2)
+    const gate = w.controls.hold('sessionImages')
+    const failing = pictures()[0]
+    // Both come before the screen is drawn again: the list is asked for from its first page, which
+    // ends the attempt the picture was drawn under, and the platform then reports the old picture.
+    act(() => {
+      fireEvent.click(screen.getByTestId('session-images-again'))
+      fireEvent.error(failing)
+    })
+    await waitFor(() => {
+      expect(gate.count).toBe(1)
+    })
+    expect(pictures()).toHaveLength(2)
+    expect(screen.queryAllByTestId('session-image-chip')).toHaveLength(0)
+    expect(held()).toBe('2')
+    await act(async () => {
+      gate.answer(0)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(pictures()).toHaveLength(2)
+  })
+
   it('names each drawn picture by its file, and the caption beside it is not read a second time', async () => {
     const w = await world()
     await opened(w, (env) => [
@@ -813,6 +852,34 @@ describe("the phone's list of a session's pictures", () => {
     })
     expect(gate.count).toBe(1)
     expect(held()).toBe('0')
+  })
+
+  it('keeps the list and asks the host nothing when a state is delivered that changes nothing of the connection', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1), listed(env, S, 2)])
+    expect(held()).toBe('2')
+    const asked = w.controls.images.asked.length
+    // A second follower of the feed tells when the state reached the page: followers are given each
+    // state in the order they began following, so the list's own follower has had it by then.
+    let stop: () => void = () => undefined
+    const arrived = new Promise<void>((resolve) => {
+      stop = w.port.watchConnection(
+        (state) => {
+          if (state.inbox_epoch === 2) resolve()
+        },
+        () => undefined
+      )
+    })
+    act(() => {
+      w.controls.setInboxEpoch(2)
+    })
+    await act(async () => {
+      await arrived
+    })
+    stop()
+    expect(held()).toBe('2')
+    expect(pictures()).toHaveLength(2)
+    expect(w.controls.images.asked).toHaveLength(asked)
   })
 
   it('holds nothing of the old opening when the opening changes in one render, while the replacement page is held', async () => {
