@@ -5697,13 +5697,15 @@ fn offer_another(host: &Host, id: u64) -> kr_protocol::ids::PendingResourceId {
         .resource_id
 }
 
-/// KR-REQ-11.47 and KR-REQ-23.30: `plugin.action.invoke` holds a caller acting under a grant to
-/// the rights its action's declared class needs, as the method's entry says it intersects them: an
-/// answer needs `agent.approval.respond`, a prompt `agent.prompt`, and an attachment `agent.prompt`
-/// and `files.upload`. A paired device whose grant lacks one is refused before the marker, and
-/// nothing is carried. One whose grant holds them passes, and so does the local owner, who acts
-/// under no grant: each answer is admitted and carried, and the prompt and the attachment meet the
-/// refusal every component action meets here.
+/// KR-REQ-11.47, KR-REQ-23.30 and KR-REQ-02.08: `plugin.action.invoke` holds a caller acting under
+/// a grant to the rights its action's declared class needs, as the method's entry says it
+/// intersects them: an answer needs `agent.approval.respond`, a prompt `agent.prompt`, and an
+/// attachment `agent.prompt` and `files.upload`. A paired device whose grant lacks one is refused
+/// before the marker, and nothing is carried. One whose grant holds them passes, and so does the
+/// local owner, who acts under no grant: each answer is admitted and carried, and the prompt and the
+/// attachment meet the refusal every component action meets here. For KR-REQ-02.08 the case shows
+/// the device's own rights deciding what the device may do. It does not show that a frame from the
+/// agent which names a right, a grant or a decision changes no grant, capability record or request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kr_req_11_47_a_forwarded_action_needs_the_rights_of_its_class() {
     use kr_protocol::rights::ActionRight;

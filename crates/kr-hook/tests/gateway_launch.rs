@@ -520,6 +520,9 @@ fn kr_req_11_27_a_view_that_cannot_be_told_in_time_is_told_to_resynchronise() {
 ///
 /// A typed caller's `UPSTREAM_UNAVAILABLE` over a gateway-served instance is not claimed: no rich
 /// prompt reaches a gateway-served instance yet. Not claimed: Windows, where no gateway runs.
+///
+/// The host's own refusal of a rich answer whose connection ended, `UpstreamUnavailable` and proven
+/// unsent, is a separate case in the worker's stream suite; it does not change what this case shows.
 #[test]
 fn kr_req_11_36_a_server_that_ends_under_an_unanswered_turn_is_not_replaced_or_asked_again() {
     use kr_worker::broker::ClientRequestOutcome;
@@ -594,12 +597,15 @@ fn kr_req_11_36_a_server_that_ends_under_an_unanswered_turn_is_not_replaced_or_a
     );
 }
 
-/// KR-REQ-11.32, KR-REQ-12.07 and KR-REQ-11.44: only the process the launch registered reaches the
-/// gateway, and an upgrade a browser could have sent does not use the admission: another process
-/// that speaks a plain upgrade to the socket, while the program has become the terminal and not yet
-/// connected, is closed without a word, and the program whose first upgrade is refused for its
-/// `Origin` header connects again and runs its whole session. The gateway's socket is bound before
-/// the launcher is told of the committed launch, so before the program runs.
+/// KR-REQ-11.32, KR-REQ-12.07, KR-REQ-11.44 and KR-REQ-24.06: only the process the launch
+/// registered reaches the gateway, and an upgrade a browser could have sent does not use the
+/// admission: another process that speaks a plain upgrade to the socket, while the program has
+/// become the terminal and not yet connected, is closed without a word, and the program whose first
+/// upgrade is refused for its `Origin` header connects again and runs its whole session. The
+/// gateway's socket is bound before the launcher is told of the committed launch, so before the
+/// program runs. For KR-REQ-24.06 the case shows that a source other than the registered process is
+/// refused at the socket. No approval is held in the case, and no daemon or plugin restarts: it
+/// does not show what an earlier execution's approval does after one.
 #[test]
 fn kr_req_11_32_only_the_registered_process_reaches_the_gateway() {
     let shell = Gateway::new();
@@ -1128,10 +1134,12 @@ fn kr_req_12_07_a_launch_refused_after_its_credential_authenticated_says_why() {
     assert!(shell.servers().is_empty(), "no server was started");
 }
 
-/// KR-REQ-12.07: a presentation whose credential does not authenticate is told nothing and leaves
-/// nothing in the backend's record, so a forger learns no reason, and cannot replace the reason of a
-/// real launch. The launcher is given a credential that is not the backend's; its own line says only
-/// that the backend refused it.
+/// KR-REQ-12.07 and KR-REQ-11.22: a presentation whose credential does not authenticate is told
+/// nothing and leaves nothing in the backend's record, so a forger learns no reason, and cannot
+/// replace the reason of a real launch. The launcher is given a credential that is not the
+/// backend's; its own line says only that the backend refused it. For KR-REQ-11.22 the case shows
+/// that the admission refuses a credential that is not the backend's. It does not show the source
+/// frames the broker holds, nor how a credential is kept in memory.
 #[test]
 fn kr_req_12_07_a_launch_whose_credential_does_not_authenticate_is_told_no_reason() {
     let shell = Gateway::new();
@@ -1164,9 +1172,11 @@ fn kr_req_12_07_a_launch_whose_credential_does_not_authenticate_is_told_no_reaso
     );
 }
 
-/// KR-REQ-12.07: a second launcher that holds the credential of a backend a launch has already
-/// claimed is told the backend is not waiting for a launch, and the launch that holds the backend
-/// goes on.
+/// KR-REQ-12.07 and KR-REQ-24.06: a second launcher that holds the credential of a backend a launch
+/// has already claimed is told the backend is not waiting for a launch, and the launch that holds
+/// the backend goes on. For KR-REQ-24.06 the case shows that a second source does not replace the
+/// one that holds the backend: the first launch stays registered and its server keeps running. No
+/// approval is held in the case, and no daemon or plugin restarts.
 #[test]
 fn kr_req_12_07_a_second_launch_of_a_claimed_backend_is_told_why() {
     let shell = Gateway::new();
@@ -2196,13 +2206,16 @@ fn kr_req_12_07_a_close_ends_the_instance_before_it_takes_down_the_registration(
     assert!(!registration.exists(), "and then it is taken down");
 }
 
-/// KR-REQ-07.60: a session's closure ends the server of a backend after the acceptance of the close
-/// is delivered, and what the server started with it. The requester of a close may be a command the
-/// server started, so that command is still running when the acceptance is delivered, though the
-/// terminal sends a request after the close is admitted and so loses its connection: here the
-/// command waits for the test to say the acceptance is out, and shows it was alive. Then the gate
-/// is released, and when the closure is over the server and the command have ended, the server
-/// among the processes the closure names as terminated.
+/// KR-REQ-07.60 and KR-REQ-07.61: a session's closure ends the server of a backend after the
+/// acceptance of the close is delivered, and what the server started with it. The requester of a
+/// close may be a command the server started, so that command is still running when the acceptance
+/// is delivered, though the terminal sends a request after the close is admitted and so loses its
+/// connection: here the command waits for the test to say the acceptance is out, and shows it was
+/// alive. Then the gate is released, and when the closure is over the server and the command have
+/// ended, the server among the processes the closure names as terminated. For KR-REQ-07.61 the
+/// closing assertions show that the server and the processes the session recorded below it are
+/// gone. They do not show a worker that dies, nor what happens to a process outside the server's
+/// tree.
 #[test]
 fn kr_req_07_60_a_close_ends_the_server_and_what_it_started_after_the_acceptance() {
     let shell = Gateway::new();

@@ -1985,9 +1985,11 @@ async fn kr_req_12_08_the_approval_evidence_follows_the_bindings_grants_and_faul
     );
 }
 
-/// KR-REQ-12.06 and KR-REQ-11.30: a rich answer admitted before a leave or an unlisted frame is
-/// stopped when its permit is taken, and one admitted before its connection ended is told that
-/// nothing was sent.
+/// KR-REQ-12.06, KR-REQ-11.30 and KR-REQ-11.36: a rich answer admitted before a leave or an
+/// unlisted frame is stopped when its permit is taken, and one admitted before its connection ended
+/// is told that nothing was sent. For KR-REQ-11.36 the last block shows the host's own refusal,
+/// `UpstreamUnavailable`, proven unsent with the resource still pending. It does not show the code
+/// on a typed caller's reply, and it does not show a prompt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn kr_req_12_06_a_held_permit_is_stopped_by_a_leave_an_unlisted_frame_and_a_closed_connection()
  {

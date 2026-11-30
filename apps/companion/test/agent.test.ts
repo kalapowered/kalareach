@@ -307,6 +307,8 @@ describe('the requests a person can answer (KR-REQ-11.26)', () => {
     }
   }
 
+  // KR-REQ-11.33: the page offers no approval whose interpretation no granted decoder verified. This
+  // shows the page's list only; the host's refusal of an answer to such a request is not shown here.
   it('are the pending approvals a granted decoder verified', () => {
     const answerable = actionableApprovals([
       resource({ resource_id: 'verified' }),
