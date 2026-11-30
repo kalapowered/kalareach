@@ -35,7 +35,9 @@ pub struct Case {
     pub identity: Option<String>,
     /// What it came to.
     pub outcome: Outcome,
-    /// What the tool or its author said: the text of a declared skip, or why a test did not run.
+    /// What the tool or its author said of the case: the text of a declared skip, why a test did not
+    /// run, or how a passed or failed case came to be one (a test that passed on a retry, a test
+    /// declared to fail that passed).
     pub reason: Option<String>,
     /// Whether it passed after a failed attempt. A structured flag of the tool's report, never read
     /// from the reason's words.

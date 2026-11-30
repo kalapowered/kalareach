@@ -7,13 +7,25 @@
 //! of every spec, so both layouts give the same cases.
 //!
 //! The report gives no token for a test of its own: the `id` of a merged spec is the first test's. A
-//! case therefore has no `identity`, and rows of one title that two steps report stay separate.
+//! case therefore has no `identity`, and a key that one step holds more than once stays unpaired
+//! across steps.
+//!
+//! A damaged report is refused and never read as a pass: the report's version, its structure, its
+//! counts and the agreement of each test's status with its attempts are all checked.
 
 use std::path::Path;
 
 use serde_json::Value;
 
 use crate::js::{Case, Outcome, Report};
+
+/// The minor lines of Playwright whose reports the reader reads, every patch release of each: the
+/// layouts and statuses it reads are those of the reports captured with these versions. A line is
+/// added by capturing reports with that version, with their provenance.
+const VERSIONS: [&str; 1] = ["1.63"];
+
+/// What the reporter writes as the status of an attempt and as the status that a test expects.
+const STATUSES: [&str; 5] = ["passed", "failed", "timedOut", "skipped", "interrupted"];
 
 /// What a top-level error of the report with no message is.
 const NO_MESSAGE: &str = "the report holds an error with no message";
@@ -43,19 +55,22 @@ pub fn read(path: &Path, root: &Path) -> Result<Report, String> {
 ///
 /// # Errors
 ///
-/// Returns the field that is missing, the status of a test that the reporter does not write (a
-/// status the reader does not know could stand for a failure), or [`crate::js::HOLDS_NO_TEST`] for a
+/// Returns the field that is missing or of the wrong type, the version of a report that is not of a
+/// line the reader reads, a test whose status or attempts the reporter does not write or do not
+/// agree, a report whose counts are not the tests it holds, or [`crate::js::HOLDS_NO_TEST`] for a
 /// report that holds no test and no error.
 pub fn parse(value: &Value, root: &Path) -> Result<Report, String> {
     let suites = value["suites"]
         .as_array()
-        .ok_or("the report has no suites")?;
+        .ok_or("the report has no `suites` list")?;
     let reports_root = value["config"]["rootDir"]
         .as_str()
         .ok_or("the report names no `config.rootDir`, which its test files are relative to")?;
     let errors = value["errors"]
         .as_array()
-        .ok_or("the report has no errors")?;
+        .ok_or("the report has no `errors` list")?;
+    check_version(value)?;
+    let counted = counted(value)?;
     let reader = Reader {
         base: Path::new(reports_root),
         root: std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned()),
@@ -64,12 +79,59 @@ pub fn parse(value: &Value, root: &Path) -> Result<Report, String> {
     for suite in suites {
         reader.suite(suite, &mut Vec::new(), &mut report)?;
     }
+    let held = u64::try_from(report.cases.len()).unwrap_or(u64::MAX);
+    if held != counted {
+        return Err(format!(
+            "the report's `stats` count {counted} tests and the report holds {held}: a test was lost \
+             or added"
+        ));
+    }
     for error in errors {
         let message = plain(error["message"].as_str().unwrap_or_default());
         let first = message.lines().map(str::trim).find(|line| !line.is_empty());
         report.errors.push(first.unwrap_or(NO_MESSAGE).to_owned());
     }
     report.non_empty()
+}
+
+/// Whether the report was written by a version of a line that the reader reads.
+fn check_version(value: &Value) -> Result<(), String> {
+    let Some(version) = value["config"]["version"].as_str() else {
+        return Err(format!(
+            "the report names no version of Playwright in `config.version` (it holds {})",
+            value["config"]["version"]
+        ));
+    };
+    let reads = VERSIONS.iter().any(|line| {
+        version
+            .strip_prefix(line)
+            .is_some_and(|rest| rest.starts_with('.'))
+    });
+    if reads {
+        Ok(())
+    } else {
+        Err(format!(
+            "the report was written by Playwright {version}, and the reader reads the lines {}",
+            VERSIONS.join(", ")
+        ))
+    }
+}
+
+/// The number of tests that the report's `stats` count: Playwright counts every test it ran and
+/// every test it did not run.
+fn counted(value: &Value) -> Result<u64, String> {
+    let stats = value["stats"]
+        .as_object()
+        .ok_or("the report has no `stats` object")?;
+    ["expected", "unexpected", "flaky", "skipped"]
+        .iter()
+        .try_fold(0_u64, |sum, name| {
+            stats
+                .get(*name)
+                .and_then(Value::as_u64)
+                .and_then(|count| sum.checked_add(count))
+                .ok_or_else(|| format!("the report's `stats` hold no usable count of `{name}`"))
+        })
 }
 
 /// Where the report's test files are: the report's root folder, and the root they are read in.
@@ -87,26 +149,40 @@ impl Reader<'_> {
         titles: &mut Vec<String>,
         report: &mut Report,
     ) -> Result<(), String> {
-        for spec in suite["specs"].as_array().into_iter().flatten() {
+        let title = suite["title"].as_str().unwrap_or_default();
+        let specs = suite["specs"]
+            .as_array()
+            .ok_or_else(|| format!("the suite {title:?} has no `specs` list"))?;
+        for spec in specs {
             self.spec(spec, titles, report)?;
         }
-        for child in suite["suites"].as_array().into_iter().flatten() {
-            let title = child["title"].as_str().ok_or("a suite without a title")?;
-            titles.push(title.to_owned());
-            self.suite(child, titles, report)?;
-            titles.pop();
+        match suite.get("suites") {
+            None => {}
+            Some(Value::Array(children)) => {
+                for child in children {
+                    let title = child["title"].as_str().ok_or("a suite without a title")?;
+                    titles.push(title.to_owned());
+                    self.suite(child, titles, report)?;
+                    titles.pop();
+                }
+            }
+            Some(_) => {
+                return Err(format!(
+                    "the suite {title:?} has `suites` that is not a list"
+                ));
+            }
         }
         Ok(())
     }
 
     /// Reads a spec: a case for each of its tests, one for each project.
     fn spec(&self, spec: &Value, titles: &[String], report: &mut Report) -> Result<(), String> {
-        let file = spec["file"].as_str().ok_or("a test without a file")?;
+        let file = spec["file"].as_str().ok_or("a spec without a file")?;
         let line = spec["line"]
             .as_u64()
             .and_then(|line| usize::try_from(line).ok())
-            .ok_or("a test without a line")?;
-        let title = spec["title"].as_str().ok_or("a test without a title")?;
+            .ok_or("a spec without a line")?;
+        let title = spec["title"].as_str().ok_or("a spec without a title")?;
         let joined = self.base.join(file);
         let path = std::fs::canonicalize(&joined).unwrap_or(joined);
         let relative = path
@@ -114,7 +190,11 @@ impl Reader<'_> {
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        for test in spec["tests"].as_array().ok_or("a test without tests")? {
+        let tests = spec["tests"]
+            .as_array()
+            .filter(|tests| !tests.is_empty())
+            .ok_or_else(|| format!("the spec {title:?} has no `tests` list with a test in it"))?;
+        for test in tests {
             let (outcome, reason, flaky) =
                 came_to(test).map_err(|why| format!("{relative}:{line}: {why}"))?;
             let mut titles = titles.to_vec();
@@ -137,13 +217,97 @@ impl Reader<'_> {
     }
 }
 
+/// What one attempt came to, against what the test expected: Playwright's own sort, which gives
+/// the test its status.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// The attempt was interrupted.
+    Interrupted,
+    /// The attempt was skipped and the test expected to be skipped.
+    Declared,
+    /// The attempt was skipped and the test did not expect it.
+    DidNotRun,
+    /// The attempt came to what the test expected.
+    Expected,
+    /// The attempt came to something else.
+    Unexpected,
+}
+
+/// One attempt of a test: its number from 1, its status and its kind.
+struct Attempt<'v> {
+    number: u64,
+    status: &'v str,
+    kind: Kind,
+}
+
+/// The attempts of `test`, each with its number from 1 (a retry number that cannot be counted from
+/// 1 is an error), after the statuses have been checked against what the reporter writes.
+fn attempts_of<'v>(test: &'v Value, expected: &str) -> Result<Vec<Attempt<'v>>, String> {
+    test["results"]
+        .as_array()
+        .ok_or("a test without its results")?
+        .iter()
+        .map(|result| {
+            let (retry, status) = (result["retry"].as_u64(), result["status"].as_str());
+            let (Some(retry), Some(status)) = (retry, status) else {
+                return Err("an attempt without its retry number or its status".to_owned());
+            };
+            if !STATUSES.contains(&status) {
+                return Err(format!(
+                    "an attempt has the status {status:?}, which the reporter does not write"
+                ));
+            }
+            let number = retry.checked_add(1).ok_or_else(|| {
+                format!("the retry number {retry} of an attempt cannot be counted from 1")
+            })?;
+            let kind = match status {
+                "interrupted" => Kind::Interrupted,
+                "skipped" if expected == "skipped" => Kind::Declared,
+                "skipped" => Kind::DidNotRun,
+                status if status == expected => Kind::Expected,
+                _ => Kind::Unexpected,
+            };
+            Ok(Attempt {
+                number,
+                status,
+                kind,
+            })
+        })
+        .collect()
+}
+
+/// The status that Playwright gives a test from its attempts (`computeTestCaseOutcome`).
+fn status_of(attempts: &[Attempt<'_>]) -> &'static str {
+    let count = |wanted: Kind| {
+        attempts
+            .iter()
+            .filter(|attempt| attempt.kind == wanted)
+            .count()
+    };
+    let (expected, unexpected, declared) = (
+        count(Kind::Expected),
+        count(Kind::Unexpected),
+        count(Kind::Declared),
+    );
+    if expected == 0 && unexpected == 0 {
+        "skipped"
+    } else if unexpected == 0 {
+        "expected"
+    } else if expected == 0 && declared == 0 {
+        "unexpected"
+    } else {
+        "flaky"
+    }
+}
+
 /// What a test came to: its outcome, what the reader says of it, and whether it passed after a failed
-/// attempt. The test's own `status` is read with its `expectedStatus` and its attempts:
+/// attempt. The test's own `status` is read with its `expectedStatus` and its attempts, and is
+/// refused unless the attempts give it:
 ///
 /// - `expected` is passed, and `unexpected` is failed (a test declared to fail that passed says so);
 /// - `flaky` is passed, and flaky, when an attempt came to what the test expected and that was not a
 ///   skip; a failed attempt and then a skip its author declared, with no pass, is `flaky` in
-///   Playwright 1.63.0 and reads failed, since it never passed;
+///   Playwright 1.63 and reads failed, since it never passed;
 /// - `skipped` has two meanings: a test whose attempts were all skipped while it expected to be
 ///   skipped is a declared skip and reads ignored with the annotation's text, and every other
 ///   skipped test (no attempt, an interrupted one, or a skip while a pass was expected) reads not
@@ -153,46 +317,73 @@ fn came_to(test: &Value) -> Result<(Outcome, Option<String>, bool), String> {
     let expected = test["expectedStatus"]
         .as_str()
         .ok_or("a test without its `expectedStatus`")?;
-    let attempts: Vec<(u64, &str)> = test["results"]
-        .as_array()
-        .ok_or("a test without its results")?
-        .iter()
-        .map(|result| Some((result["retry"].as_u64()?, result["status"].as_str()?)))
-        .collect::<Option<_>>()
-        .ok_or("an attempt without its retry number or its status")?;
-    let came = |wanted: &str| attempts.iter().any(|(_, status)| *status == wanted);
+    if !["expected", "unexpected", "flaky", "skipped"].contains(&status) {
+        return Err(format!(
+            "the status of a test, {status:?}, is not one the reporter writes (expected, \
+             unexpected, flaky, skipped)"
+        ));
+    }
+    if !STATUSES.contains(&expected) {
+        return Err(format!(
+            "the `expectedStatus` of a test, {expected:?}, is not one the reporter writes"
+        ));
+    }
+    let attempts = attempts_of(test, expected)?;
+    let given = status_of(&attempts);
+    if given != status {
+        let listed: Vec<String> = attempts
+            .iter()
+            .map(|attempt| format!("{} {}", attempt.number, attempt.status))
+            .collect();
+        return Err(format!(
+            "the test's status {status:?} does not follow from its attempts ({}), which give \
+             {given:?}",
+            listed.join(", ")
+        ));
+    }
     // The attempts that did not come to what the test expected, as `1 (failed), 2 (timedOut)`.
     let others = || {
         attempts
             .iter()
-            .filter(|(_, status)| *status != expected)
-            .map(|(retry, status)| format!("{} ({status})", retry + 1))
+            .filter(|attempt| attempt.status != expected)
+            .map(|attempt| format!("{} ({})", attempt.number, attempt.status))
             .collect::<Vec<_>>()
             .join(", ")
     };
-    Ok(match status {
-        "expected" => (Outcome::Passed, None, false),
-        "unexpected" if expected == "failed" && came("passed") => (
-            Outcome::Failed,
-            Some("it passed, and its author declared that it fails".to_owned()),
-            false,
-        ),
-        "unexpected" => (Outcome::Failed, None, false),
-        "flaky" if expected != "skipped" && came(expected) => {
-            let passed = attempts
-                .iter()
-                .find(|(_, status)| *status == expected)
-                .map_or(0, |(retry, _)| retry + 1);
+    let passed = attempts
+        .iter()
+        .find(|attempt| attempt.kind == Kind::Expected);
+    Ok(match (status, passed) {
+        ("expected", _) => (Outcome::Passed, None, false),
+        ("unexpected", _)
+            if expected == "failed"
+                && attempts.iter().any(|attempt| attempt.status == "passed") =>
+        {
             (
-                Outcome::Passed,
-                Some(format!(
-                    "passed on attempt {passed} after the failed attempts {}",
-                    others()
-                )),
-                true,
+                Outcome::Failed,
+                Some("it passed, and its author declared that it fails".to_owned()),
+                false,
             )
         }
-        "flaky" => (
+        ("unexpected", _) => (Outcome::Failed, None, false),
+        ("flaky", Some(passed)) => {
+            let reason = if expected == "passed" {
+                format!(
+                    "passed on attempt {} after the failed attempts {}",
+                    passed.number,
+                    others()
+                )
+            } else {
+                format!(
+                    "came to its expected status, {expected}, on attempt {} after attempts that \
+                     did not: {}",
+                    passed.number,
+                    others()
+                )
+            };
+            (Outcome::Passed, Some(reason), true)
+        }
+        ("flaky", None) => (
             Outcome::Failed,
             Some(format!(
                 "a failed attempt and then a skip its author declared, and no pass: attempts {}",
@@ -200,22 +391,22 @@ fn came_to(test: &Value) -> Result<(Outcome, Option<String>, bool), String> {
             )),
             false,
         ),
-        "skipped"
-            if expected == "skipped"
-                && !attempts.is_empty()
-                && attempts.iter().all(|(_, status)| *status == "skipped") =>
+        _ if expected == "skipped"
+            && !attempts.is_empty()
+            && attempts
+                .iter()
+                .all(|attempt| attempt.kind == Kind::Declared) =>
         {
             (Outcome::Ignored, Some(declared(test)), false)
         }
-        "skipped" if attempts.is_empty() => (Outcome::NotRun, Some(NO_ATTEMPT.to_owned()), false),
-        "skipped" if came("interrupted") => (Outcome::NotRun, Some(INTERRUPTED.to_owned()), false),
-        "skipped" => (Outcome::NotRun, Some(SKIPPED_BEFORE.to_owned()), false),
-        other => {
-            return Err(format!(
-                "the status of a test, {other:?}, is not one the reporter writes (expected, \
-                 unexpected, flaky, skipped)"
-            ));
+        _ if attempts.is_empty() => (Outcome::NotRun, Some(NO_ATTEMPT.to_owned()), false),
+        _ if attempts
+            .iter()
+            .any(|attempt| attempt.kind == Kind::Interrupted) =>
+        {
+            (Outcome::NotRun, Some(INTERRUPTED.to_owned()), false)
         }
+        _ => (Outcome::NotRun, Some(SKIPPED_BEFORE.to_owned()), false),
     })
 }
 
