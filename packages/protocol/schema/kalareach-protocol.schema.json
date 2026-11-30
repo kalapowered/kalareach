@@ -37440,7 +37440,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "How far back from the moment the invitation is issued the recipient's earlier history\nreaches, in milliseconds of the host's order counter. Null asks for no such span, and this\nhost refuses any other value."
         },
         "history_from_cursor_ms": {
@@ -37486,6 +37485,7 @@
       "required": [
         "role",
         "history_from_cursor_ms",
+        "history_back_ms",
         "include_live_screen",
         "include_question_respond",
         "named_questions",

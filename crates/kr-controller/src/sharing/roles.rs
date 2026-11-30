@@ -49,14 +49,20 @@ use crate::error::{ControllerError, Result};
 ///
 /// # Errors
 ///
-/// Returns [`ControllerError::InvalidArgument`] when the lifetime is zero or over the bound, or
-/// when the history is to start after `now_ms`.
+/// Returns [`ControllerError::InvalidArgument`] when the selection carries an earlier-history
+/// span, which this host does not take with an invitation, when the lifetime is zero or over the
+/// bound, or when the history is to start after `now_ms`.
 pub fn compile(
     selection: &RoleSelection,
     session_id: SessionId,
     lifetime_ms: Option<u64>,
     now_ms: u64,
 ) -> Result<ProposedGrant> {
+    if selection.history_back_ms.is_present() {
+        return Err(ControllerError::InvalidArgument(
+            "this host does not take an earlier-history span with an invitation".to_owned(),
+        ));
+    }
     let lifetime = lifetime_ms.unwrap_or(DEFAULT_INVITATION_LIFETIME_MS);
     if lifetime == 0 {
         return Err(ControllerError::InvalidArgument(

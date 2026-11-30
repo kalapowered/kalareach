@@ -117,6 +117,7 @@ function selectionOf(
   return {
     role,
     history_from_cursor_ms: historyFrom(history, nowMs),
+    history_back_ms: null,
     include_live_screen: live,
     include_question_respond: role === 'viewer' && answering,
     named_questions: [],

@@ -18090,7 +18090,7 @@ export interface RoleSelection {
    * reaches, in milliseconds of the host's order counter. Null asks for no such span, and this
    * host refuses any other value.
    */
-  history_back_ms?: DurationMs | null
+  history_back_ms: DurationMs | null
   /**
    * Earlier history, from this cursor. Null keeps the recipient to the live screen and what
    * follows it.
@@ -29769,7 +29769,7 @@ export interface RoleSelection1 {
    * reaches, in milliseconds of the host's order counter. Null asks for no such span, and this
    * host refuses any other value.
    */
-  history_back_ms?: DurationMs | null
+  history_back_ms: DurationMs | null
   /**
    * Earlier history, from this cursor. Null keeps the recipient to the live screen and what
    * follows it.

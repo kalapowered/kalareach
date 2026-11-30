@@ -831,6 +831,7 @@ async fn sharing_is_read_and_an_invitation_reaches_the_host() {
                     "selection": {
                         "role": "viewer",
                         "history_from_cursor_ms": null,
+                        "history_back_ms": null,
                         "include_live_screen": false,
                         "include_question_respond": true,
                         "named_questions": [],

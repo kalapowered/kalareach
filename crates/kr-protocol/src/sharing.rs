@@ -170,7 +170,6 @@ pub struct RoleSelection {
     /// How far back from the moment the invitation is issued the recipient's earlier history
     /// reaches, in milliseconds of the host's order counter. Null asks for no such span, and this
     /// host refuses any other value.
-    #[serde(default)]
     pub history_back_ms: Nullable<DurationMs>,
     /// Whether the currently visible screen is included, previewed to the issuer.
     ///

@@ -216,6 +216,7 @@ export const DEVICE_LIST_PARAMS = object({ include_revoked: bool })
 export const ROLE_SELECTION = object({
   role: oneOf('viewer', 'reviewer', 'controller', 'owner'),
   history_from_cursor_ms: nullable(u64),
+  history_back_ms: nullable(u64),
   include_live_screen: bool,
   include_question_respond: bool,
   named_questions: arrayOf(uuid),

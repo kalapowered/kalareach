@@ -382,7 +382,8 @@ export class ScriptedSharing implements FakeSharing {
       role: spec.role ?? 'viewer',
       include_live_screen: spec.live ?? false,
       include_question_respond: false,
-      history_from_cursor_ms: null
+      history_from_cursor_ms: null,
+      history_back_ms: null
     } as unknown as RoleSelection
     const actions = spec.actions === undefined ? actionsOf(selection) : [...spec.actions]
     const offer: ShareOffer = {

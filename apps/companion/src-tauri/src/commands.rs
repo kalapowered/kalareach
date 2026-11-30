@@ -6037,6 +6037,7 @@ mod tests {
         let mut selection = serde_json::json!({
             "role": "viewer",
             "history_from_cursor_ms": null,
+            "history_back_ms": null,
             "include_live_screen": false,
             "include_question_respond": true,
             "named_questions": [],
@@ -6072,6 +6073,7 @@ mod tests {
             grant_notices(serde_json::json!({
                 "role": role,
                 "history_from_cursor_ms": null,
+                "history_back_ms": null,
                 "include_live_screen": false,
                 "include_question_respond": answering,
                 "named_questions": [],

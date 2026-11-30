@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 use kr_protocol::confirmation::{
     ConfirmationSubject, OwnerConfirmationRequestParams, TransferControlPlan,
 };
-use kr_protocol::envelope::MutationRequest;
+use kr_protocol::envelope::{MutationRequest, ParamsValue};
 use kr_protocol::error::RetryCategory;
 use kr_protocol::ids::{ActionId, DeviceId, GrantId, SessionId};
 use kr_protocol::method::Method;
@@ -243,6 +243,22 @@ pub enum Gate {
         /// The session whose control moves.
         session: SessionId,
     },
+}
+
+/// The recipient and the session of a share request that does not decode as a share now, read
+/// from the two members that every shape of the request carries and from nothing else.
+///
+/// A client keeps a share request on disk until its answer is known, so one that an earlier build
+/// wrote can be there with a selection that lacks a member of today's. Remove this read, and the
+/// arm of [`Attempt::gate`] that calls it, when no build that wrote the earlier shape is inside
+/// the retained levels.
+fn earlier_invitation(params: &ParamsValue) -> Option<(DeviceId, SessionId)> {
+    let kr_cbor::CanonicalValue::Map(members) = params.as_value() else {
+        return None;
+    };
+    let recipient = kr_cbor::from_canonical_value(members.get("recipient_device_id")?).ok()?;
+    let session = kr_cbor::from_canonical_value(members.get("session_id")?).ok()?;
+    Some((recipient, session))
 }
 
 /// One attempt, as a client keeps it.
@@ -521,11 +537,14 @@ impl Attempt {
         let params = &self.request.params;
         match self.kind {
             Kind::Invite if *method == Method::GrantCreate.into() => {
-                let invitation: GrantCreateParams = params.to_typed().ok()?;
-                Some(Gate::Invite {
-                    recipient: invitation.recipient_device_id,
-                    session: invitation.session_id,
-                })
+                let (recipient, session) = match params.to_typed::<GrantCreateParams>() {
+                    Ok(invitation) => (invitation.recipient_device_id, invitation.session_id),
+                    // A request kept by an earlier build still holds the gate its session and
+                    // device name. Remove this arm when no build that wrote that shape is inside
+                    // the retained levels.
+                    Err(_) => earlier_invitation(params)?,
+                };
+                Some(Gate::Invite { recipient, session })
             }
             Kind::Transfer if *method == Method::GrantTransfer.into() => {
                 let transfer: GrantTransferParams = params.to_typed().ok()?;

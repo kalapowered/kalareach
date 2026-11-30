@@ -384,6 +384,7 @@ describe('the scripted host and attention, review and sharing', () => {
         selection: {
           role: 'viewer',
           history_from_cursor_ms: null,
+          history_back_ms: null,
           include_live_screen: false,
           include_question_respond: true,
           named_questions: [],
@@ -435,7 +436,8 @@ describe('the scripted host and attention, review and sharing', () => {
 
     it('takes a selection that carries the earlier-history span as null, and refuses one that omits it', async () => {
       const { port, controls } = fakeHost()
-      const carrying = invitation({ selection: { ...invitation().selection, history_back_ms: null } })
+      const carrying = invitation()
+      expect(carrying.selection.history_back_ms).toBeNull()
       await expect(port.grantCreate(carrying, {})).resolves.toMatchObject({
         attempt: { outcome: 'happened' }
       })
