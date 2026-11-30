@@ -467,15 +467,16 @@ mod tests {
         Instant::now() + secs(86_400)
     }
 
-    /// The rates of the cases that run a task.
+    /// The rates of the cases that run a task. No two are equal, so a bound or a delay read from
+    /// the wrong field gives a different time.
     fn rates() -> Rates {
         Rates {
-            visit_every: millis(50),
+            visit_every: millis(70),
             owed_every: secs(10),
             owed_backoff_max: secs(80),
             empty_every: secs(1_000),
             recheck_every: secs(500),
-            attempt_within: millis(50),
+            attempt_within: millis(120),
         }
     }
 
@@ -500,6 +501,14 @@ mod tests {
         fn marks(&self) -> usize {
             locked(&self.state).marks.len()
         }
+
+        /// The failures in a row that the schedule counts for `id`, if it keeps an entry.
+        fn failures(&self, id: PairingId) -> Option<u32> {
+            locked(&self.state)
+                .entries
+                .get(&id)
+                .map(|next| next.failures)
+        }
     }
 
     fn checkpoint() -> Answer {
@@ -518,23 +527,39 @@ mod tests {
         })
     }
 
-    /// Waits until `condition` holds. It gives up after 30 s, which only a fault reaches.
-    async fn until(mut condition: impl FnMut() -> bool) {
-        for _ in 0..30_000 {
-            if condition() {
-                return;
-            }
+    /// How long a case waits for anything that it does not time itself. Only a fault reaches it.
+    const WAIT_LIMIT: Duration = Duration::from_secs(30);
+
+    /// Waits until `condition` holds. The case fails, naming `what`, when `WAIT_LIMIT` of elapsed
+    /// time has passed without it.
+    async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while !condition() {
+            assert!(
+                Instant::now() < deadline,
+                "{what} did not happen within {WAIT_LIMIT:?}"
+            );
             tokio::time::sleep(millis(1)).await;
         }
-        panic!("the condition did not hold within 30 s");
+    }
+
+    /// Waits for `future`, for at most `limit` of elapsed time. The case fails, naming `what`, when
+    /// the limit has passed first.
+    async fn within<T>(what: &str, limit: Duration, future: impl Future<Output = T>) -> T {
+        match timeout(limit, future).await {
+            Ok(value) => value,
+            Err(_) => panic!("{what} did not end within {limit:?}"),
+        }
     }
 
     /// The three steps of an attempt, scripted. It records each call, and the thread each blocking
     /// step ran on.
     struct Scripted {
-        look: Result<Acquisition, SnapshotCause>,
+        look: Box<dyn Fn() -> Result<Acquisition, SnapshotCause> + Send + Sync>,
         /// What the read answers. `None` is no answer, ever.
         read: Option<Result<Answer, ReadFailure>>,
+        /// How long the read takes to give its answer.
+        read_after: Duration,
         settle: Box<dyn Fn() -> Result<Settled, Unsettled> + Send + Sync>,
         calls: Mutex<Vec<&'static str>>,
         threads: Mutex<Vec<(&'static str, ThreadId)>>,
@@ -546,9 +571,37 @@ mod tests {
             read: Option<Result<Answer, ReadFailure>>,
             settle: impl Fn() -> Result<Settled, Unsettled> + Send + Sync + 'static,
         ) -> Arc<Self> {
+            Self::with_look(move || look, read, settle)
+        }
+
+        /// Steps whose look is a function: it can panic.
+        fn with_look(
+            look: impl Fn() -> Result<Acquisition, SnapshotCause> + Send + Sync + 'static,
+            read: Option<Result<Answer, ReadFailure>>,
+            settle: impl Fn() -> Result<Settled, Unsettled> + Send + Sync + 'static,
+        ) -> Arc<Self> {
+            Self::build(look, read, Duration::ZERO, settle)
+        }
+
+        /// Steps for a pairing that owes a checkpoint, whose read answers `answer` after `delay`.
+        fn answering_after(
+            delay: Duration,
+            answer: Answer,
+            settle: impl Fn() -> Result<Settled, Unsettled> + Send + Sync + 'static,
+        ) -> Arc<Self> {
+            Self::build(|| Ok(Acquisition::Owed), Some(Ok(answer)), delay, settle)
+        }
+
+        fn build(
+            look: impl Fn() -> Result<Acquisition, SnapshotCause> + Send + Sync + 'static,
+            read: Option<Result<Answer, ReadFailure>>,
+            read_after: Duration,
+            settle: impl Fn() -> Result<Settled, Unsettled> + Send + Sync + 'static,
+        ) -> Arc<Self> {
             Arc::new(Self {
-                look,
+                look: Box::new(look),
                 read,
+                read_after,
                 settle: Box::new(settle),
                 calls: Mutex::new(Vec::new()),
                 threads: Mutex::new(Vec::new()),
@@ -573,13 +626,17 @@ mod tests {
     impl Steps for Scripted {
         fn look(&self) -> Result<Acquisition, SnapshotCause> {
             self.blocking_step("look");
-            self.look
+            (self.look)()
         }
 
         fn read(&self) -> impl Future<Output = Result<Answer, ReadFailure>> + Send {
             locked(&self.calls).push("read");
             let scripted = self.read.clone();
+            let after = self.read_after;
             async move {
+                if !after.is_zero() {
+                    tokio::time::sleep(after).await;
+                }
                 match scripted {
                     Some(answer) => answer,
                     None => std::future::pending().await,
@@ -631,10 +688,117 @@ mod tests {
             .start(id, now)
             .expect("an unseen pairing is due at once");
         let task = tokio::spawn(attempt(turn, steps, rates()));
-        started.notified().await;
+        within("the settle to start", WAIT_LIMIT, started.notified()).await;
         task.abort();
-        let _ = task.await;
+        let _ = within("the aborted task to end", WAIT_LIMIT, task).await;
         release
+    }
+
+    /// Every event written through `tracing` while it is the default subscriber, as the text of
+    /// its fields.
+    #[derive(Clone, Default)]
+    struct Logged(Arc<Mutex<Vec<String>>>);
+
+    struct FieldText(String);
+
+    impl tracing::field::Visit for FieldText {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write;
+            let _ = write!(self.0, "{}={value:?} ", field.name());
+        }
+    }
+
+    impl tracing::Subscriber for Logged {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = FieldText(String::new());
+            event.record(&mut fields);
+            locked(&self.0).push(fields.0);
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    /// The lines that one attempt of `id` writes, for `steps`, started now. The attempt runs on
+    /// the case's own thread, which is where the events are caught.
+    async fn lines_of(schedule: &Schedule, id: PairingId, steps: &Arc<Scripted>) -> Vec<String> {
+        let logged = Logged::default();
+        // With one registered dispatcher a rebuild of the log calls' interest on another thread
+        // reads that thread's default alone, which drops this thread's events: a second one ends
+        // that.
+        let dispatch = tracing::Dispatch::new(logged.clone());
+        let _second = tracing::Dispatch::new(Logged::default());
+        let guard = tracing::dispatcher::set_default(&dispatch);
+        let turn = schedule.start(id, Instant::now()).expect("a turn");
+        within(
+            "the attempt",
+            WAIT_LIMIT,
+            attempt(turn, Arc::clone(steps), rates()),
+        )
+        .await;
+        drop(guard);
+        locked(&logged.0).clone()
+    }
+
+    /// One whole attempt of a pairing that owes a checkpoint, started at `now`, whose host answers
+    /// `answer` and whose settle is `settle`. Returns the schedule, the pairing, and the clock's
+    /// reading just after `attempt` returned.
+    async fn whole_attempt(
+        now: Instant,
+        answer: Answer,
+        settle: impl Fn() -> Result<Settled, Unsettled> + Send + Sync + 'static,
+    ) -> (Schedule, PairingId, Instant) {
+        let schedule = Schedule::new(rates());
+        let id = pairing(1, 1);
+        let steps = Scripted::new(Ok(Acquisition::Owed), Some(Ok(answer)), settle);
+        let turn = schedule
+            .start(id, now)
+            .expect("an unseen pairing is due at once");
+        within("the attempt", WAIT_LIMIT, attempt(turn, steps, rates())).await;
+        let after = Instant::now();
+        (schedule, id, after)
+    }
+
+    /// One whole attempt of a pairing whose turn started at `now`, for `steps`. Returns the
+    /// schedule and the pairing.
+    async fn attempt_started_at(now: Instant, steps: &Arc<Scripted>) -> (Schedule, PairingId) {
+        let schedule = Schedule::new(rates());
+        let id = pairing(1, 1);
+        let turn = schedule
+            .start(id, now)
+            .expect("an unseen pairing is due at once");
+        within(
+            "the attempt",
+            WAIT_LIMIT,
+            attempt(turn, Arc::clone(steps), rates()),
+        )
+        .await;
+        (schedule, id)
+    }
+
+    /// The lines that one attempt writes for a settle of `outcome` with `confirmed`, and the text
+    /// of the pairing's name.
+    async fn lines_of_a_settle(outcome: Outcome, confirmed: bool) -> (Vec<String>, String) {
+        let schedule = Schedule::new(rates());
+        let id = pairing(1, 1);
+        let steps = Scripted::new(Ok(Acquisition::Owed), Some(Ok(checkpoint())), move || {
+            Ok(Settled { outcome, confirmed })
+        });
+        let lines = lines_of(&schedule, id, &steps).await;
+        (lines, format!("{id:?}"))
     }
 
     #[test]
@@ -897,7 +1061,7 @@ mod tests {
             "nor has it long after the attempt's bound has passed"
         );
         release.send(()).expect("the settle waits");
-        until(|| schedule.marks() == 0).await;
+        until("the host's turn to end", || schedule.marks() == 0).await;
         assert!(
             schedule
                 .start(id, now + rates().owed_every - millis(1))
@@ -924,7 +1088,7 @@ mod tests {
             "nor has another pairing of the host"
         );
         release.send(()).expect("the settle waits");
-        until(|| schedule.marks() == 0).await;
+        until("the host's turn to end", || schedule.marks() == 0).await;
         assert!(
             schedule
                 .start(id, now + rates().owed_every - millis(1))
@@ -1093,20 +1257,41 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    /// The runtime's clock is paused, so the read's time passes without waiting: a read that
+    /// answers 1 ms inside its interval is heard, and one that answers 1 ms after it is cut. The
+    /// look and the settle run while no timer is set, so the clock does not move under them.
+    #[tokio::test(start_paused = true)]
     async fn u5_a_read_cut_at_the_bound_makes_no_settle() {
-        let schedule = Schedule::new(rates());
-        let steps = Scripted::new(Ok(Acquisition::Owed), None, settled_new);
-        let turn = schedule
-            .start(pairing(1, 1), Instant::now())
-            .expect("a turn");
-        let ended = run(&turn, &steps, rates()).await;
-        assert_eq!(
-            steps.calls(),
-            ["look", "read"],
-            "no settle after a cut read"
-        );
-        assert_eq!(ended, Ended::Failed);
+        let bound = rates().attempt_within;
+        let rows = [
+            (
+                "a read that never answers",
+                Scripted::new(Ok(Acquisition::Owed), None, settled_new),
+                vec!["look", "read"],
+                Ended::Failed,
+            ),
+            (
+                "a read that answers 1 ms inside its interval",
+                Scripted::answering_after(bound - millis(1), checkpoint(), settled_new),
+                vec!["look", "read", "settle"],
+                Ended::Settled(Again::Recheck),
+            ),
+            (
+                "a read that answers 1 ms after its interval",
+                Scripted::answering_after(bound + millis(1), checkpoint(), settled_new),
+                vec!["look", "read"],
+                Ended::Failed,
+            ),
+        ];
+        for (what, steps, calls, expected) in rows {
+            let schedule = Schedule::new(rates());
+            let turn = schedule
+                .start(pairing(1, 1), Instant::now())
+                .expect("a turn");
+            let ended = run(&turn, &steps, rates()).await;
+            assert_eq!(steps.calls(), calls, "{what}: the steps that ran");
+            assert_eq!(ended, expected, "{what}");
+        }
     }
 
     /// The runtime has one thread, the case's own, so a step that ran on it would hold the runtime.
@@ -1155,10 +1340,18 @@ mod tests {
             );
             let turn = schedule.start(id, before).expect("a turn");
             attempt(turn, Arc::clone(&steps), rates()).await;
+            // The attempt ended between these two readings of the clock, so its failure is due
+            // between the same readings plus the delay.
+            let after = Instant::now();
             assert_eq!(
                 steps.calls(),
                 ["look", "read"],
                 "{failure:?} is not settled"
+            );
+            assert_eq!(
+                schedule.failures(id),
+                Some(1),
+                "{failure:?} counts exactly one failure"
             );
             assert!(
                 schedule
@@ -1166,11 +1359,251 @@ mod tests {
                     .is_none(),
                 "{failure:?} backs off"
             );
-            let again = schedule.start(id, before + rates().owed_every + secs(30));
+            let again = schedule.start(id, after + rates().owed_every);
             assert!(
                 again.is_some(),
                 "{failure:?} counts one failure: it is due after the back-off, not at a settled rate"
             );
         }
+    }
+
+    const LOWER_WORDS: &str = "a host named a lower backup generation than this device holds, and the held checkpoint stands";
+    const DISAGREES_WORDS: &str = "a host named another manifest than this device holds for the same backup generation, and the held checkpoint stands";
+
+    /// A settle that kept the held checkpoint over the host's lower or disagreeing one writes a
+    /// warning that names the pairing, whether or not the directory was confirmed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn u5_a_lower_or_disagreeing_answer_warns_when_confirmed() {
+        for (outcome, words) in [
+            (Outcome::Lower, LOWER_WORDS),
+            (Outcome::Disagrees, DISAGREES_WORDS),
+        ] {
+            let (lines, pairing) = lines_of_a_settle(outcome, true).await;
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains(words) && line.contains(&pairing)),
+                "{outcome:?}, confirmed, writes a warning that says \"{words}\" and names {pairing}; the lines were {lines:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn u5_a_lower_or_disagreeing_answer_warns_when_not_confirmed() {
+        for (outcome, words) in [
+            (Outcome::Lower, LOWER_WORDS),
+            (Outcome::Disagrees, DISAGREES_WORDS),
+        ] {
+            let (lines, pairing) = lines_of_a_settle(outcome, false).await;
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains(words) && line.contains(&pairing)),
+                "{outcome:?}, not confirmed, writes a warning that says \"{words}\" and names {pairing}; the lines were {lines:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn u5_a_superseded_answer_is_logged_by_what_it_was() {
+        const CHECKPOINT_WORDS: &str = "the host's backup checkpoint came for a pairing that is no longer the host's current one, and a newer checkpoint can have been saved";
+        const NOTHING_WORDS: &str = "the host's answer that it has no backup checkpoint came for a pairing that is no longer the host's current one, and it was not saved";
+        for (answer, says, never) in [
+            (checkpoint(), CHECKPOINT_WORDS, NOTHING_WORDS),
+            (Answer::NothingPublished, NOTHING_WORDS, CHECKPOINT_WORDS),
+        ] {
+            let schedule = Schedule::new(rates());
+            let id = pairing(1, 1);
+            let steps = Scripted::new(Ok(Acquisition::Owed), Some(Ok(answer.clone())), || {
+                Err(Unsettled::Superseded)
+            });
+            let lines = lines_of(&schedule, id, &steps).await;
+            let pairing = format!("{id:?}");
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains(says) && line.contains(&pairing)),
+                "{answer:?} superseded writes a warning that says \"{says}\" and names {pairing}; the lines were {lines:?}"
+            );
+            assert!(
+                lines.iter().all(|line| !line.contains(never)),
+                "{answer:?} superseded does not write \"{never}\"; the lines were {lines:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn u5_a_panic_and_a_dial_message_stay_out_of_the_log() {
+        const PANIC_TEXT: &str = "panic-text-3f9a1c";
+        const DIAL_TEXT: &str = "dial-text-77c2e0";
+        let rows = [
+            (
+                "a look that panics",
+                Scripted::with_look(
+                    || panic!("{PANIC_TEXT}"),
+                    Some(Ok(checkpoint())),
+                    settled_new,
+                ),
+            ),
+            (
+                "a settle that panics",
+                Scripted::new(Ok(Acquisition::Owed), Some(Ok(checkpoint())), || {
+                    panic!("{PANIC_TEXT}")
+                }),
+            ),
+            (
+                "a dial that fails",
+                Scripted::new(
+                    Ok(Acquisition::Owed),
+                    Some(Err(ReadFailure::Dial(DIAL_TEXT.to_string()))),
+                    settled_new,
+                ),
+            ),
+        ];
+        for (what, steps) in rows {
+            let schedule = Schedule::new(rates());
+            let id = pairing(1, 1);
+            let lines = lines_of(&schedule, id, &steps).await;
+            let pairing = format!("{id:?}");
+            assert!(!lines.is_empty(), "{what} is written to the log");
+            for line in &lines {
+                assert!(
+                    !line.contains(PANIC_TEXT) && !line.contains(DIAL_TEXT),
+                    "{what}: the log holds the text of the failure: {line}"
+                );
+                assert!(
+                    line.contains(&pairing),
+                    "{what}: the line names the pairing {pairing}: {line}"
+                );
+            }
+        }
+    }
+
+    /// A blocking step that panics while its task is not aborted leaves the host free, one failure
+    /// counted, and the pairing due when the delay since the turn's START has passed. The turn
+    /// starts a day ahead of the clock, so a failure that is counted from the attempt's end is
+    /// due a day before the case looks for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn u5_a_look_that_panics_ends_the_turn_at_its_start() {
+        let steps = Scripted::with_look(
+            || panic!("the scripted look fails"),
+            Some(Ok(checkpoint())),
+            settled_new,
+        );
+        let now = base();
+        let (schedule, id) = attempt_started_at(now, &steps).await;
+        assert_eq!(steps.calls(), ["look"], "no read after a look that panics");
+        assert_eq!(
+            schedule.marks(),
+            0,
+            "the host's turn is free when the attempt has returned"
+        );
+        assert_eq!(schedule.failures(id), Some(1), "one failure is counted");
+        assert!(
+            schedule
+                .start(id, now + rates().owed_every - millis(1))
+                .is_none(),
+            "the failure is counted from the turn's start: not due before the back-off has passed"
+        );
+        let again = schedule.start(id, now + rates().owed_every);
+        assert!(again.is_some(), "it is due when the back-off has passed");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn u5_a_settle_that_panics_ends_the_turn_at_its_start() {
+        let steps = Scripted::new(Ok(Acquisition::Owed), Some(Ok(checkpoint())), || {
+            panic!("the scripted settle fails")
+        });
+        let now = base();
+        let (schedule, id) = attempt_started_at(now, &steps).await;
+        assert_eq!(
+            steps.calls(),
+            ["look", "read", "settle"],
+            "the settle ran and panicked"
+        );
+        assert_eq!(
+            schedule.marks(),
+            0,
+            "the host's turn is free when the attempt has returned"
+        );
+        assert_eq!(schedule.failures(id), Some(1), "one failure is counted");
+        assert!(
+            schedule
+                .start(id, now + rates().owed_every - millis(1))
+                .is_none(),
+            "the failure is counted from the turn's start: not due before the back-off has passed"
+        );
+        let again = schedule.start(id, now + rates().owed_every);
+        assert!(again.is_some(), "it is due when the back-off has passed");
+    }
+
+    /// The whole attempt, to three settled ends. A pairing that settles is due again by the
+    /// clock's reading at the end of its attempt, and one that panics by the instant its turn
+    /// started.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn u5_an_attempt_leaves_its_pairing_due_when_its_settle_says() {
+        let rates = rates();
+        let begin = Instant::now();
+        let (schedule, id, after) = whole_attempt(begin, Answer::NothingPublished, || {
+            Ok(Settled {
+                outcome: Outcome::NothingPublished,
+                confirmed: true,
+            })
+        })
+        .await;
+        assert_eq!(
+            schedule.marks(),
+            0,
+            "a host that published nothing: no turn is held once the attempt has returned"
+        );
+        assert!(
+            schedule
+                .start(id, begin + rates.empty_every - millis(1))
+                .is_none(),
+            "a host that published nothing: no start before the empty rate"
+        );
+        assert!(
+            schedule.start(id, after + rates.empty_every).is_some(),
+            "a host that published nothing is due at the empty rate"
+        );
+
+        let begin = Instant::now();
+        let (schedule, id, after) = whole_attempt(begin, checkpoint(), settled_new).await;
+        assert_eq!(
+            schedule.marks(),
+            0,
+            "a new checkpoint: no turn is held once the attempt has returned"
+        );
+        assert!(
+            schedule
+                .start(id, begin + rates.recheck_every - millis(1))
+                .is_none(),
+            "a new checkpoint: no start before the recheck rate"
+        );
+        assert!(
+            schedule.start(id, after + rates.recheck_every).is_some(),
+            "a new checkpoint is due at the recheck rate, not at the empty rate"
+        );
+
+        // The turn starts a day ahead of the clock, so an end that is counted from the attempt's
+        // end is due a day before this case looks for it.
+        let now = base();
+        let (schedule, id, _) =
+            whole_attempt(now, checkpoint(), || panic!("the scripted settle fails")).await;
+        assert_eq!(
+            schedule.marks(),
+            0,
+            "a panic: no turn is held once the attempt has returned"
+        );
+        assert!(
+            schedule
+                .start(id, now + rates.owed_every - millis(1))
+                .is_none(),
+            "a panic: no start before the owed rate"
+        );
+        assert!(
+            schedule.start(id, now + rates.owed_every).is_some(),
+            "a panic is due at the owed rate, from the turn's start"
+        );
     }
 }
