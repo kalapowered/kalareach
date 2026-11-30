@@ -1587,10 +1587,14 @@ fn a_worker_reads_the_text_and_the_facts_of_the_draft_its_prompt_sent_from_one_r
     let (draft, handles) = sent_draft(&harness, "look at these", &["one.png", "two.png"]);
     let stored = read(&harness, draft.draft_id);
 
-    let submission = harness
+    let served = harness
         .service
-        .insertion_submission(&harness.actor, session(), draft.draft_id)
-        .expect("reads the submission of the draft the prompt sent");
+        .insertion_submission(&harness.actor, session(), draft.draft_id);
+    assert!(
+        served.is_ok(),
+        "the draft a prompt sent is served to the worker of its session: {served:?}"
+    );
+    let submission = served.expect("served");
     assert_eq!(submission.text, "look at these");
     assert_eq!(submission.facts.revision, stored.revision);
     assert_eq!(
@@ -1827,8 +1831,8 @@ fn submission_begin(draft_id: DraftId, transfer_id: TransferId, number: u8) -> I
 
 /// KR-REQ-12.29, KR-REQ-24.09: a file bound after the worker read the submission is none of that
 /// submission. It stays `recorded`, is held by the session the draft was sent to, shows in the
-/// facts of the next claim, is not settled by the report of the file claimed before it, and is
-/// claimed by a later submission of the draft.
+/// facts of the next claim, is not settled by the report of the file claimed before it, and a
+/// later claim for a submission, made directly, is granted for it.
 #[test]
 fn a_file_bound_after_the_read_stays_recorded_held_by_the_session_and_is_claimed_later() {
     let harness = Harness::create();
@@ -1900,7 +1904,7 @@ fn a_file_bound_after_the_read_stays_recorded_held_by_the_session_and_is_claimed
         action(82),
         true,
     )
-    .expect("a later submission of the draft claims the file");
+    .expect("a later claim for a submission is granted for the recorded file");
 }
 
 /// KR-REQ-12.29, KR-REQ-24.09: a claim made for the submission is refused for each other reason a

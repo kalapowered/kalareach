@@ -2581,12 +2581,11 @@ impl TransferService {
     /// and every other test stands); the binding is at the attempt the worker read and is
     /// `recorded`; its attachment is published, so there is a file to offer; the draft holds no
     /// more attachments than the operation accepts; the claim's deadline has not passed, read once
-    /// the store is held; and the
-    /// draft, as the claim leaves it and with the longest report of every offer in flight added,
-    /// still fits the reply that carries it. The binding becomes `inserting` for the offer's owner,
-    /// the grant is written, and the draft takes one revision. A repeat by the owner of a claim that
-    /// stands is answered with the same grant and the draft as it now stands, so a reply that was
-    /// lost leaves nothing behind.
+    /// the store is held; and the draft, as the claim leaves it and with the longest report of
+    /// every offer in flight added, still fits the reply that carries it. The binding becomes
+    /// `inserting` for the offer's owner, the grant is written, and the draft takes one revision.
+    /// A repeat by the owner of a claim that stands is answered with the same grant and the draft
+    /// as it now stands, so a reply that was lost leaves nothing behind.
     ///
     /// The claim is refused while the journal still holds sessions of earlier builds
     /// ([`Noting`]): a build that cannot read an `inserting` binding could open such a journal.
@@ -4326,9 +4325,9 @@ fn cut_to(text: &str, max: usize) -> String {
 /// Refuses a draft the worker asking is not the worker of.
 ///
 /// A draft of another session is as unknown as one that is not the actor's. One that targets no
-/// session is not served by a worker, and says so. A worker that offers an attachment ([`Sent::Never`])
-/// is refused a draft a prompt has already sent; one that serves the prompt that sent the draft
-/// ([`Sent::ToTheSession`]) is refused one that no prompt has sent to its session.
+/// session is not served by a worker, and says so. A worker that offers an attachment
+/// ([`Sent::Never`]) is refused a draft a prompt has already sent; one that serves the prompt that
+/// sent the draft ([`Sent::ToTheSession`]) is refused one that no prompt has sent to its session.
 fn check_targets(store: &Store, row: &DraftRow, session_id: SessionId, sent: Sent) -> Result<()> {
     match row.session_id {
         Some(target) if target == session_id => {}
