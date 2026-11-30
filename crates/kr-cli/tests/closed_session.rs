@@ -850,30 +850,55 @@ fn a_worker_left_running_goes_with_the_directory_of_the_run_that_started_it() {
     );
 }
 
-/// A run that was ended without its watcher seeing it, which is how a harness that ends the whole
-/// group a run is in ends it, leaves a directory and the workers that run from it. The next run
-/// that finds the directory, with no process holding the number in its name, ends them and removes
-/// it, and leaves the directory of a run that is going, and what runs from it, alone.
-#[test]
-fn a_worker_an_earlier_run_left_is_ended_when_its_directory_is_swept() {
-    const TOKEN: &str = "0123456789abcdef0123";
+/// The file in a run's directory whose lock says that the run is going.
+const ALIVE: &str = ".alive";
 
-    let sandbox = tempfile::tempdir().expect("a directory");
-    let ours = sandbox.path().join(format!(
-        "kalareach-command-tests-sweep-{}-{TOKEN}",
-        std::process::id()
-    ));
+/// The token every directory these cases make carries, as the sweep reads a name.
+const TOKEN: &str = "0123456789abcdef0123";
+
+/// What a run's directory is called, with `suite` and `number` in the places the sweep reads.
+fn a_runs_name(suite: &str, number: impl std::fmt::Display) -> String {
+    format!("kalareach-command-tests-{suite}-{number}-{TOKEN}")
+}
+
+/// A process number that no process of this machine holds: a process that has ended and was
+/// collected.
+fn a_number_nothing_holds() -> u32 {
     let mut ended = std::process::Command::new("/usr/bin/true")
         .spawn()
         .expect("a process to end");
-    let theirs = sandbox.path().join(format!(
-        "kalareach-command-tests-sweep-{}-{TOKEN}",
-        ended.id()
-    ));
+    let number = ended.id();
     ended.wait().expect("the process ended");
-    for directory in [&ours, &theirs] {
-        std::fs::create_dir(directory).expect("a run's directory");
-    }
+    number
+}
+
+/// Makes `directory` as a run that is going keeps its own: a file in it, locked for as long as the
+/// returned handle is held. Dropping the handle is the run ending, which is what the system does to
+/// the lock of a process that ends, whichever way it ends.
+fn a_run_that_is_going(directory: &Path) -> std::fs::File {
+    std::fs::create_dir(directory).expect("a run's directory");
+    let alive = std::fs::File::create_new(directory.join(ALIVE)).expect("the run's lock file");
+    alive.try_lock().expect("the run takes its lock");
+    alive
+}
+
+/// A run that was ended without its watcher seeing it, which is how a harness that ends the whole
+/// group a run is in ends it, leaves a directory and the workers that run from it. The next run
+/// that finds the directory, with nothing holding the lock the run kept on it, ends them and removes
+/// it, and leaves the directory of a run that is going, and what runs from it, alone. What the
+/// process number in the directory's name says decides nothing: the name here carries the number of
+/// a process that is running.
+#[test]
+fn a_worker_an_earlier_run_left_is_ended_when_its_directory_is_swept() {
+    let sandbox = tempfile::tempdir().expect("a directory");
+    let ours = sandbox
+        .path()
+        .join(a_runs_name("sweep", std::process::id()));
+    let theirs = sandbox
+        .path()
+        .join(a_runs_name("sweep-ended", std::process::id()));
+    let _held = a_run_that_is_going(&ours);
+    drop(a_run_that_is_going(&theirs));
     let mut going = StandIn::start(&ours, &sandbox.path().join("kr-0000"));
     let left = StandIn::start(&theirs, &sandbox.path().join("kr-0000"));
 
@@ -893,6 +918,77 @@ fn a_worker_an_earlier_run_left_is_ended_when_its_directory_is_swept() {
         ours.exists() && going.child.try_wait().expect("asked after").is_none(),
         "the run that is going keeps its directory and its worker"
     );
+}
+
+/// A run that is going keeps its directory and what runs from it, whatever the number in its name
+/// says to the run that sweeps. The run may be in another process namespace, where its own number
+/// is not one any process of the sweeping run's namespace holds: the name here carries such a
+/// number.
+#[test]
+fn the_directory_of_a_run_that_is_going_is_left_alone_whatever_number_its_name_carries() {
+    let sandbox = tempfile::tempdir().expect("a directory");
+    let ours = sandbox
+        .path()
+        .join(a_runs_name("sweep", std::process::id()));
+    let elsewhere = sandbox
+        .path()
+        .join(a_runs_name("sweep-elsewhere", a_number_nothing_holds()));
+    let _held = [a_run_that_is_going(&ours), a_run_that_is_going(&elsewhere)];
+    let mut worker = StandIn::start(&elsewhere, &sandbox.path().join("kr-0000"));
+
+    support::remove_what_earlier_runs_left(sandbox.path(), &ours);
+
+    assert!(
+        elsewhere.exists(),
+        "the directory of a run that is going is still there"
+    );
+    assert!(
+        worker.child.try_wait().expect("asked after").is_none(),
+        "and what runs from it was not ended"
+    );
+}
+
+/// What a sweep does not judge it leaves where it is: a directory that has no lock file, which is
+/// what a run that was making its directory, or one of an older form, leaves; a directory whose name
+/// is not one these suites make, even when it has a lock file that nothing holds; and the directory
+/// the sweep is told is its own run's, whatever the lock on it says.
+#[test]
+fn a_directory_the_sweep_cannot_judge_is_left_alone() {
+    let sandbox = tempfile::tempdir().expect("a directory");
+    let ours = sandbox
+        .path()
+        .join(a_runs_name("sweep", std::process::id()));
+    drop(a_run_that_is_going(&ours));
+    let unlocked = sandbox
+        .path()
+        .join(a_runs_name("sweep-unlocked", a_number_nothing_holds()));
+    std::fs::create_dir(&unlocked).expect("a run's directory");
+    let other = sandbox.path().join("kalareach-command-tests-sweep-other");
+    drop(a_run_that_is_going(&other));
+
+    support::remove_what_earlier_runs_left(sandbox.path(), &ours);
+
+    assert!(
+        unlocked.exists(),
+        "a directory with no lock file is not judged"
+    );
+    assert!(
+        other.exists(),
+        "a directory that is not named as these suites name theirs is not judged"
+    );
+    assert!(
+        ours.exists(),
+        "the directory of the run that sweeps is never taken"
+    );
+}
+
+/// The run keeps the lock on its directory for as long as it goes: another opening of the file finds
+/// it held.
+#[test]
+fn the_directory_of_this_run_is_held_for_as_long_as_the_run_goes() {
+    let held = std::fs::File::open(support::command_binaries().join(ALIVE))
+        .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+    assert!(held, "the run's directory has its lock held");
 }
 
 /// A directory whose path has a space and backslash escapes in it is no different from any other to
