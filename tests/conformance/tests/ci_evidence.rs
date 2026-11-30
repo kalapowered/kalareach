@@ -4278,6 +4278,18 @@ const LIST: &[Listed] = &[
             ),
         ],
     ),
+    // Runs the benchmark script with stand-in suites and sets the variable to a folder under the
+    // case's temporary folder; the stand-in suite appends the records the case wrote to it.
+    lines(
+        "tests/perf/tests/bench_all.rs",
+        &[
+            (
+                r#"[ -f "$f" ] && cat "$f" >> "$KR_TEST_ARTIFACTS_DIR/${f##*/rec-$step.}""#,
+                1,
+            ),
+            (r#".env("KR_TEST_ARTIFACTS_DIR", &evidence)"#, 1),
+        ],
+    ),
     // Runs the performance script with a stand-in measurement, with the variable set to a folder
     // under its temporary folder, or removed; the stand-in for a process that records late reads it.
     lines(
