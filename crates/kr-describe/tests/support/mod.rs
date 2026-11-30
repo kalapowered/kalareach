@@ -8,7 +8,7 @@
 use kr_crypto::keys::AuthorisationKeyPair;
 use kr_describe::budget::GIB;
 use kr_describe::context::ContextBinding;
-use kr_describe::environment::{EnvironmentKind, ExecutionEnvironment};
+use kr_describe::environment::ExecutionEnvironment;
 use kr_describe::profile::catalogue::{self, Catalogue};
 use kr_describe::profile::{ModelProfile, ProfileDocument, ProfileTrust, SignedProfile};
 use kr_describe::resource::{HostConditions, PowerSource, ThermalState};
@@ -31,7 +31,7 @@ pub fn environment_id(seed: u8) -> EnvironmentId {
 
 /// A native execution environment.
 pub fn native(seed: u8) -> ExecutionEnvironment {
-    ExecutionEnvironment::new(environment_id(seed), EnvironmentKind::Native)
+    ExecutionEnvironment::new(environment_id(seed))
 }
 
 /// The binding a session is described under.

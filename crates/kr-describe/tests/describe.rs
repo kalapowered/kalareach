@@ -15,9 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use kr_describe::budget::GIB;
 use kr_describe::context::{ContextBuilder, ContextRevision, ContextSignal, CursorInterval};
-use kr_describe::environment::{
-    DataAccessChoice, EnvironmentKind, ExecutionEnvironment, Placement, PlacementRefusal,
-};
+use kr_describe::environment::ExecutionEnvironment;
 use kr_describe::metadata::{LabelSource, RepositoryFacts, SessionFacts, Title, VerifiedStatus};
 use kr_describe::output::{Expectation, ProducedUnder, Rejection, validate};
 use kr_describe::profile::ProfileRevision;
@@ -46,23 +44,20 @@ use support::{
 /// A service over one environment, with settings a test chooses.
 fn service_with(
     environment: ExecutionEnvironment,
-    choice: Option<DataAccessChoice>,
     settings: ResourceSettings,
 ) -> DescriptionService {
-    service_over(built_in(), environment, choice, settings)
+    service_over(built_in(), environment, settings)
 }
 
 /// A service over one environment and a catalogue a test chooses.
 fn service_over(
     catalogue: Catalogue,
     environment: ExecutionEnvironment,
-    choice: Option<DataAccessChoice>,
     settings: ResourceSettings,
 ) -> DescriptionService {
     DescriptionService::new(
         HostPlacement {
             environment,
-            data_access: choice,
             target: MAC.to_owned(),
             processor: kr_describe::processor::Features::running(),
         },
@@ -75,7 +70,7 @@ fn service_over(
 
 /// A service over a native environment with the ordinary settings.
 fn service() -> DescriptionService {
-    service_with(native(1), None, ResourceSettings::default())
+    service_with(native(1), ResourceSettings::default())
 }
 
 /// Opens a session, drives one meaningful change and settles it into a queued job.
@@ -178,41 +173,6 @@ fn one_environment_maps_one_model_however_many_sessions_it_has() {
     assert_eq!(service.mapped_environments(), 1);
 }
 
-/// KR-REQ-22.04: mobile runs no model, and still names every session.
-#[test]
-fn mobile_runs_no_model_and_still_names_every_session() {
-    let behaviour = SharedBehaviour::new();
-    let mobile = ExecutionEnvironment::new(environment_id(9), EnvironmentKind::Mobile);
-    assert_eq!(
-        mobile.placement(None),
-        Placement::Refused(PlacementRefusal::MobileRunsNoModel)
-    );
-    let mut service = service_with(mobile, None, ResourceSettings::default());
-    let setup = service.setup_state();
-    assert!(!setup.offered);
-    assert_eq!(setup.unavailable.as_deref(), Some("mobile_runs_no_model"));
-
-    queue_one(
-        &mut service,
-        &session(1),
-        "kalareach",
-        Priority::Ordinary,
-        at(0),
-    );
-    // A tick reaches the mapping, which refuses. Nothing is published and the label still works.
-    let tick = turn(&mut service, &behaviour, &roomy(), at(3_000));
-    assert!(tick.is_err() || !matches!(tick, Ok(Tick::Published { .. })));
-    let facts = SessionFacts {
-        directory: Some("kalareach".to_owned()),
-        ..SessionFacts::default()
-    };
-    let label = service
-        .label(&session(1), &facts, VerifiedStatus::Running)
-        .expect("a label");
-    assert_eq!(label.source, LabelSource::Metadata);
-    assert_eq!(label.title.as_str(), "kalareach");
-}
-
 /// Loads the model through the service and returns the next job it sends: its identifier, its
 /// session and the request.
 fn dispatch_one(
@@ -312,7 +272,6 @@ fn a_profile_that_asks_for_more_is_held_to_four_threads_4096_tokens_and_128_of_o
         let mut service = service_over(
             catalogue_with(edits),
             native(1),
-            None,
             ResourceSettings::default(),
         );
         queue_one(
@@ -1073,7 +1032,6 @@ fn a_publication_that_loses_the_race_to_a_pin_records_no_success() {
     let mut service = DescriptionService::new(
         HostPlacement {
             environment: native(1),
-            data_access: None,
             target: MAC.to_owned(),
             processor: kr_describe::processor::Features::running(),
         },

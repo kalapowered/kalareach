@@ -13,15 +13,6 @@ pub type Result<T> = std::result::Result<T, DescribeError>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DescribeError {
-    /// The environment runs no model.
-    #[error("{environment} runs no model here: {reason}")]
-    PlacementRefused {
-        /// The environment kind.
-        environment: &'static str,
-        /// The stable refusal reason.
-        reason: &'static str,
-    },
-
     /// A candidate profile's declared gates have not been met on this host.
     #[error("profile {profile} needs these gates met first: {gates}")]
     GatesOutstanding {

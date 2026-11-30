@@ -9,10 +9,7 @@ mod support;
 
 use kr_crypto::keys::AuthorisationKeyPair;
 use kr_describe::budget::{Budgets, GIB, ResidentCost};
-use kr_describe::environment::{
-    DataAccessChoice, EnvironmentKind, ExecutionEnvironment, MachineGroup, ModelMapping, Placement,
-    PlacementRefusal,
-};
+use kr_describe::environment::{MachineGroup, ModelMapping};
 use kr_describe::error::DescribeError;
 use kr_describe::metadata::{
     LabelSource, LifecycleFacts, RepositoryFacts, SessionFacts, SessionLabel, VerifiedStatus,
@@ -31,7 +28,7 @@ use kr_describe::resource::{
 };
 use kr_protocol::scalars::TimestampMs;
 
-use support::{MAC, built_in, default_profile, environment_id, native};
+use support::{MAC, built_in, default_profile, native};
 
 /// Signs a profile document with a test key, which is the only way to get a [`ModelProfile`].
 fn sign(document: &str, keys: &AuthorisationKeyPair) -> SignedProfile {
@@ -148,7 +145,6 @@ fn a_logical_group_grants_no_transcript_access_and_no_shared_mapping() {
     mapping
         .map(
             &first,
-            None,
             &profile,
             &MetGates::default(),
             MAC,
@@ -158,7 +154,6 @@ fn a_logical_group_grants_no_transcript_access_and_no_shared_mapping() {
     mapping
         .map(
             &second,
-            None,
             &profile,
             &MetGates::default(),
             MAC,
@@ -170,33 +165,6 @@ fn a_logical_group_grants_no_transcript_access_and_no_shared_mapping() {
         mapped.profile_id == profile.profile_id() && mapped.revision == profile.revision()
     }));
     assert!(mapping.unloaded().is_empty());
-}
-
-/// KR-REQ-22.04: WSL runs no model until somebody explicitly chooses to let local data cross.
-#[test]
-fn wsl_runs_no_model_until_somebody_chooses_to_let_local_data_cross() {
-    let wsl = ExecutionEnvironment::new(environment_id(7), EnvironmentKind::Wsl);
-    assert_eq!(
-        wsl.placement(None),
-        Placement::Refused(PlacementRefusal::WslDataAccessNotChosen)
-    );
-
-    // A choice made for a different distribution is not this one's.
-    let elsewhere = DataAccessChoice {
-        environment_id: environment_id(8),
-        chosen_by: kr_protocol::ids::ActorId::new("local:501").expect("an actor"),
-        chosen_at_ms: TimestampMs::new(1),
-    };
-    assert_eq!(
-        wsl.placement(Some(&elsewhere)),
-        Placement::Refused(PlacementRefusal::WslDataAccessNotChosen)
-    );
-
-    let chosen = DataAccessChoice {
-        environment_id: environment_id(7),
-        ..elsewhere
-    };
-    assert_eq!(wsl.placement(Some(&chosen)), Placement::NativeHostBroker);
 }
 
 /// KR-REQ-22.06: MiniCPM5-2B is the default, and SmolLM3-3B is a gated candidate.
@@ -546,7 +514,6 @@ fn a_replaced_model_is_unloaded_before_another_is_mapped() {
     mapping
         .map(
             &environment,
-            None,
             &first,
             &MetGates::all(),
             MAC,
@@ -556,7 +523,6 @@ fn a_replaced_model_is_unloaded_before_another_is_mapped() {
     let remapped = mapping
         .map(
             &environment,
-            None,
             &second,
             &MetGates::all(),
             MAC,
@@ -752,7 +718,6 @@ fn a_candidate_cannot_be_mapped_without_the_gates_it_declares() {
     assert!(matches!(
         mapping.map(
             &environment,
-            None,
             candidate,
             &MetGates::default(),
             MAC,
@@ -765,7 +730,6 @@ fn a_candidate_cannot_be_mapped_without_the_gates_it_declares() {
         mapping
             .map(
                 &environment,
-                None,
                 candidate,
                 &MetGates::all(),
                 MAC,

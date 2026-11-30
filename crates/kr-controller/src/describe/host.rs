@@ -392,11 +392,7 @@ impl DescribeHost {
         let handles = Handles::default();
         let mut service = DescriptionService::sharing(
             HostPlacement {
-                environment: kr_describe::environment::ExecutionEnvironment::new(
-                    environment_id,
-                    kr_describe::environment::EnvironmentKind::Native,
-                ),
-                data_access: None,
+                environment: kr_describe::environment::ExecutionEnvironment::new(environment_id),
                 target,
                 processor,
             },
@@ -1622,9 +1618,7 @@ pub(crate) mod tests {
             HostPlacement {
                 environment: kr_describe::environment::ExecutionEnvironment::new(
                     EnvironmentId::new(Uuid::from_bytes([9; 16])),
-                    kr_describe::environment::EnvironmentKind::Native,
                 ),
-                data_access: None,
                 target: kr_describe::environment::build_target().to_owned(),
                 processor: kr_describe::processor::Features::running(),
             },

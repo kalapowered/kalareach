@@ -12923,7 +12923,7 @@
         },
         {
           "const": "no_model_here",
-          "description": "This environment runs no model: a WSL distribution with no data-access choice, or a mobile\ndevice.",
+          "description": "This environment runs no model: its daemon has no description host running.",
           "type": "string"
         },
         {

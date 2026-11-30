@@ -39,7 +39,6 @@ fn service() -> DescriptionService {
     let mut service = DescriptionService::new(
         kr_describe::service::HostPlacement {
             environment: native(1),
-            data_access: None,
             target: MAC.to_owned(),
             processor: kr_describe::processor::Features::running(),
         },

@@ -79,7 +79,6 @@ fn a_host_whose_processor_lacks_an_instruction_set_says_which_and_starts_no_proc
         let mut service = DescriptionService::new(
             HostPlacement {
                 environment: native(1),
-                data_access: None,
                 target: LINUX.to_owned(),
                 processor,
             },

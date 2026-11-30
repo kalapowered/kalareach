@@ -2329,7 +2329,6 @@ fn service_over(store: DescriptionStore) -> DescriptionService {
     DescriptionService::new(
         HostPlacement {
             environment: native(1),
-            data_access: None,
             target: MAC.to_owned(),
             processor: kr_describe::processor::Features::running(),
         },
@@ -2976,7 +2975,6 @@ fn sharing(handles: &Handles) -> DescriptionService {
     DescriptionService::sharing(
         HostPlacement {
             environment: native(1),
-            data_access: None,
             target: MAC.to_owned(),
             processor: kr_describe::processor::Features::running(),
         },

@@ -110,7 +110,6 @@ impl Rig {
         let service = DescriptionService::new(
             HostPlacement {
                 environment: native(1),
-                data_access: None,
                 target: MAC.to_owned(),
                 processor: kr_describe::processor::Features::running(),
             },

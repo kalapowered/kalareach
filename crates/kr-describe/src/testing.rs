@@ -1808,7 +1808,7 @@ fn commit_at_start(script: &Script, runtime_dir: &std::path::Path) -> Result<Vec
 /// its own output as one line, and then waits to be ended.
 fn run_daemon(arguments: &[String]) -> i32 {
     use crate::context::{ContextBinding, ContextSignal};
-    use crate::environment::{EnvironmentKind, ExecutionEnvironment, build_target};
+    use crate::environment::{ExecutionEnvironment, build_target};
     use crate::profile::catalogue::MetGates;
     use crate::queue::Priority;
     use crate::resource::{HostConditions, PowerSource, ResourceSettings, ThermalState};
@@ -1840,11 +1840,7 @@ fn run_daemon(arguments: &[String]) -> i32 {
     };
     let service = DescriptionService::new(
         HostPlacement {
-            environment: ExecutionEnvironment::new(
-                EnvironmentId::new(Uuid::from_bytes([7; 16])),
-                EnvironmentKind::Native,
-            ),
-            data_access: None,
+            environment: ExecutionEnvironment::new(EnvironmentId::new(Uuid::from_bytes([7; 16]))),
             target: build_target().to_owned(),
             processor: crate::processor::Features::running(),
         },

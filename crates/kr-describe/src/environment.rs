@@ -1,13 +1,9 @@
-//! Execution environments, and where a model may be mapped.
+//! Execution environments, and the model each one has mapped.
 //!
 //! Section 22 puts one shared inference process and model mapping in each execution environment,
-//! never one per session, and it puts two environments outside that rule altogether. WSL reaches a
-//! native host only after somebody has explicitly chosen to let local data cross, and mobile does
-//! not run a model to label a host session at all.
-//!
-//! The rule is expressed as a placement rather than as a check somebody remembers to make: an
-//! environment answers where its inference may run, and [`ModelMapping`] holds one record per
-//! environment.
+//! never one per session. A WSL2 distribution is an environment of its own, as a Linux host is: its
+//! installation runs its own inference process, and nothing in this crate sends a prompt to another
+//! environment. [`ModelMapping`] holds one record per environment.
 //!
 //! [`ModelMapping`] is bookkeeping, and saying so matters. It holds no process, no weights and no
 //! runtime handle, so it unloads nothing by itself: what it records is *which* profile an
@@ -18,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use kr_protocol::ids::{ActorId, EnvironmentId};
+use kr_protocol::ids::EnvironmentId;
 use kr_protocol::scalars::TimestampMs;
 
 use crate::error::{DescribeError, Result};
@@ -50,47 +46,6 @@ pub const fn build_target() -> &'static str {
     }
 }
 
-/// What kind of execution environment this is.
-///
-/// The distinction that matters here is not the operating system but whether a model may be
-/// mapped in this environment at all, and, when it may not, whether something else can be asked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum EnvironmentKind {
-    /// A native host: macOS, Linux or Windows. Inference runs here.
-    Native,
-    /// A WSL distribution. Inference runs in the native host it brokers to, and only after an
-    /// explicit local data-access choice.
-    Wsl,
-    /// A mobile device. Section 22: mobile does not run a model merely to label a host session.
-    Mobile,
-}
-
-impl EnvironmentKind {
-    /// Returns the stable name this kind is reported under.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Native => "native",
-            Self::Wsl => "wsl",
-            Self::Mobile => "mobile",
-        }
-    }
-}
-
-/// The explicit choice that lets a WSL distribution's local data reach a native-host broker.
-///
-/// It is a recorded act by a named actor at a named moment, not a configuration default. An
-/// environment with no choice recorded is an environment where the answer is no.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DataAccessChoice {
-    /// The environment the choice was made for.
-    pub environment_id: EnvironmentId,
-    /// Who made it.
-    pub chosen_by: ActorId,
-    /// When it was made.
-    pub chosen_at_ms: TimestampMs,
-}
-
 /// A logical grouping of machines a person sees as one.
 ///
 /// It exists so a person can be shown their hosts together. It grants nothing: two environments in
@@ -119,19 +74,14 @@ impl MachineGroup {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionEnvironment {
     id: EnvironmentId,
-    kind: EnvironmentKind,
     group: Option<MachineGroup>,
 }
 
 impl ExecutionEnvironment {
     /// Builds an environment.
     #[must_use]
-    pub const fn new(id: EnvironmentId, kind: EnvironmentKind) -> Self {
-        Self {
-            id,
-            kind,
-            group: None,
-        }
+    pub const fn new(id: EnvironmentId) -> Self {
+        Self { id, group: None }
     }
 
     /// Puts this environment in a logical group, which grants it nothing.
@@ -148,73 +98,11 @@ impl ExecutionEnvironment {
         &self.id
     }
 
-    /// Returns the environment's kind.
-    #[must_use]
-    pub const fn kind(&self) -> EnvironmentKind {
-        self.kind
-    }
-
     /// Returns the logical group this environment is shown in, if any.
     #[must_use]
     #[cfg(any(test, feature = "testing"))]
     pub const fn group(&self) -> Option<&MachineGroup> {
         self.group.as_ref()
-    }
-
-    /// Returns where this environment's inference may run.
-    ///
-    /// The choice is only consulted for WSL, and only a choice recorded for *this* environment
-    /// counts: a choice made for one distribution says nothing about another.
-    #[must_use]
-    pub fn placement(&self, choice: Option<&DataAccessChoice>) -> Placement {
-        match self.kind {
-            EnvironmentKind::Native => Placement::Local,
-            EnvironmentKind::Wsl => match choice {
-                Some(choice) if choice.environment_id == self.id => Placement::NativeHostBroker,
-                _ => Placement::Refused(PlacementRefusal::WslDataAccessNotChosen),
-            },
-            EnvironmentKind::Mobile => Placement::Refused(PlacementRefusal::MobileRunsNoModel),
-        }
-    }
-}
-
-/// Where an environment's inference runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Placement {
-    /// In this environment, in its own shared process.
-    Local,
-    /// In the native host this distribution brokers to.
-    NativeHostBroker,
-    /// Nowhere. Deterministic metadata titles are what this environment has, and they are enough
-    /// to name and order every session.
-    Refused(PlacementRefusal),
-}
-
-impl Placement {
-    /// Returns whether a model may be mapped for this placement.
-    #[must_use]
-    pub const fn admits_a_model(self) -> bool {
-        matches!(self, Self::Local | Self::NativeHostBroker)
-    }
-}
-
-/// Why an environment runs no model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlacementRefusal {
-    /// A WSL distribution with no explicit local data-access choice recorded.
-    WslDataAccessNotChosen,
-    /// A mobile device, which never runs a model to label a host session.
-    MobileRunsNoModel,
-}
-
-impl PlacementRefusal {
-    /// Returns the stable reason this refusal is reported under.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::WslDataAccessNotChosen => "wsl_data_access_not_chosen",
-            Self::MobileRunsNoModel => "mobile_runs_no_model",
-        }
     }
 }
 
@@ -272,31 +160,15 @@ impl ModelMapping {
         self.mapped.len()
     }
 
-    /// Answers whether this environment may map a profile, recording nothing.
+    /// Answers whether a profile may be mapped on this target, recording nothing.
     ///
     /// It is the check [`Self::map`] makes, separated so a caller can ask before it loads weights:
     /// refusing after a two-gigabyte read would be doing the thing the refusal exists to prevent.
     ///
     /// # Errors
     ///
-    /// The same three refusals [`Self::map`] returns.
-    pub fn admits(
-        &self,
-        environment: &ExecutionEnvironment,
-        choice: Option<&DataAccessChoice>,
-        profile: &ModelProfile,
-        met: &MetGates,
-        target: &str,
-    ) -> Result<()> {
-        match environment.placement(choice) {
-            Placement::Refused(refusal) => {
-                return Err(DescribeError::PlacementRefused {
-                    environment: environment.kind().as_str(),
-                    reason: refusal.as_str(),
-                });
-            }
-            Placement::Local | Placement::NativeHostBroker => {}
-        }
+    /// The same two refusals [`Self::map`] returns.
+    pub fn admits(&self, profile: &ModelProfile, met: &MetGates, target: &str) -> Result<()> {
         if !profile.supports_target(target) {
             return Err(DescribeError::IncompatibleTarget {
                 profile: profile.profile_id().to_owned(),
@@ -319,27 +191,25 @@ impl ModelMapping {
 
     /// Records a profile as this environment's mapping, returning whatever it replaced.
     ///
-    /// Three things are checked here because this is the boundary a profile crosses to become the
-    /// thing a host runs: the environment may run a model at all, the profile lists this target,
-    /// and every gate the profile declares has been met on this host. The last is what stops a
-    /// caller that obtained a candidate profile some other way from running it without the
-    /// platform, resource and quality gates section 22 requires.
+    /// Two things are checked here because this is the boundary a profile crosses to become the
+    /// thing a host runs: the profile lists this target, and every gate the profile declares has
+    /// been met on this host. The second is what stops a caller that obtained a candidate profile
+    /// some other way from running it without the platform, resource and quality gates section 22
+    /// requires.
     ///
     /// # Errors
     ///
-    /// Returns [`DescribeError::PlacementRefused`] when the environment runs no model,
-    /// [`DescribeError::IncompatibleTarget`] when the profile does not list this target, and
-    /// [`DescribeError::GatesOutstanding`] when a candidate's gates have not been met.
+    /// Returns [`DescribeError::IncompatibleTarget`] when the profile does not list this target,
+    /// and [`DescribeError::GatesOutstanding`] when a candidate's gates have not been met.
     pub fn map(
         &mut self,
         environment: &ExecutionEnvironment,
-        choice: Option<&DataAccessChoice>,
         profile: &ModelProfile,
         met: &MetGates,
         target: &str,
         now_ms: TimestampMs,
     ) -> Result<Remapped> {
-        self.admits(environment, choice, profile, met, target)?;
+        self.admits(profile, met, target)?;
         // The previous record comes out before the new one goes in, and it is returned so its
         // owner releases the weights before it loads more. Section 22 states that order, and the
         // order is what keeps the process ceiling a ceiling: two sets of weights resident at once

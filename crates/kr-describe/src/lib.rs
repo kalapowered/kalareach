@@ -35,9 +35,9 @@
 //! # Four properties the design rests on
 //!
 //! **A host with no model is a host with every title.** [`metadata::deterministic_title`] is a
-//! pure function of facts the host already holds, so a mobile device, a WSL distribution with no
-//! data-access choice, a machine whose weights are missing and a session in the middle of being
-//! described all show a name and a verified status. Everything else in this crate is an
+//! pure function of facts the host already holds, so a host that never enables inference, a
+//! machine whose weights are missing and a session in the middle of being described all show a
+//! name and a verified status. Everything else in this crate is an
 //! improvement on that floor, never a precondition for it.
 //!
 //! **Nothing here is on the input path.** The only door into the queue is

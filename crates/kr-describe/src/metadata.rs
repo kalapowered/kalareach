@@ -2,10 +2,9 @@
 //!
 //! Section 22 opens with the part that is true of every host: *deterministic directory, repository
 //! and application titles and verified status appear immediately on every host*. They are the
-//! product's floor. A host that never enables inference, a mobile device that never runs a model,
-//! a WSL distribution with no data-access choice, a machine whose weights are missing and a session
-//! being described right now all have a title and a status from this module, and it is computed
-//! from facts the host already holds.
+//! product's floor. A host that never enables inference, a machine whose weights are missing and a
+//! session being described right now all have a title and a status from this module, and it is
+//! computed from facts the host already holds.
 //!
 //! Two properties are worth stating plainly, because the rest of the crate depends on them.
 //!

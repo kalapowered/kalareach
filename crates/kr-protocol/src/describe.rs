@@ -96,8 +96,7 @@ pub enum DescriptionPause {
     SignalUnqualified,
     /// An owner turned descriptions off.
     Disabled,
-    /// This environment runs no model: a WSL distribution with no data-access choice, or a mobile
-    /// device.
+    /// This environment runs no model: its daemon has no description host running.
     NoModelHere,
     /// The selected profile's files are not on this host, or are not the files the profile
     /// records. Nothing is fetched until an owner asks.

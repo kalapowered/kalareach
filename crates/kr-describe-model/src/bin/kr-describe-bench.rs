@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use kr_describe::budget::{Budgets, ResidentCost};
 use kr_describe::context::{ContextBinding, ContextSignal};
-use kr_describe::environment::{EnvironmentKind, ExecutionEnvironment, build_target};
+use kr_describe::environment::{ExecutionEnvironment, build_target};
 use kr_describe::metadata::RepositoryFacts;
 use kr_describe::metrics::{Distribution, LatencyLedger, PUBLISHED_SESSION_COUNTS};
 use kr_describe::priority::{Cancellation, enter_background};
@@ -810,11 +810,7 @@ fn run(profile: &ModelProfile, cache: &Path, program: &Path) -> Result<(), Strin
     // One service, driven as the daemon drives it, over the real weights in the description process.
     let service = DescriptionService::new(
         HostPlacement {
-            environment: ExecutionEnvironment::new(
-                EnvironmentId::new(Uuid::from_bytes([9; 16])),
-                EnvironmentKind::Native,
-            ),
-            data_access: None,
+            environment: ExecutionEnvironment::new(EnvironmentId::new(Uuid::from_bytes([9; 16]))),
             target: build_target().to_owned(),
             processor: kr_describe::processor::Features::running(),
         },
@@ -1041,11 +1037,7 @@ fn run(profile: &ModelProfile, cache: &Path, program: &Path) -> Result<(), Strin
     println!("--- resource pause, on the same host, with inference otherwise admitted ---");
     let strict = DescriptionService::new(
         HostPlacement {
-            environment: ExecutionEnvironment::new(
-                EnvironmentId::new(Uuid::from_bytes([10; 16])),
-                EnvironmentKind::Native,
-            ),
-            data_access: None,
+            environment: ExecutionEnvironment::new(EnvironmentId::new(Uuid::from_bytes([10; 16]))),
             target: build_target().to_owned(),
             processor: kr_describe::processor::Features::running(),
         },

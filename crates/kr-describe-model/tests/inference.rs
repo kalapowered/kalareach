@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kr_describe::budget::GIB;
 use kr_describe::context::{ContextBinding, ContextBuilder, ContextRevision, ContextSignal};
-use kr_describe::environment::{EnvironmentKind, ExecutionEnvironment, build_target};
+use kr_describe::environment::{ExecutionEnvironment, build_target};
 use kr_describe::metadata::RepositoryFacts;
 use kr_describe::output::DESCRIPTION_GRAMMAR;
 use kr_describe::profile::ModelProfile;
@@ -164,11 +164,9 @@ fn the_description_process_runs_the_real_model() {
     let catalogue = Catalogue::builtin().expect("this build's profiles");
     let service = DescriptionService::new(
         HostPlacement {
-            environment: ExecutionEnvironment::new(
-                EnvironmentId::new(Uuid::from_bytes([0x81; 16])),
-                EnvironmentKind::Native,
-            ),
-            data_access: None,
+            environment: ExecutionEnvironment::new(EnvironmentId::new(Uuid::from_bytes(
+                [0x81; 16],
+            ))),
             target: build_target().to_owned(),
             processor: kr_describe::processor::Features::running(),
         },
@@ -352,11 +350,9 @@ fn the_largest_contexts_are_sent_to_the_real_process_and_none_is_refused_for_its
     };
     let service = DescriptionService::new(
         HostPlacement {
-            environment: ExecutionEnvironment::new(
-                EnvironmentId::new(Uuid::from_bytes([0x82; 16])),
-                EnvironmentKind::Native,
-            ),
-            data_access: None,
+            environment: ExecutionEnvironment::new(EnvironmentId::new(Uuid::from_bytes(
+                [0x82; 16],
+            ))),
             target: build_target().to_owned(),
             processor: kr_describe::processor::Features::running(),
         },

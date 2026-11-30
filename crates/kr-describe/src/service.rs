@@ -48,7 +48,7 @@ use crate::context::{
     ContextBinding, ContextBuilder, ContextRevision, ContextSignal, ContextTracker,
     DescriptionContext, Observed, SemanticEvent, Settled,
 };
-use crate::environment::{DataAccessChoice, ExecutionEnvironment, ModelMapping, Placement};
+use crate::environment::{ExecutionEnvironment, ModelMapping};
 use crate::error::Result;
 use crate::metadata::{
     LabelSource, SessionFacts, SessionLabel, VerifiedStatus, deterministic_title,
@@ -145,22 +145,20 @@ pub struct SetupState {
     /// Why this host offers nothing, when it offers nothing.
     pub unavailable: Option<String>,
     /// Why no profile was selected, when none was: the closed set of reasons the host's
-    /// diagnostics are written for. A placement that refuses a model is not among them.
+    /// diagnostics are written for.
     pub nothing_selected: Option<NothingSelected>,
 }
 
 /// Where a description service runs.
 ///
 /// The facts travel together because no one of them decides anything on its own: the
-/// environment says what kind of host this is, the choice is what a WSL distribution needs before
-/// its data may cross, the target is what a profile has to list before it can be mapped, and the
-/// processor is what the description process built for that target has to find to run.
+/// environment is the one the service's mapping is kept for, the target is what a profile has to
+/// list before it can be mapped, and the processor is what the description process built for that
+/// target has to find to run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostPlacement {
     /// The execution environment.
     pub environment: ExecutionEnvironment,
-    /// The explicit local data-access choice, when one has been recorded.
-    pub data_access: Option<DataAccessChoice>,
     /// The target triple this build runs on.
     pub target: String,
     /// The instruction sets the processor this runs on has, which the description process built
@@ -664,7 +662,6 @@ pub trait PublicationGate: Send {
 /// The description service for one execution environment.
 pub struct DescriptionService {
     environment: ExecutionEnvironment,
-    choice: Option<DataAccessChoice>,
     target: String,
     #[cfg(any(test, feature = "testing"))]
     catalogue: Catalogue,
@@ -752,7 +749,6 @@ impl DescriptionService {
     ) -> Self {
         let HostPlacement {
             environment,
-            data_access: choice,
             target,
             processor,
         } = host;
@@ -761,7 +757,6 @@ impl DescriptionService {
         let policy = ResourcePolicy::new(settings, budgets);
         Self {
             environment,
-            choice,
             target,
             #[cfg(any(test, feature = "testing"))]
             catalogue,
@@ -1015,19 +1010,11 @@ impl DescriptionService {
     /// Returns what a person is offered at setup.
     #[must_use]
     pub fn setup_state(&self) -> SetupState {
-        let placement = self.environment.placement(self.choice.as_ref());
         let nothing_selected = self.selection.nothing_selected();
-        let unavailable = match placement {
-            Placement::Refused(refusal) => Some(refusal.as_str().to_owned()),
-            Placement::Local | Placement::NativeHostBroker => nothing_selected
-                .as_ref()
-                .map(|reason| reason.why(&self.target)),
-        };
-        let policy = self
-            .selection
-            .profile()
-            .filter(|_| placement.admits_a_model())
-            .map(DownloadPolicy::of);
+        let unavailable = nothing_selected
+            .as_ref()
+            .map(|reason| reason.why(&self.target));
+        let policy = self.selection.profile().map(DownloadPolicy::of);
         SetupState {
             offered: policy.is_some(),
             enabled: self.settings.enabled,
@@ -1816,19 +1803,13 @@ impl DescriptionService {
                 until_ms: Some(self.restart.not_before_ms),
             };
         }
-        // Every reason this environment may not run this profile is decided before a byte of it is
-        // read: a WSL distribution with no data-access choice, a mobile device, a target the
-        // profile does not list and a candidate whose gates are outstanding all refuse here, and
-        // loading weights first would be doing the thing the refusal exists to prevent.
+        // Every reason this host may not run this profile is decided before a byte of it is read:
+        // a target the profile does not list and a candidate whose gates are outstanding both
+        // refuse here, and loading weights first would be doing the thing the refusal exists to
+        // prevent.
         if self
             .mapping
-            .admits(
-                &self.environment,
-                self.choice.as_ref(),
-                &profile,
-                &self.met,
-                &self.target,
-            )
+            .admits(&profile, &self.met, &self.target)
             .is_err()
         {
             return Instruction::Wait { until_ms: None };
@@ -1983,7 +1964,6 @@ impl DescriptionService {
                 // failed leaves no record of a model this host does not have.
                 let _ = self.mapping.map(
                     &self.environment,
-                    self.choice.as_ref(),
                     &profile,
                     &self.met,
                     &self.target,
