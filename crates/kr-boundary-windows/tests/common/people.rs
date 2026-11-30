@@ -54,6 +54,18 @@ impl Person {
         Person { name, sid, primary }
     }
 
+    /// An account that another process of the same case made, with a token of this process's own.
+    /// The value is never dropped, so it never removes the account: whoever made the account does.
+    pub fn existing(name: &str) -> std::mem::ManuallyDrop<Person> {
+        let sid = account::sid_of(name).expect("the account is there");
+        let primary = token::baseline_token(name).expect("the person's token is made");
+        std::mem::ManuallyDrop::new(Person {
+            name: name.to_owned(),
+            sid,
+            primary,
+        })
+    }
+
     /// The account as a client of the broker: this process, with the account's own token.
     pub fn as_client(&self) -> ClientIdentity {
         let pid = std::process::id();

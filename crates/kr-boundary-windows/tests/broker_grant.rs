@@ -13,7 +13,9 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -427,6 +429,11 @@ fn begin_row(id: InvocationId, person: &Person, group: &Sid, hold: &TreeHold) ->
     }
 }
 
+/// The folder of the journal that the invocation `number` of a case writes.
+fn journal_directory(scratch: &Scratch, number: u8) -> PathBuf {
+    scratch.path(&format!("journal-{number}"))
+}
+
 /// A tree that is held, its slot, and the journal of the invocation that will grant it.
 struct Started {
     hold: TreeHold,
@@ -434,6 +441,17 @@ struct Started {
     journal: Journal,
     directory: PathBuf,
     id: InvocationId,
+}
+
+/// Reads the journal of the invocation `id` in `directory` back from its file, as a restart would,
+/// and checks that no row is torn and that the file is not damaged.
+fn read_back(directory: &Path, id: InvocationId) -> Vec<Row> {
+    let (reopened, read) =
+        Journal::resume(directory, id, BOOT).expect("the journal reads back from its file");
+    assert_eq!(read.torn_bytes, 0, "no row of the journal is torn");
+    assert_eq!(read.damage, None, "the journal is not damaged");
+    drop(reopened);
+    read.rows
 }
 
 impl Started {
@@ -446,13 +464,18 @@ impl Started {
         group: &Sid,
         number: u8,
     ) -> Started {
-        let hold = hold_tree(project.root.to_str().unwrap(), &person.as_client())
-            .expect("the tree is held");
+        Started::over(person, scratch, &project.root, group, number)
+    }
+
+    /// As [`Started::new`], for the tree at `root`.
+    fn over(person: &Person, scratch: &Scratch, root: &Path, group: &Sid, number: u8) -> Started {
+        let hold =
+            hold_tree(root.to_str().unwrap(), &person.as_client()).expect("the tree is held");
         let slot = SlotTable::new()
             .try_acquire(&hold.identity)
             .expect("the tree's slot");
         let id = InvocationId([number; 16]);
-        let directory = scratch.path(&format!("journal-{number}"));
+        let directory = journal_directory(scratch, number);
         fs::create_dir_all(&directory).unwrap();
         let mut journal = Journal::create(&directory, id).expect("the journal is made");
         journal
@@ -498,14 +521,118 @@ impl Started {
             id,
         } = self;
         drop(journal);
-        let (reopened, read) =
-            Journal::resume(&directory, id, BOOT).expect("the journal reads back from its file");
-        assert_eq!(read.torn_bytes, 0, "no row of the journal is torn");
-        assert_eq!(read.damage, None, "the journal is not damaged");
-        drop(reopened);
+        let rows = read_back(&directory, id);
         slot.free_after_clean_release();
-        (hold, read.rows)
+        (hold, rows)
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A stop of the process between two steps of the grant
+// ---------------------------------------------------------------------------------------------
+
+/// The variables that tell the child of a crash case what to grant and where to stop: the place of
+/// the stopping row among the `Grant` rows (the root's own row is place 1), the tree's root, the
+/// case's scratch folder, the person's account, the group's identifier and the invocation's number.
+const CRASH_AT: &str = "KR_GRANT_CRASH_AT";
+const CRASH_ROOT: &str = "KR_GRANT_CRASH_ROOT";
+const CRASH_SCRATCH: &str = "KR_GRANT_CRASH_SCRATCH";
+const CRASH_PERSON: &str = "KR_GRANT_CRASH_PERSON";
+const CRASH_GROUP: &str = "KR_GRANT_CRASH_GROUP";
+const CRASH_NUMBER: &str = "KR_GRANT_CRASH_NUMBER";
+/// The exit code of a child that stopped at its row, and of one whose grant ended before it.
+const CRASHED: i32 = 87;
+const ENDED_BEFORE_THE_ROW: i32 = 88;
+/// The name of the test that is the child of the crash cases.
+const CRASH_CHILD: &str = "broker_grant_child_that_stops_at_a_row_for_the_crash_cases";
+
+/// What a crash case finds after its child has stopped.
+struct Crashed {
+    /// The child's exit code.
+    code: Option<i32>,
+    /// What the child printed, for the message of a case that fails.
+    output: String,
+    /// Every row of the journal, read back from its file.
+    rows: Vec<Row>,
+}
+
+/// Starts this test program again as a child that grants the tree at `root` and stops its own
+/// process, with `std::process::exit`, right after the `Grant` row at `place` is durable and before
+/// the step that row protects. Nothing after that row runs in the child, and nothing signals any
+/// process. Gives the child's exit code and the journal as the file holds it once the child is gone.
+fn crash_at(
+    person: &Person,
+    scratch: &Scratch,
+    root: &Path,
+    group: &Sid,
+    number: u8,
+    place: usize,
+) -> Crashed {
+    let output = Command::new(std::env::current_exe().expect("this program's own path"))
+        .args([
+            "--ignored",
+            "--exact",
+            CRASH_CHILD,
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CRASH_AT, place.to_string())
+        .env(CRASH_ROOT, root)
+        .env(CRASH_SCRATCH, &scratch.dir)
+        .env(CRASH_PERSON, &person.name)
+        .env(CRASH_GROUP, group.to_text().unwrap())
+        .env(CRASH_NUMBER, number.to_string())
+        .output()
+        .expect("the child starts");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Crashed {
+        code: output.status.code(),
+        output: text,
+        rows: read_back(
+            &journal_directory(scratch, number),
+            InvocationId([number; 16]),
+        ),
+    }
+}
+
+/// The child of the crash cases. With no stopping place set it does nothing, so a run of the whole
+/// program passes it by. With one, it grants the tree that the case made, as the person that the
+/// case made, and ends its own process at the row of that place: the case then reads what the grant
+/// left on the disk and in the journal.
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn broker_grant_child_that_stops_at_a_row_for_the_crash_cases() {
+    let Ok(place) = std::env::var(CRASH_AT) else {
+        eprintln!("skipped: only a crash case starts this entry, with a stopping place");
+        return;
+    };
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is set"));
+    let place: usize = place.parse().expect("the place is a number");
+    prepare();
+    // The case made the account and the folder and removes them: the child never does.
+    let person = Person::existing(&var(CRASH_PERSON));
+    let scratch = ManuallyDrop::new(Scratch {
+        dir: PathBuf::from(var(CRASH_SCRATCH)),
+    });
+    let root = PathBuf::from(var(CRASH_ROOT));
+    let group = Sid::parse(&var(CRASH_GROUP)).expect("the group's text is an identifier");
+    let number: u8 = var(CRASH_NUMBER).parse().expect("the number is a number");
+    let mut started = Started::over(&person, &scratch, &root, &group, number);
+    let mut seen = 0_usize;
+    let outcome = started.grant(&group, &mut |_, row| {
+        if matches!(row, Row::Grant { .. }) {
+            seen += 1;
+            if seen == place {
+                std::process::exit(CRASHED);
+            }
+        }
+    });
+    eprintln!("the grant ended before the row at place {place}: {outcome:?}");
+    std::process::exit(ENDED_BEFORE_THE_ROW);
 }
 
 fn nothing(_: &TreeHold, _: &Row) {}
@@ -1317,4 +1444,328 @@ fn broker_grant_keeps_each_list_as_inherited_or_protected_as_it_was() {
             "NOT SHOWN: no object of the tree carried the flag of a list maintained by inheritance"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A stop of the process in the middle of the grant, and a rename out between a row and its write
+// ---------------------------------------------------------------------------------------------
+
+/// The names of the tree's objects in the order the walk meets them, read with the walk's own
+/// privileges.
+fn order_of(root: &Path) -> Vec<String> {
+    privileged(|| {
+        let mut found = Vec::new();
+        walk_order(root, "", &mut found);
+        found
+    })
+}
+
+/// A stop of the process right after the root's row and its write, at the row of the first object
+/// below the root: the root carries the group's one entry, every object that was in the tree
+/// before, the one that the stopping row names included, is byte-equal, and the journal holds the
+/// old list of each object whose list differs.
+///
+/// The stop is the child's own `std::process::exit` between two steps of the grant: it shows a stop
+/// of the process and nothing of a loss of power, so it does not show that the journal's rows are
+/// on the disk. A list that is inheritable on the root, written through the root's handle, must
+/// leave every child's list as it was.
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn broker_grant_stopped_after_the_roots_row_and_write_leaves_every_existing_child_byte_equal() {
+    if skipped() {
+        return;
+    }
+    prepare();
+    let person = Person::new("krhap");
+    let scratch = Scratch::on_drive();
+    let project = make_tree(&scratch, "crash-root", &person);
+    let group = group();
+    let group_bytes = group.to_bytes();
+    let before = scan(&project.root);
+    let order = order_of(&project.root);
+    let stopped = crash_at(&person, &scratch, &project.root, &group, 20, 2);
+    let after = scan(&project.root);
+    let given = given_by(&stopped.rows);
+    let first_below = order[1].as_str();
+
+    assert_eq!(
+        stopped.code,
+        Some(CRASHED),
+        "the child did not stop at its row: {}",
+        stopped.output
+    );
+    assert!(
+        !stopped
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::GrantComplete { .. })),
+        "the journal says that every object was granted"
+    );
+    // The rows are the root's and the first object's below it, each holding the object as it was.
+    assert_eq!(
+        given.iter().map(|each| each.key).collect::<Vec<_>>(),
+        [before[""].key, before[first_below].key],
+        "the rows are those of the root and of {first_below:?}"
+    );
+    for (row, below) in given.iter().zip(["", first_below]) {
+        let was = &before[below];
+        assert_eq!(
+            Some(&row.list),
+            was.list.as_ref(),
+            "{below:?}: the row holds the old list bytes"
+        );
+        assert_eq!(row.control, was.control, "{below:?}: the row's flags");
+        assert_eq!(row.owner, was.owner, "{below:?}: the row's owner");
+        assert_eq!(
+            row.protected,
+            was.control & PROTECTED != 0,
+            "{below:?}: the row's protected bit"
+        );
+    }
+    // The root carries the group's one entry, inheritable by what is made later.
+    let (old, new) = (
+        before[""].list.as_ref().expect("the root had a list"),
+        after[""].list.as_ref().expect("the root has a list"),
+    );
+    let added = one_entry_added(old, new, &group_bytes, MODIFY, INHERITED_BY_NEW);
+    assert!(
+        added.is_ok(),
+        "the root's list is not the old list with one entry added: {added:?}"
+    );
+    assert_eq!(
+        group_entry(new, &group),
+        Some((MODIFY, INHERITED_BY_NEW)),
+        "the group's entry on the root"
+    );
+    // Every object that was below the root is byte-equal: owner, control flags and list.
+    for below in &order[1..] {
+        assert_eq!(
+            before[below], after[below],
+            "{below:?} was changed by the root's write, or by its own step before its write"
+        );
+    }
+    assert_eq!(
+        changed(&before, &after),
+        BTreeSet::from([String::new()]),
+        "only the root was changed"
+    );
+}
+
+/// A stop of the process halfway through the grant, in a tree whose last object in the walk's order
+/// is a file that takes nothing from its parent: every object before the stopping row carries the
+/// group's entry exactly once, and the stopping row's object and every object after it, the
+/// protected file among them, is byte-equal with no row of its own. The journal holds the old list
+/// of each object that was changed.
+///
+/// The stop is the child's own `std::process::exit` between two steps of the grant: it shows a stop
+/// of the process and nothing of a loss of power, so it does not show that the journal's rows are
+/// on the disk.
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn broker_grant_stopped_halfway_leaves_a_protected_file_in_the_unvisited_half_byte_equal() {
+    if skipped() {
+        return;
+    }
+    prepare();
+    let person = Person::new("krhap");
+    let scratch = Scratch::on_drive();
+    let project = make_tree(&scratch, "crash-half", &person);
+    // The file sorts after everything else of the tree, so the walk meets it last.
+    let alone = project.root.join("zz-own.txt");
+    fs::write(&alone, b"own\n").unwrap();
+    run("icacls", &[&display(&alone), "/inheritance:d"]);
+    let group = group();
+    let group_bytes = group.to_bytes();
+    let before = scan(&project.root);
+    let order = order_of(&project.root);
+    let place = order.len() / 2;
+    let protected_place = order
+        .iter()
+        .position(|below| below == "zz-own.txt")
+        .expect("the protected file is listed")
+        + 1;
+    assert!(
+        before["zz-own.txt"].control & PROTECTED != 0,
+        "the file takes nothing from its parent"
+    );
+    assert!(
+        protected_place > place,
+        "the protected file is place {protected_place} of the walk and the stop is place {place}"
+    );
+    let stopped = crash_at(&person, &scratch, &project.root, &group, 21, place);
+    let after = scan(&project.root);
+    let given = given_by(&stopped.rows);
+    let (written, unvisited) = order.split_at(place - 1);
+
+    assert_eq!(
+        stopped.code,
+        Some(CRASHED),
+        "the child did not stop at its row: {}",
+        stopped.output
+    );
+    assert!(
+        !stopped
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::GrantComplete { .. })),
+        "the journal says that every object was granted"
+    );
+    // The rows are those of the first `place` objects of the walk, each holding the object as it was.
+    assert_eq!(
+        given.iter().map(|each| each.key).collect::<Vec<_>>(),
+        order[..place]
+            .iter()
+            .map(|below| before[below].key)
+            .collect::<Vec<_>>(),
+        "the rows are not those of the first {place} objects of the walk"
+    );
+    for (row, below) in given.iter().zip(&order) {
+        let was = &before[below];
+        assert_eq!(
+            Some(&row.list),
+            was.list.as_ref(),
+            "{below:?}: the row holds the old list bytes"
+        );
+        assert_eq!(row.control, was.control, "{below:?}: the row's flags");
+        assert_eq!(row.owner, was.owner, "{below:?}: the row's owner");
+        assert_eq!(
+            row.protected,
+            was.control & PROTECTED != 0,
+            "{below:?}: the row's protected bit"
+        );
+    }
+    // The objects before the stopping row were written, each with the group's one entry.
+    assert_eq!(
+        changed(&before, &after),
+        written.iter().cloned().collect::<BTreeSet<_>>(),
+        "the changed objects are not the {} objects before the stopping row",
+        written.len()
+    );
+    for below in written {
+        let (was, now) = (&before[below], &after[below]);
+        let mask = expected_mask(below);
+        let flags = if was.directory { INHERITED_BY_NEW } else { 0 };
+        let added = one_entry_added(
+            was.list.as_ref().expect("the object had a list"),
+            now.list.as_ref().expect("the object has a list"),
+            &group_bytes,
+            mask,
+            flags,
+        );
+        assert!(
+            added.is_ok(),
+            "{below:?}: not the old list with one entry added: {added:?}"
+        );
+        assert_eq!(
+            group_entry(now.list.as_ref().unwrap(), &group),
+            Some((mask, flags)),
+            "{below:?}: the group's entry"
+        );
+    }
+    // The stopping row's object and every object after it, byte-equal.
+    for below in unvisited {
+        assert_eq!(
+            before[below], after[below],
+            "{below:?} is at or after the stopping row and was changed"
+        );
+    }
+    let (was, now) = (&before["zz-own.txt"], &after["zz-own.txt"]);
+    assert_eq!(now.list, was.list, "the protected file's list");
+    assert_eq!(
+        now.control, was.control,
+        "the protected file's control flags"
+    );
+    assert!(
+        !given.iter().any(|each| each.key == was.key),
+        "the protected file has a row"
+    );
+}
+
+/// The grant holds an object against a rename out of the tree from the object's row to its own
+/// write. The row's step renames the object that the row names to a folder outside the tree: the
+/// platform refuses it with a sharing violation, because the grant opens every object relative to
+/// its folder with the right to read data and a share mode of read and write and no delete (see
+/// `open_beneath_shared`), so a rename, which asks for the right to delete, is refused for as long
+/// as the grant's handle is open. The object is then still at its place, the grant is complete, and
+/// the journal holds every row. A rename that succeeds fails this case: the grant's handles would
+/// not hold what the code says.
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn broker_grant_holds_an_object_against_a_rename_out_between_its_row_and_its_write() {
+    if skipped() {
+        return;
+    }
+    prepare();
+    let person = Person::new("krhap");
+    let scratch = Scratch::on_drive();
+    let project = make_tree(&scratch, "rename-out", &person);
+    let group = group();
+    let group_bytes = group.to_bytes();
+    let target = project.root.join("src").join("main.rs");
+    let outside = scratch.path("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let moved_to = outside.join("main.rs");
+    let before = scan(&project.root);
+    let outside_before = scan(&outside);
+    let mut started = Started::new(&person, &scratch, &project, &group, 22);
+
+    // The error code of each rename the case makes: none for a rename that took place.
+    let mut tries: Vec<Option<i32>> = Vec::new();
+    let outcome = started.grant(&group, &mut |_, row| {
+        if let Row::Grant { path, .. } = row
+            && path.eq_ignore_ascii_case(&display(&target))
+        {
+            tries.push(
+                fs::rename(&target, &moved_to)
+                    .err()
+                    .map(|failure| failure.raw_os_error().unwrap_or(-1)),
+            );
+        }
+    });
+    let (hold, rows) = started.finish();
+    drop(hold);
+    let after = scan(&project.root);
+    let given = given_by(&rows);
+
+    assert_eq!(
+        tries,
+        [Some(SHARING_VIOLATION)],
+        "the rename of the object out of the tree, once, between its row and its write"
+    );
+    assert!(
+        target.exists() && !moved_to.exists(),
+        "the object is not at its place"
+    );
+    assert!(
+        outcome.is_ok(),
+        "the tree is granted: {:?}",
+        outcome.as_ref().err()
+    );
+    assert_eq!(
+        outcome.unwrap().count,
+        before.len() as u64,
+        "the grant counts every object"
+    );
+    assert_eq!(given.len(), before.len(), "a row for every object");
+    assert!(
+        matches!(rows.last(), Some(Row::GrantComplete { count }) if *count == before.len() as u64),
+        "the last row says that every object was granted"
+    );
+    let (was, now) = (&before["src\\main.rs"], &after["src\\main.rs"]);
+    assert_eq!(now.key, was.key, "the object is the one that the row names");
+    let added = one_entry_added(
+        was.list.as_ref().expect("the object had a list"),
+        now.list.as_ref().expect("the object has a list"),
+        &group_bytes,
+        MODIFY,
+        0,
+    );
+    assert!(
+        added.is_ok(),
+        "the object's list is not the old list with one entry added: {added:?}"
+    );
+    assert!(
+        scan(&outside) == outside_before,
+        "an object outside the tree was changed"
+    );
 }
