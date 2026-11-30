@@ -3608,6 +3608,160 @@ mod tests {
         assert_eq!(observing.seen().blocked.len(), 1);
     }
 
+    /// The figures a start asks the service to hold the call to: the price, the billing minimum and
+    /// the currency.
+    type Figures = (u64, u32, String);
+
+    fn figures_of(rate: &AcceptedRate) -> Figures {
+        (
+            rate.minor_units_per_second,
+            rate.minimum_seconds,
+            rate.currency.clone(),
+        )
+    }
+
+    /// A [`Priced`] service whose next read of the terms is held until a case lets it go. The held
+    /// read answers with what the service quoted when it was asked, whatever it quotes by the time
+    /// it is let go. It also keeps the figures that each start it is asked for carries.
+    #[derive(Debug)]
+    struct Holding {
+        service: Arc<Priced>,
+        /// Set by a case: the next read of the terms is held.
+        holds_the_next_read: std::sync::atomic::AtomicBool,
+        /// Told when a read is held.
+        entered: tokio::sync::Notify,
+        /// Told by a case, to let the held read go.
+        release: tokio::sync::Notify,
+        sent: Mutex<Vec<Option<Figures>>>,
+    }
+
+    impl Holding {
+        fn over(service: Arc<Priced>) -> Arc<Self> {
+            Arc::new(Self {
+                service,
+                holds_the_next_read: std::sync::atomic::AtomicBool::new(false),
+                entered: tokio::sync::Notify::new(),
+                release: tokio::sync::Notify::new(),
+                sent: Mutex::new(Vec::new()),
+            })
+        }
+
+        /// The figures of each start the service was asked for.
+        fn sent(&self) -> Vec<Option<Figures>> {
+            self.sent.lock().expect("the starts sent").clone()
+        }
+    }
+
+    impl VoiceProviderService for Holding {
+        fn terms(&self) -> ServiceFuture<'_, VoiceProviderTerms> {
+            // The answer is taken when the read is asked for, and the hold only delays its delivery.
+            let asked = self.service.terms();
+            let held = self
+                .holds_the_next_read
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                if held {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                }
+                asked.await
+            })
+        }
+
+        fn account_bound(&self) -> bool {
+            self.service.account_bound()
+        }
+
+        fn begin<'a>(
+            &'a self,
+            request: &'a VoiceSessionRequest,
+        ) -> ServiceFuture<'a, StartAttempt> {
+            self.service.begin(request)
+        }
+
+        fn abandon<'a>(&'a self, attempt: StartAttempt) -> ServiceFuture<'a, ()> {
+            self.service.abandon(attempt)
+        }
+
+        fn dispatch<'a>(
+            &'a self,
+            attempt: StartAttempt,
+            request: &'a VoiceSessionRequest,
+        ) -> ServiceFuture<'a, VoiceStart> {
+            self.sent
+                .lock()
+                .expect("the starts sent")
+                .push(request.accepted_rate.as_ref().map(figures_of));
+            self.service.dispatch(attempt, request)
+        }
+
+        fn close<'a>(&'a self, call_id: &'a str) -> ServiceFuture<'a, VoiceClosure> {
+            self.service.close(call_id)
+        }
+
+        fn call_is_open<'a>(&'a self, call_id: &'a str) -> ServiceFuture<'a, bool> {
+            self.service.call_is_open(call_id)
+        }
+
+        fn provider(&self) -> String {
+            self.service.provider()
+        }
+    }
+
+    /// A read of the terms that replaces the stored quote while a start waits for its own read of
+    /// the rate does not change the figures the start carries. The start is sent on with the figures
+    /// of the quote the guard checked it against, or it is refused: a 60 second start that goes out
+    /// under the replacement's price could hold more than the run's limit of units.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_read_that_replaces_the_quote_while_a_start_waits_does_not_change_its_figures() {
+        let service = Priced::quoting("2026-09", 1);
+        let holding = Holding::over(Arc::clone(&service));
+        let observing = Observing::new(
+            Arc::clone(&holding) as Arc<dyn VoiceProviderService>,
+            &limits(),
+        );
+        // The quote the guard holds the start to: 60 seconds at 1 a second are the run's 60 units.
+        observing.terms().await.expect("the rate is read");
+        let checked = observing
+            .quote()
+            .expect("the rate is one that can be shown")
+            .accepted_rate();
+        let checked = figures_of(&checked);
+        holding
+            .holds_the_next_read
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        // The guard's own read of the rate is held. While it waits, another read of the terms finds
+        // the service at 2 a second and replaces the stored quote; then the held read is let go with
+        // the answer it was given, which still agrees with the quote the guard started from.
+        let asks = start_request(60, "2026-09");
+        let (answer, ()) = tokio::join!(observing.dispatch(StartAttempt::none(), &asks), async {
+            holding.entered.notified().await;
+            *service.quote.lock().expect("the quote") = ("2026-09".to_owned(), 2);
+            observing.terms().await.expect("the replacing read");
+            holding.release.notify_one();
+        });
+
+        let stored = observing.quote().expect("the replacing read is stored");
+        assert_eq!(
+            figures_of(&stored.accepted_rate()),
+            (2, 15, "USD".to_owned()),
+            "the read made while the start waited is the stored one"
+        );
+        match holding.sent().as_slice() {
+            [] => assert!(
+                matches!(answer, Ok(VoiceStart::Refused(_))),
+                "a start that was not sent on is refused: {answer:?}"
+            ),
+            [figures] => assert_eq!(
+                figures.as_ref(),
+                Some(&checked),
+                "the start carries the figures of the quote the guard checked, not the replacement's"
+            ),
+            more => panic!("the run's one start was sent on {} times", more.len()),
+        }
+    }
+
     /// Red 29: the folder of the file for the balance after the call must be there, and the file
     /// must be a thing that can be looked at: a missing folder is refused at once, with its own
     /// control, and not after the whole wait; so is a path below a file, and a file in a folder that
