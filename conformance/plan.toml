@@ -2538,8 +2538,8 @@ package = 'kr-release'
 target = '--test release_tree'
 [ignored_run.runs]
 kind = 'command'
-file = '.github/workflows/release-tree.yml'
-line = 'run: cargo test --locked -p kr-release --test release_tree -- --include-ignored'
+file = '.github/workflows/core-ci.yml'
+line = 'cargo test --locked -p kr-release --test release_tree -- --include-ignored'
 
 [[ignored_run]]
 package = 'kr-shell-integration'

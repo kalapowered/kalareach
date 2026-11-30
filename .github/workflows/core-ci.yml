@@ -2731,6 +2731,19 @@ jobs:
           path: ~/.cache/kalareach/shell-stacks
           key: shell-stacks-${{ hashFiles('fixtures/shells/stacks.lock', 'scripts/fetch-shell-stacks.sh') }}
 
+      # The release tool's cases that build a tree of this checkout's shell packages are left out of
+      # a run that has built none, such as the rust job's. This job built all three above, so it
+      # runs the whole test program with --include-ignored, and a package that is missing, or is
+      # not the one this tree gives, fails the case that needs it. The cases show that the manifest
+      # of a tree names each package's pins and the identity its build recorded, that a tree whose
+      # package disagrees with the pins is refused before it is signed, that a copy of the tree
+      # finds its modules through the search path the manifest names, and that a tree signed with a
+      # root made for the run verifies while a changed one or a short-signed one does not.
+      - name: Test the release tool against the packages built here
+        timeout-minutes: 15
+        run: |
+          cargo test --locked -p kr-release --test release_tree -- --include-ignored
+
       # The package is also run under the first stable release of the 7.7 series, which carries
       # .NET 11. These steps come after every step above, which ran under the first pin, so a cache
       # that main saves does not wait on them. The release is pinned by version and checked against
