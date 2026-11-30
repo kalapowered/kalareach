@@ -317,6 +317,17 @@ function Pictures({ sessionId, over }: { readonly sessionId: string; readonly ov
   )
 }
 
+/** The list under an opening that the caller names, as a screen is given one. */
+function Reading({ token }: { readonly token: string }): ReactNode {
+  const images = useSessionImages({ sessionId: S, token, running: true })
+  return (
+    <>
+      <div data-testid="held" data-held={String(images.listing.entries.length)} />
+      <SessionImagesPanel images={images} target={44} />
+    </>
+  )
+}
+
 async function opened(w: Awaited<ReturnType<typeof world>>, images: (env: string) => ReturnType<typeof listed>[]) {
   w.controls.images.set(S, images(w.environment))
   const view = render(
@@ -489,5 +500,83 @@ describe("the phone's list of a session's pictures", () => {
     })
     expect(screen.queryByText('old-list.png')).toBeNull()
     expect(held()).toBe('1')
+  })
+
+  it('holds nothing of the old connection when it ends and a new one begins in one batch, while the replacement page is held', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1, { name: 'old-list.png' })])
+    expect(held()).toBe('1')
+    const gate = w.controls.hold('sessionImages')
+    w.controls.images.set(S, [listed(w.environment, S, 2, { name: 'new-list.png' })])
+    // The page's feed can deliver an end and the next connection together: one render sees only the
+    // new connection, and the held set must not outlive the old one.
+    act(() => {
+      w.controls.setConnected(false)
+      w.controls.setConnected(true)
+      w.controls.replaceConnection()
+    })
+    await waitFor(() => {
+      expect(gate.count).toBe(1)
+    })
+    expect(held()).toBe('0')
+    expect(screen.queryByText('old-list.png')).toBeNull()
+    expect(pictures()).toHaveLength(0)
+    await act(async () => {
+      gate.answer(0)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(screen.getByText('new-list.png')).toBeInTheDocument()
+    expect(held()).toBe('1')
+  })
+
+  it('reads the list again after a connection ended and returned in one batch under the same link', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1, { name: 'old-list.png' })])
+    const gate = w.controls.hold('sessionImages')
+    w.controls.images.set(S, [listed(w.environment, S, 2, { name: 'new-list.png' })])
+    act(() => {
+      w.controls.setConnected(false)
+      w.controls.setConnected(true)
+    })
+    await waitFor(() => {
+      expect(gate.count).toBe(1)
+    })
+    expect(held()).toBe('0')
+    expect(screen.queryByText('old-list.png')).toBeNull()
+    await act(async () => {
+      gate.answer(0)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(screen.getByText('new-list.png')).toBeInTheDocument()
+  })
+
+  it('holds nothing of the old opening when the opening changes in one render, while the replacement page is held', async () => {
+    const w = await world()
+    await w.port.openSession({ sessionId: S, grantId: null, opening: 'opening-a' })
+    w.controls.images.set(S, [listed(w.environment, S, 1, { name: 'old-list.png' })])
+    const tree = (token: string) => (
+      <AppProvider port={w.port}>
+        <Reading token={token} />
+      </AppProvider>
+    )
+    const view = render(tree('opening-a'))
+    await userEvent.click(await screen.findByTestId('session-images-toggle'))
+    await screen.findByTestId('session-images-list')
+    expect(held()).toBe('1')
+    // The next opening is made under a token of its own, and the screen is given it at once.
+    await w.port.openSession({ sessionId: S, grantId: null, opening: 'opening-b' })
+    const gate = w.controls.hold('sessionImages')
+    w.controls.images.set(S, [listed(w.environment, S, 2, { name: 'new-list.png' })])
+    view.rerender(tree('opening-b'))
+    await waitFor(() => {
+      expect(gate.count).toBe(1)
+    })
+    expect(held()).toBe('0')
+    expect(screen.queryByText('old-list.png')).toBeNull()
+    await act(async () => {
+      gate.answer(0)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(screen.getByText('new-list.png')).toBeInTheDocument()
   })
 })
