@@ -141,6 +141,17 @@ fn assembled(line: usize, title: &str, executed: &[Executed]) -> Document {
 
 /// The same over `plan`, which names the steps that the run could have run.
 fn assembled_in(plan: Plan, line: usize, title: &str, executed: &[Executed]) -> Document {
+    assembled_over(plan, &["typescript"], line, title, executed)
+}
+
+/// The same for a run that selects `groups` of `plan`.
+fn assembled_over(
+    plan: Plan,
+    groups: &[&str],
+    line: usize,
+    title: &str,
+    executed: &[Executed],
+) -> Document {
     let mut map = Map::default();
     map.keys
         .entry(ROW.parse::<Identifier>().expect("an identifier"))
@@ -157,7 +168,7 @@ fn assembled_in(plan: Plan, line: usize, title: &str, executed: &[Executed]) -> 
                 source: format!("{FILE}:{line}"),
             },
         );
-    let groups = vec!["typescript".to_owned()];
+    let groups: Vec<String> = groups.iter().map(|group| (*group).to_owned()).collect();
     let options = Options {
         root: PathBuf::from("/tmp/r"),
         evidence: PathBuf::from("/tmp/e"),
@@ -230,8 +241,8 @@ fn each_project_of_one_spec_is_a_record_of_its_own_naming_its_project() {
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
 /// command of a Playwright test is the command of the step that reported it, in its directory and
 /// with its variables that hold no placeholder, without the reporter's words (in either spelling) and
-/// the words that hold a placeholder, and with the test's project and its file and line at the end;
-/// a test with no project names none.
+/// the words that hold a placeholder, and with the test's project and its file and line right after
+/// the `test` subcommand; a test with no project names none.
 #[test]
 fn the_command_of_a_playwright_test_is_the_steps_with_its_project_and_the_file_and_line() {
     use js::Outcome::Passed;
@@ -272,7 +283,7 @@ fn the_command_of_a_playwright_test_is_the_steps_with_its_project_and_the_file_a
     assert_eq!(
         on(playwright_step(&spelled, &covers), Some("two")),
         [Some(
-            "KR_E2E_BROWSERS=1 pnpm -C apps/companion exec playwright test --workers=1 --project=two '(^|/)browser/forms\\.spec\\.ts$:12'"
+            "KR_E2E_BROWSERS=1 pnpm -C apps/companion exec playwright test --project=two '(^|/)browser/forms\\.spec\\.ts$:12' --workers=1"
                 .to_owned()
         )]
     );
@@ -444,7 +455,7 @@ fn a_filter_a_project_and_a_shard_among_the_steps_words_are_replaced() {
     assert_eq!(
         found,
         [
-            "KR_E2E_BROWSERS=1 pnpm exec playwright test --config playwright.config.ts -g @smoke --project=one '(^|/)browser/forms\\.spec\\.ts$:12'"
+            "KR_E2E_BROWSERS=1 pnpm exec playwright test --project=one '(^|/)browser/forms\\.spec\\.ts$:12' --config playwright.config.ts -g @smoke"
         ]
     );
 }
@@ -533,4 +544,226 @@ fn a_command_through_a_wrapper_says_it_may_run_more_than_the_test() {
         rest,
         "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --project=one '(^|/)browser/forms\\.spec\\.ts$:12'"
     );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
+/// project and the file of a Playwright test go right after the `test` subcommand, before every other
+/// word of the step: after `--` Playwright reads no option and takes no file filter, and an option
+/// with an optional value (`--update-snapshots`) takes the next word that is no option as its value.
+/// A wrapper's command, which has no subcommand to read, takes them before its first `--`, or at the
+/// end.
+#[test]
+fn the_selection_of_a_playwright_test_comes_right_after_the_test_subcommand() {
+    use js::Outcome::Passed;
+    let covers = ["apps/companion/browser/**"];
+    let on = |words: &[&str], project: Option<&str>| {
+        let found = commands(
+            playwright_step(words, &covers),
+            vec![case(12, "submits", project, Passed)],
+        );
+        note_and_command(&found[0]).1.to_owned()
+    };
+    let words = |tail: &[&'static str]| {
+        let mut words = vec!["pnpm", "exec", "playwright", "test", "--reporter=json"];
+        words.extend(tail);
+        words
+    };
+    assert_eq!(
+        on(&words(&["--", "--flag"]), Some("one")),
+        "KR_E2E_BROWSERS=1 pnpm exec playwright test --project=one '(^|/)browser/forms\\.spec\\.ts$:12' -- --flag"
+    );
+    assert_eq!(
+        on(&words(&["--update-snapshots"]), None),
+        "KR_E2E_BROWSERS=1 pnpm exec playwright test '(^|/)browser/forms\\.spec\\.ts$:12' --update-snapshots"
+    );
+    assert_eq!(
+        on(&words(&["--update-snapshots", "--", "--flag"]), None),
+        "KR_E2E_BROWSERS=1 pnpm exec playwright test '(^|/)browser/forms\\.spec\\.ts$:12' --update-snapshots -- --flag"
+    );
+    assert_eq!(
+        on(
+            &[
+                "pnpm",
+                "-C",
+                "apps/companion",
+                "e2e",
+                "--reporter=list,json",
+                "--",
+                "custom"
+            ],
+            Some("one")
+        ),
+        "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --project=one '(^|/)browser/forms\\.spec\\.ts$:12' -- custom"
+    );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
+/// `test` word is Playwright's subcommand only after `playwright` or after the path of its `cli.js`.
+/// A package script that is called `test`, or a folder that is called `test`, is no subcommand: the
+/// command that names no subcommand is a wrapper's, says that it may run more than the test, and
+/// keeps every word it has; a folder called `test` before the real subcommand stays too.
+#[test]
+fn a_test_word_is_playwrights_subcommand_only_after_playwright_or_its_cli() {
+    use js::Outcome::Passed;
+    let covers = ["apps/companion/browser/**"];
+    let on = |words: &[&str]| {
+        let found = commands(
+            playwright_step(words, &covers),
+            vec![case(12, "submits", Some("one"), Passed)],
+        );
+        let (note, rest) = note_and_command(&found[0]);
+        (note.is_some(), rest.to_owned())
+    };
+    let pattern = "'(^|/)browser/forms\\.spec\\.ts$:12'";
+    assert_eq!(
+        on(&["pnpm", "-C", "apps/companion", "test", "--reporter=json"]),
+        (
+            true,
+            format!("KR_E2E_BROWSERS=1 pnpm -C apps/companion test --project=one {pattern}")
+        ),
+        "a package's `test` script is a wrapper"
+    );
+    assert_eq!(
+        on(&["node", "tools/cli.js", "test", "--reporter=json"]),
+        (
+            true,
+            format!("KR_E2E_BROWSERS=1 node tools/cli.js test --project=one {pattern}")
+        ),
+        "the `cli.js` of another tool is a wrapper"
+    );
+    assert_eq!(
+        on(&[
+            "pnpm",
+            "-C",
+            "test",
+            "exec",
+            "playwright",
+            "test",
+            "browser/smoke",
+            "--reporter=json"
+        ]),
+        (
+            false,
+            format!("KR_E2E_BROWSERS=1 pnpm -C test exec playwright test --project=one {pattern}")
+        ),
+        "a folder called `test` before the subcommand is no subcommand"
+    );
+    assert_eq!(
+        on(&[
+            "node",
+            "node_modules/@playwright/test/cli.js",
+            "test",
+            "--reporter=json",
+            "--workers=2"
+        ]),
+        (
+            false,
+            format!(
+                "KR_E2E_BROWSERS=1 node node_modules/@playwright/test/cli.js test --project=one {pattern} --workers=2"
+            )
+        ),
+        "the `cli.js` of Playwright names the subcommand"
+    );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
+/// value that follows a spaced `--reporter` or `--shard` leaves the command with its option, in a
+/// command that names no subcommand too, where no word is read as a file filter.
+#[test]
+fn the_spaced_value_of_a_reporter_or_a_shard_leaves_the_command_with_its_option() {
+    use js::Outcome::Passed;
+    let step = playwright_step(
+        &[
+            "pnpm",
+            "-C",
+            "apps/companion",
+            "e2e",
+            "--reporter",
+            "list,json",
+            "--shard",
+            "1/2",
+            "--retries",
+            "2",
+        ],
+        &["apps/companion/browser/**"],
+    );
+    let found = commands(step, vec![case(12, "submits", Some("one"), Passed)]);
+    assert_eq!(
+        note_and_command(&found[0]).1,
+        "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --retries 2 --project=one '(^|/)browser/forms\\.spec\\.ts$:12'"
+    );
+}
+
+/// The plan of a package whose unit tests are in one group and whose end-to-end tests are in
+/// another.
+const TWO_GROUPS: &str = "repository = 'planted'
+groups = ['unit', 'e2e']
+[rust]
+manifests = []
+[ignored_runs]
+held = false
+[typescript]
+packages = ['apps/companion']
+compiler_from = []
+skip_directories = []
+[unrun]
+bench = 'b'
+typescript = 't'
+
+[[step]]
+id = 'unit'
+group = 'unit'
+what = 'the companion unit tests'
+platforms = ['linux']
+reading = 'vitest'
+package = 'apps/companion'
+covers = ['apps/companion/src/**']
+output = '{evidence}/conformance/unit.json'
+command = ['pnpm', '--dir', 'apps/companion', 'run', 'test', '--reporter=json', '--outputFile.json={output}']
+
+[[step]]
+id = 'e2e'
+group = 'e2e'
+what = 'the companion end-to-end tests'
+platforms = ['linux']
+reading = 'playwright'
+package = 'apps/companion'
+covers = ['apps/companion/browser/**']
+output = '{evidence}/conformance/e2e.json'
+command = ['pnpm', '-C', 'apps/companion', 'exec', 'playwright', 'test', '--reporter=list,json']
+env = { PLAYWRIGHT_JSON_OUTPUT_FILE = '{output}' }
+";
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
+/// test that no report holds never gets the command of another runner when the Playwright step that
+/// covers it is in a group that the run does not select: the steps of the plan name the runner of
+/// every test, so a run of the unit group alone gives a browser test no Vitest command.
+#[test]
+fn a_test_gets_no_other_runners_command_when_its_runners_step_is_in_an_unselected_group() {
+    use js::Outcome::Passed;
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let plan = Plan::parse(TWO_GROUPS, &repository).expect("a plan of two groups");
+    let unit = plan
+        .steps(
+            Platform::Linux,
+            &["unit".to_owned()],
+            &Values::evidence("/tmp/e"),
+            None,
+        )
+        .pop()
+        .expect("the unit step");
+    let other = Case {
+        file: "apps/companion/src/a.test.ts".to_owned(),
+        ..case(30, "another", None, Passed)
+    };
+    let document = assembled_over(
+        plan,
+        &["unit"],
+        12,
+        "submits",
+        &[ran(unit, report_of(vec![other]))],
+    );
+    let record = &document.identifiers[ROW].tests[0];
+    assert_eq!(record.outcome, Outcome::NotRun, "{record:?}");
+    assert_eq!(record.command, None, "{record:?}");
 }

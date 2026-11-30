@@ -129,6 +129,20 @@ fn tests_of<'v>(suite: &'v mut Value, found: &mut Vec<&'v mut Value>) {
     }
 }
 
+/// Every spec of `suite` and of the suites in it, with its file set to `file`.
+fn rename_specs(suite: &mut Value, file: &str) {
+    if let Some(specs) = suite.get_mut("specs").and_then(Value::as_array_mut) {
+        for spec in specs {
+            spec["file"] = json!(file);
+        }
+    }
+    if let Some(children) = suite.get_mut("suites").and_then(Value::as_array_mut) {
+        for child in children {
+            rename_specs(child, file);
+        }
+    }
+}
+
 /// The stored report `name` with the first test for which `pick` holds edited by `change`, as the
 /// reader reads it.
 fn edited(
@@ -172,11 +186,11 @@ fn passed_on_a_retry(test: &Value) -> bool {
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
 /// whose attempts do not give the status it reports is refused, whatever the status, so that a
 /// damaged report is never read as a pass: an attempt that was interrupted, failed, timed out or was
-/// skipped under a status of `expected`, a word the reporter does not write, a test with no attempt
-/// where its status needs one, and an `expectedStatus` the reporter does not write.
+/// skipped under a status of `expected`, a test with no attempt where its status needs one, and an
+/// `expectedStatus` the reporter does not write.
 #[test]
 fn a_test_whose_attempts_do_not_give_its_reported_status_is_refused() {
-    for attempt in ["interrupted", "failed", "timedOut", "skipped", "weird"] {
+    for attempt in ["interrupted", "failed", "timedOut", "skipped"] {
         let why = edited("outcomes-merged", passed_at_once, |test| {
             test["results"][0]["status"] = json!(attempt);
         })
@@ -208,6 +222,40 @@ fn a_test_whose_attempts_do_not_give_its_reported_status_is_refused() {
     for (pick, change, words) in damage {
         let why = edited("outcomes-merged", pick, change)
             .expect_err("a status that its attempts do not give is refused");
+        assert!(why.contains(words), "{words}: {why}");
+    }
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: an
+/// attempt whose status is a word the reporter does not write, or is not text, is refused by the
+/// check of the words, so that a damaged report is never read as a result. Each of the first two
+/// damages gives a test whose status its attempts would agree with if the word were read as a
+/// failure, so only the check of the words refuses it.
+#[test]
+fn an_attempt_with_a_status_the_reporter_does_not_write_is_refused_by_its_own_check() {
+    let damage: [(Pick, Change, &str); 3] = [
+        (
+            passed_on_a_retry,
+            |test| test["results"][0]["status"] = json!("weird"),
+            "which the reporter does not write",
+        ),
+        (
+            passed_at_once,
+            |test| {
+                test["status"] = json!("unexpected");
+                test["results"] = json!([{"retry": 0, "status": "weird"}]);
+            },
+            "which the reporter does not write",
+        ),
+        (
+            passed_at_once,
+            |test| test["results"][0]["status"] = json!(7),
+            "retry number or its status",
+        ),
+    ];
+    for (pick, change, words) in damage {
+        let why = edited("outcomes-merged", pick, change)
+            .expect_err("an attempt with a status the reporter does not write is refused");
         assert!(why.contains(words), "{words}: {why}");
     }
 }
@@ -312,10 +360,23 @@ fn a_report_whose_counts_do_not_match_its_tests_is_refused() {
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a report
 /// whose `config.version` is missing, is not text, or is not of the minor line that the reader's
 /// captures were made with is refused with the version it holds, and any patch release of that line
-/// reads.
+/// reads. The whole text is the version: a line with no patch number, or with a patch that is not a
+/// number, or with anything after the patch, is refused.
 #[test]
 fn a_report_of_another_version_or_of_none_is_refused_naming_the_version_found() {
-    for version in ["1.62.0", "1.64.0", "2.0.0", "1.6.3", "latest"] {
+    for version in [
+        "1.62.0",
+        "1.64.0",
+        "2.0.0",
+        "1.6.3",
+        "latest",
+        "1.63",
+        "1.63.",
+        "1.63.bad",
+        "1.63.+1",
+        "1.63.0-next",
+        "1.63.0.1",
+    ] {
         let why = parsed("outcomes-merged", |report| {
             report["config"]["version"] = json!(version);
         })
@@ -335,12 +396,46 @@ fn a_report_of_another_version_or_of_none_is_refused_naming_the_version_found() 
         let why = parsed("outcomes-merged", change).expect_err("no version in text is refused");
         assert!(why.contains("config.version"), "{why}");
     }
-    for version in ["1.63.0", "1.63.7"] {
+    for version in ["1.63.0", "1.63.7", "1.63.12"] {
         let result = parsed("outcomes-merged", |report| {
             report["config"]["version"] = json!(version);
         });
         assert!(result.is_ok(), "{version}: {result:?}");
     }
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
+/// version of the report that holds a line break stays inside one line of the error that quotes it,
+/// so that the progress output keeps one line for each problem.
+#[test]
+fn a_version_with_a_line_break_stays_on_one_line_of_the_error_that_quotes_it() {
+    let why = parsed("outcomes-merged", |report| {
+        report["config"]["version"] = json!("1.62\nsecond line");
+    })
+    .expect_err("another version is refused");
+    assert!(why.contains("1.62"), "{why:?}");
+    assert!(!why.contains('\n'), "{why:?}");
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
+/// file of a spec whose name holds a line break stays inside one line of the error of one of its
+/// tests, for the same reason.
+#[test]
+fn a_spec_file_with_a_line_break_stays_on_one_line_of_the_error_of_its_test() {
+    let why = parsed("outcomes-merged", |report| {
+        let suites = report["suites"].as_array_mut().expect("suites");
+        for suite in suites.iter_mut() {
+            rename_specs(suite, "folder\nforms.spec.ts");
+        }
+        let mut tests = Vec::new();
+        for suite in suites.iter_mut() {
+            tests_of(suite, &mut tests);
+        }
+        tests[0]["status"] = json!("weird");
+    })
+    .expect_err("a status the reporter does not write is refused");
+    assert!(why.contains("forms.spec.ts"), "{why:?}");
+    assert!(!why.contains('\n'), "{why:?}");
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a retry
@@ -926,16 +1021,21 @@ fn a_playwright_step_that_ran_is_read_from_the_file_it_wrote() {
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
-/// top-level error with no message is still an error of the report, so that the step has failed.
+/// top-level error with no message is still an error of the report, so that the step has failed. The
+/// report holds tests, so that nothing but the error's own entry can show it.
 #[test]
 fn a_top_level_error_with_no_message_is_still_an_error_of_the_report() {
-    let result = parsed("broken", |report| {
-        let error = report["errors"][0].as_object_mut().expect("an error");
-        error.remove("message");
-    });
-    assert!(result.is_ok(), "{result:?}");
-    let report = result.expect("a report");
-    assert_eq!(report.errors.len(), 1);
+    let report = parsed("limited", |report| {
+        report["errors"] = json!([{"stack": "at a place"}]);
+    })
+    .expect("a report that holds tests and an error");
+    assert!(!report.cases.is_empty());
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    assert!(
+        report.errors[0].contains("error with no message"),
+        "{:?}",
+        report.errors
+    );
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
