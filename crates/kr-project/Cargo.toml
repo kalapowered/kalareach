@@ -65,6 +65,11 @@ kr-project = { path = ".", features = ["git-fixtures"] }
 serde_json.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+# Git starts a pager only when its standard output is a terminal, so the pager case gives the real
+# Git a pseudo-terminal to write to.
+rustix = { workspace = true, features = ["pty"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 # The enforcement case in `tests/windows_enforcement.rs` makes and removes a local account, gives the
 # accounts it launches access to its own window station and desktop, and starts programs under the

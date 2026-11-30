@@ -15,17 +15,17 @@
 
 mod support;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 
-use kr_project::git::{ConfigurationAudit, GitRequest, check_arguments};
+use kr_project::git::{ConfigurationAudit, GitOutput, GitRequest, check_arguments};
 use kr_project::identity::OpenedRepository;
 use kr_project::workspace::{PreviewRequest, survey};
 use kr_protocol::project::{AdoptionFlow, ProjectAdoptParams, WorkspaceKind};
 
 use support::{
-    Fixture, action, actor, destination, git_raw, include_everything, installed_broker,
-    ordinary_repository, pipe_nothing_writes_to, planted_repository, restricted_profile_fixture,
-    write,
+    Fixture, action, actor, destination, empty_the_sentinels, git_raw, include_everything,
+    installed_broker, ordinary_repository, pipe_nothing_writes_to, plain_git, planted_repository,
+    restricted_profile_fixture, write,
 };
 
 /// KR-REQ-19.05: a repository's own configuration is untrusted data: every helper it plants is
@@ -36,9 +36,11 @@ use support::{
 /// refresh leave no sentinel. Of the planted helpers, installed Git would call the fsmonitor hook
 /// and the driver's process filter in these two commands (in the status, for the entries as new as
 /// the index), and the post-index-change hook in a status that writes the index. Not shown here:
-/// an external diff program, a text conversion, a pager, or the driver's clean and smudge filters,
-/// which its process filter takes the place of. The refresh is a names-only diff asked not to run
-/// the first two, and the child has no terminal to page to.
+/// the driver's clean and smudge filters, which its process filter takes the place of. The refresh
+/// is a names-only diff asked not to run an external diff program or a text conversion, and the
+/// child has no terminal to page to, so what those three do under the profile is shown by
+/// `no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_produces` and
+/// `no_planted_pager_runs_when_the_profile_gives_git_a_terminal`.
 #[test]
 fn no_planted_helper_runs_during_a_status_or_a_review_refresh() {
     let fixture = Fixture::create();
@@ -103,6 +105,212 @@ fn no_planted_helper_runs_during_a_status_or_a_review_refresh() {
         planted.escaped(),
         Vec::<String>::new(),
         "no planted helper ran during the status or the review refresh"
+    );
+}
+
+/// KR-REQ-14.23 and KR-ACC-030, the part about an external diff program and a text conversion: with
+/// both planted over a changed tracked file, a patch asked of the profile runs neither, and
+/// installed Git over the same repository runs both.
+///
+/// The profile blanks an external diff program and a driver's text conversion with an empty command.
+/// A diff that has not been told to skip them therefore stops where Git would have started the
+/// program, with "cannot run" and exit status 128, and a patch is printed only by a diff told to
+/// skip both. So two of the three runs here are refusals, and the assertion on Git's words is what
+/// shows that each reached the point where an armed program would have started (the plain diff, the
+/// external program's; the diff told not to run an external program, the text conversion's) and did
+/// not stop for some other reason. The third run gives the real patch of the changed file, which
+/// shows that the repository is one the profile diffs; there the flags, not the blanks, keep the
+/// programs out. The control is in the body: without it the sentinels' absence would hold for
+/// plants that never armed, so installed Git runs the same repository and must leave both, and a
+/// third time with `GIT_EXTERNAL_DIFF` on its own command, which the profile's environment, built
+/// from nothing, never carries.
+#[test]
+fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_produces() {
+    let fixture = Fixture::create();
+    // The fixture plants `diff.external`, a `diff` driver with a text conversion, and the attribute
+    // that gives every path that driver. What a patch is made of is a tracked file with a change.
+    let planted = planted_repository(fixture.work(), "patch", false);
+    write(&planted.path, "README.md", "changed after the commit\n");
+    let profile = fixture.service().profile();
+    let audit = ConfigurationAudit::take(profile, &planted.path, None, None, None)
+        .expect("the configuration is read");
+    assert!(
+        audit
+            .drivers
+            .contains(&("diff".to_owned(), "marker".to_owned())),
+        "the planted diff driver is found by name: {:?}",
+        audit.drivers
+    );
+    let diff = |flags: &[&str]| -> GitOutput {
+        let mut arguments: Vec<&OsStr> = vec![OsStr::new("diff")];
+        arguments.extend(flags.iter().map(OsStr::new));
+        profile
+            .run(&GitRequest::read(&planted.path, &arguments).with_drivers(audit.drivers.clone()))
+            .expect("the profile runs the diff")
+    };
+
+    // No `--raw` and no `--name-only`: a patch, which is what an external diff program and a text
+    // conversion are for.
+    let external = diff(&[]);
+    let converting = diff(&["--no-ext-diff"]);
+    let patch = diff(&["--no-ext-diff", "--no-textconv"]);
+
+    for (asked, run) in [("diff", &external), ("diff --no-ext-diff", &converting)] {
+        assert_eq!(
+            run.status,
+            Some(128),
+            "`git {asked}` through the profile stops rather than running a program: {}",
+            run.stderr
+        );
+        assert!(
+            run.stderr.contains("cannot run"),
+            "`git {asked}` through the profile reached the point where the program would have \
+             started, and found only the empty command the profile blanked it with: {}",
+            run.stderr
+        );
+    }
+    let printed = String::from_utf8_lossy(&patch.stdout);
+    assert!(
+        patch.success
+            && printed.contains("diff --git a/README.md b/README.md")
+            && printed.contains("+changed after the commit"),
+        "the profile prints the real patch of the changed file when both are skipped: {} {printed}",
+        patch.stderr
+    );
+    assert_eq!(
+        planted.escaped(),
+        Vec::<String>::new(),
+        "no planted external diff program and no planted text conversion ran for a patch"
+    );
+
+    // The control: installed Git over the same repository, with the plants in the same state.
+    let on_installed_git = |flags: &[&str], environment: &[(&str, &OsStr)]| -> Vec<String> {
+        empty_the_sentinels(&planted.sentinels);
+        let arguments: Vec<OsString> = std::iter::once("diff")
+            .chain(flags.iter().copied())
+            .map(OsString::from)
+            .collect();
+        let _ = plain_git(&planted.path, &arguments, environment);
+        planted.escaped()
+    };
+    let left = on_installed_git(&[], &[]);
+    assert!(
+        left.contains(&"external-diff".to_owned()),
+        "installed Git runs the planted external diff program for a patch, so its absence above \
+         is the profile's doing: {left:?}"
+    );
+    let left = on_installed_git(&["--no-ext-diff"], &[]);
+    assert!(
+        left.contains(&"textconv".to_owned()),
+        "installed Git runs the planted text conversion for a patch, so its absence above is the \
+         profile's doing: {left:?}"
+    );
+    let by_variable = OsString::from(format!("{} env-external-diff", planted.marker.display()));
+    let left = on_installed_git(&[], &[("GIT_EXTERNAL_DIFF", by_variable.as_os_str())]);
+    assert!(
+        left.contains(&"env-external-diff".to_owned()),
+        "installed Git runs the program `GIT_EXTERNAL_DIFF` names: {left:?}"
+    );
+}
+
+/// KR-REQ-14.23 and KR-ACC-030, the part about a pager: with a pager planted as `core.pager`, as
+/// `pager.diff` and as `pager.status`, and a terminal as Git's standard output, the profile's own
+/// argument vector and environment start none of them for a patch or a status, and installed Git on
+/// a terminal starts each.
+///
+/// Git starts a pager only when its standard output is a terminal, and the host gives it pipes, so
+/// none of the other cases can show a pager disabled. This one runs the real Git with the profile's
+/// arguments and environment and a pseudo-terminal for its standard output, which is the one
+/// condition under which a planted pager would start, and requires that Git wrote to that terminal.
+/// The profile bars a pager three ways: `--no-pager`, `GIT_PAGER=cat` and `core.pager=cat`. Either
+/// of the first two stops every pager planted here, and the third stops only `core.pager`, because a
+/// pager that `pager.<command>` names takes the place of it, so the case holds the three together
+/// and does not show each alone. `GIT_PAGER` cannot be planted into the profile's environment,
+/// which is built from nothing, so the control sets it on the plain Git's own command.
+#[cfg(unix)]
+#[test]
+fn no_planted_pager_runs_when_the_profile_gives_git_a_terminal() {
+    let fixture = Fixture::create();
+    // The fixture plants `core.pager`. A pager that a command's own key names takes the place of
+    // it for that command, so the two commands below are planted as well.
+    let planted = planted_repository(fixture.work(), "terminal", false);
+    for (key, name) in [
+        ("pager.diff", "pager-diff"),
+        ("pager.status", "pager-status"),
+    ] {
+        let value = format!("{} {name}", planted.marker.display());
+        git_raw(&planted.path, ["config", "--local", key, value.as_str()]);
+    }
+    write(&planted.path, "README.md", "changed after the commit\n");
+    let profile = fixture.service().profile();
+    let audit = ConfigurationAudit::take(profile, &planted.path, None, None, None)
+        .expect("the configuration is read");
+    let git = profile.git().expect("installed Git is found");
+    let temporary = fixture.work().join("terminal-temporary");
+    std::fs::create_dir_all(&temporary).expect("the invocation's temporary directory");
+
+    // A patch told to skip the programs the profile blanks, so that it prints one, and a status.
+    let asked: [&[&str]; 2] = [&["diff", "--no-ext-diff", "--no-textconv"], &["status"]];
+    for subcommand in asked {
+        let arguments: Vec<&OsStr> = subcommand.iter().map(OsStr::new).collect();
+        let request =
+            GitRequest::read(&planted.path, &arguments).with_drivers(audit.drivers.clone());
+        let argv = profile.argument_vector(&request);
+        let environment = profile
+            .environment(&request, &temporary)
+            .expect("the profile's environment is built");
+        let run = support::run_on_a_terminal(git.executable(), &planted.path, &argv, &environment);
+        assert_eq!(
+            run.status,
+            Some(0),
+            "`git {subcommand:?}` ran on a terminal: {}",
+            run.stderr
+        );
+        assert!(
+            run.terminal.contains("README.md"),
+            "`git {subcommand:?}` wrote to the terminal, which is the condition that starts a \
+             pager: {:?}",
+            run.terminal
+        );
+    }
+    assert_eq!(
+        planted.escaped(),
+        Vec::<String>::new(),
+        "no planted pager ran when the profile gave Git a terminal"
+    );
+
+    // The control: installed Git on a terminal, over the same repository.
+    let on_installed_git = |arguments: &[&str], environment: &[(&str, &OsStr)]| -> Vec<String> {
+        empty_the_sentinels(&planted.sentinels);
+        let run = support::plain_git_on_a_terminal(&planted.path, arguments, environment);
+        assert!(
+            !run.terminal.is_empty(),
+            "installed Git wrote to the terminal: {}",
+            run.stderr
+        );
+        planted.escaped()
+    };
+    let patch = ["diff", "--no-ext-diff", "--no-textconv"];
+    let left = on_installed_git(&patch, &[]);
+    assert!(
+        left.contains(&"pager-diff".to_owned()),
+        "installed Git pages a diff through `pager.diff` on a terminal: {left:?}"
+    );
+    let left = on_installed_git(&["status"], &[]);
+    assert!(
+        left.contains(&"pager-status".to_owned()),
+        "installed Git pages a status through `pager.status` on a terminal: {left:?}"
+    );
+    let from_the_environment = OsString::from(format!("{} pager-env", planted.marker.display()));
+    let left = on_installed_git(&patch, &[("GIT_PAGER", from_the_environment.as_os_str())]);
+    assert!(
+        left.contains(&"pager-env".to_owned()),
+        "installed Git pages through the `GIT_PAGER` its environment names: {left:?}"
+    );
+    let left = on_installed_git(&["log", "-1"], &[]);
+    assert!(
+        left.contains(&"pager".to_owned()),
+        "installed Git pages a log through `core.pager` on a terminal: {left:?}"
     );
 }
 
