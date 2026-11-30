@@ -110,6 +110,46 @@ fn mode_reports_say_what_the_profile_actually_does() {
     assert_eq!(replies(&mut engine, b"\x1b[?3$p", 0), [b"\x1b[?3;4$y"]);
 }
 
+/// KR-REQ-08.56: a session starts with auto repeat (DEC mode 8) set, as every terminal does, so that
+/// what a restoration writes for a session whose application never touched the mode is `CSI ? 8 h`
+/// and never `CSI ? 8 l`: a Windows console that is written the reset hands the reader of its input
+/// only the escape and the final byte of a paste's markers. The application's own reset is kept as
+/// it asked, and a full reset returns the mode to set. Not shown here: what a restoration writes,
+/// which the worker's render cases show.
+#[test]
+fn a_fresh_session_holds_auto_repeat_set_and_a_full_reset_returns_it() {
+    let mut engine = engine();
+    assert_eq!(replies(&mut engine, b"\x1b[?8$p", 0), [b"\x1b[?8;1$y"]);
+    assert!(engine.modes().is_set(ModeKind::Dec, 8));
+    let viewport = Viewport {
+        top_row: 0,
+        rows: engine.grid().size().rows,
+        left_col: 0,
+        cols: engine.grid().size().cols,
+    };
+    let (snapshot, _) = engine.snapshot(viewport, 0);
+    assert_eq!(
+        snapshot
+            .modes
+            .iter()
+            .find(|entry| entry.mode == 8)
+            .map(|entry| entry.enabled),
+        Some(true),
+        "a snapshot of a fresh session carries auto repeat as set"
+    );
+
+    assert_eq!(
+        replies(&mut engine, b"\x1b[?8l\x1b[?8$p", 0),
+        [b"\x1b[?8;2$y"],
+        "the application's own reset is kept"
+    );
+    assert_eq!(
+        replies(&mut engine, b"\x1bc\x1b[?8$p", 0),
+        [b"\x1b[?8;1$y"],
+        "a full reset returns every mode to its start, auto repeat set"
+    );
+}
+
 /// KR-REQ-08.41, the part about features negotiated outside terminfo: a feature the profile has a
 /// capability for is reported and honoured. Bracketed paste, focus reporting, SGR mouse reporting
 /// and synchronised output are capabilities the profile advertises, and an application negotiates
