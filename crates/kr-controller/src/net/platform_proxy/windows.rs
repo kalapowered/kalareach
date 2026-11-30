@@ -12,6 +12,7 @@
 
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE, Type, Value};
 
+use super::windows_settings::registry_text;
 use super::{PlatformSettings, Raw, Reading, Setting, Source, WindowsSettings};
 
 /// The Internet settings of a user and, below it, the connection settings.
@@ -106,8 +107,9 @@ pub(super) fn read(locations: &Locations) -> Raw {
             Source::WindowsUser
         })
     };
+    // A policy that cannot be read is the machine's setting that fails, not the user's.
     let Ok(per_machine) = per_machine(&locations.policy) else {
-        return unreadable(false);
+        return unreadable(true);
     };
     let place = if per_machine {
         &locations.machine
@@ -200,7 +202,7 @@ fn text(key: Option<&Key>, name: &str) -> Result<Setting<String>, ()> {
     Ok(match value(key, name)? {
         None => Setting::Absent,
         Some(value) if matches!(value.ty(), Type::String | Type::ExpandString) => {
-            String::try_from(value).map_or(Setting::WrongType, Setting::Set)
+            registry_text(&value).map_or(Setting::WrongType, Setting::Set)
         }
         Some(_) => Setting::WrongType,
     })
@@ -440,6 +442,29 @@ mod tests {
         assert!(matches!(route(&locations), Followed::Through(..)));
     }
 
+    /// KR-REQ-10.02: a string value of an odd number of bytes is refused before any conversion: a
+    /// one-byte script address or proxy server is no empty string, so the route closes and does
+    /// not go direct.
+    #[test]
+    fn a_string_value_of_an_odd_number_of_bytes_closes_the_route() {
+        for name in ["AutoConfigURL", "ProxyServer"] {
+            let scratch = Scratch::new();
+            let locations = scratch.locations();
+            scratch
+                .key("user")
+                .set_bytes(name, Type::String, &[0x61])
+                .expect("sets");
+            let followed = route(&locations);
+            assert!(
+                matches!(
+                    &followed,
+                    Followed::Closed(closed) if closed.reason == Reason::Unreadable
+                ),
+                "{name} of one byte: {followed:?}"
+            );
+        }
+    }
+
     /// KR-REQ-10.02: where the policy `ProxySettingsPerUser` is 0 the machine's key is read, and
     /// every sentence says the machine's settings; any other number, or none, leaves the user's.
     #[test]
@@ -472,13 +497,15 @@ mod tests {
         // The policy says they are the machine's.
         policy.set_u32("ProxySettingsPerUser", 0).expect("sets");
         proxy_of(Source::WindowsMachine, "http://machine.example.com:8080/");
-        // A policy of the wrong type is not read as leaving the settings the user's.
+        // A policy of the wrong type is not read as leaving the settings the user's, and the
+        // refusal names the machine's settings: the policy is the machine's.
         policy
             .set_string("ProxySettingsPerUser", "0")
             .expect("sets");
         assert!(matches!(
             route(&locations),
-            Followed::Closed(closed) if closed.reason == Reason::Unreadable
+            Followed::Closed(closed)
+                if closed.reason == Reason::Unreadable && closed.from == Source::WindowsMachine
         ));
     }
 
