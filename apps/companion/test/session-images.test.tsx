@@ -232,6 +232,8 @@ describe('a thumbnail whose file is not whole', () => {
 
   it('shows a file whose chunk says it is longer than the file as a chip', () => {
     const bytes = flip(good, data - 8)
+    // The chunk is not read past the end of the file.
+    expect(() => beside({ preview: { bytes } })).not.toThrow()
     expect(drawnOf({ preview: { bytes } })).toBe(false)
     expect(reasonOf({ preview: { bytes } })).toBe('not-shown')
   })
@@ -242,6 +244,10 @@ describe('a thumbnail whose file is not whole', () => {
 
   it('shows a file with bytes after its end chunk as a chip', () => {
     expect(reasonOf({ preview: { bytes: Uint8Array.from([...good, 0]) } })).toBe('not-shown')
+  })
+
+  it('shows a file whose end chunk holds data as a chip', () => {
+    expect(reasonOf({ preview: { bytes: png(8, 8, { end: 1 }) } })).toBe('not-shown')
   })
 })
 
@@ -771,6 +777,34 @@ describe("the phone's list of a session's pictures", () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
     expect(screen.getByText('new-list.png')).toBeInTheDocument()
+  })
+
+  it('asks for no further page when the connection ends while a page is on its way', async () => {
+    const w = await world()
+    w.controls.images.set(S, [
+      listed(w.environment, S, 1),
+      listed(w.environment, S, 2),
+      listed(w.environment, S, 3)
+    ])
+    const gate = w.controls.hold('sessionImages')
+    render(
+      <AppProvider port={w.port}>
+        <Pictures sessionId={S} />
+      </AppProvider>
+    )
+    await userEvent.click(await screen.findByTestId('session-images-toggle'))
+    await waitFor(() => {
+      expect(gate.count).toBe(1)
+    })
+    // The feed delivers the end and the page's reply comes before the screen has drawn the end: the
+    // page it names is not asked for, since what it was a page of is gone.
+    await act(async () => {
+      w.controls.setConnected(false)
+      gate.answer(0)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(gate.count).toBe(1)
+    expect(held()).toBe('0')
   })
 
   it('holds nothing of the old opening when the opening changes in one render, while the replacement page is held', async () => {

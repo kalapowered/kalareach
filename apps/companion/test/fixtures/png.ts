@@ -37,8 +37,8 @@ const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
  * The bytes of a PNG that is `width` by `height` pixels of 8-bit colour, with every scanline in its
  * image data, grown to `size` bytes by an ancillary chunk when asked. A case that needs a header
  * that is wrong names the header chunk `chunkName` or says it is `headerLength` bytes long, leaves
- * the image data out (`data: false`), or splits it over two chunks (`split: true`). `fill` is the
- * value of the bytes of the chunk that grows the file.
+ * the image data out (`data: false`), splits it over two chunks (`split: true`), or gives the end
+ * chunk `end` bytes of data. `fill` is the value of the bytes of the chunk that grows the file.
  */
 export function png(
   width: number,
@@ -49,6 +49,7 @@ export function png(
     readonly headerLength?: number
     readonly data?: boolean
     readonly split?: boolean
+    readonly end?: number
     readonly fill?: number
   } = {}
 ): Uint8Array {
@@ -69,7 +70,7 @@ export function png(
         : [...chunk('IDAT', data)]
   const first = chunk(options.chunkName ?? 'IHDR', header, options.headerLength)
   const head = [...SIGNATURE, ...first]
-  const tail = [...image, ...chunk('IEND', new Uint8Array())]
+  const tail = [...image, ...chunk('IEND', new Uint8Array(options.end ?? 0))]
   const wanted = options.size ?? 0
   const length = head.length + tail.length
   if (length >= wanted) return Uint8Array.from([...head, ...tail])
