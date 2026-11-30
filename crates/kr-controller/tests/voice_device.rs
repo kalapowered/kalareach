@@ -996,7 +996,8 @@ impl LiveTerms {
 /// duration at that price within the most the run allows. The limits are the run's, not a start's:
 /// one start goes on in a run, and every later one is stopped, so that the run's units are held and
 /// spent once. The interval between that read and the broker's creation is the service's to close:
-/// the start it sends on carries the figures that last read showed.
+/// the start it sends on carries the figures of the read it was checked against, which a later read
+/// made while the check waited does not change.
 struct Observing {
     /// The service the daemon itself would have built.
     inner: Arc<dyn VoiceProviderService>,
@@ -1101,66 +1102,69 @@ impl Observing {
         )
     }
 
-    /// Why a start may not be sent on when the rate it would run under is not the one the last
-    /// read showed or is not within the run's limits. The rate is read again here, and only the
-    /// service's own answer to that read counts: the version alone does not bind the price.
-    async fn stops_for_the_rate(&self, request: &VoiceSessionRequest) -> Option<String> {
+    /// The quote a start runs under, when the rate it would run under is the one the last read
+    /// showed and is within the run's limits; otherwise why it may not be sent on. The rate is read
+    /// again here, and only the service's own answer to that read counts: the version alone does
+    /// not bind the price. The quote returned is the one the answer was compared with. The stored
+    /// read can be replaced while the answer is awaited, so the start is sent under this quote and
+    /// never under what is stored by then.
+    async fn checks_the_rate(&self, request: &VoiceSessionRequest) -> Result<Quote, String> {
         let Some(read) = self.quote() else {
-            return Some("no rate was read through this service before the start".to_owned());
+            return Err("no rate was read through this service before the start".to_owned());
         };
         let now = match self.inner.terms().await {
             Ok(VoiceProviderTerms::Managed(metadata)) => metadata.rate,
-            Ok(_) => return Some("the service publishes no terms now".to_owned()),
+            Ok(_) => return Err("the service publishes no terms now".to_owned()),
             Err(error) => {
-                return Some(format!(
+                return Err(format!(
                     "the rate could not be read again before the start: {error:?}"
                 ));
             }
         };
         let Some(price) = now.amount_per_second() else {
-            return Some("the rate read again is not one that can be shown".to_owned());
+            return Err("the rate read again is not one that can be shown".to_owned());
         };
         if now.version != read.version {
-            return Some(format!(
+            return Err(format!(
                 "the rate table moved after it was read: it was version {} and is now version {}",
                 read.version, now.version
             ));
         }
         if now.version != self.rate_version {
-            return Some(format!(
+            return Err(format!(
                 "the service quotes version {} and this run approved version {}",
                 now.version, self.rate_version
             ));
         }
         let units = u64::from(request.duration_seconds).checked_mul(price);
         if units.is_none_or(|units| units > self.max_units) {
-            return Some(format!(
+            return Err(format!(
                 "{} seconds at the {price} per second now quoted are more than the {} units this \
                  run may spend",
                 request.duration_seconds, self.max_units
             ));
         }
         if price != read.minor_units_per_second {
-            return Some(format!(
+            return Err(format!(
                 "the price moved under version {} after it was read: it was {} per second and is \
                  now {price}",
                 read.version, read.minor_units_per_second
             ));
         }
         if now.minimum_seconds != read.billing_minimum_seconds {
-            return Some(format!(
+            return Err(format!(
                 "the minimum moved under version {} after it was read: it was {} seconds and is \
                  now {} seconds",
                 read.version, read.billing_minimum_seconds, now.minimum_seconds
             ));
         }
         if now.currency != read.currency {
-            return Some(format!(
+            return Err(format!(
                 "the currency moved under version {} after it was read: it was {} and is now {}",
                 read.version, read.currency, now.currency
             ));
         }
-        None
+        Ok(read)
     }
 }
 
@@ -1194,37 +1198,38 @@ impl VoiceProviderService for Observing {
         request: &'a VoiceSessionRequest,
     ) -> ServiceFuture<'a, VoiceStart> {
         Box::pin(async move {
-            let mut stopped = self.stops(request);
-            if stopped.is_none() {
-                stopped = self.stops_for_the_rate(request).await;
-            }
-            if stopped.is_none() {
-                stopped = self.takes_the_runs_start(request.duration_seconds);
-            }
-            if let Some(why) = stopped {
-                self.seen().blocked.push(why.clone());
-                return Ok(VoiceStart::Refused(Box::new(VoiceRefusal {
-                    reason: VoiceRefusalReason::InvalidRequest,
-                    message: why,
-                    alternatives: Vec::new(),
-                    attempt_id: None,
-                    call_id: None,
-                })));
-            }
-            // The service is asked to hold the call to the figures the last read showed. The guard
-            // above is the first line against a rate that moved; the service's own compare is the
-            // second, for a rate that moves after the guard's read. The guard stops every start that
-            // has no read, so a start that goes on has one. A start that somehow has none ends here,
-            // before anything is sent: sent without the figures it would be bound to the rate
-            // version alone, which is the start this wrapper exists to stop.
-            let Some(accepted_rate) = self.quote().as_ref().map(Quote::accepted_rate) else {
-                self.seen()
-                    .blocked
-                    .push("no rate was read before the start".to_owned());
-                return Err(ClientError::Withheld);
+            let checked = match self.stops(request) {
+                Some(why) => Err(why),
+                None => self.checks_the_rate(request).await,
             };
+            let checked = checked.and_then(|quote| {
+                match self.takes_the_runs_start(request.duration_seconds) {
+                    Some(why) => Err(why),
+                    None => Ok(quote),
+                }
+            });
+            let quote = match checked {
+                Ok(quote) => quote,
+                Err(why) => {
+                    self.seen().blocked.push(why.clone());
+                    return Ok(VoiceStart::Refused(Box::new(VoiceRefusal {
+                        reason: VoiceRefusalReason::InvalidRequest,
+                        message: why,
+                        alternatives: Vec::new(),
+                        attempt_id: None,
+                        call_id: None,
+                    })));
+                }
+            };
+            // The service is asked to hold the call to the figures of the quote the guard checked
+            // the start against, not to those of the stored read: a read made while the guard waited
+            // for the service's answer may have replaced it, and the start would then be bound to a
+            // quote nothing checked. The guard is the first line against a rate that moved; the
+            // service's own compare is the second, for a rate that moves after the guard's read. Every
+            // start that goes on carries these figures: one sent without them would be bound to the
+            // rate version alone, which is the start this wrapper exists to stop.
             let accepting = VoiceSessionRequest {
-                accepted_rate: Some(accepted_rate),
+                accepted_rate: Some(quote.accepted_rate()),
                 ..request.clone()
             };
             let answer = self.inner.dispatch(attempt, &accepting).await?;
