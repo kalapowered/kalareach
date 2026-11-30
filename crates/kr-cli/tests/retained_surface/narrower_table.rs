@@ -647,13 +647,13 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_controller",
                             name: "RemoteConnection::proxied_mutation",
-                            now: "ab9446c67fdc7b7204e5e2f717f578d36eb0014d51e0796d6b658c6c21a8af5c",
+                            now: "487a3bb01ee8bd1e17c30d50ffe14204d5dca73cd599f1e4e7fd2d15dbad8873",
                             across: &[],
                         },
                         Item {
                             krate: "kr_controller",
                             name: "RemoteConnection::forwarded_mutation",
-                            now: "4b2fb38f808e1e6ae9bbde3a14e0bfc7b800d04ce5ca35f26292e85920ec4539",
+                            now: "ce739b2bc816ddc8107eb42f6065bd5150aecc46b601db0e0b73249af74febd9",
                             across: &[],
                         },
                     ],
@@ -698,19 +698,19 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_controller",
                             name: "Controller::local_prompt",
-                            now: "9ab8280153325de474140d0be35753a72530700850622051683f6ec238323474",
+                            now: "c443800acb483fe23514dc6299b734471e59577bac5f39528da4f581d7e9eeeb",
                             across: &[],
                         },
                         Item {
                             krate: "kr_controller",
                             name: "Controller::prompt_the_worker",
-                            now: "579852de968acbad1d009b9c715b77cd0f0cc18915d68daed8a147ca1998cdec",
+                            now: "bf7683e9918d8b1ace9bb11c821ef47999fbe9eedb9f5659597e02f367c628f5",
                             across: &[],
                         },
                         Item {
                             krate: "kr_controller",
                             name: "Controller::prompt_over_the_link",
-                            now: "edc8f17fa1b1c14622e7a629ce116fbdb5d054aa9e41608677e062c74a5717b9",
+                            now: "9a155f1a66654ccc0c384d8ad8565e0cb362c1c277b34ec6f2afec98db9f48dd",
                             across: &[],
                         },
                     ],
