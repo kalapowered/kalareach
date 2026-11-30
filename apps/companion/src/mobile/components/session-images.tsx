@@ -85,7 +85,7 @@ export function SessionImagesPanel({
                         width={entry.picture.width}
                         height={entry.picture.height}
                         onError={() => {
-                          images.undraw(entry.key)
+                          images.undraw(entry.key, entry.picture.address)
                         }}
                       />
                       <span className="m-images-name" aria-hidden="true">

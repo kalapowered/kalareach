@@ -7,7 +7,8 @@
  * session that was listed, the host presented the file as an image, and the bytes are a whole PNG
  * file whose own header says it is small enough and says what the handle claims it is. Anything else
  * is the file's name alone, the chip, with the reason the page has for it. A picture the platform
- * then cannot decode becomes a chip as well.
+ * then cannot decode becomes a chip as well, and stays one while the host lists that file with the
+ * same thumbnail.
  *
  * What the phone holds of a list is the newest pages of the current attempt, in memory, up to a
  * count and a byte budget. Reading the list is a chain of replies, and a reply can arrive after the
@@ -233,6 +234,12 @@ export interface Listing {
   readonly capped: boolean
   /** The host's words for a refusal, or null. */
   readonly words: string | null
+  /**
+   * The address each file's picture was drawn from when the platform could not decode it, by the
+   * file's key. A page that gives the same address is the same picture and shows the name alone; one
+   * that gives another address draws it. It goes with the set it belongs to: a clear forgets it.
+   */
+  readonly undecoded: ReadonlyMap<string, string>
 }
 
 /** A list with nothing asked and nothing held. */
@@ -243,7 +250,8 @@ export const NO_LISTING: Listing = {
   bytes: 0,
   next: null,
   capped: false,
-  words: null
+  words: null,
+  undecoded: new Map()
 }
 
 /** What a page request carries, so that its reply can be told from a stale one. */
@@ -299,24 +307,38 @@ export function clear(listing: Listing): Listing {
 /** Where a picture was drawn: what a decoding failure is held against. */
 export interface Drawn {
   readonly generation: string
-  readonly attempt: number
+  /** The address the picture was drawn from. */
+  readonly address: string
 }
 
 /**
  * The platform could not decode the picture of `key`: it is its name alone from here on, and the
- * bytes it held are free. The failure comes after the picture was drawn, so it is held to the same
- * test as a reply: a picture drawn under another connection or opening, or of an attempt that has
- * ended, says nothing of what is held now.
+ * bytes it held are free. The failure comes after the picture was drawn, so it is held to what it
+ * names: a picture drawn under another connection or opening, or from an address the set no longer
+ * holds for the key, says nothing of what is held now. The address is remembered, so that a page that
+ * gives the same one, whatever attempt it is of, does not draw the picture again.
  */
 export function undraw(listing: Listing, drawn: Drawn, now: Standing, key: string): Listing {
   if (drawn.generation !== now.generation) return listing
-  if (drawn.attempt !== listing.attempt) return listing
   const at = listing.entries.findIndex((entry) => entry.key === key)
   const entry = listing.entries[at]
-  if (entry === undefined || entry.picture === null) return listing
+  if (entry === undefined || entry.picture === null || entry.picture.address !== drawn.address) {
+    return listing
+  }
   const entries = listing.entries.slice()
   entries[at] = { key: entry.key, name: entry.name, ...refused('not-shown') }
-  return { ...listing, entries, bytes: listing.bytes - entry.picture.bytes }
+  return {
+    ...listing,
+    entries,
+    bytes: listing.bytes - entry.picture.bytes,
+    undecoded: new Map(listing.undecoded).set(key, drawn.address)
+  }
+}
+
+/** A picture that the platform could not decode from this address stays the file's name. */
+function unlessUndecoded(entry: ListedImage, undecoded: ReadonlyMap<string, string>): ListedImage {
+  if (entry.picture === null || undecoded.get(entry.key) !== entry.picture.address) return entry
+  return { key: entry.key, name: entry.name, ...refused('not-shown') }
 }
 
 /** Puts a refusal in the place of the set. */
@@ -330,12 +352,13 @@ function add(
   bytes: number,
   images: readonly SessionImage[],
   from: ListedFrom,
-  limits: HeldLimits
+  limits: HeldLimits,
+  undecoded: ReadonlyMap<string, string>
 ): { entries: ListedImage[]; bytes: number; stopped: boolean } {
   const entries = [...held]
   let total = bytes
   for (const image of images) {
-    const entry = entryOf(image, from)
+    const entry = unlessUndecoded(entryOf(image, from), undecoded)
     const size = entry.picture?.bytes ?? 0
     if (entries.length >= limits.entries || total + size > limits.bytes) {
       return { entries, bytes: total, stopped: true }
@@ -369,7 +392,8 @@ export function settle(
     first ? 0 : listing.bytes,
     reply.list.images,
     from,
-    limits
+    limits,
+    listing.undecoded
   )
   const full = added.entries.length >= limits.entries
   const more = reply.list.next
@@ -383,6 +407,12 @@ export function settle(
     bytes: added.bytes,
     next: stopped ? null : more,
     capped: stopped,
-    words: null
+    words: null,
+    // A first page replaces the set: a failure of a file it does not hold is forgotten with it.
+    undecoded: first
+      ? new Map(
+          [...listing.undecoded].filter(([key]) => added.entries.some((entry) => entry.key === key))
+        )
+      : listing.undecoded
   }
 }

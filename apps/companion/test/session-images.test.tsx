@@ -300,12 +300,25 @@ describe('the text a thumbnail is sent as', () => {
 })
 
 describe('a picture the platform could not decode', () => {
-  const asDrawn = (listing: Listing) => ({ generation: 'g', attempt: listing.attempt })
+  /** A failure of the picture that `listing` holds for `key`, told under the connection `g`. */
+  const failureOf = (listing: Listing, key: string) => ({
+    generation: 'g',
+    address: listing.entries.find((entry) => entry.key === key)?.picture?.address ?? ''
+  })
+  /** The host's list of file 1 again, with another thumbnail than `served([1])` gives it. */
+  const otherThumbnail: PageReply = {
+    state: 'served',
+    list: { images: [listed(ENV, S, 1, { preview: { bytes: png(8, 8, { size: 256 }) } })], next: null }
+  }
+  const listedAgain = (listing: Listing, reply: PageReply): Listing => {
+    const started = begin(listing)
+    return settle(started, askFor(started, 'g', null), { generation: 'g' }, reply, FROM)
+  }
 
   it('becomes its name with the reason, frees its bytes and leaves the others where they are', () => {
     const listing = read([1, 2, 3])
     const key = listing.entries[1]?.key ?? ''
-    const after = undraw(listing, asDrawn(listing), { generation: 'g' }, key)
+    const after = undraw(listing, failureOf(listing, key), { generation: 'g' }, key)
     expect(after.entries.map((entry) => entry.picture !== null)).toEqual([true, false, true])
     expect(after.entries[1]?.reason).toBe('not-shown')
     expect(names(after)).toEqual(names(listing))
@@ -314,28 +327,67 @@ describe('a picture the platform could not decode', () => {
     expect(after.status).toBe('listed')
   })
 
-  it('is dropped when the picture was drawn under an earlier attempt, so a newer listing keeps its picture', () => {
+  it('stays its name when a later listing gives the file the same thumbnail, under any attempt', () => {
+    const listing = read([1, 2])
+    const key = listing.entries[0]?.key ?? ''
+    const failed = undraw(listing, failureOf(listing, key), { generation: 'g' }, key)
+    const again = listedAgain(listedAgain(failed, served([1, 2])), served([1, 2]))
+    expect(again.entries.map((entry) => entry.picture !== null)).toEqual([false, true])
+    expect(again.entries[0]?.reason).toBe('not-shown')
+    expect(again.bytes).toBe(png(8, 8).length)
+  })
+
+  it('is drawn again when a later listing gives the file another thumbnail', () => {
+    const listing = read([1, 2])
+    const key = listing.entries[0]?.key ?? ''
+    const failed = undraw(listing, failureOf(listing, key), { generation: 'g' }, key)
+    const again = listedAgain(failed, otherThumbnail)
+    expect(again.entries.map((entry) => entry.picture !== null)).toEqual([true])
+    expect(again.entries[0]?.picture?.address).not.toBe(listing.entries[0]?.picture?.address)
+  })
+
+  it('is forgotten when a first page does not hold the file, and drawn when the file comes back', () => {
+    const listing = read([1, 2])
+    const key = listing.entries[0]?.key ?? ''
+    const failed = undraw(listing, failureOf(listing, key), { generation: 'g' }, key)
+    const without = listedAgain(failed, served([2]))
+    expect(listedAgain(without, served([1, 2])).entries.map((entry) => entry.picture !== null)).toEqual([
+      true,
+      true
+    ])
+  })
+
+  it('is forgotten when the set is cleared', () => {
+    const listing = read([1])
+    const key = listing.entries[0]?.key ?? ''
+    const failed = undraw(listing, failureOf(listing, key), { generation: 'g' }, key)
+    expect(listedAgain(clear(failed), served([1])).entries[0]?.picture).not.toBeNull()
+  })
+
+  it('changes nothing when the set no longer holds the thumbnail that failed for the key', () => {
     const first = read([1])
-    const drawn = asDrawn(first)
-    const started = begin(first)
-    const newer = settle(started, askFor(started, 'g', null), { generation: 'g' }, served([1]), FROM)
-    expect(undraw(newer, drawn, { generation: 'g' }, newer.entries[0]?.key ?? '')).toBe(newer)
+    const key = first.entries[0]?.key ?? ''
+    const failure = failureOf(first, key)
+    const newer = listedAgain(first, otherThumbnail)
+    expect(newer.entries[0]?.picture).not.toBeNull()
+    expect(undraw(newer, failure, { generation: 'g' }, key)).toBe(newer)
   })
 
   it('is dropped when the picture was drawn under another connection or opening', () => {
     const listing = read([1])
     const key = listing.entries[0]?.key ?? ''
-    expect(undraw(listing, { generation: 'old', attempt: listing.attempt }, { generation: 'g' }, key)).toBe(listing)
+    expect(undraw(listing, { ...failureOf(listing, key), generation: 'old' }, { generation: 'g' }, key)).toBe(listing)
   })
 
   it('changes nothing for a key it does not hold, or a file that is a chip already', () => {
     const listing = beside({ presented: false })
     const chipKey = listing.entries[1]?.key ?? ''
+    const failure = failureOf(listing, listing.entries[0]?.key ?? '')
     // Neither is read past: no entry is found for the first, and the second has no picture.
-    expect(() => undraw(listing, asDrawn(listing), { generation: 'g' }, 'no-such-key')).not.toThrow()
-    expect(undraw(listing, asDrawn(listing), { generation: 'g' }, 'no-such-key')).toBe(listing)
-    expect(() => undraw(listing, asDrawn(listing), { generation: 'g' }, chipKey)).not.toThrow()
-    expect(undraw(listing, asDrawn(listing), { generation: 'g' }, chipKey)).toBe(listing)
+    expect(() => undraw(listing, failure, { generation: 'g' }, 'no-such-key')).not.toThrow()
+    expect(undraw(listing, failure, { generation: 'g' }, 'no-such-key')).toBe(listing)
+    expect(() => undraw(listing, failure, { generation: 'g' }, chipKey)).not.toThrow()
+    expect(undraw(listing, failure, { generation: 'g' }, chipKey)).toBe(listing)
   })
 })
 

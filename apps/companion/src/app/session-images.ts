@@ -40,8 +40,11 @@ export interface SessionImages {
   readonly setOpen: (open: boolean) => void
   /** Reads the list again from its first page. */
   readonly again: () => void
-  /** The platform could not decode the picture of this file: it is its name alone from now on. */
-  readonly undraw: (key: string) => void
+  /**
+   * The platform could not decode the picture of this file that was drawn from this address: it is
+   * its name alone from now on, until the host lists the file with another thumbnail.
+   */
+  readonly undraw: (key: string, address: string) => void
 }
 
 /** What the page knows of the connection the list is read over. */
@@ -164,22 +167,22 @@ export function useSessionImages({
     next.current(askFor(started, standing, null))
   }, [keep])
 
-  // A picture is drawn under the connection, the opening and the attempt this render stands on, and
-  // the platform says whether it could decode it after that. The failure is held to those, as a
-  // reply is.
+  // A picture is drawn under the connection and the opening this render stands on, from an address,
+  // and the platform says whether it could decode it after that. The failure is held to those, as a
+  // reply is, and to the address the set holds for the file when the failure is told.
   const undrawn = useCallback(
-    (key: string) => {
+    (key: string, address: string) => {
       if (generation === null) return
       const before = held.current
       const after = undraw(
         before,
-        { generation, attempt: listing.attempt },
+        { generation, address },
         { generation: now.current.generation ?? '' },
         key
       )
       if (after !== before) keep(after)
     },
-    [generation, listing.attempt, keep]
+    [generation, keep]
   )
 
   // Another session starts from nothing.
