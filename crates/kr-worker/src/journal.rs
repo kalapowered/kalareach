@@ -6798,6 +6798,59 @@ mod tests {
         .expect("a ledger")
     }
 
+    /// A connection of the test's own holding the write lock of the file at `path`, until it is
+    /// dropped.
+    fn holding_the_write_lock(path: &std::path::Path) -> Connection {
+        let holder = Connection::open(path).expect("the file opens");
+        holder
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("the write lock is held");
+        holder
+    }
+
+    #[test]
+    fn a_journal_that_has_both_evidence_columns_opens_while_another_connection_holds_the_write_lock()
+     {
+        let (path, _directory) = a_journal_file();
+        drop(Journal::open(&path).expect("a journal"));
+        assert_eq!(
+            evidence_columns_of(&path, "host_events"),
+            EVIDENCE_COLUMNS,
+            "the control: the journal has both columns"
+        );
+        let _holder = holding_the_write_lock(&path);
+        let opened = Journal::open(&path);
+        assert!(
+            opened.is_ok(),
+            "an open that finds both columns takes no write lock: {:?}",
+            opened.as_ref().err()
+        );
+    }
+
+    #[test]
+    fn a_ledger_that_has_both_evidence_columns_opens_while_another_connection_holds_the_write_lock()
+    {
+        let (path, _directory) = a_journal_file();
+        drop(Journal::open(&path).expect("a journal"));
+        drop(the_ledger(&path));
+        assert_eq!(
+            evidence_columns_of(&path, "question_events"),
+            EVIDENCE_COLUMNS,
+            "the control: the feed has both columns"
+        );
+        let _holder = holding_the_write_lock(&path);
+        let opened = crate::questions::store::Store::open(
+            Some(&path),
+            kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()),
+            kr_protocol::ids::SessionEpoch::V1,
+        );
+        assert!(
+            opened.is_ok(),
+            "an open that finds both columns takes no write lock: {:?}",
+            opened.as_ref().err()
+        );
+    }
+
     /// Adds `count` transitions to a ledger's feed through a connection of the test's own, each as
     /// a ledger of an earlier release wrote one: four columns, none of them evidence.
     fn transitions_of_an_earlier_ledger(path: &std::path::Path, count: usize) {
@@ -7428,6 +7481,11 @@ mod tests {
             "UPDATE \"host_events\" SET kind = 'x'",
             "UPDATE `host_events` SET kind = 'x'",
             "UPDATE [host_events] SET kind = 'x'",
+            "UPDATE main . host_events SET kind = 'x'",
+            "UPDATE /* note */ host_events SET kind = 'x'",
+            "DELETE FROM -- note\n host_events WHERE sequence = 1",
+            "DELETE FROM \\\n host_events WHERE sequence = 1",
+            "INSERT OR IGNORE INTO host_events (kind) VALUES ('a')\n ON CONFLICT (sequence) DO UPDATE SET kind = 'b'",
             "DELETE FROM main.host_events WHERE sequence = 1",
             "DELETE FROM \"host_events\" WHERE sequence = 1",
             "INSERT OR REPLACE INTO \"host_events\" (kind) VALUES ('a')",
@@ -7453,6 +7511,9 @@ mod tests {
             "DELETE FROM [host_events_archive]",
             "INSERT OR IGNORE INTO host_events (kind) VALUES ('a')",
             "INSERT INTO main.\"host_events\" (kind) VALUES (?1)",
+            "UPDATE /* host_events */ privacy SET host_events_head = 4",
+            "SELECT kind FROM host_events -- UPDATE host_events SET kind = 'x'",
+            "INSERT OR IGNORE INTO host_events (kind) VALUES ('a') -- ON CONFLICT DO NOTHING",
         ] {
             assert!(
                 !changes_a_row_of(statement, "host_events"),
@@ -7805,6 +7866,69 @@ mod tests {
             assert_eq!(
                 as_numbers(journal.question_event_evidence(above)),
                 Ok(None),
+                "sequence {above} names no transition, and not the one at the largest sequence"
+            );
+        }
+        drop(journal);
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_sequence_above_the_largest_integer_reads_no_host_event_row() {
+        let (path, directory) = a_journal_file();
+        let journal = Journal::open(&path).expect("a journal");
+        Connection::open(&path)
+            .expect("the file opens")
+            .execute(
+                "INSERT INTO host_events (sequence, kind, detail, output_cursor, recorded_at_ms)
+                 VALUES (?1, 'bell', 'the largest', 0, 1)",
+                params![i64::MAX],
+            )
+            .expect("a row at the largest sequence a row can have");
+        let largest = u64::try_from(i64::MAX).expect("it fits");
+
+        assert_eq!(
+            journal
+                .host_event(largest)
+                .expect("reads")
+                .map(|event| event.detail),
+            Some("the largest".to_owned()),
+            "the control: the row at the largest sequence is read"
+        );
+        for above in [largest + 1, u64::MAX] {
+            assert!(
+                journal.host_event(above).expect("reads").is_none(),
+                "sequence {above} names no row, and not the one at the largest sequence"
+            );
+        }
+        drop(journal);
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_sequence_above_the_largest_integer_reads_no_question_transition() {
+        let (path, directory) = a_journal_file();
+        let journal = Journal::open(&path).expect("a journal");
+        drop(the_ledger(&path));
+        // A record that is no transition: reading the row at the largest sequence fails, which is
+        // how the control shows that a request above it must not reach that row.
+        Connection::open(&path)
+            .expect("the file opens")
+            .execute(
+                "INSERT INTO question_events (sequence, kind, question_id, record, recorded_at_ms)
+                 VALUES (?1, 'question.created', ?2, x'a0', 1)",
+                params![i64::MAX, [3_u8; 16].as_slice()],
+            )
+            .expect("a transition at the largest sequence a row can have");
+        let largest = u64::try_from(i64::MAX).expect("it fits");
+
+        assert!(
+            journal.question_event(largest).is_err(),
+            "the control: the row at the largest sequence is the one that is read"
+        );
+        for above in [largest + 1, u64::MAX] {
+            assert!(
+                journal.question_event(above).expect("reads").is_none(),
                 "sequence {above} names no transition, and not the one at the largest sequence"
             );
         }
