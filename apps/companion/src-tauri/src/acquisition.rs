@@ -5,13 +5,20 @@
 //! and a host has one turn at a time, whichever of its pairings holds it, so at most one attempt
 //! is in flight to a host. The attempt ([`attempt`]) is one task over three steps ([`Steps`]): look
 //! at the local file, ask the host on a connection of its own, and settle what it answered. What
-//! the task ended with ([`Ended`]) says when the pairing is due again.
+//! the task ended with says when the pairing is due again.
 //!
+//! * A caller starts a turn with [`Schedule::start`] and gives it to [`attempt`], which it runs in
+//!   a task of its own. That is the whole surface: a caller cannot record an end for a turn, start
+//!   a blocking step of the attempt's, or give the attempt another bound than the schedule's
+//!   [`Rates::attempt_within`]. A turn that is dropped without an attempt ends as a failure at the
+//!   instant it started.
 //! * A turn is held until the last holder of its handle drops. Every blocking step runs through
-//!   [`Turn::blocking`], whose closure carries a handle, so a task that is aborted, timed out or
-//!   dropped while a blocking step runs leaves the host's turn held until that step ends. A turn
-//!   that was never finished ends as a failure at the instant it started: a task that dies leaves
-//!   a delay, and the drop reads no clock.
+//!   the turn, whose closure carries a handle, so a task that is aborted, timed out or dropped
+//!   while a blocking step runs leaves the host's turn held until that step ends. A turn that was
+//!   never finished ends as a failure at the instant it started: a task that dies leaves a delay,
+//!   and the drop reads no clock. A blocking step that panics, or that the runtime ends, while its
+//!   task lives leaves the turn unfinished in the same way: its failure is counted from the start
+//!   and not from the return.
 //! * The schedule's lock is never held across an await. A visit that finds nothing due costs one
 //!   lock and one map lookup, and the file is read only inside a task.
 //! * The turn is the host's and the entry is the pairing's. The host is told by its device
@@ -68,7 +75,7 @@ impl Rates {
 
 /// When a pairing is asked or looked at again after an attempt that settled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Again {
+enum Again {
     /// After [`Rates::recheck_every`]: the pairing holds a checkpoint, or has nothing to ask for.
     Recheck,
     /// After [`Rates::empty_every`]: the host said it had published nothing.
@@ -77,7 +84,7 @@ pub enum Again {
 
 /// What an attempt ended with, which says when its pairing is due again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ended {
+enum Ended {
     /// The attempt settled, or found nothing to ask.
     Settled(Again),
     /// The attempt gave no settled answer. The delay doubles with each failure in a row.
@@ -132,9 +139,9 @@ impl Schedule {
 
     /// A turn for `id` when its host has no turn and `id` is due at `now`.
     ///
-    /// A pairing the schedule has not seen is due at once. The turn moves the pairing's due time to
-    /// `now` plus [`Rates::owed_every`], so a task that never reports leaves a delay. While any
-    /// pairing of the host holds a turn this returns `None` and makes no entry.
+    /// A pairing the schedule has not seen is due at once. While any pairing of the host holds a
+    /// turn this returns `None` and makes no entry. The turn ends as the attempt that it is given
+    /// to ends, or as a failure at `now` if it is dropped unfinished.
     #[must_use]
     pub fn start(&self, id: PairingId, now: Instant) -> Option<Turn> {
         let number = {
@@ -150,7 +157,6 @@ impl Schedule {
             if next.due > now {
                 return None;
             }
-            next.due = now + self.rates.owed_every;
             state.turns += 1;
             let number = state.turns;
             state.marks.insert(id.host_device_id, number);
@@ -247,16 +253,18 @@ impl Drop for Held {
 }
 
 /// A host's turn: the right to make one attempt, held until the last holder of the handle drops.
+/// Its one use is [`attempt`]; a turn that is dropped without one ends as a failure at the instant
+/// it started.
 pub struct Turn(Arc<Held>);
 
 impl Turn {
     /// Runs `work` on a blocking thread, holding the host's turn for as long as it runs, whatever
-    /// becomes of the future that waits for it. The only way a task starts a blocking step.
+    /// becomes of the future that waits for it. The only way an attempt starts a blocking step.
     ///
     /// # Errors
     ///
     /// Returns why `work` gave no value: it panicked, or the runtime ended it.
-    pub async fn blocking<T, F>(&self, work: F) -> Result<T, JoinError>
+    async fn blocking<T, F>(&self, work: F) -> Result<T, JoinError>
     where
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
@@ -270,15 +278,17 @@ impl Turn {
     }
 
     /// Records what the attempt ended with. It takes effect when the last holder of the turn drops.
-    pub fn finish(&self, ended: Ended, now: Instant) {
+    fn finish(&self, ended: Ended, now: Instant) {
         *locked(&self.0.end) = Some((ended, now));
     }
 }
 
-/// Why a read gave no answer. The task only logs it.
+/// Why a read gave no answer. The attempt writes its own sentence for each kind to the log: no
+/// text that a read carries in its failure reaches it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadFailure {
-    /// The connection to the host could not be made, in the words that say why.
+    /// The connection to the host could not be made, in the words that say why. The words hold no
+    /// secret, no key and no address of a peer, so that a caller can show them.
     Dial(String),
     /// The connection was made and the read gave no answer.
     Read(ReadCause),
@@ -295,6 +305,11 @@ pub trait Steps: Send + Sync + 'static {
 
     /// The network part: dials a connection of its own, asks the host for its checkpoint, and
     /// closes the connection.
+    ///
+    /// The attempt drops this future at the end of [`Rates::attempt_within`], at any await. A read
+    /// that is dropped there must leave no connection open and no work running that the turn does
+    /// not hold: it never detaches work. A dial that fails gives [`ReadFailure::Dial`], whose words
+    /// hold no secret, no key and no address of a peer.
     fn read(&self) -> impl Future<Output = Result<Answer, ReadFailure>> + Send;
 
     /// Settles the answer for the pairing the attempt was started for. Blocking.
@@ -306,95 +321,158 @@ pub trait Steps: Send + Sync + 'static {
 }
 
 /// One attempt, the whole task: the host's turn is held until it ends, and while any blocking
-/// step runs.
-pub async fn attempt<S: Steps>(turn: Turn, steps: Arc<S>, rates: Rates) {
-    let ended = run(&turn, &steps, rates).await;
-    turn.finish(ended, Instant::now());
+/// step runs. The dial and the read together take at most [`Rates::attempt_within`] of the
+/// schedule that started the turn.
+///
+/// A blocking step that panics, or that the runtime ends, while this task lives ends the attempt
+/// with no end recorded: the turn then ends as a failure at the instant it started, as for a task
+/// that is aborted.
+pub async fn attempt<S: Steps>(turn: Turn, steps: Arc<S>) {
+    if let Some(ended) = run(&turn, &steps).await {
+        turn.finish(ended, Instant::now());
+    }
 }
 
-/// The three steps in order, and what they end the attempt as.
-async fn run<S: Steps>(turn: &Turn, steps: &Arc<S>, rates: Rates) -> Ended {
+/// How a blocking step that gave no value is written to the log: a panic, or the runtime's end of
+/// the step. The panic's own text is never written.
+fn class_of(error: &JoinError) -> &'static str {
+    if error.is_panic() {
+        "panicked"
+    } else {
+        "cancelled"
+    }
+}
+
+/// The three steps in order, and what they end the attempt as. `None` is a blocking step that
+/// gave no value: nothing is recorded, and the turn ends as a failure at its start.
+async fn run<S: Steps>(turn: &Turn, steps: &Arc<S>) -> Option<Ended> {
+    let id = turn.0.id;
     // The local state first, so that a settled pairing makes no network request.
     let looked = Arc::clone(steps);
     match turn.blocking(move || looked.look()).await {
         Ok(Ok(Acquisition::Told | Acquisition::NotAnOwner)) => {
-            return Ended::Settled(Again::Recheck);
+            return Some(Ended::Settled(Again::Recheck));
         }
         Ok(Ok(Acquisition::Owed | Acquisition::NothingPublished)) => {}
         Ok(Err(cause)) => {
-            tracing::warn!(?cause, "the checkpoints could not be looked at");
-            return Ended::Failed;
+            tracing::warn!(pairing = ?id, ?cause, "the checkpoints could not be looked at");
+            return Some(Ended::Failed);
         }
         Err(error) => {
-            tracing::warn!(%error, "the look at the checkpoints did not finish");
-            return Ended::Failed;
+            tracing::warn!(
+                pairing = ?id,
+                class = class_of(&error),
+                "the look at the checkpoints did not finish"
+            );
+            return None;
         }
     }
-    let answer = match timeout(rates.attempt_within, steps.read()).await {
+    let answer = match timeout(turn.0.schedule.rates.attempt_within, steps.read()).await {
         Ok(Ok(answer)) => answer,
-        Ok(Err(failure)) => return ended_by_read(&failure),
+        Ok(Err(failure)) => return Some(ended_by_read(id, &failure)),
         Err(_) => {
-            tracing::warn!("the host did not answer in time");
-            return Ended::Failed;
+            tracing::warn!(pairing = ?id, "the host did not answer in time");
+            return Some(Ended::Failed);
         }
     };
+    let names_checkpoint = matches!(answer, Answer::Checkpoint(_));
     let settling = Arc::clone(steps);
     match turn.blocking(move || settling.settle(answer)).await {
         Ok(settled) => {
-            match settled {
-                Ok(Settled {
-                    confirmed: false, ..
-                }) => tracing::warn!(
-                    "the directory could not be confirmed to hold the replaced checkpoints file"
-                ),
-                Ok(Settled {
-                    confirmed: true, ..
-                }) => {}
-                Err(unsettled) => {
-                    tracing::warn!(?unsettled, "the host's answer was not kept");
-                }
-            }
-            into_ended(settled)
+            log_settled(id, names_checkpoint, &settled);
+            Some(into_ended(settled))
         }
         Err(error) => {
-            tracing::warn!(%error, "the settle of the host's answer did not finish");
-            Ended::Failed
+            tracing::warn!(
+                pairing = ?id,
+                class = class_of(&error),
+                "the settle of the host's answer did not finish"
+            );
+            None
+        }
+    }
+}
+
+/// Writes what a settle's result says to the log, for the pairing it was made for. The sentences
+/// for a lower or disagreeing answer and for a superseded one are the owner recovery's, so that
+/// one outcome reads the same whichever of the two made it. A lower or disagreeing answer leaves
+/// the held checkpoint standing, so whether the directory was confirmed does not alter its line.
+fn log_settled(id: PairingId, names_checkpoint: bool, settled: &Result<Settled, Unsettled>) {
+    match settled {
+        Ok(Settled {
+            outcome: Outcome::Lower,
+            ..
+        }) => tracing::warn!(
+            pairing = ?id,
+            "a host named a lower backup generation than this device holds, and the held checkpoint stands"
+        ),
+        Ok(Settled {
+            outcome: Outcome::Disagrees,
+            ..
+        }) => tracing::warn!(
+            pairing = ?id,
+            "a host named another manifest than this device holds for the same backup generation, and the held checkpoint stands"
+        ),
+        Ok(Settled {
+            confirmed: false, ..
+        }) => tracing::warn!(
+            pairing = ?id,
+            "the directory could not be confirmed to hold the replaced checkpoints file"
+        ),
+        Ok(Settled {
+            confirmed: true, ..
+        }) => {}
+        Err(Unsettled::Superseded) if names_checkpoint => tracing::warn!(
+            pairing = ?id,
+            "the host's backup checkpoint came for a pairing that is no longer the host's current one, and a newer checkpoint can have been saved"
+        ),
+        Err(Unsettled::Superseded) => tracing::warn!(
+            pairing = ?id,
+            "the host's answer that it has no backup checkpoint came for a pairing that is no longer the host's current one, and it was not saved"
+        ),
+        Err(unsettled) => {
+            tracing::warn!(pairing = ?id, ?unsettled, "the host's answer was not kept");
         }
     }
 }
 
 /// What a read that gave no answer ends the attempt as. Each kind backs off like any failure, and
-/// none is matched by a wildcard, so that a kind added later has to be decided here.
-fn ended_by_read(failure: &ReadFailure) -> Ended {
+/// none is matched by a wildcard, so that a kind added later has to be decided here. Each kind has
+/// a sentence of its own, and no text that the read carries is written.
+fn ended_by_read(id: PairingId, failure: &ReadFailure) -> Ended {
     match failure {
-        ReadFailure::Dial(words) => {
-            tracing::warn!(%words, "the host could not be reached");
+        ReadFailure::Dial(_) => {
+            tracing::warn!(pairing = ?id, "the host could not be reached");
             Ended::Failed
         }
         ReadFailure::Read(ReadCause::HostLacksIt) => {
             tracing::warn!(
+                pairing = ?id,
                 "the host did not serve the method, or the right was withdrawn since the visit"
             );
             Ended::Failed
         }
         ReadFailure::Read(ReadCause::Refused(code)) => {
-            tracing::warn!(?code, "the host refused to give its checkpoint");
+            tracing::warn!(pairing = ?id, ?code, "the host refused to give its checkpoint");
             Ended::Failed
         }
         ReadFailure::Read(ReadCause::Malformed) => {
-            tracing::warn!("the host's answer is not one this release reads");
+            tracing::warn!(pairing = ?id, "the host's answer is not one this release reads");
             Ended::Failed
         }
         ReadFailure::Read(ReadCause::NotProven) => {
-            tracing::warn!("the host's answer does not show that the host made it");
+            tracing::warn!(
+                pairing = ?id,
+                "the host's answer does not show that the host made it"
+            );
             Ended::Failed
         }
         ReadFailure::Read(ReadCause::Lost) => {
-            tracing::warn!("the connection to the host failed or ended");
+            tracing::warn!(pairing = ?id, "the connection to the host failed or ended");
             Ended::Failed
         }
         ReadFailure::Read(ReadCause::TimedOut) => {
-            tracing::warn!("the host did not answer in time");
+            tracing::warn!(pairing = ?id, "the host did not answer in time");
             Ended::Failed
         }
     }
@@ -687,7 +765,7 @@ mod tests {
         let turn = schedule
             .start(id, now)
             .expect("an unseen pairing is due at once");
-        let task = tokio::spawn(attempt(turn, steps, rates()));
+        let task = tokio::spawn(attempt(turn, steps));
         within("the settle to start", WAIT_LIMIT, started.notified()).await;
         task.abort();
         let _ = within("the aborted task to end", WAIT_LIMIT, task).await;
@@ -743,12 +821,7 @@ mod tests {
         let _second = tracing::Dispatch::new(Logged::default());
         let guard = tracing::dispatcher::set_default(&dispatch);
         let turn = schedule.start(id, Instant::now()).expect("a turn");
-        within(
-            "the attempt",
-            WAIT_LIMIT,
-            attempt(turn, Arc::clone(steps), rates()),
-        )
-        .await;
+        within("the attempt", WAIT_LIMIT, attempt(turn, Arc::clone(steps))).await;
         drop(guard);
         locked(&logged.0).clone()
     }
@@ -767,7 +840,7 @@ mod tests {
         let turn = schedule
             .start(id, now)
             .expect("an unseen pairing is due at once");
-        within("the attempt", WAIT_LIMIT, attempt(turn, steps, rates())).await;
+        within("the attempt", WAIT_LIMIT, attempt(turn, steps)).await;
         let after = Instant::now();
         (schedule, id, after)
     }
@@ -780,12 +853,7 @@ mod tests {
         let turn = schedule
             .start(id, now)
             .expect("an unseen pairing is due at once");
-        within(
-            "the attempt",
-            WAIT_LIMIT,
-            attempt(turn, Arc::clone(steps), rates()),
-        )
-        .await;
+        within("the attempt", WAIT_LIMIT, attempt(turn, Arc::clone(steps))).await;
         (schedule, id)
     }
 
@@ -1231,9 +1299,9 @@ mod tests {
             let turn = schedule
                 .start(pairing(1, 1), Instant::now())
                 .expect("a turn");
-            let ended = run(&turn, &steps, rates()).await;
+            let ended = run(&turn, &steps).await;
             assert_eq!(steps.calls(), ["look"], "{look:?} asks nobody");
-            assert_eq!(ended, Ended::Settled(Again::Recheck), "{look:?}");
+            assert_eq!(ended, Some(Ended::Settled(Again::Recheck)), "{look:?}");
         }
     }
 
@@ -1251,9 +1319,9 @@ mod tests {
             let turn = schedule
                 .start(pairing(1, 1), Instant::now())
                 .expect("a turn");
-            let ended = run(&turn, &steps, rates()).await;
+            let ended = run(&turn, &steps).await;
             assert_eq!(steps.calls(), ["look"], "{cause:?} asks nobody");
-            assert_eq!(ended, Ended::Failed, "{cause:?}");
+            assert_eq!(ended, Some(Ended::Failed), "{cause:?}");
         }
     }
 
@@ -1268,19 +1336,19 @@ mod tests {
                 "a read that never answers",
                 Scripted::new(Ok(Acquisition::Owed), None, settled_new),
                 vec!["look", "read"],
-                Ended::Failed,
+                Some(Ended::Failed),
             ),
             (
                 "a read that answers 1 ms inside its interval",
                 Scripted::answering_after(bound - millis(1), checkpoint(), settled_new),
                 vec!["look", "read", "settle"],
-                Ended::Settled(Again::Recheck),
+                Some(Ended::Settled(Again::Recheck)),
             ),
             (
                 "a read that answers 1 ms after its interval",
                 Scripted::answering_after(bound + millis(1), checkpoint(), settled_new),
                 vec!["look", "read"],
-                Ended::Failed,
+                Some(Ended::Failed),
             ),
         ];
         for (what, steps, calls, expected) in rows {
@@ -1288,7 +1356,7 @@ mod tests {
             let turn = schedule
                 .start(pairing(1, 1), Instant::now())
                 .expect("a turn");
-            let ended = run(&turn, &steps, rates()).await;
+            let ended = run(&turn, &steps).await;
             assert_eq!(steps.calls(), calls, "{what}: the steps that ran");
             assert_eq!(ended, expected, "{what}");
         }
@@ -1303,7 +1371,8 @@ mod tests {
         let turn = schedule
             .start(pairing(1, 1), Instant::now())
             .expect("a turn");
-        run(&turn, &steps, rates()).await;
+        let ended = run(&turn, &steps).await;
+        assert_eq!(ended, Some(Ended::Settled(Again::Recheck)));
         let ran = steps.threads();
         assert_eq!(
             ran.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
@@ -1339,7 +1408,7 @@ mod tests {
                 settled_new,
             );
             let turn = schedule.start(id, before).expect("a turn");
-            attempt(turn, Arc::clone(&steps), rates()).await;
+            attempt(turn, Arc::clone(&steps)).await;
             // The attempt ended between these two readings of the clock, so its failure is due
             // between the same readings plus the delay.
             let after = Instant::now();
