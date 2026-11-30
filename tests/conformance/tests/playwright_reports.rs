@@ -3,7 +3,13 @@
 
 use std::path::{Path, PathBuf};
 
+use kr_conformance::js::{Case, Outcome, Report};
+use kr_conformance::playwright;
 use serde_json::Value;
+
+/// The file of the tests that every outcome is in, as the repository holds it: the reports' root
+/// folder is the folder of the tests, so the reader joins it to the file's own name.
+const OUTCOMES: &str = "outcomes/e2e/outcomes.spec.ts";
 
 /// The reports the folder holds, as their files name them.
 const REPORTS: [&str; 5] = [
@@ -16,6 +22,29 @@ const REPORTS: [&str; 5] = [
 
 fn folder() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/js-reports/playwright-1.63.0")
+}
+
+/// The stored report called `name`, with the root its paths carry replaced by `root`.
+fn stored(name: &str, root: &Path) -> Value {
+    let text = std::fs::read_to_string(folder().join(format!("{name}.json"))).expect("the report");
+    serde_json::from_str(&text.replace("${ROOT}", &root.to_string_lossy().replace('\\', "/")))
+        .expect("JSON")
+}
+
+/// The stored report called `name`, read as the plan's step reads it, in the root of a copy.
+fn read(name: &str) -> Report {
+    let directory = tempfile::tempdir().expect("a root");
+    let root = std::fs::canonicalize(directory.path()).expect("its canonical path");
+    playwright::parse(&stored(name, &root), &root).expect("the stored report is readable")
+}
+
+/// The cases of `file`, in the report's order.
+fn of<'r>(report: &'r Report, file: &str) -> Vec<&'r Case> {
+    report
+        .cases
+        .iter()
+        .filter(|case| case.file == file)
+        .collect()
 }
 
 /// Every string of `value` that starts with `/`, which is an absolute path of the machine that
@@ -70,6 +99,61 @@ fn each_captured_report_names_its_tool_version_and_command_and_keeps_no_path() {
         assert!(
             absolute.is_empty(),
             "{name}: a path of the capture machine: {absolute:?}"
+        );
+    }
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// reads passed when it passed and failed when it failed, in the project that ran it, so a test that
+/// fails in one project only is a passed case and a failed case.
+#[test]
+fn a_test_reads_passed_or_failed_by_its_status_in_the_project_that_ran_it() {
+    for name in ["outcomes-merged", "outcomes-split"] {
+        let report = read(name);
+        let mut top: Vec<(String, String, Outcome, usize)> = of(&report, OUTCOMES)
+            .into_iter()
+            .filter(|case| case.titles.len() == 1)
+            .map(|case| {
+                (
+                    case.titles[0].clone(),
+                    case.project.clone().unwrap_or_default(),
+                    case.outcome,
+                    case.line,
+                )
+            })
+            .collect();
+        top.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        let wanted = |title: &str, project: &str, outcome: Outcome, line: usize| {
+            (title.to_owned(), project.to_owned(), outcome, line)
+        };
+        assert_eq!(
+            top,
+            [
+                wanted("fails", "one", Outcome::Failed, 7),
+                wanted("fails", "two", Outcome::Failed, 7),
+                wanted(
+                    "fails in the second project only",
+                    "one",
+                    Outcome::Passed,
+                    11
+                ),
+                wanted(
+                    "fails in the second project only",
+                    "two",
+                    Outcome::Failed,
+                    11
+                ),
+                wanted("passes", "one", Outcome::Passed, 3),
+                wanted("passes", "two", Outcome::Passed, 3),
+            ],
+            "{name}"
+        );
+        assert!(
+            of(&report, OUTCOMES)
+                .iter()
+                .filter(|case| case.titles.len() == 1)
+                .all(|case| case.reason.is_none() && !case.flaky && case.identity.is_none()),
+            "{name}"
         );
     }
 }
