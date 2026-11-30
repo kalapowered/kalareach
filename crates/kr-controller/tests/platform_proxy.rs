@@ -2380,7 +2380,7 @@ mod windows_registry_chain {
                         .expect("sets");
                 },
                 Reason::Unreadable,
-                Source::WindowsUser,
+                Source::WindowsMachine,
             ),
             (
                 "the machine's settings by policy, a script in them and a proxy in the user's",

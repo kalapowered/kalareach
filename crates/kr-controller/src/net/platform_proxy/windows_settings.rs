@@ -276,6 +276,25 @@ fn is_blank(text: &str) -> bool {
     text.trim().is_empty()
 }
 
+/// The text in the bytes of a registry string: little-endian UTF-16 code units, with the NULs that
+/// end it removed. `None` for bytes that are no text: an odd number of them (a last byte alone is
+/// no code unit, and a reading that drops it turns a one-byte value into an empty string, which
+/// names nothing) or code units that are not valid UTF-16.
+#[cfg(any(windows, test))]
+pub(super) fn registry_text(bytes: &[u8]) -> Option<String> {
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    while units.last() == Some(&0) {
+        units.pop();
+    }
+    String::from_utf16(&units).ok()
+}
+
 /// The route a `ProxyServer` value gives with the manual reading on: an empty value is unreadable.
 fn through_server(server: &str, notes: Notes, from: Source) -> Followed {
     let closed = |reason| Followed::Closed(Closed { reason, from });
@@ -667,6 +686,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// KR-REQ-10.02: the bytes of a registry string are text only as whole UTF-16 code units. A
+    /// string of an odd number of bytes is refused before any conversion, so that a one-byte value
+    /// is never read as an empty string, which names nothing; so are code units that are not valid
+    /// UTF-16.
+    #[test]
+    fn a_registry_string_of_an_odd_number_of_bytes_is_refused() {
+        assert_eq!(registry_text(b""), Some(String::new()));
+        assert_eq!(registry_text(&[0, 0]), Some(String::new()));
+        assert_eq!(registry_text(&[0x61, 0, 0, 0]), Some("a".to_owned()));
+        assert_eq!(registry_text(&[0x61, 0, 0x62, 0]), Some("ab".to_owned()));
+        // Two bytes of text, then the NULs that end it, a pair of them or more.
+        assert_eq!(registry_text(&[0x61, 0, 0, 0, 0, 0]), Some("a".to_owned()));
+        for bytes in [
+            &[0x61_u8][..],
+            &[0x00],
+            &[0x61, 0, 0x62],
+            &[0x61, 0, 0, 0, 0x01],
+        ] {
+            assert_eq!(registry_text(bytes), None, "{bytes:?}");
+        }
+        // A lone surrogate is no text either.
+        assert_eq!(registry_text(&[0x00, 0xd8]), None);
+        assert_eq!(registry_text(&[0x00, 0xd8, 0x61, 0]), None);
     }
 
     /// KR-REQ-10.02: a script address is set whatever else is, and an empty one is not.
