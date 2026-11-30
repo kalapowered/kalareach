@@ -667,11 +667,18 @@ async fn kr_req_11_22_the_broker_owns_the_process_identity_the_source_and_the_ar
     assert!(process.authenticates(&CREDENTIAL, &process_identity(41, 900)));
     assert!(!process.authenticates(&CREDENTIAL, &process_identity(41, 901)));
 
-    // The source frame is the broker's, immutable, and identified by its digest.
+    // The source frame is the broker's, immutable, and identified by its digest. It is retained
+    // when the native client's frame is admitted, the way the connection's owner admits it.
     let body = permission_frame("11");
     let handle = broker
-        .record_source(instance(2), body.as_bytes(), TimestampMs::new(2))
-        .expect("the frame is recorded");
+        .admit_client_request(
+            GatewayConnectionId::new(1),
+            body.as_bytes(),
+            None,
+            TimestampMs::new(2),
+        )
+        .expect("the frame is admitted")
+        .source;
     let held = broker
         .source(instance(2), &handle)
         .expect("the broker holds it");
