@@ -669,9 +669,13 @@ fn kr_req_11_32_only_the_registered_process_reaches_the_gateway() {
 
     launched.prints("TUI: turn/completed");
     assert!(launched.ends().success());
+    // The refusal of a header a browser adds is a 403, which the terminal prints with the upgrade's
+    // error: a refusal for another reason (a 400, or none) is not this one.
     assert!(
-        launched.printed().contains("did not upgrade"),
-        "the first upgrade was refused: {}",
+        launched.printed().contains(
+            "did not upgrade: expected HTTP 101 Switching Protocols, got status code 403"
+        ),
+        "the first upgrade was refused for its Origin header: {}",
         launched.printed()
     );
 }
