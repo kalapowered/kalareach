@@ -1733,22 +1733,16 @@ fn a_claim_at_the_submission_follows_the_prompt_and_keeps_every_other_test_of_a_
     )
     .expect_err("an offer's claim is not made for a draft a prompt has sent");
     assert_eq!(offer.code(), ErrorCode::DraftConflict, "{offer:?}");
-    for (attempt, why) in [(7, "an attempt the binding is not at")] {
-        let refused = claim_at_submission(
-            &harness,
-            second.draft_id,
-            others[0].transfer_id,
-            attempt,
-            action(54),
-            true,
-        )
-        .expect_err(why);
-        assert_eq!(
-            refused.code(),
-            ErrorCode::DraftConflict,
-            "{why}: {refused:?}"
-        );
-    }
+    let refused = claim_at_submission(
+        &harness,
+        second.draft_id,
+        others[0].transfer_id,
+        7,
+        action(54),
+        true,
+    )
+    .expect_err("an attempt the binding is not at");
+    assert_eq!(refused.code(), ErrorCode::DraftConflict, "{refused:?}");
     let past = harness
         .service
         .insertion_begin(
