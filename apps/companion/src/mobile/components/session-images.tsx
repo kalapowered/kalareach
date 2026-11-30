@@ -2,17 +2,29 @@
  * The pictures sent in one session: a list the person opens, read from the host and drawn from
  * thumbnails the page has checked.
  *
- * A file is a picture where the page could verify its thumbnail and a chip, its name alone, where
- * it could not. The list says nothing of where in the conversation a picture was sent: it is the
- * session's pictures, newest first, in the order the host gives them. A picture is content, so a
- * screen reader reads it by its file's name, and the caption beside it is not read a second time.
+ * A file is a picture where the page could verify its thumbnail and a chip, its name and the reason
+ * it is not drawn, where it could not. The list says nothing of where in the conversation a picture
+ * was sent: it is the session's pictures, newest first, in the order the host gives them. A picture
+ * is content, so a screen reader reads it by its file's name, and the caption beside it is not read
+ * a second time. A picture the platform cannot decode becomes a chip.
  */
 
 import { useId, type ReactNode } from 'react'
 
 import { Button } from '../../components/ui'
 import type { SessionImages } from '../../app/session-images'
-import { HELD_MAX_ENTRIES, type Listing } from '../../model/session-images'
+import { HELD_MAX_ENTRIES, type ChipReason, type Listing } from '../../model/session-images'
+
+/** What a chip says of why its file is not drawn, after the file's name. */
+const REASON_WORDS: Readonly<Record<ChipReason, string>> = {
+  'another-session': 'not from this session',
+  'not-an-image': 'not an image',
+  'no-preview': 'no preview',
+  'not-a-png': 'not a PNG',
+  'too-large': 'too large',
+  'size-differs': 'size differs from its claim',
+  'not-shown': 'could not be shown'
+}
 
 /** What the open list says where it has no files to show. */
 function note(listing: Listing): string | null {
@@ -61,7 +73,7 @@ export function SessionImagesPanel({
                 <li key={entry.key} className="m-images-item">
                   {entry.picture === null ? (
                     <span className="attachment-chip" data-testid="session-image-chip">
-                      {entry.name}
+                      {`${entry.name}, ${REASON_WORDS[entry.reason]}`}
                     </span>
                   ) : (
                     <>
@@ -72,6 +84,9 @@ export function SessionImagesPanel({
                         src={entry.picture.address}
                         width={entry.picture.width}
                         height={entry.picture.height}
+                        onError={() => {
+                          images.undraw(entry.key)
+                        }}
                       />
                       <span className="m-images-name" aria-hidden="true">
                         {entry.name}

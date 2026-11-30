@@ -7,23 +7,31 @@
  * a file that is not an image has none: the chip is then the name alone.
  */
 
-import type { ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 
 import type { DraftAttachment } from '../model/drafts'
+import { checkThumbnail } from '../model/session-images'
 
-/** The thumbnail as a `data:` address, or null when the handle carries none. */
-function thumbnailAddress(attachment: DraftAttachment): string | null {
-  const thumbnail = attachment.handle?.preview?.thumbnail
-  if (thumbnail === undefined || thumbnail === '') return null
-  // The protocol writes bytes as unpadded base64url; an address wants base64.
-  const standard = thumbnail.replaceAll('-', '+').replaceAll('_', '/')
-  const padded = standard + '='.repeat((4 - (standard.length % 4)) % 4)
-  return `data:image/png;base64,${padded}`
-}
-
-/** The picture, or nothing. */
+/**
+ * The picture, or nothing. The thumbnail goes through the check the list of a session's pictures
+ * makes: a text that is not unpadded base64url, bytes that are not a whole PNG of the size the
+ * preview says, and a thumbnail over the limits are no picture. A picture the platform then cannot
+ * decode is taken away; the file's name beside it is its chip.
+ */
 export function AttachmentThumb({ attachment }: { readonly attachment: DraftAttachment }): ReactNode {
-  const address = thumbnailAddress(attachment)
-  if (address === null) return null
-  return <img className="attachment-thumb" data-testid="attachment-thumb" alt="" src={address} />
+  const preview = attachment.handle?.preview ?? null
+  const picture = useMemo(() => checkThumbnail(preview).picture, [preview])
+  const [undecoded, setUndecoded] = useState<string | null>(null)
+  if (picture === null || undecoded === picture.address) return null
+  return (
+    <img
+      className="attachment-thumb"
+      data-testid="attachment-thumb"
+      alt=""
+      src={picture.address}
+      onError={() => {
+        setUndecoded(picture.address)
+      }}
+    />
+  )
 }

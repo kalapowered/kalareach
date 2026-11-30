@@ -4,9 +4,10 @@
  * The host answers a list of attachment handles, newest first, each with a thumbnail it made. The
  * handle is the host's claim about the file: the page draws a picture only from bytes it has read
  * itself. A thumbnail is drawn when it belongs to the host the phone is connected to and to the
- * session that was listed, the host presented the file as an image, and the bytes are a PNG whose
- * own header says it is small enough and says what the handle claims it is. Anything else is the
- * file's name alone, the chip.
+ * session that was listed, the host presented the file as an image, and the bytes are a whole PNG
+ * file whose own header says it is small enough and says what the handle claims it is. Anything else
+ * is the file's name alone, the chip, with the reason the page has for it. A picture the platform
+ * then cannot decode becomes a chip as well.
  *
  * What the phone holds of a list is the newest pages of the current attempt, in memory, up to a
  * count and a byte budget. Reading the list is a chain of replies, and a reply can arrive after the
@@ -67,25 +68,35 @@ export interface ListedFrom {
 
 /** Why a file is shown as its name alone. */
 export type ChipReason =
+  /** The handle belongs to another host or another session than the one listed. */
   | 'another-session'
+  /** The host did not present the file as an image. */
   | 'not-an-image'
+  /** The host made no preview of it. */
   | 'no-preview'
+  /** The thumbnail is not a PNG file: its text, its signature or its header is not one. */
   | 'not-a-png'
+  /** The thumbnail is over the bytes or the edge a thumbnail may have. */
   | 'too-large'
+  /** The header says another size than the preview claims. */
   | 'size-differs'
+  /** The file is cut or changed, or the platform could not decode it. */
   | 'not-shown'
 
-/** One file of the list as the phone holds it. */
-export interface ListedImage {
+/** What a thumbnail comes to: the picture the page draws, or the reason it does not. */
+export type Checked =
+  | { readonly picture: Picture; readonly reason: null }
+  | { readonly picture: null; readonly reason: ChipReason }
+
+/** One file of the list as the phone holds it: its name, and a picture or the reason for a chip. */
+export type ListedImage = {
   /** The transfer the file was uploaded by, which is its identity. */
   readonly key: string
   /** The file's original name: a chip's words, and a picture's caption. */
   readonly name: string
-  /** The picture, or null where the file is a chip. */
-  readonly picture: Picture | null
-  /** Why the file is a chip, or null where it is a picture. */
-  readonly reason: ChipReason | null
-}
+} & Checked
+
+const refused = (reason: ChipReason): Checked => ({ picture: null, reason })
 
 /** Unpadded base64url as the padded base64 an address and `atob` take. */
 function padded(text: string): string {
@@ -95,9 +106,7 @@ function padded(text: string): string {
 
 /** The bytes of unpadded base64url text, or null when the text is not that. */
 function bytesOf(text: string): Uint8Array | null {
-  if (text.length === 0 || text.length > THUMBNAIL_MAX_TEXT || !/^[A-Za-z0-9_-]+$/.test(text)) {
-    return null
-  }
+  if (text.length === 0 || !/^[A-Za-z0-9_-]+$/.test(text)) return null
   if (text.length % 4 === 1) return null
   try {
     return Uint8Array.from(atob(padded(text)), (character) => character.charCodeAt(0))
@@ -111,33 +120,75 @@ function word(bytes: Uint8Array, at: number): number {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(at)
 }
 
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n
+  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+  return c >>> 0
+})
+
+/** The CRC-32 a PNG chunk is written with. */
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff
+  for (const byte of bytes) c = (CRC_TABLE[(c ^ byte) & 0xff] ?? 0) ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+
 /**
- * The picture a preview's bytes make, or null when they are not one the page draws.
+ * Whether `bytes` is a PNG file as the host wrote it: every chunk after the signature is complete
+ * and its checksum holds, there is image data, and the end chunk closes the file with nothing after
+ * it. The platform draws what it can of a file that is cut or changed and says nothing of the rest,
+ * so a file the host did not write whole is not left to it.
+ */
+function whole(bytes: Uint8Array): boolean {
+  let at = PNG_SIGNATURE.length
+  let data = false
+  while (at + 12 <= bytes.length) {
+    const length = word(bytes, at)
+    const end = at + 12 + length
+    if (end > bytes.length) return false
+    if (crc32(bytes.subarray(at + 4, at + 8 + length)) !== word(bytes, at + 8 + length)) return false
+    const name = String.fromCharCode(...bytes.subarray(at + 4, at + 8))
+    if (name === 'IDAT') data = true
+    if (name === 'IEND') return data && length === 0 && end === bytes.length
+    at = end
+  }
+  return false
+}
+
+/**
+ * What a preview's thumbnail comes to: the picture it makes, or why the page does not draw it.
  *
  * The preview's own fields are the host's claims. The width and height the page draws by are read
  * from the PNG's header, must be between 1 and the longest edge, and must be the numbers the
- * preview says.
+ * preview says. The text must be unpadded base64url, and the file it holds must be whole.
  */
-export function pictureOf(preview: SessionImage['handle']['preview']): Picture | null {
-  if (preview === null) return null
+export function checkThumbnail(preview: SessionImage['handle']['preview']): Checked {
+  if (preview === null) return refused('no-preview')
+  if (preview.thumbnail.length > THUMBNAIL_MAX_TEXT) return refused('too-large')
   const bytes = bytesOf(preview.thumbnail)
-  if (bytes === null) return null
-  if (bytes.length > THUMBNAIL_MAX_BYTES) return null
+  if (bytes === null) return refused('not-a-png')
+  if (bytes.length > THUMBNAIL_MAX_BYTES) return refused('too-large')
   // Eight bytes of signature, the header chunk's length and name, its 13 bytes and its checksum.
-  if (bytes.length < 33) return null
-  if (!PNG_SIGNATURE.every((expected, index) => bytes[index] === expected)) return null
-  if (word(bytes, 8) !== 13) return null
-  if (String.fromCharCode(...bytes.subarray(12, 16)) !== 'IHDR') return null
+  if (bytes.length < 33) return refused('not-a-png')
+  if (!PNG_SIGNATURE.every((expected, index) => bytes[index] === expected)) return refused('not-a-png')
+  if (word(bytes, 8) !== 13) return refused('not-a-png')
+  if (String.fromCharCode(...bytes.subarray(12, 16)) !== 'IHDR') return refused('not-a-png')
   const width = word(bytes, 16)
   const height = word(bytes, 20)
-  if (width < 1 || height < 1) return null
-  if (width > THUMBNAIL_MAX_EDGE || height > THUMBNAIL_MAX_EDGE) return null
-  if (preview.width !== String(width) || preview.height !== String(height)) return null
+  if (width < 1 || height < 1) return refused('not-a-png')
+  if (width > THUMBNAIL_MAX_EDGE || height > THUMBNAIL_MAX_EDGE) return refused('too-large')
+  if (preview.width !== String(width) || preview.height !== String(height)) {
+    return refused('size-differs')
+  }
+  if (!whole(bytes)) return refused('not-shown')
   return {
-    address: `data:image/png;base64,${padded(preview.thumbnail)}`,
-    bytes: bytes.length,
-    width,
-    height
+    picture: {
+      address: `data:image/png;base64,${padded(preview.thumbnail)}`,
+      bytes: bytes.length,
+      width,
+      height
+    },
+    reason: null
   }
 }
 
@@ -147,11 +198,11 @@ export function entryOf(image: SessionImage, from: ListedFrom): ListedImage {
   const key = handle.transfer_id
   const name = handle.original_file_name
   if (from.environmentId === null || handle.environment_id !== from.environmentId) {
-    return { key, name, picture: null, reason: null }
+    return { key, name, ...refused('another-session') }
   }
-  if (handle.session_id !== from.sessionId) return { key, name, picture: null, reason: null }
-  if (!handle.presented_as_image) return { key, name, picture: null, reason: null }
-  return { key, name, picture: pictureOf(handle.preview), reason: null }
+  if (handle.session_id !== from.sessionId) return { key, name, ...refused('another-session') }
+  if (!handle.presented_as_image) return { key, name, ...refused('not-an-image') }
+  return { key, name, ...checkThumbnail(handle.preview) }
 }
 
 /** Where the list stands. */
@@ -251,12 +302,21 @@ export interface Drawn {
   readonly attempt: number
 }
 
-/** The picture of `key` could not be decoded: it is its name alone from here on. */
+/**
+ * The platform could not decode the picture of `key`: it is its name alone from here on, and the
+ * bytes it held are free. The failure comes after the picture was drawn, so it is held to the same
+ * test as a reply: a picture drawn under another connection or opening, or of an attempt that has
+ * ended, says nothing of what is held now.
+ */
 export function undraw(listing: Listing, drawn: Drawn, now: Standing, key: string): Listing {
-  void drawn
-  void now
-  void key
-  return listing
+  if (drawn.generation !== now.generation) return listing
+  if (drawn.attempt !== listing.attempt) return listing
+  const at = listing.entries.findIndex((entry) => entry.key === key)
+  const entry = listing.entries[at]
+  if (entry === undefined || entry.picture === null) return listing
+  const entries = listing.entries.slice()
+  entries[at] = { key: entry.key, name: entry.name, ...refused('not-shown') }
+  return { ...listing, entries, bytes: listing.bytes - entry.picture.bytes }
 }
 
 /** Puts a refusal in the place of the set. */

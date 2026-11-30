@@ -23,6 +23,7 @@ import {
   begin,
   clear,
   settle,
+  undraw,
   type ListedFrom,
   type Listing,
   type PageAsk,
@@ -39,6 +40,8 @@ export interface SessionImages {
   readonly setOpen: (open: boolean) => void
   /** Reads the list again from its first page. */
   readonly again: () => void
+  /** The platform could not decode the picture of this file: it is its name alone from now on. */
+  readonly undraw: (key: string) => void
 }
 
 /** What the page knows of the connection the list is read over. */
@@ -161,6 +164,24 @@ export function useSessionImages({
     next.current(askFor(started, standing, null))
   }, [keep])
 
+  // A picture is drawn under the connection, the opening and the attempt this render stands on, and
+  // the platform says whether it could decode it after that. The failure is held to those, as a
+  // reply is.
+  const undrawn = useCallback(
+    (key: string) => {
+      if (generation === null) return
+      const before = held.current
+      const after = undraw(
+        before,
+        { generation, attempt: listing.attempt },
+        { generation: now.current.generation ?? '' },
+        key
+      )
+      if (after !== before) keep(after)
+    },
+    [generation, listing.attempt, keep]
+  )
+
   // Another session starts from nothing.
   useEffect(() => {
     return () => {
@@ -182,5 +203,5 @@ export function useSessionImages({
     if (open && generation !== null) again()
   }, [open, generation, again])
 
-  return { listing, open, setOpen, again }
+  return { listing, open, setOpen, again, undraw: undrawn }
 }
