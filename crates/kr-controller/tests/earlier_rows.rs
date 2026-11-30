@@ -609,6 +609,7 @@ fn kr_req_10_51_an_earlier_session_invitation_reads_unchanged_or_cannot_be_redee
             DeviceId::new(Uuid::from_bytes(HOST)),
             kr_ipc::now_ms().get(),
             &boot(),
+            None,
             || Ok(()),
         )
         .expect("issued");

@@ -386,6 +386,7 @@ impl SharingService {
             request.issuer_device_id,
             request.now_ms,
             &self.boot,
+            None,
             still_admitted,
         )?;
 

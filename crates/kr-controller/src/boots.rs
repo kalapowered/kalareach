@@ -350,6 +350,63 @@ impl StartPoint {
     }
 }
 
+/// How far back a share asked its start point to reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reach {
+    /// The span the issuer chose, in milliseconds of the order counter.
+    pub span_ms: u64,
+    /// The reading the lowered point never goes below: the point of the grant this one delegates
+    /// from, or 0.
+    pub floor_ms: u64,
+}
+
+/// The reading a point stores when it was taken at `reading` and asked for `reach`: the reading
+/// less the span, not below the floor, and never above the reading itself.
+#[must_use]
+pub fn reach_reading(reading: u64, reach: Reach) -> u64 {
+    let _ = reach;
+    reading
+}
+
+impl StartPoint {
+    /// This point with its reading lowered by `reach`; the moment and the boot are the same.
+    #[must_use]
+    pub fn lowered(self, reach: Reach) -> Self {
+        Self {
+            boot_ms: reach_reading(self.boot_ms, reach),
+            ..self
+        }
+    }
+
+    /// Reads the start point stored for the grant `grant_id`, if it has one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ControllerError::RegistryUnavailable`] when the read fails or the row holds a boot
+    /// epoch of the wrong size.
+    pub fn stored(connection: &Connection, grant_id: &[u8]) -> Result<Option<Self>> {
+        let row: Option<(i64, Vec<u8>, i64)> = connection
+            .query_row(
+                "SELECT wall_ms, boot_epoch, boot_ms FROM grant_starts WHERE grant_id = ?1",
+                params![grant_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(ControllerError::registry)?;
+        row.map(|(wall_ms, epoch, boot_ms)| {
+            let epoch = <[u8; 8]>::try_from(epoch.as_slice()).map_err(|_| {
+                ControllerError::registry("a start point holds a boot epoch of the wrong size")
+            })?;
+            Ok(Self {
+                wall_ms: u64::try_from(wall_ms).unwrap_or_default(),
+                boot_epoch: BootEpoch::new(u64::from_be_bytes(epoch)),
+                boot_ms: u64::try_from(boot_ms).unwrap_or_default(),
+            })
+        })
+        .transpose()
+    }
+}
+
 /// What the cases of this record and of its writers share.
 #[cfg(test)]
 pub(crate) mod testing {
@@ -364,6 +421,7 @@ pub(crate) mod testing {
     #[derive(Debug, Default)]
     pub(crate) struct SetClock {
         value: AtomicU64,
+        boot: AtomicU64,
         reads: AtomicU64,
     }
 
@@ -371,12 +429,20 @@ pub(crate) mod testing {
         pub(crate) fn at(ms: u64) -> Arc<Self> {
             Arc::new(Self {
                 value: AtomicU64::new(ms),
+                boot: AtomicU64::new(ms),
                 reads: AtomicU64::new(0),
             })
         }
 
+        /// Sets both readings: the order counter's and the boot's.
         pub(crate) fn set(&self, ms: u64) {
             self.value.store(ms, Ordering::SeqCst);
+            self.boot.store(ms, Ordering::SeqCst);
+        }
+
+        /// Sets the boot's reading alone, so that a case can tell it from the order counter's.
+        pub(crate) fn set_boot(&self, ms: u64) {
+            self.boot.store(ms, Ordering::SeqCst);
         }
 
         /// How many times the order counter has been read.
@@ -387,7 +453,7 @@ pub(crate) mod testing {
 
     impl SharedClock for SetClock {
         fn boot_elapsed_ms(&self) -> u64 {
-            self.value.load(Ordering::SeqCst)
+            self.boot.load(Ordering::SeqCst)
         }
 
         fn order_elapsed_ms(&self) -> u64 {
@@ -911,6 +977,150 @@ mod tests {
                 && by_order.contains("a boot was recorded after the one that had it")
                 && by_order.contains("90000 ms"),
             "{by_order}"
+        );
+    }
+
+    /// The grant that the cases below point.
+    const GRANT: [u8; 16] = [1; 16];
+
+    /// What a share stores when the counter reads `reading` at its issue and it asked for `reach`
+    /// (or for none): the stored reading, and how many times the counter was read.
+    ///
+    /// The boot's own reading is `boot_value` where a case sets one apart from the order counter's.
+    fn a_point_that_asked_for(
+        reach: Option<Reach>,
+        reading: u64,
+        boot_value: Option<u64>,
+    ) -> (Option<u64>, u64) {
+        let mut file = File::new();
+        let clock = SetClock::at(reading);
+        if let Some(value) = boot_value {
+            clock.set_boot(value);
+        }
+        let boot = BootClock::new(Arc::clone(&clock) as _, BootEpoch::new(7));
+        file.immediately(|transaction| {
+            let (_, point) = StartPoint::read(1, transaction, &boot).expect("the reading");
+            if let Some(point) = point {
+                let point = reach.map_or(point, |reach| point.lowered(reach));
+                point.write(transaction, &GRANT).expect("the write");
+            }
+        });
+        let stored = StartPoint::stored(&file.connection, &GRANT)
+            .expect("the row is read")
+            .map(|point| point.boot_ms);
+        (stored, clock.reads())
+    }
+
+    /// A reach lowers the stored reading by the span, not below its floor and not above the
+    /// reading, and the counter is read once. The reading comes from the order counter whatever
+    /// the boot's own reading is, and a reading of 0 writes no row. Each row has its control: the
+    /// same point without a reach stores the reading.
+    #[test]
+    fn a_reach_lowers_the_stored_reading_by_the_span_within_its_floor() {
+        // The span, the floor and the reading stored, for a point taken at 90,000.
+        let rows: [(u64, u64, u64); 8] = [
+            (30_000, 0, 60_000),
+            (1, 0, 89_999),
+            (90_000, 0, 0),
+            (100_000, 0, 0),
+            (u64::MAX, 0, 0),
+            (0, 0, 90_000),
+            (30_000, 70_000, 70_000),
+            (30_000, 95_000, 90_000),
+        ];
+        for boot_value in [None, Some(5)] {
+            for (span_ms, floor_ms, stored) in rows {
+                let reach = Reach { span_ms, floor_ms };
+                assert_eq!(
+                    a_point_that_asked_for(Some(reach), 90_000, boot_value),
+                    (Some(stored), 1),
+                    "span {span_ms}, floor {floor_ms}, boot value {boot_value:?}"
+                );
+                assert_eq!(
+                    a_point_that_asked_for(None, 90_000, boot_value),
+                    (Some(90_000), 1),
+                    "the control of span {span_ms}, boot value {boot_value:?}"
+                );
+            }
+            assert_eq!(
+                a_point_that_asked_for(
+                    Some(Reach {
+                        span_ms: 30_000,
+                        floor_ms: 0
+                    }),
+                    0,
+                    boot_value
+                ),
+                (None, 1),
+                "a reading of 0 writes no row, boot value {boot_value:?}"
+            );
+            assert_eq!(
+                a_point_that_asked_for(None, 0, boot_value),
+                (None, 1),
+                "the control of a reading of 0, boot value {boot_value:?}"
+            );
+        }
+        let reach = Reach {
+            span_ms: 30_000,
+            floor_ms: 0,
+        };
+        assert_eq!(reach_reading(90_000, reach), 60_000);
+        let held = StartPoint {
+            wall_ms: 4,
+            boot_epoch: BootEpoch::new(7),
+            boot_ms: 90_000,
+        };
+        assert_eq!(
+            held.lowered(reach),
+            StartPoint {
+                boot_ms: 60_000,
+                ..held
+            },
+            "only the reading changes"
+        );
+    }
+
+    /// The first point of a grant stays: a point written after it, with or without a reach and
+    /// with another span and floor, leaves it, and a grant pointed without a reach and then
+    /// written with one keeps the true point.
+    #[test]
+    fn the_first_point_of_a_grant_stays_whatever_is_written_after_it() {
+        let mut file = File::new();
+        let clock = SetClock::at(90_000);
+        let boot = BootClock::new(Arc::clone(&clock) as _, BootEpoch::new(7));
+        let (_, point) = file.immediately(|transaction| {
+            StartPoint::read(1, transaction, &boot).expect("the reading")
+        });
+        let point = point.expect("a point");
+        let first = point.lowered(Reach {
+            span_ms: 30_000,
+            floor_ms: 0,
+        });
+        let second = point.lowered(Reach {
+            span_ms: 10_000,
+            floor_ms: 70_000,
+        });
+        let other = [2; 16];
+        file.immediately(|transaction| {
+            first.write(transaction, &GRANT).expect("A's point");
+            point
+                .write(transaction, &GRANT)
+                .expect("the point without a reach");
+            second.write(transaction, &GRANT).expect("B's point");
+            point.write(transaction, &other).expect("the true point");
+            first
+                .write(transaction, &other)
+                .expect("a point with a reach");
+        });
+        assert_eq!(
+            StartPoint::stored(&file.connection, &GRANT).expect("the row"),
+            Some(first),
+            "the first point of the grant stays"
+        );
+        assert_eq!(
+            StartPoint::stored(&file.connection, &other).expect("the row"),
+            Some(point),
+            "a point without a reach, written first, keeps the true reading"
         );
     }
 }

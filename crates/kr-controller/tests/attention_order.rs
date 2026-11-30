@@ -238,6 +238,63 @@ fn the_record_takes_a_clock_and_never_a_reading_and_is_written_from_the_known_si
     }
 }
 
+/// The reach is a function of the reading and the reach alone: `reach_reading` takes those two and
+/// names no wall or current moment, and a share's issue takes the one reading of the counter through
+/// `StartPoint::read` and never `take`, which would read again.
+#[test]
+fn the_reach_is_a_function_of_the_reading_and_the_issue_reads_the_counter_once() {
+    let sources = production_sources();
+    let text_of = |wanted: &str| {
+        sources
+            .iter()
+            .find(|(name, _)| name == wanted)
+            .unwrap_or_else(|| panic!("{wanted}"))
+            .1
+            .clone()
+    };
+    let boots = text_of("boots.rs");
+    let reach = boots
+        .split("fn reach_reading(")
+        .nth(1)
+        .expect("the reach's reading");
+    let (parameters, rest) = reach
+        .split_once(") -> u64")
+        .expect("the signature of the reach's reading");
+    let parameters: String = parameters
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    assert_eq!(
+        parameters.trim_end_matches(','),
+        "reading:u64,reach:Reach",
+        "the reading and the reach, and nothing else"
+    );
+    let body = rest.split("\n}\n").next().expect("its body");
+    for word in ["wall", "now", "clock", "observe"] {
+        assert!(
+            !body.contains(word),
+            "the reach's reading names `{word}`: {body}"
+        );
+    }
+    let store = text_of("grants/store.rs");
+    let issue = store
+        .split("pub fn issue_shared(")
+        .nth(1)
+        .expect("a share's issue")
+        .split("\n    /// Returns one invitation's record.")
+        .next()
+        .expect("its body");
+    assert_eq!(
+        issue.matches("StartPoint::read(").count(),
+        1,
+        "a share's issue reads the counter once"
+    );
+    assert!(
+        !issue.contains("StartPoint::take(") && !issue.contains("Boots::observe("),
+        "a share's issue takes no second reading"
+    );
+}
+
 /// The pass at a start takes the settled reading of UTC before its transaction, as a
 /// value, and the store's method that runs the transaction never asks for it: asking for it takes
 /// the policy lock and may write through the grant store, which a transaction of that store cannot

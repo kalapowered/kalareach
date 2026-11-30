@@ -112,6 +112,23 @@ pub fn admit(
     }
 }
 
+impl StartPoint {
+    /// Whether a text stamped `reading` in `epoch` is served to the access that this point marks,
+    /// under the grant's own bound `bound`.
+    ///
+    /// It answers as [`admit`] does for a text that carries a stamp, without building one.
+    #[must_use]
+    pub fn serves(
+        &self,
+        _bound: u64,
+        _epoch: BootEpoch,
+        _reading: u64,
+        _boots: &impl BootOrder,
+    ) -> bool {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -295,6 +312,90 @@ mod tests {
             admit(1_000, Some(&point(7, 1)), Some(&stamp(7, 9)), &boots),
             Ok(())
         );
+    }
+
+    /// A point that a reach lowered is judged as any point is: the strict comparison in its own
+    /// boot, the recorded order across boots, and no placement for a boot the record cannot place.
+    /// `serves` answers as `admit` does for every stamp, so that the two questions have one answer.
+    #[test]
+    fn a_lowered_point_is_judged_like_any_other_and_serves_answers_as_admit_does() {
+        let boots = Record::of(&[
+            (6, BootState::Known(1)),
+            (7, BootState::Known(2)),
+            (8, BootState::Known(3)),
+            (9, BootState::Spoiled),
+        ]);
+        // The reading at the issue is 90,000; a span of 1 stores 89,999.
+        let lowered = point(7, 89_999);
+        assert_eq!(
+            admitted(&lowered, &stamp(7, 89_999), &boots),
+            Err(Withheld::BeforeHistoryBound),
+            "a tie with the lowered point"
+        );
+        assert_eq!(admitted(&lowered, &stamp(7, 90_000), &boots), Ok(()));
+        // A span that reaches the start of the boot stores 0: a reading of 0 is a tie, 1 is above.
+        let at_the_start = point(7, 0);
+        assert_eq!(
+            admitted(&at_the_start, &stamp(7, 0), &boots),
+            Err(Withheld::BeforeHistoryBound)
+        );
+        assert_eq!(admitted(&at_the_start, &stamp(7, 1), &boots), Ok(()));
+        // The cross-boot rows are the unlowered point's: the counters of two boots are not compared.
+        assert_eq!(admitted(&lowered, &stamp(8, 0), &boots), Ok(()));
+        assert_eq!(
+            admitted(&lowered, &stamp(6, 900_000), &boots),
+            Err(Withheld::BeforeHistoryBound)
+        );
+        assert_eq!(
+            admitted(&lowered, &stamp(9, 900_000), &boots),
+            Err(Withheld::NoStartPoint)
+        );
+        assert_eq!(
+            admitted(&lowered, &stamp(10, 900_000), &boots),
+            Err(Withheld::NoStartPoint)
+        );
+
+        // `serves` against `admit`, for every stamp from 0 to twice the reading, in the point's
+        // boot and in a later one.
+        let reading = 90_000;
+        for held in [point(7, 89_999), point(7, 0), point(7, reading)] {
+            for epoch in [7, 8] {
+                for ms in 0..=2 * reading {
+                    let stamped = stamp(epoch, ms);
+                    assert_eq!(
+                        held.serves(1_000, stamped.boot_epoch, ms, &boots),
+                        admit(1_000, Some(&held), Some(&stamped), &boots).is_ok(),
+                        "a stamp of {ms} in epoch {epoch} against a point at {}",
+                        held.boot_ms
+                    );
+                }
+            }
+        }
+        // And in every row the two decide alike: a bound later than the point's decision, an
+        // earlier boot, a spoiled boot and a boot the record does not hold, on either side.
+        for held in [point(7, 89_999), point(9, 500), point(10, 500)] {
+            for bound in [1_000, 1_001] {
+                for epoch in [6, 7, 8, 9, 10] {
+                    for ms in [0, 499, 500, 501, 89_998, 89_999, 90_000, 180_000] {
+                        let stamped = stamp(epoch, ms);
+                        assert_eq!(
+                            held.serves(bound, stamped.boot_epoch, ms, &boots),
+                            admit(bound, Some(&held), Some(&stamped), &boots).is_ok(),
+                            "bound {bound}, a stamp of {ms} in epoch {epoch} against epoch {} at {}",
+                            held.boot_epoch.get(),
+                            held.boot_ms
+                        );
+                    }
+                }
+            }
+        }
+        assert!(held_serves_a_later_reading(&boots));
+    }
+
+    /// A point at 89,999 serves a stamp of 90,000 in its boot, and one at 90,000 does not.
+    fn held_serves_a_later_reading(boots: &Record) -> bool {
+        point(7, 89_999).serves(1_000, BootEpoch::new(7), 90_000, boots)
+            && !point(7, 90_000).serves(1_000, BootEpoch::new(7), 90_000, boots)
     }
 
     /// For now: nothing but the unit tests of this file builds the daemon's `Stamp`. A

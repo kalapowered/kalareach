@@ -1534,7 +1534,15 @@ fn a_tree_over_the_limit_redeems_no_invitation() {
     let (last, last_preview) = pending(2_000_001, 0x92);
     for (carried, preview) in [(&first, &first_preview), (&last, &last_preview)] {
         directory
-            .issue_shared(carried, preview, device_id(0xf0), now, &boot(), || Ok(()))
+            .issue_shared(
+                carried,
+                preview,
+                device_id(0xf0),
+                now,
+                &boot(),
+                None,
+                || Ok(()),
+            )
             .expect("room in the tree");
     }
     directory
@@ -6402,9 +6410,15 @@ fn a_share_takes_the_point_of_its_issue_and_a_redemption_leaves_it() {
 
     let (first, first_preview) = a_share(root, 2_000_000, 0x91, redeemer, now);
     directory
-        .issue_shared(&first, &first_preview, device_id(0xf0), now, &boot, || {
-            Ok(())
-        })
+        .issue_shared(
+            &first,
+            &first_preview,
+            device_id(0xf0),
+            now,
+            &boot,
+            None,
+            || Ok(()),
+        )
         .expect("issued");
     assert_eq!(
         start_of(&database, first.grant.grant_id),
@@ -6442,6 +6456,7 @@ fn a_share_takes_the_point_of_its_issue_and_a_redemption_leaves_it() {
             device_id(0xf0),
             now,
             &boot,
+            None,
             || Ok(()),
         )
         .expect("issued");
@@ -6479,7 +6494,10 @@ fn a_point_that_cannot_be_written_leaves_neither_the_grant_nor_the_point_nor_a_r
          BEGIN SELECT RAISE(ABORT, 'a fault at the point'); END;",
     );
     let (share, preview) = a_share(root, 2_000_000, 0x91, device_id(0x31), now);
-    let refused = directory.issue_shared(&share, &preview, device_id(0xf0), now, &boot, || Ok(()));
+    let refused =
+        directory.issue_shared(&share, &preview, device_id(0xf0), now, &boot, None, || {
+            Ok(())
+        });
     assert!(refused.is_err(), "the issue fails with its point");
     assert!(
         directory
@@ -6530,9 +6548,15 @@ fn no_point_is_written_in_a_boot_the_host_can_no_longer_tell_apart() {
     clock.set(1_000);
     let (first, first_preview) = a_share(root, 2_000_000, 0x91, device_id(0x31), now);
     directory
-        .issue_shared(&first, &first_preview, device_id(0xf0), now, &boot, || {
-            Ok(())
-        })
+        .issue_shared(
+            &first,
+            &first_preview,
+            device_id(0xf0),
+            now,
+            &boot,
+            None,
+            || Ok(()),
+        )
         .expect("the grant commits without a point");
     assert!(
         directory
@@ -6556,6 +6580,7 @@ fn no_point_is_written_in_a_boot_the_host_can_no_longer_tell_apart() {
             device_id(0xf0),
             now,
             &boot,
+            None,
             || Ok(()),
         )
         .expect("issued");
@@ -6936,7 +6961,9 @@ fn a_redemption_whose_point_cannot_be_written_leaves_the_share_a_proposal() {
     let redeemer = device_id(0x31);
     let (share, preview) = a_share(root, 2_000_000, 0x91, redeemer, now);
     directory
-        .issue_shared(&share, &preview, device_id(0xf0), now, &boot, || Ok(()))
+        .issue_shared(&share, &preview, device_id(0xf0), now, &boot, None, || {
+            Ok(())
+        })
         .expect("issued");
     // A share an earlier release wrote has no point, so the redemption writes the first.
     sql(&database, "DELETE FROM grant_starts");
@@ -7034,11 +7061,12 @@ fn a_refused_issue_reads_no_counter_and_leaves_the_boot_alone() {
     let boot = boot_in(&clock, 7);
     let now = kr_ipc::now_ms().get();
     let (share, preview) = a_share(root, 2_000_000, 0x91, device_id(0x31), now);
-    let refused = directory.issue_shared(&share, &preview, device_id(0xf0), now, &boot, || {
-        Err(kr_controller::error::ControllerError::InvalidArgument(
-            "refused".to_owned(),
-        ))
-    });
+    let refused =
+        directory.issue_shared(&share, &preview, device_id(0xf0), now, &boot, None, || {
+            Err(kr_controller::error::ControllerError::InvalidArgument(
+                "refused".to_owned(),
+            ))
+        });
     assert!(refused.is_err(), "the issue is refused");
     assert_eq!(
         clock.reads(),

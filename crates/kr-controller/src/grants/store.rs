@@ -2065,6 +2065,12 @@ impl GrantDirectory {
     /// As [`Self::issue`], plus [`ControllerError::InvalidArgument`] when the preview promises
     /// historical attachment keys, is not single use, has already expired, or names an identity
     /// already in use.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "an issue is the grant, the invitation that carries it, who issues it, when, the \
+                  boot's counter, the span the issuer chose and the check that runs inside the \
+                  one transaction; each decides part of one commit"
+    )]
     pub fn issue_shared(
         &self,
         record: &GrantRecord,
@@ -2072,6 +2078,7 @@ impl GrantDirectory {
         issuer_device_id: DeviceId,
         now_ms: u64,
         boot: &crate::boots::BootClock,
+        _span_ms: Option<u64>,
         still_admitted: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         if preview.historical_attachment_keys {
@@ -7339,6 +7346,18 @@ mod fixtures {
         };
         (carried, preview)
     }
+
+    /// A share nobody has redeemed and that stands under no parent, issued at `issued_at_ms`.
+    pub(super) fn a_share_of_no_parent(
+        number: u8,
+        invitation: u8,
+        issued_at_ms: u64,
+    ) -> (GrantRecord, InvitationPreview) {
+        let (mut share, preview) = a_share(GrantId::new(an_id(0)), number, invitation);
+        share.grant.parent_grant_id = Nullable::null();
+        share.issued_at_ms = issued_at_ms;
+        (share, preview)
+    }
 }
 
 /// The boundary of a reading of the order counter: a writer that has to wait for the file's write
@@ -7353,8 +7372,11 @@ mod the_boundary_of_a_reading {
     use kr_protocol::ids::{DeviceId, GrantId};
     use kr_protocol::rights::ActionRight;
 
+    use rusqlite::Connection;
+
     use super::GrantDirectory;
-    use super::fixtures::{NOW_MS, a_grant, a_share, an_id};
+    use super::fixtures::{NOW_MS, a_grant, a_share, a_share_of_no_parent, an_id};
+    use crate::attention::order::StartPoint;
     use crate::boots::BootClock;
     use crate::boots::testing::{SetClock, a_site_reads_after_the_lock};
 
@@ -7388,6 +7410,7 @@ mod the_boundary_of_a_reading {
     }
 
     waits!(ISSUE_WAITS, count_the_issue_wait);
+    waits!(SPAN_ISSUE_WAITS, count_the_span_issue_wait);
     waits!(REDEMPTION_WAITS, count_the_redemption_wait);
     waits!(TRANSFER_WAITS, count_the_transfer_wait);
 
@@ -7501,6 +7524,7 @@ mod the_boundary_of_a_reading {
                     DeviceId::new(an_id(0xf0)),
                     NOW_MS,
                     &boot,
+                    None,
                     || Ok(()),
                 )
                 .expect("the share is issued");
@@ -7521,6 +7545,54 @@ mod the_boundary_of_a_reading {
         assert!(delayed.high >= 101, "{delayed:?}");
     }
 
+    /// A share with a span reads the counter once, after its transaction holds the write lock, and
+    /// stores that reading less the span. The reach takes no reading of its own.
+    #[test]
+    fn the_reach_of_a_share_is_the_one_reading_taken_after_the_write_lock_less_the_span() {
+        let temp = tempfile::tempdir().expect("a directory");
+        let path = temp.path().join("registry.db");
+        let (store, _root) = a_store_with_a_root(&path, count_the_span_issue_wait);
+        let (share, preview) = a_share_of_no_parent(2, 0x91, 1_000);
+        let clock = SetClock::at(0);
+        let boot = BootClock::new(Arc::clone(&clock) as _, BootEpoch::new(7));
+        let delayed = a_site_reads_after_the_lock(&path, &SPAN_ISSUE_WAITS, &clock, 7, || {
+            store
+                .issue_shared(
+                    &share,
+                    &preview,
+                    DeviceId::new(an_id(0xf0)),
+                    NOW_MS,
+                    &boot,
+                    Some(50),
+                    || Ok(()),
+                )
+                .expect("the share is issued");
+        });
+        assert!(
+            !delayed.went_by_the_lock,
+            "the site went by a write lock that another writer held"
+        );
+        assert!(!delayed.site_failed, "the site failed");
+        assert_eq!(
+            delayed.reads_while_held, 0,
+            "the counter was read while another writer held the lock"
+        );
+        assert_eq!(
+            clock.reads(),
+            1,
+            "the issue and its reach read the counter once in all"
+        );
+        let connection = Connection::open(&path).expect("the registry opens");
+        let point = StartPoint::stored(&connection, share.grant.grant_id.get().as_bytes())
+            .expect("the row is read")
+            .expect("the share has a point");
+        assert_eq!(
+            point.boot_ms,
+            101 - 50,
+            "the reading taken after the lock, less the span"
+        );
+    }
+
     /// A redemption reads the counter after it has taken the write lock, not before it.
     #[test]
     fn the_redemption_of_a_share_reads_the_counter_after_it_holds_the_write_lock() {
@@ -7535,6 +7607,7 @@ mod the_boundary_of_a_reading {
                 DeviceId::new(an_id(0xf0)),
                 NOW_MS,
                 &an_earlier_boot(),
+                None,
                 || Ok(()),
             )
             .expect("the share is issued in an earlier boot");
@@ -7596,6 +7669,589 @@ mod the_boundary_of_a_reading {
             "a healthy boot was spoiled by an older reading"
         );
         assert!(delayed.high >= 101, "{delayed:?}");
+    }
+}
+
+/// The reach of a share: the start point a share stores when its issuer asked for earlier text.
+#[cfg(test)]
+mod the_reach_of_a_share {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use kr_protocol::ids::{BootEpoch, DeviceId, GrantId};
+    use kr_protocol::rights::ActionRight;
+    use kr_protocol::scalars::{Nullable, TimestampMs};
+    use kr_protocol::sharing::InvitationPreview;
+    use rusqlite::{Connection, params};
+
+    use super::fixtures::{NOW_MS, a_grant, a_share, a_share_of_no_parent, an_id};
+    use super::{GrantDirectory, GrantRecord};
+    use crate::attention::order::{BootOrder, BootState, Stamp, StartPoint, Withheld, admit};
+    use crate::boots::testing::SetClock;
+    use crate::boots::{BootClock, Boots};
+    use crate::error::ControllerError;
+
+    fn issuer() -> DeviceId {
+        DeviceId::new(an_id(0xf0))
+    }
+
+    fn boot_in(clock: &Arc<SetClock>, epoch: u64) -> BootClock {
+        BootClock::new(Arc::clone(clock) as _, BootEpoch::new(epoch))
+    }
+
+    /// The start point a grant has, read from the file.
+    fn stored(path: &Path, grant: GrantId) -> Option<StartPoint> {
+        let connection = Connection::open(path).expect("the registry opens");
+        StartPoint::stored(&connection, grant.get().as_bytes()).expect("the row is read")
+    }
+
+    /// The registry's record of boots, as the order rule reads it.
+    struct Recorded<'a>(&'a Connection);
+
+    impl BootOrder for Recorded<'_> {
+        fn state(&self, epoch: BootEpoch) -> BootState {
+            Boots::state(self.0, epoch).expect("the record is read")
+        }
+    }
+
+    fn stamp(epoch: u64, boot_ms: u64) -> Stamp {
+        Stamp {
+            boot_epoch: BootEpoch::new(epoch),
+            boot_ms,
+        }
+    }
+
+    fn the_root() -> GrantRecord {
+        a_grant(
+            1,
+            None,
+            &[ActionRight::SessionView, ActionRight::TerminalInput],
+        )
+    }
+
+    /// Asserts that a share that was refused, or whose write failed, left nothing behind.
+    fn nothing_was_written(
+        store: &GrantDirectory,
+        path: &Path,
+        share: &GrantRecord,
+        preview: &InvitationPreview,
+        step: &str,
+    ) {
+        assert!(
+            store
+                .record(share.grant.grant_id)
+                .expect("readable")
+                .is_none(),
+            "{step}: a grant was left"
+        );
+        assert!(
+            store
+                .invitation(preview.invitation_id)
+                .expect("readable")
+                .is_none(),
+            "{step}: an invitation was left"
+        );
+        assert!(
+            stored(path, share.grant.grant_id).is_none(),
+            "{step}: a point row was left"
+        );
+    }
+
+    /// A share with a span stores the reading the host took at the issue less the span, and a
+    /// share without a span stores the reading.
+    #[test]
+    fn a_share_with_a_span_stores_the_reading_less_the_span_and_one_without_stores_the_reading() {
+        let temp = tempfile::tempdir().expect("a directory");
+        let path = temp.path().join("registry.db");
+        let store = GrantDirectory::open(&path).expect("the store");
+        let clock = SetClock::at(90_000);
+        let (with_span, preview) = a_share_of_no_parent(2, 0x91, 1_000);
+        store
+            .issue_shared(
+                &with_span,
+                &preview,
+                issuer(),
+                NOW_MS,
+                &boot_in(&clock, 7),
+                Some(30_000),
+                || Ok(()),
+            )
+            .expect("a share with a span");
+        assert_eq!(
+            stored(&path, with_span.grant.grant_id).map(|point| point.boot_ms),
+            Some(60_000),
+            "the reading less the span"
+        );
+        let (without, preview) = a_share_of_no_parent(3, 0x92, 1_000);
+        store
+            .issue_shared(
+                &without,
+                &preview,
+                issuer(),
+                NOW_MS,
+                &boot_in(&clock, 7),
+                None,
+                || Ok(()),
+            )
+            .expect("a share without a span");
+        assert_eq!(
+            stored(&path, without.grant.grant_id).map(|point| point.boot_ms),
+            Some(90_000),
+            "the reading"
+        );
+        assert_eq!(clock.reads(), 2, "one reading for each share");
+    }
+
+    /// A refusal, a fault in the invitation's write and a fault in the point's own write each
+    /// leave no grant, no invitation and no point row. A refusal and a fault before the point read
+    /// no counter, so the reading comes after every check that can refuse, and the point's fault
+    /// is after the one reading.
+    #[test]
+    fn a_share_that_is_refused_or_cannot_be_written_leaves_nothing_and_reads_no_counter_before_its_checks()
+     {
+        let temp = tempfile::tempdir().expect("a directory");
+        let path = temp.path().join("registry.db");
+        let store = GrantDirectory::open(&path).expect("the store");
+        let clock = SetClock::at(90_000);
+        let boot = boot_in(&clock, 7);
+        let (share, preview) = a_share_of_no_parent(2, 0x91, 1_000);
+        let issue = |still_admitted: Option<ControllerError>| {
+            store.issue_shared(
+                &share,
+                &preview,
+                issuer(),
+                NOW_MS,
+                &boot,
+                Some(30_000),
+                || still_admitted.map_or(Ok(()), Err),
+            )
+        };
+        let refused = issue(Some(ControllerError::PermissionDenied {
+            detail: "refused".to_owned(),
+        }));
+        assert!(refused.is_err(), "the check refuses");
+        nothing_was_written(&store, &path, &share, &preview, "a refusal");
+        assert_eq!(clock.reads(), 0, "a refused share reads no counter");
+
+        let connection = Connection::open(&path).expect("the registry opens");
+        connection
+            .execute_batch(
+                "CREATE TRIGGER a_fault BEFORE INSERT ON session_invitations
+                 BEGIN SELECT RAISE(ABORT, 'a fault at the invitation'); END;",
+            )
+            .expect("the fault is set");
+        assert!(issue(None).is_err(), "the invitation's write fails");
+        nothing_was_written(&store, &path, &share, &preview, "a fault at the invitation");
+        assert_eq!(clock.reads(), 0, "no counter is read before the invitation");
+        connection
+            .execute_batch("DROP TRIGGER a_fault")
+            .expect("the fault is gone");
+
+        connection
+            .execute_batch(
+                "CREATE TRIGGER a_fault BEFORE INSERT ON grant_starts
+                 BEGIN SELECT RAISE(ABORT, 'a fault at the point'); END;",
+            )
+            .expect("the fault is set");
+        assert!(issue(None).is_err(), "the point's write fails");
+        nothing_was_written(&store, &path, &share, &preview, "a fault at the point");
+        assert_eq!(
+            clock.reads(),
+            1,
+            "the one reading is taken before the fault"
+        );
+        connection
+            .execute_batch("DROP TRIGGER a_fault")
+            .expect("the fault is gone");
+
+        issue(None).expect("the control: the share issues once no fault is set");
+        assert_eq!(
+            stored(&path, share.grant.grant_id).map(|point| point.boot_ms),
+            Some(60_000)
+        );
+    }
+
+    /// The wall of the decision does not enter the stored reading: three shares of one span, one
+    /// counter and three different walls store one reading.
+    #[test]
+    fn the_stored_reading_does_not_depend_on_the_wall_of_the_decision() {
+        let temp = tempfile::tempdir().expect("a directory");
+        let path = temp.path().join("registry.db");
+        let store = GrantDirectory::open(&path).expect("the store");
+        let clock = SetClock::at(90_000);
+        let mut readings = Vec::new();
+        for (number, wall) in [(2_u8, 166_000_u64), (3, 100_000), (4, 0)] {
+            let (share, preview) = a_share_of_no_parent(number, 0x90 + number, wall);
+            store
+                .issue_shared(
+                    &share,
+                    &preview,
+                    issuer(),
+                    NOW_MS,
+                    &boot_in(&clock, 7),
+                    Some(30_000),
+                    || Ok(()),
+                )
+                .expect("a share");
+            let point = stored(&path, share.grant.grant_id).expect("a point");
+            assert_eq!(point.wall_ms, wall, "the point holds the decision's wall");
+            readings.push(point.boot_ms);
+        }
+        assert_eq!(
+            readings, [60_000; 3],
+            "the counter less the span, whatever the wall"
+        );
+    }
+
+    /// The state of the grant a share delegates from, for a case of the rule that bounds a reach.
+    struct Parent {
+        /// The parent's own history cursor; none is the moment it was activated, 1,000.
+        bound: Option<u64>,
+        /// The point the parent holds.
+        point: Option<StartPoint>,
+        /// A boot the record holds before the case's own.
+        earlier_boot: Option<u64>,
+    }
+
+    struct Delegated {
+        _directory: tempfile::TempDir,
+        path: PathBuf,
+        parent: GrantId,
+        child: GrantId,
+    }
+
+    /// Issues a share under a root grant in the state `parent` describes, in the boot 7 at a
+    /// reading of 9,000, with a span of 8,000: the reading less the span is 1,000.
+    fn issued_under(parent: &Parent) -> Delegated {
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = directory.path().join("registry.db");
+        let store = GrantDirectory::open(&path).expect("the store");
+        let mut root = the_root();
+        root.grant.history.lower_bound_ms = parent.bound.map_or_else(Nullable::null, |bound| {
+            Nullable::some(TimestampMs::new(bound))
+        });
+        store.issue(&root, || Ok(())).expect("the root");
+        let connection = Connection::open(&path).expect("the registry opens");
+        if let Some(epoch) = parent.earlier_boot {
+            connection
+                .execute(
+                    "INSERT INTO boots (boot_epoch, high_ms, spoiled) VALUES (?1, 5000, 0)",
+                    params![epoch.to_be_bytes().as_slice()],
+                )
+                .expect("the earlier boot");
+        }
+        if let Some(point) = parent.point {
+            point
+                .write(&connection, root.grant.grant_id.get().as_bytes())
+                .expect("the parent's point");
+        }
+        let clock = SetClock::at(9_000);
+        let (share, preview) = a_share(root.grant.grant_id, 2, 0x91);
+        store
+            .issue_shared(
+                &share,
+                &preview,
+                issuer(),
+                NOW_MS,
+                &boot_in(&clock, 7),
+                Some(8_000),
+                || Ok(()),
+            )
+            .expect("the share");
+        Delegated {
+            _directory: directory,
+            path,
+            parent: root.grant.grant_id,
+            child: share.grant.grant_id,
+        }
+    }
+
+    /// A share under a parent reaches back as far as the parent's own rule serves it, and no
+    /// further: the floor is the parent's reading in the same boot, and a parent that is not served
+    /// the reading of the issue, or is in another boot, gives no reach. The reading at the issue is
+    /// 9,000 and the span takes it to 1,000.
+    #[test]
+    fn a_delegated_share_reaches_back_only_as_far_as_its_parent_is_served() {
+        let same = |boot_ms: u64, wall_ms: u64| StartPoint {
+            wall_ms,
+            boot_epoch: BootEpoch::new(7),
+            boot_ms,
+        };
+        let parent =
+            |bound: Option<u64>, point: Option<StartPoint>, earlier_boot: Option<u64>| Parent {
+                bound,
+                point,
+                earlier_boot,
+            };
+        // The row of the design, the parent, the reading the child stores, and whether the child
+        // got a reach.
+        let rows = [
+            (
+                "row 1: the same boot, a point at 5,000",
+                parent(None, Some(same(5_000, 2_000)), None),
+                5_000,
+                true,
+            ),
+            (
+                "row 2: the same boot, a reach of its own at 3,000",
+                parent(None, Some(same(3_000, 2_000)), None),
+                3_000,
+                true,
+            ),
+            (
+                "row 3: the same boot, a point at 8,500",
+                parent(None, Some(same(8_500, 2_000)), None),
+                8_500,
+                true,
+            ),
+            (
+                "row 4: a tie with the reading of the issue",
+                parent(None, Some(same(9_000, 2_000)), None),
+                9_000,
+                false,
+            ),
+            (
+                "row 5: an earlier known boot, its reading above the span's",
+                parent(
+                    None,
+                    Some(StartPoint {
+                        wall_ms: 2_000,
+                        boot_epoch: BootEpoch::new(6),
+                        boot_ms: 5_000,
+                    }),
+                    Some(6),
+                ),
+                9_000,
+                false,
+            ),
+            (
+                "row 6, as the first part has it: a cursor of 0 is probed like any other",
+                parent(Some(0), Some(same(5_000, 2_000)), None),
+                5_000,
+                true,
+            ),
+            (
+                "row 7: a parent with no point",
+                parent(None, None, None),
+                9_000,
+                false,
+            ),
+            (
+                "row 7: a parent whose boot the record does not hold",
+                parent(
+                    None,
+                    Some(StartPoint {
+                        wall_ms: 2_000,
+                        boot_epoch: BootEpoch::new(5),
+                        boot_ms: 5_000,
+                    }),
+                    None,
+                ),
+                9_000,
+                false,
+            ),
+            (
+                "row 8: a bound later than the parent's point's wall, in the parent's boot at 5,000",
+                parent(Some(2_000), Some(same(5_000, 1_500)), None),
+                9_000,
+                false,
+            ),
+        ];
+        for (name, state, stores, reached) in rows {
+            let bound = state.bound.unwrap_or(1_000);
+            let delegated = issued_under(&state);
+            assert_eq!(
+                stored(&delegated.path, delegated.child).map(|point| point.boot_ms),
+                Some(stores),
+                "{name}"
+            );
+            if !reached {
+                continue;
+            }
+            // Whatever the child is served, its parent is served.
+            let connection = Connection::open(&delegated.path).expect("the registry opens");
+            let boots = Recorded(&connection);
+            let child = stored(&delegated.path, delegated.child).expect("the child's point");
+            let held = stored(&delegated.path, delegated.parent).expect("the parent's point");
+            for ms in 0..=9_000 {
+                let stamped = stamp(7, ms);
+                if admit(1_000, Some(&child), Some(&stamped), &boots).is_ok() {
+                    assert_eq!(
+                        admit(bound, Some(&held), Some(&stamped), &boots),
+                        Ok(()),
+                        "{name}: the child is served {ms} and its parent is not"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A boot that repeats an earlier identity above its recorded high is not found, and a span
+    /// share issued in it stores the reading less the span. A text of the later boot inside the
+    /// span is served and one beyond it is withheld. A text of the earlier boot's tail, which the
+    /// store cannot tell from the later boot's, is served when it is above the stored reading: the
+    /// reason a share for a session whose worker the host has not reached is refused elsewhere.
+    #[test]
+    fn a_span_share_in_a_boot_that_repeats_an_identity_stores_the_reading_less_the_span() {
+        let temp = tempfile::tempdir().expect("a directory");
+        let path = temp.path().join("registry.db");
+        let store = GrantDirectory::open(&path).expect("the store");
+        let e = 7;
+        // Boot A: the epoch E, a recorded high of 60,000.
+        let clock = SetClock::at(60_000);
+        store
+            .start_points_at_start(&boot_in(&clock, e), NOW_MS)
+            .expect("A's start");
+        // The machine restarts and the identity repeats: B's first sample is 70,000, not below
+        // the high, so nothing is spoiled.
+        clock.set(70_000);
+        let observed = store
+            .start_points_at_start(&boot_in(&clock, e), NOW_MS)
+            .expect("B's start");
+        assert_eq!(observed.state, BootState::Known(1));
+        assert!(observed.newly_spoiled.is_none(), "nothing is found");
+        // A share with a span of 30,000, issued at 120,000.
+        clock.set(120_000);
+        let (share, preview) = a_share_of_no_parent(2, 0x91, 1_000);
+        store
+            .issue_shared(
+                &share,
+                &preview,
+                issuer(),
+                NOW_MS,
+                &boot_in(&clock, e),
+                Some(30_000),
+                || Ok(()),
+            )
+            .expect("the share");
+        let point = stored(&path, share.grant.grant_id).expect("a point");
+        assert_eq!(point.boot_ms, 90_000, "the reading less the span");
+        let connection = Connection::open(&path).expect("the registry opens");
+        let boots = Recorded(&connection);
+        let served = |ms: u64| admit(0, Some(&point), Some(&stamp(e, ms)), &boots);
+        assert_eq!(served(95_000), Ok(()), "a text of the later boot, inside");
+        assert_eq!(
+            served(80_000),
+            Err(Withheld::BeforeHistoryBound),
+            "a text of the later boot, beyond the span"
+        );
+        assert_eq!(
+            served(100_000),
+            Ok(()),
+            "the earlier boot's tail text is served by the store alone"
+        );
+        assert_eq!(
+            served(75_000),
+            Err(Withheld::BeforeHistoryBound),
+            "and one below the stored reading is not"
+        );
+    }
+
+    /// A spoiled boot takes the points of its epoch away, and the start after it in a boot the host
+    /// can tell apart gives a parent and the child it delegated to one true reading. The child
+    /// keeps no reach, and the texts made between the child's lowered reading and the new point
+    /// stay withheld.
+    #[test]
+    fn a_spoiled_boot_re_points_a_parent_and_its_child_with_one_true_reading_and_no_reach() {
+        let temp = tempfile::tempdir().expect("a directory");
+        let path = temp.path().join("registry.db");
+        let store = GrantDirectory::open(&path).expect("the store");
+        let root = the_root();
+        store.issue(&root, || Ok(())).expect("the root");
+        let (e, e_c) = (7, 9);
+        let clock = SetClock::at(1_000);
+        // A: the boot E at 1,000 gives the root its point; a share issued at 1,800 under it asks
+        // for a reach, and is redeemed in the same boot.
+        store
+            .start_points_at_start(&boot_in(&clock, e), NOW_MS)
+            .expect("A's start");
+        clock.set(1_800);
+        let (share, preview) = a_share(root.grant.grant_id, 2, 0x91);
+        store
+            .issue_shared(
+                &share,
+                &preview,
+                issuer(),
+                NOW_MS,
+                &boot_in(&clock, e),
+                Some(1_700),
+                || Ok(()),
+            )
+            .expect("a share with a span");
+        store
+            .redeem(
+                preview.invitation_id,
+                share.grant.recipient_device_id,
+                NOW_MS,
+                &boot_in(&clock, e),
+                || Ok(()),
+                None,
+            )
+            .expect("redeemed in A");
+        let parent_before = stored(&path, root.grant.grant_id).expect("the root's point");
+        let child_before = stored(&path, share.grant.grant_id).expect("the child's point");
+        assert_eq!(parent_before.boot_epoch, BootEpoch::new(e));
+        assert_eq!(child_before.boot_epoch, BootEpoch::new(e));
+        assert!(
+            child_before.boot_ms >= parent_before.boot_ms,
+            "a child's reach is not below its parent's point"
+        );
+
+        // C1: the boot E_c at 3,000, recorded after E.
+        clock.set(3_000);
+        store
+            .start_points_at_start(&boot_in(&clock, e_c), NOW_MS)
+            .expect("C1's start");
+        // B: E again at 1,900, above E's high of 1,800, so only the ordinal test finds it.
+        clock.set(1_900);
+        let observed = store
+            .start_points_at_start(&boot_in(&clock, e), NOW_MS)
+            .expect("B's start");
+        assert_eq!(observed.state, BootState::Spoiled, "B repeats E");
+        // C2: E_c again at 3,500, a reading above C1's high.
+        clock.set(3_500);
+        store
+            .start_points_at_start(&boot_in(&clock, e_c), NOW_MS + 5)
+            .expect("C2's start");
+        for (who, grant) in [
+            ("the root", root.grant.grant_id),
+            ("the child", share.grant.grant_id),
+        ] {
+            let point = stored(&path, grant).expect("C2's pass gives the grant a point");
+            assert_eq!(
+                point.boot_epoch,
+                BootEpoch::new(e_c),
+                "{who}: in the known boot"
+            );
+            assert_eq!(point.boot_ms, 3_500, "{who}: at C2's true reading");
+        }
+        let connection = Connection::open(&path).expect("the registry opens");
+        let boots = Recorded(&connection);
+        let child = stored(&path, share.grant.grant_id).expect("the child's point");
+        assert_eq!(
+            admit(0, Some(&child), Some(&stamp(e_c, 3_600)), &boots),
+            Ok(())
+        );
+        for (what, stamped) in [
+            ("a tie", stamp(e_c, 3_500)),
+            (
+                "a text of C1 made between its start and C2's point",
+                stamp(e_c, 3_200),
+            ),
+            (
+                "a text of the spoiled boot above the child's lowered reading",
+                stamp(e, 1_500),
+            ),
+            (
+                "a text of the spoiled boot, however late it reads",
+                stamp(e, 9_000),
+            ),
+        ] {
+            assert!(
+                admit(0, Some(&child), Some(&stamped), &boots).is_err(),
+                "{what} is withheld"
+            );
+        }
     }
 }
 
@@ -7682,6 +8338,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
                 issuer,
                 NOW_MS,
                 &boot_in(&clock, e),
+                None,
                 || Ok(()),
             )
             .expect("a share issued in A");
@@ -7731,6 +8388,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
                 issuer,
                 NOW_MS,
                 &boot_in(&clock, e),
+                None,
                 || Ok(()),
             )
             .expect("a share issued in B commits");
@@ -7868,6 +8526,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
                 DeviceId::new(an_id(0xf0)),
                 NOW_MS,
                 &boot_in(&clock, e),
+                None,
                 || Ok(()),
             )
             .expect("the share is issued");
