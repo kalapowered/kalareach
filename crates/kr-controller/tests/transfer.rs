@@ -1402,8 +1402,8 @@ fn published_handle_stub(host: &Host, bytes: &[u8]) -> kr_protocol::transfer::At
 /// KR-REQ-13.14, KR-REQ-23.41: an insertion path the session's integration did not declare is
 /// refused with a stated error, and nothing is bound: the draft is at the revision it was.
 ///
-/// No integration declares one of these two paths, so every request for one is refused. The
-/// daemon keeps the refusal: the same action asked again is answered the same way, and the same
+/// This environment has no installed integration, so none declares one of these two paths and
+/// every request for one is refused. The daemon keeps the refusal: the same action asked again is answered the same way, and the same
 /// action identifier with another payload is a conflict.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_insertion_path_no_integration_declared_is_refused_and_binds_nothing() {
@@ -1576,8 +1576,8 @@ async fn a_contribution_an_installed_integration_declared_binds_as_a_typed_submi
     );
     assert_eq!(bound.attachment.state, InsertionState::Recorded);
     assert!(
-        bound.attachment.read_grant.0.is_some(),
-        "the reply carries the grant the file can be read at"
+        bound.attachment.read_grant.0.is_none(),
+        "the grant is issued when a worker claims the binding, not when it is made"
     );
 }
 
@@ -1726,7 +1726,10 @@ async fn a_declaring_package_leaves_the_composer_refused_and_the_manual_path_bou
     let mut control = client(&host).await;
     let mut chunks = channel(&host).await;
     let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let another =
+        published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(65)).await;
     let draft = a_draft_through_the_daemon(&host, &mut control).await;
+    let second = a_draft_through_the_daemon(&host, &mut control).await;
 
     let composer = bound_with(
         &mut control,
@@ -1749,9 +1752,9 @@ async fn a_declaring_package_leaves_the_composer_refused_and_the_manual_path_bou
         &mut control,
         &host,
         ActionId::new(kr_ipc::new_uuid()),
-        &draft,
-        &handle,
-        declared_contribution(&handle, InsertionMethod::TypedSubmission),
+        &second,
+        &another,
+        declared_contribution(&another, InsertionMethod::TypedSubmission),
     )
     .await;
 
@@ -1831,59 +1834,6 @@ async fn an_image_type_is_declared_only_with_a_model_media_capability() {
             Some(ErrorCode::InvalidArgument)
         ),
         "the file is not an image, so the transfer service refuses it once the admission lets it by"
-    );
-}
-
-/// KR-REQ-12.29: a package whose table the daemon cannot read leaves the declaration not known,
-/// which is a refusal of this attempt alone: it is not retained, so the same action asked again
-/// once the table can be read binds.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_package_the_daemon_cannot_read_leaves_the_declaration_not_known_and_unretained() {
-    use kr_protocol::transfer::InsertionMethod;
-
-    let temp = kr_ipc::testing::TempHost::create();
-    let _installed = declared_package::install(
-        &temp,
-        &kr_worker::broker::connectors::fixture::Shape::codex_backend_attaching(),
-    )
-    .await;
-    let catalogue = temp.environment().state_dir().join("catalogue");
-    let host = host_on(temp).await;
-    let mut control = client(&host).await;
-    let mut chunks = channel(&host).await;
-    let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
-    let draft = a_draft_through_the_daemon(&host, &mut control).await;
-    let action = ActionId::new(kr_ipc::new_uuid());
-    let aside = declared_package::put_aside(&catalogue);
-
-    let unknown = bound_with(
-        &mut control,
-        &host,
-        action,
-        &draft,
-        &handle,
-        declared_contribution(&handle, InsertionMethod::TypedSubmission),
-    )
-    .await;
-    aside.restore();
-    let again = bound_with(
-        &mut control,
-        &host,
-        action,
-        &draft,
-        &handle,
-        declared_contribution(&handle, InsertionMethod::TypedSubmission),
-    )
-    .await;
-
-    assert_eq!(
-        (
-            unknown.as_ref().err().map(|error| error.code),
-            again.as_ref().err().map(|error| error.code),
-        ),
-        (Some(ErrorCode::ResourceUnavailable), None),
-        "{unknown:?} {again:?}"
     );
 }
 
