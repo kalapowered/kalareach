@@ -6,6 +6,7 @@
 //! daemon started on the environment afterwards computes admissions that hold it. The package is
 //! published for Linux and macOS, so a suite that includes this module runs on Unix hosts.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kr_plugin_catalogue::transport::RepositoryTransport;
@@ -113,4 +114,65 @@ pub async fn install(temp: &kr_ipc::testing::TempHost, shape: &fixture::Shape) -
     Installed {
         _generation_home: generation_home,
     }
+}
+
+/// The connector tables a catalogue under `catalogue` holds an extracted copy of, each moved
+/// aside, so that a read of the package cannot find its table.
+#[derive(Debug)]
+pub struct Aside {
+    moved: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Aside {
+    /// Puts every table back where it was.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a table cannot be moved back.
+    pub fn restore(self) {
+        for (table, aside) in self.moved {
+            std::fs::rename(&aside, &table).expect("the table is put back");
+        }
+    }
+}
+
+/// Moves aside the connector table of each package that `catalogue` holds extracted next to its
+/// manifest.
+///
+/// # Panics
+///
+/// Panics when the catalogue's directories cannot be read or a table cannot be moved.
+#[must_use]
+pub fn put_aside(catalogue: &Path) -> Aside {
+    fn tables(directory: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(directory).expect("a readable directory") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                tables(&path, found);
+            } else if path
+                .file_name()
+                .is_some_and(|name| name == "connector.json")
+                && path
+                    .parent()
+                    .is_some_and(|package| package.join("plugin.json").is_file())
+            {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    tables(catalogue, &mut found);
+    assert!(
+        !found.is_empty(),
+        "the catalogue holds the installed package's table"
+    );
+    let moved = found
+        .into_iter()
+        .map(|table| {
+            let aside = table.with_file_name("connector.json.aside");
+            std::fs::rename(&table, &aside).expect("the table is moved aside");
+            (table, aside)
+        })
+        .collect();
+    Aside { moved }
 }

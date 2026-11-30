@@ -1914,6 +1914,72 @@ async fn a_completed_typed_binding_is_answered_from_its_record_after_the_declara
     );
 }
 
+/// KR-REQ-12.29: a package that the admissions in force name and that the daemon cannot read leaves
+/// the declaration not known, which is a refusal of this attempt alone: it is not retained, so the
+/// same action asked again once the package can be read binds.
+///
+/// The admissions are computed first, by a read of the plugin list, so that the table of the
+/// package is gone after they were and before the daemon reads the package for the first time.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_package_the_daemon_cannot_read_leaves_the_declaration_not_known_and_unretained() {
+    use kr_protocol::transfer::InsertionMethod;
+
+    let temp = kr_ipc::testing::TempHost::create();
+    let _installed = declared_package::install(
+        &temp,
+        &kr_worker::broker::connectors::fixture::Shape::codex_backend_attaching(),
+    )
+    .await;
+    let catalogue = temp.environment().state_dir().join("catalogue");
+    let host = host_on(temp).await;
+    let mut control = client(&host).await;
+    let mut chunks = channel(&host).await;
+    let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let draft = a_draft_through_the_daemon(&host, &mut control).await;
+    let action = ActionId::new(kr_ipc::new_uuid());
+    let listed = control
+        .request(
+            Method::PluginList,
+            &kr_protocol::catalogue::PluginListParams {
+                environment_id: host.environment_id,
+            },
+        )
+        .await
+        .expect("the call reaches the daemon");
+    let aside = declared_package::put_aside(&catalogue);
+
+    let unknown = bound_with(
+        &mut control,
+        &host,
+        action,
+        &draft,
+        &handle,
+        declared_contribution(&handle, InsertionMethod::TypedSubmission),
+    )
+    .await;
+    aside.restore();
+    let again = bound_with(
+        &mut control,
+        &host,
+        action,
+        &draft,
+        &handle,
+        declared_contribution(&handle, InsertionMethod::TypedSubmission),
+    )
+    .await;
+
+    assert_eq!(
+        (
+            listed.as_ref().err().map(|error| error.code),
+            unknown.as_ref().err().map(|error| error.code),
+            again.as_ref().err().map(|error| error.code),
+        ),
+        (None, Some(ErrorCode::ResourceUnavailable), None),
+        "{listed:?} {unknown:?} {again:?}"
+    );
+}
+
 /// KR-REQ-24.09: the daemon's own expiry sweep runs against the archive's view of its sessions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_daemon_sweeps_under_the_archives_view_of_its_sessions() {
