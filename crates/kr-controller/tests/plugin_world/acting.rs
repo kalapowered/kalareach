@@ -5,15 +5,22 @@
 //!
 //! What the world replaces, which a shipped worker gets another way:
 //!
-//! * the worker's program: this test process is the worker the daemon started;
-//! * the binding: the instance, the binding, its grants, the instance's capability records, the
-//!   readings the connector spells and the declared actions are set with calls that exist only
-//!   under the `testing` feature, where a package a person installed is bound from the catalogue;
-//!   the component is registered on a connection of the test's own, or by the worker's own link
-//!   where a start says so;
-//! * the connection: the broker takes a native connection and a dispatch over a socket pair that
-//!   the test makes, where a gateway run admits a launched program's connection and binds the
-//!   dispatch;
+//! * the worker's program: this test process is the worker the daemon started, and an empty file
+//!   stands in for the worker's program where the daemon looks for the plugin host beside it;
+//! * the binding: the test sets the instance, the binding and its grants, the instance's capability
+//!   records, the installed tables and what the connector spells, and the declared actions, where
+//!   a package a person installed is bound from the catalogue. Of the calls that set them,
+//!   `bind_descriptor`, `pin_reading` and `ship_component` exist only under the `testing`
+//!   feature; the others are every build's. The component is registered on a connection of the
+//!   test's own, or by the worker's own link where a start says so;
+//! * the connection: the broker takes a native connection (`open_native_connection`, which exists
+//!   only under the `testing` feature) and a dispatch over an in-process pipe that the test
+//!   makes, where a gateway run admits a launched program's connection and binds the dispatch;
+//! * the plugin host's epoch: a start holds it still with `--hold-epoch`, a flag that exists only
+//!   under the `testing` feature, so that a loaded machine cannot end a call at its deadline; a
+//!   start that needs the host's deadline lets the epoch run;
+//! * the worker's clock: a start may put a manual one in its place (`on_clock`, which exists only
+//!   under the `testing` feature), so that an action's own deadline does not pass while it waits;
 //! * the upstream: a scripted peer that records the frames the worker writes and answers them as a
 //!   vendor's server would.
 
@@ -385,7 +392,7 @@ impl Acting {
             )
             .expect("the actions are registered");
 
-        // The production transport over a socket pair, and a scripted peer that records what it
+        // The production transport over in-process pipes, and a scripted peer that records what it
         // is written and answers every request.
         let (rich_table, reading) = if options.templated {
             let hole = |name: &str| serde_json::json!({ "$": name });

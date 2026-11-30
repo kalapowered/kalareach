@@ -4,13 +4,20 @@
 //!
 //! What the world replaces, which a shipped worker gets another way:
 //!
-//! * the worker's program: this test process is the worker the daemon started;
-//! * the binding: the instances, the bindings, their grants and streams, and the component each
-//!   ships are set with calls that exist only under the `testing` feature, where a package a person
-//!   installed is bound from the catalogue;
-//! * the connection: the broker takes a native connection and a dispatch over a socket pair that
-//!   the test makes, where a gateway run admits a launched program's connection and binds the
-//!   dispatch;
+//! * the worker's program: this test process is the worker the daemon started, and an empty file
+//!   stands in for the worker's program where the daemon looks for the plugin host beside it;
+//! * the binding: the test sets the instances, the bindings and their grants and streams, the
+//!   installed tables and what the connector spells, the declared actions of a binding that
+//!   answers, the decoding trust a binding is given, and the component each ships, where a package
+//!   a person installed is bound from the catalogue. Of the calls that set them, `bind_descriptor`,
+//!   `grant_streams`, `pin_reading` and `ship_component` exist only under the `testing` feature;
+//!   the others are every build's;
+//! * the connection: the broker takes a native connection (`open_native_connection`, which exists
+//!   only under the `testing` feature) and a dispatch over in-process pipes that the test makes,
+//!   where a gateway run admits a launched program's connection and binds the dispatch;
+//! * the plugin host's epoch: a start holds it still with `--hold-epoch`, a flag that exists only
+//!   under the `testing` feature, so that a loaded machine cannot end a call at its deadline; a
+//!   case that needs the host's deadline lets the epoch run;
 //! * the upstream: a scripted peer behind the production gateway transport, which records what the
 //!   worker writes, answers a request of the native terminal, and sends whatever frame a case asks
 //!   it to; and the native terminal at the other end of that transport, which reads every frame
@@ -411,7 +418,7 @@ pub struct Connection {
 }
 
 /// Pins an instance's table and reading, authenticates its native connection with `credential`, and
-/// carries the production transport over two socket pairs for it.
+/// carries the production transport over two in-process pipes for it.
 fn connect(
     hosted: &Hosted,
     instance: ApplicationInstanceId,
@@ -672,7 +679,7 @@ impl Observing {
                 .expect("the binding ships its component");
         }
 
-        // The production transport over two socket pairs for each instance: the upstream's, which a
+        // The production transport over two in-process pipes for each instance: the upstream's, which a
         // case sends frames into and which answers the terminal's requests, and the native
         // terminal's, which collects every frame the worker forwards to it.
         let Connection {

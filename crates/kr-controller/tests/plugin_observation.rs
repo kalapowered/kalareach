@@ -10,13 +10,20 @@
 //! What the world replaces, which a shipped worker gets another way:
 //!
 //! * the worker's program: this test process is the worker the daemon started, with its own
-//!   journal, broker and pseudo-terminal session;
-//! * the binding: the instance, each binding, its grants and streams, and the component it ships
-//!   are set with calls that exist only under the `testing` feature, where a package a person
-//!   installed is bound from the catalogue;
-//! * the connection: the broker takes a native connection and a dispatch over a socket pair that
-//!   the test makes, where a gateway run admits a launched program's connection and binds the
-//!   dispatch;
+//!   journal, broker and pseudo-terminal session, and an empty file stands in for the worker's
+//!   program where the daemon looks for the plugin host beside it;
+//! * the binding: the test sets the instance, each binding and its grants and streams, the
+//!   installed tables and what the connector spells, the declared actions of a binding that
+//!   answers, the decoding trust a binding is given, and the component it ships, where a package a
+//!   person installed is bound from the catalogue. Of the calls that set them, `bind_descriptor`,
+//!   `grant_streams`, `pin_reading` and `ship_component` exist only under the `testing` feature;
+//!   the others are every build's;
+//! * the connection: the broker takes a native connection (`open_native_connection`, which exists
+//!   only under the `testing` feature) and a dispatch over in-process pipes that the test makes,
+//!   where a gateway run admits a launched program's connection and binds the dispatch;
+//! * the plugin host's epoch: a start holds it still with `--hold-epoch`, a flag that exists only
+//!   under the `testing` feature, so that a loaded machine cannot end a call at its deadline; a
+//!   case that needs the host's deadline lets the epoch run;
 //! * the upstream: a scripted peer behind the production gateway transport that sends the frames a
 //!   case asks it to, and a native terminal on the other end that reads everything the worker
 //!   forwards to it.
@@ -371,8 +378,11 @@ async fn kr_req_11_39_the_terminal_drains_and_is_answered_while_the_runtime_has_
 ///
 /// KR-REQ-27.05, plugin timeouts: this case shows that a component that never returns from an
 /// observation is ended by the runtime's allowance for the call, the deadline or the fuel, whichever
-/// comes first, and that the report is the runtime's allowance report and not a trap. Not claimed:
-/// which of the two ended it, and a shipped package's route (the binding is made by the test).
+/// comes first, and that the report is the runtime's allowance report and not a trap. The evidence
+/// ran on Linux only. Not claimed: which of the two ended it; a shipped package's route (the
+/// binding is made by the test); and Windows, where a shipped worker opens the gateway transport
+/// that this case sends its frame through only on Unix, so a connector's frames do not reach a
+/// component the way this case sends them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_11_38_an_observation_that_never_returns_is_stopped_by_its_bound_and_the_binding_goes_on()
  {
