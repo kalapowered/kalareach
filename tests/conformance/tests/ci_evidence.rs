@@ -179,6 +179,49 @@ fn position_of_tool(job: &str, tool: &str) -> Option<usize> {
         .position(|step| step.lines().any(|line| starts(line, tool)))
 }
 
+/// Where in the job's steps this step, given whole as `steps_of` gives it, stands.
+fn position_of_step(job: &str, step: &str) -> Option<usize> {
+    steps_of(job).iter().position(|candidate| candidate == step)
+}
+
+/// The command of the macOS job's Test step, which the three test legs share.
+const TEST_TOOL: &str = "cargo test --locked ${{ matrix.packages }} --no-fail-fast --";
+
+/// The command that builds the programs a macOS test leg's suites start.
+const PROGRAM_BUILD: &str =
+    "cargo build --locked --workspace --exclude kr-sync-integration --examples";
+
+/// The entries of the macOS job's matrix, by their `part`: the three legs that divide the
+/// workspace's tests between them and the demonstrations.
+const MACOS_PARTS: [&str; 4] = ["demonstrations", "tests-1", "tests-2", "tests-3"];
+
+/// The step of the macOS job that builds the programs of the test leg `leg`: the one step that
+/// runs [`PROGRAM_BUILD`] under a condition that names this leg, and not the first step that runs
+/// the shared command, which belongs to whichever leg comes first.
+fn program_build_of(macos: &str, leg: &str) -> String {
+    let own = compact(&format!(
+        "${{{{ !cancelled() && matrix.part == '{leg}' }}}}"
+    ));
+    let mut held: Vec<String> = steps_running(macos, PROGRAM_BUILD)
+        .into_iter()
+        .filter(|step| step_condition(step) == Some(own.clone()))
+        .collect();
+    assert_eq!(
+        held.len(),
+        1,
+        "one step of the {leg} leg runs {PROGRAM_BUILD}"
+    );
+    held.remove(0)
+}
+
+/// The `part` of each entry of the macOS job's matrix, in sorted order, so that an entry named twice
+/// shows twice.
+fn sorted_macos_parts(macos: &str) -> Vec<String> {
+    let mut parts = legs(macos);
+    parts.sort();
+    parts
+}
+
 /// The value a key has at `indent` in `text`, without the trailing comment, if it has one.
 fn value_at(text: &str, indent: usize, name: &str) -> Option<String> {
     text.lines().find_map(|line| {
@@ -795,18 +838,13 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
         }
     }
 
-    // The macOS job's three test legs hold the workspace's packages once between them: all three
-    // legs are in the matrix, and the checks of the division run in one step, not disabled, under
-    // the Test step's own condition and before the Test step, so that removing a leg or the checks
-    // cannot leave packages that run in no leg and still pass.
+    // The macOS job's three test legs hold the workspace's packages once between them: the matrix
+    // has exactly the four legs it is meant to have (the case for that follows this one), and the
+    // checks of the division run in one step, not disabled, under the Test step's own condition and
+    // before the Test step, so that removing a leg or the checks cannot leave packages that run in
+    // no leg and still pass.
     let macos = job(&workflow, "macos");
-    for leg in ["tests-1", "tests-2", "tests-3"] {
-        assert!(
-            legs(&macos).iter().any(|part| part == leg),
-            "the macos job's matrix has no {leg} leg"
-        );
-    }
-    let test_tool = "cargo test --locked ${{ matrix.packages }} --no-fail-fast --";
+    let test_tool = TEST_TOOL;
     for tool in [
         "python3 scripts/check-macos-test-division.py self-test",
         "python3 scripts/check-macos-test-division.py check --locked",
@@ -833,11 +871,14 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
         );
     }
 
-    // Each leg builds the programs its suites start, before its Test step, by the form that gives
-    // them the features of the whole workspace's one step: every member's development
-    // dependencies (`--workspace --examples`), and each program named, so that one a missing
-    // feature leaves out fails the step.
+    // Each leg builds each program that its suites start and that its own Test step does not build
+    // (a Test step builds the programs of the packages it names, and no others), before the Test
+    // step, by the form that gives them the features of the whole workspace's one step: every
+    // member's development dependencies (`--workspace --examples`), and each program named, so
+    // that one a missing feature leaves out fails the step.
     for (leg, programs) in [
+        // The worker, the plugin host and the Codex stand-ins are the controller's suites' and
+        // the forwarder is the gateway suites'.
         (
             "tests-1",
             &[
@@ -845,8 +886,11 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
                 "--bin kr-plugin-host ",
                 "--bin codex-stand-in ",
                 "--bin codex-stand-in-newer ",
+                "--bin kr-hook ",
             ][..],
         ),
+        // The update harness of `kr-cli` takes the plugin host and the description process from
+        // beside its test program, with the forwarder, the worker and the held controller.
         (
             "tests-2",
             &[
@@ -854,9 +898,13 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
                 "--bin kr-controller-held ",
                 "--bin kr-stub-inference ",
                 "--bin kr-hook ",
+                "--bin kr-manager-stand-in ",
+                "--bin kr-plugin-host ",
+                "--bin kr-describe-inference ",
             ][..],
         ),
-        // The third leg's packages come from both of the others, so it builds the programs of both.
+        // The third leg's packages come from both of the others, so it builds the programs of both,
+        // and the command-line program that the shell integration's install suite starts.
         (
             "tests-3",
             &[
@@ -869,28 +917,19 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
                 "--bin kr-stub-inference ",
                 "--bin kr-hook ",
                 "--bin kr-manager-stand-in ",
+                "--bin kr ",
             ][..],
         ),
     ] {
-        let build = "cargo build --locked --workspace --exclude kr-sync-integration --examples";
-        let held: Vec<String> = steps_running(&macos, build)
-            .into_iter()
-            .filter(|step| {
-                step_condition(step)
-                    == Some(compact(&format!(
-                        "${{{{ !cancelled() && matrix.part == '{leg}' }}}}"
-                    )))
-            })
-            .collect();
-        assert_eq!(held.len(), 1, "one step of the {leg} leg runs {build}");
+        let build = program_build_of(&macos, leg);
         assert!(
-            !is_disabled(&held[0]),
+            !is_disabled(&build),
             "the {leg} leg's program build is disabled"
         );
         // Each flag ends in a space, so that a name that begins another is not taken for it.
         let words = format!(
             "{} ",
-            held[0].split_whitespace().collect::<Vec<_>>().join(" ")
+            build.split_whitespace().collect::<Vec<_>>().join(" ")
         );
         for program in programs {
             assert!(
@@ -902,12 +941,6 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
         assert!(
             !words.contains(" --features ") && !words.contains(" -p "),
             "the {leg} leg's program build narrows the features or the packages the form gives"
-        );
-        assert!(
-            position_of_tool(&macos, build)
-                .zip(position_of_tool(&macos, test_tool))
-                .is_some_and(|(built, test)| built < test),
-            "the {leg} leg's program build comes after the Test step"
         );
     }
 
@@ -1188,6 +1221,63 @@ fn commands_of(step: &str) -> Option<Vec<&str>> {
             .map(|line| line.strip_prefix("          ").unwrap_or(line))
             .collect(),
     )
+}
+
+/// The macOS job's matrix is exactly four entries, each once: the three legs that divide the
+/// workspace's tests and the demonstrations. A count of at least three lets a matrix without the
+/// demonstrations pass, and one with a leg more runs a leg that the division does not account for.
+#[test]
+fn the_macos_job_runs_exactly_the_four_legs_it_is_meant_to_have() {
+    let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
+        .expect("the landing workflow");
+    assert_eq!(
+        sorted_macos_parts(&job(&workflow, "macos")),
+        MACOS_PARTS,
+        "the macOS job's matrix is not the four entries it is meant to have, each once"
+    );
+}
+
+/// Each test leg's own program build comes before the Test step. The step is the leg's own, found
+/// by its condition: the first step that runs the shared build command is the first leg's, and
+/// says nothing of where another leg's build stands.
+#[test]
+fn each_macos_test_legs_own_program_build_comes_before_its_test_step() {
+    let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
+        .expect("the landing workflow");
+    let macos = job(&workflow, "macos");
+    let test = position_of_tool(&macos, TEST_TOOL).expect("the macOS job has a Test step");
+    for leg in ["tests-1", "tests-2", "tests-3"] {
+        let build = program_build_of(&macos, leg);
+        assert!(
+            position_of_step(&macos, &build).is_some_and(|built| built < test),
+            "the {leg} leg's program build comes after the Test step"
+        );
+    }
+}
+
+/// The registry holds the crates of every target before the Test step on each leg whose suites
+/// resolve a package offline for a target this runner does not build: `kr-cli`'s retained-surface
+/// reading (`tests-2`) and the release crate's check of the companion bundle workflow (`tests-3`),
+/// which asks `cargo tree --offline` for the Windows target. A macOS build downloads no crate of
+/// that target, and a run that starts with no cache entry has none in the registry.
+#[test]
+fn each_macos_test_leg_that_resolves_a_package_offline_fetches_every_targets_crates_first() {
+    let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
+        .expect("the landing workflow");
+    let macos = job(&workflow, "macos");
+    let steps = steps_of(&macos);
+    let test = position_of_tool(&macos, TEST_TOOL).expect("the macOS job has a Test step");
+    for leg in ["tests-2", "tests-3"] {
+        assert!(
+            steps.iter().take(test).any(|step| {
+                step.lines()
+                    .any(|line| starts(line, "cargo fetch --locked"))
+                    && !is_disabled(step)
+                    && runs_on_leg(step, leg)
+            }),
+            "no step before the Test step fetches the crates of every target on the {leg} leg"
+        );
+    }
 }
 
 /// KR-REQ-21.01, the second try of every evidence upload: the landing and conformance workflows
@@ -2908,9 +2998,10 @@ fn every_leg_of_the_landing_workflows_macos_job_has_step_limits_that_fit_in_the_
         legs(&text),
         "the macOS job's matrix is not read as the legs it names"
     );
-    assert!(
-        matrix.len() >= 3,
-        "the macOS job's matrix has fewer than the three legs it is meant to have"
+    assert_eq!(
+        sorted_macos_parts(&text),
+        MACOS_PARTS,
+        "the macOS job's matrix is not the four entries it is meant to have, each once"
     );
     for leg in &matrix {
         let total: u32 = steps_of(&text)
