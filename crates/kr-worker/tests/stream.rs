@@ -4128,3 +4128,112 @@ async fn kr_req_11_15_a_gateway_connections_records_are_pinned_while_it_holds_an
         );
     }
 }
+
+/// A selection reply whose thread carries the text of its first prompt and its timestamps, as an
+/// upstream's thread object does beside its identifier.
+fn named_with_text(thread: &str, text: &str, stamp: u64) -> String {
+    format!(
+        r#""result":{{"thread":{{"id":"{thread}","preview":"{text}","createdAt":{stamp},"updatedAt":{stamp}}}}}"#
+    )
+}
+
+/// A turn notice whose turn carries the prompt text that began it and the time it started.
+fn turn_with_text(method: &str, thread: &str, turn: &str, text: &str, stamp: u64) -> String {
+    format!(
+        r#"{{"method":"{method}","params":{{"threadId":"{thread}","turn":{{"id":"{turn}","startedAt":{stamp},"items":[{{"type":"userMessage","content":[{{"type":"text","text":"{text}"}}]}}]}}}}}}"#
+    )
+}
+
+/// KR-REQ-12.06, the part about prompt text and timestamps: through the stream owner's
+/// `Duplex::from_client` and `Duplex::from_upstream`, two conversations whose replies carry equal
+/// prompt text and equal timestamps are two bindings told apart by the identifier the reply names,
+/// and a text or a time that changes under one identifier selects no conversation.
+///
+/// The case drives a gateway-served terminal that starts one conversation and resumes another. It
+/// does not claim how a reply that names no identifier is treated, nor the stale-revision and
+/// suspension rules, which the cases around it show.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kr_req_12_06_equal_prompt_text_and_timestamps_never_make_two_threads_one() {
+    const TEXT: &str = "run the tests and fix the build";
+    const STAMP: u64 = 1_760_000_000;
+    const RESUME_B: &str = r#"{"id":2,"method":"thread/resume","params":{"threadId":"thread-b"}}"#;
+    let world = World::new(1 << 20);
+    let first_revision = world.revision();
+
+    let starting = world.terminal_asks(START).await;
+    world
+        .server_answers(&starting, &named_with_text("thread-a", TEXT, STAMP))
+        .await;
+    assert_eq!(world.thread().as_deref(), Some("thread-a"));
+    assert_eq!(world.revision(), first_revision + 1);
+    world
+        .server_says(&turn_with_text(
+            "turn/started",
+            "thread-a",
+            "turn-a",
+            TEXT,
+            STAMP,
+        ))
+        .await;
+    assert_eq!(world.turn().as_deref(), Some("turn-a"));
+
+    // A conversation whose reply carries the same text at the same time is another conversation:
+    // the binding moves, the revision advances and the turn of the first one ends.
+    let resuming = world.terminal_asks(RESUME_B).await;
+    world
+        .server_answers(&resuming, &named_with_text("thread-b", TEXT, STAMP))
+        .await;
+    assert_eq!(world.thread().as_deref(), Some("thread-b"));
+    assert_eq!(world.revision(), first_revision + 2);
+    assert_eq!(world.turn(), None, "a conversation has its own turn");
+    assert_eq!(world.waiting(), None);
+
+    // A turn of the first conversation with the same text and time is not the bound thread's turn,
+    // and a turn of the bound thread whose text and time differ is.
+    world
+        .server_says(&turn_with_text(
+            "turn/started",
+            "thread-a",
+            "turn-a-again",
+            TEXT,
+            STAMP,
+        ))
+        .await;
+    assert_eq!(world.turn(), None);
+    assert_eq!(world.thread().as_deref(), Some("thread-b"));
+    world
+        .server_says(&turn_with_text(
+            "turn/started",
+            "thread-b",
+            "turn-b",
+            "an entirely different prompt",
+            STAMP + 60,
+        ))
+        .await;
+    assert_eq!(world.turn().as_deref(), Some("turn-b"));
+    assert_eq!(world.revision(), first_revision + 2);
+
+    // A reply that names the bound thread under other text and another time changes no revision.
+    let again = world.terminal_asks(START).await;
+    world
+        .server_answers(
+            &again,
+            &named_with_text("thread-b", "another first prompt", STAMP + 600),
+        )
+        .await;
+    assert_eq!(world.thread().as_deref(), Some("thread-b"));
+    assert_eq!(world.revision(), first_revision + 2);
+    assert_eq!(world.waiting(), None);
+
+    // And a reply that names the first thread again, under text that matches nothing the instance
+    // has seen, moves the binding back to it.
+    let back = world.terminal_asks(START).await;
+    world
+        .server_answers(
+            &back,
+            &named_with_text("thread-a", "a prompt nobody sent before", STAMP + 1_200),
+        )
+        .await;
+    assert_eq!(world.thread().as_deref(), Some("thread-a"));
+    assert_eq!(world.revision(), first_revision + 3);
+}
