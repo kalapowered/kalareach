@@ -359,6 +359,9 @@ struct Emergency {
     service_call: Option<ServiceCall>,
     /// A start the host has not been heard to answer: the action it was sent under.
     pending_start: Option<ActionId>,
+    /// The link a host-controlled call writes over: the writes it still carries end with the
+    /// cleanup, before the stop is sent.
+    link: Option<Arc<host_control::SessionLink>>,
     reach: Arc<dyn HostReach>,
     tokens: Arc<SignedInAccount>,
 }
@@ -1232,6 +1235,10 @@ impl Shared {
             (Some((held, before)), None) if *held == owner => before.pending_start,
             _ => None,
         };
+        let link = kept
+            .as_ref()
+            .filter(|(held, _)| *held == owner)
+            .and_then(|(_, before)| before.link.clone());
         *kept = Some((
             owner,
             Emergency {
@@ -1256,10 +1263,25 @@ impl Shared {
                         host: host.clone(),
                     }),
                 pending_start,
+                link,
                 reach: Arc::clone(reach),
                 tokens: Arc::clone(tokens),
             },
         ));
+    }
+
+    /// Keeps the link a host-controlled call writes over, so that a supervisor that finishes the
+    /// call after a failure ends the writes the link still carries.
+    fn keep_link_for_emergency(&self, owner: u64, link: &Arc<host_control::SessionLink>) {
+        let mut kept = self
+            .emergency
+            .lock()
+            .expect("the emergency lock is not poisoned");
+        if let Some((held, kept)) = kept.as_mut()
+            && *held == owner
+        {
+            kept.link = Some(Arc::clone(link));
+        }
     }
 
     /// Says that the host has been sent a start under `action_id` and not been heard to answer
@@ -1393,6 +1415,17 @@ impl Shared {
             self.release(owner);
             return;
         };
+        // A write the call's link still carries is ended before anything else: it holds the
+        // connection's writer, which the stop below waits for. The wait is bounded as a local
+        // step is, and no lock is held across it; a task the bound cuts off is aborted when the
+        // set that the shutdown took is dropped.
+        if let Some(link) = &kept.link {
+            let _ = tokio::time::timeout(
+                self.timings.local_within,
+                host_control::HostLink::shutdown(link.as_ref()),
+            )
+            .await;
+        }
         let local = async {
             match &kept.call {
                 Some(call) => self.stop_media(call).await,

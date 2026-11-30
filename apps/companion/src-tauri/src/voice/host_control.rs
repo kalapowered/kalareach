@@ -303,23 +303,36 @@ async fn carry(
     let _place = place;
     // A task that is ended before it settles the action leaves the settling to the guard.
     let mut settling = Settling::new(Arc::clone(&session), action_id);
-    match tokio::time::timeout(deadline, session.send_whole(&composed)).await {
-        Ok(Ok(answering)) => {
+    match before(deadline, session.send_whole(&composed)).await {
+        Some(Ok(answering)) => {
             if let Err(Ok((answering, mut settling))) = handed.send(Ok((answering, settling))) {
                 drop(answering);
                 settling.settle().await;
             }
         }
-        Ok(Err(error)) => {
+        Some(Err(error)) => {
             settling.settle().await;
             let _ = handed.send(Err(failure(&session, error)));
         }
         // The frame was not whole at the deadline and was dropped: it may have been written, and
         // no answer will come.
-        Err(_) => {
+        None => {
             settling.settle().await;
             let _ = handed.send(Err(WriteError::Unknown));
         }
+    }
+}
+
+/// Awaits `future` for at most `deadline`, and none when the deadline came first. The deadline is
+/// asked before the future at every wake, so a future that is ready at the very instant the
+/// deadline comes gets no turn, and a frame cannot be finished after its time.
+async fn before<T>(deadline: Duration, future: impl Future<Output = T>) -> Option<T> {
+    let deadline = tokio::time::sleep(deadline);
+    tokio::pin!(deadline);
+    tokio::select! {
+        biased;
+        () = &mut deadline => None,
+        value = future => Some(value),
     }
 }
 

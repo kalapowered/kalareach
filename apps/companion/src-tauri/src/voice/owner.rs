@@ -1418,6 +1418,7 @@ impl Owner {
                 timings.host_silent,
             ));
             self.link = Some(Arc::clone(&link));
+            self.shared.keep_link_for_emergency(self.id, &link);
             let (control, events) = HostControl::open(
                 link,
                 descriptor.voice_session_id,
