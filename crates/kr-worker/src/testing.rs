@@ -556,6 +556,123 @@ impl Stall {
     }
 }
 
+/// Where this crate's own unit tests hold an opener of a store inside the guarded add of the two
+/// evidence columns, and what the opener says on its way. It exists only in the crate's test
+/// build, so no shipped program and no program of another crate holds it.
+///
+/// Two openers that both find a column absent are the case a test cannot reach by running two opens
+/// and hoping they overlap, so the add reports each place it passes to the thread that was given a
+/// hold, and stands at the one place the test names until the test lets it go. Only a thread that
+/// was given a hold reports or stands; every other thread passes through unchanged.
+#[cfg(test)]
+pub mod evidence_add {
+    use std::cell::RefCell;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::thread::JoinHandle;
+
+    /// A place the guarded add reports.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Place {
+        /// The add has been called and has asked the store for nothing yet.
+        Entered,
+        /// The add has found this column absent and has not added it.
+        FoundAbsent(&'static str),
+        /// The add waits for the write lock that another connection holds.
+        WaitsForTheLock,
+    }
+
+    /// What a thread that was given a hold reports to, and what lets it go.
+    struct Hold {
+        stands_at: Option<Place>,
+        said: Sender<Place>,
+        go: Receiver<()>,
+    }
+
+    thread_local! {
+        static HOLD: RefCell<Option<Hold>> = const { RefCell::new(None) };
+    }
+
+    /// Says that this thread has reached `place`, and stands there when the test asked it to.
+    ///
+    /// A hold stands once: the first arrival at its place waits for the test, and a later one
+    /// passes.
+    pub(crate) fn reached(place: Place) {
+        HOLD.with(|hold| {
+            let mut hold = hold.borrow_mut();
+            let Some(hold) = hold.as_mut() else {
+                return;
+            };
+            let _ = hold.said.send(place);
+            if hold.stands_at == Some(place) {
+                hold.stands_at = None;
+                let _ = hold.go.recv();
+            }
+        });
+    }
+
+    /// An opener that runs on a thread of its own and is held at one place of the add.
+    #[derive(Debug)]
+    pub struct Held<T> {
+        said: Receiver<Place>,
+        go: Sender<()>,
+        thread: JoinHandle<T>,
+    }
+
+    impl<T: Send + 'static> Held<T> {
+        /// Runs `open` on a new thread that stands at `stands_at` the first time it arrives there,
+        /// when a place is given, and reports each place it passes.
+        #[must_use]
+        pub fn start(stands_at: Option<Place>, open: impl FnOnce() -> T + Send + 'static) -> Self {
+            let (said_to_the_test, said) = channel();
+            let (go, go_here) = channel();
+            let thread = std::thread::spawn(move || {
+                HOLD.with(|hold| {
+                    *hold.borrow_mut() = Some(Hold {
+                        stands_at,
+                        said: said_to_the_test,
+                        go: go_here,
+                    });
+                });
+                let opened = open();
+                HOLD.with(|hold| hold.borrow_mut().take());
+                opened
+            });
+            Self { said, go, thread }
+        }
+
+        /// Waits until the opener has said it is at one of `places`, and returns which. It returns
+        /// nothing when the opener ended before it was at any of them.
+        pub fn until_at_one_of(&self, places: &[Place]) -> Option<Place> {
+            loop {
+                match self.said.recv() {
+                    Ok(place) if places.contains(&place) => return Some(place),
+                    Ok(_) => {}
+                    Err(_) => return None,
+                }
+            }
+        }
+
+        /// Lets the opener go on from the place it stands at.
+        pub fn let_go(&self) {
+            let _ = self.go.send(());
+        }
+
+        /// Waits for the opener to end, letting it go first if it still stands, and returns what
+        /// the open returned.
+        ///
+        /// # Panics
+        ///
+        /// Panics when the opener's thread did.
+        pub fn finish(self) -> T {
+            let Self { go, thread, .. } = self;
+            drop(go);
+            thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        }
+    }
+}
+
 /// One write the terminal's writer made to the pseudo-terminal.
 #[cfg(feature = "testing")]
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -367,11 +367,17 @@ pub(crate) fn add_production_evidence_columns(
     connection: &Connection,
     table: &str,
 ) -> rusqlite::Result<()> {
+    #[cfg(test)]
+    crate::testing::evidence_add::reached(crate::testing::evidence_add::Place::Entered);
     for (column, kind) in [
         ("produced_boot_epoch", "BLOB"),
         ("produced_boot_ms", "INTEGER"),
     ] {
         if !column_present(connection, table, column)? {
+            #[cfg(test)]
+            crate::testing::evidence_add::reached(
+                crate::testing::evidence_add::Place::FoundAbsent(column),
+            );
             connection
                 .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind};"))?;
         }
@@ -7155,6 +7161,147 @@ mod tests {
                 "host_events"
             ),
             "a statement before the first test module is"
+        );
+    }
+
+    /// An open of the journal at `path` that a thread of its own can run: it says whether the
+    /// journal opened.
+    fn opening_the_journal(
+        path: &std::path::Path,
+    ) -> impl FnOnce() -> std::result::Result<(), String> + Send + 'static {
+        let path = path.to_path_buf();
+        move || {
+            Journal::open(&path)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        }
+    }
+
+    /// An open of the question ledger in the file at `path` that a thread of its own can run: it
+    /// says whether the ledger opened.
+    fn opening_the_ledger(
+        path: &std::path::Path,
+    ) -> impl FnOnce() -> std::result::Result<(), String> + Send + 'static {
+        let path = path.to_path_buf();
+        move || {
+            crate::questions::store::Store::open(
+                Some(&path),
+                kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()),
+                kr_protocol::ids::SessionEpoch::V1,
+            )
+            .map(drop)
+            .map_err(|error| error.to_string())
+        }
+    }
+
+    /// Two openers of one store that is without the evidence columns, held so that the second is
+    /// at the add before the first has added anything: the first stands where it has found the
+    /// first column absent, and the second is started then. Each is let go in turn, and what each
+    /// open returned is given back.
+    ///
+    /// A second opener that can reach the add while the first stands has found the column absent
+    /// as well; one that waits for the write lock has not.
+    fn two_openers_held_at_the_add<Open>(
+        open: impl Fn() -> Open,
+    ) -> (
+        std::result::Result<(), String>,
+        std::result::Result<(), String>,
+    )
+    where
+        Open: FnOnce() -> std::result::Result<(), String> + Send + 'static,
+    {
+        use crate::testing::evidence_add::{Held, Place};
+
+        let absent = Place::FoundAbsent("produced_boot_epoch");
+        let first = Held::start(Some(absent), open());
+        assert_eq!(
+            first.until_at_one_of(&[absent]),
+            Some(absent),
+            "the first opener found the first column absent and stands before it adds it"
+        );
+        let second = Held::start(Some(absent), open());
+        assert!(
+            second
+                .until_at_one_of(&[absent, Place::WaitsForTheLock])
+                .is_some(),
+            "the second opener reached the add, or waits for the lock the first one holds"
+        );
+        first.let_go();
+        let first = first.finish();
+        second.let_go();
+        (first, second.finish())
+    }
+
+    #[test]
+    fn two_openers_of_an_earlier_journal_that_both_find_a_column_absent_both_open() {
+        let (path, directory) = a_journal_file();
+        drop(Journal::open(&path).expect("a journal"));
+        without_the_evidence_columns(&path, "host_events");
+
+        let (first, second) = two_openers_held_at_the_add(|| opening_the_journal(&path));
+        assert_eq!(first, Ok(()), "the first opener opens the journal");
+        assert_eq!(
+            second,
+            Ok(()),
+            "the second opener opens it too, whatever it found before the first one added"
+        );
+        assert_eq!(
+            evidence_columns_of(&path, "host_events"),
+            EVIDENCE_COLUMNS,
+            "each column is there once"
+        );
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn two_openers_of_an_earlier_ledger_that_both_find_a_column_absent_both_open() {
+        let (path, directory) = a_journal_file();
+        drop(Journal::open(&path).expect("a journal"));
+        drop(the_ledger(&path));
+        without_the_evidence_columns(&path, "question_events");
+
+        let (first, second) = two_openers_held_at_the_add(|| opening_the_ledger(&path));
+        assert_eq!(first, Ok(()), "the first opener opens the ledger");
+        assert_eq!(
+            second,
+            Ok(()),
+            "the second opener opens it too, whatever it found before the first one added"
+        );
+        assert_eq!(
+            evidence_columns_of(&path, "question_events"),
+            EVIDENCE_COLUMNS,
+            "each column is there once"
+        );
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    /// The add of the second column fails here, because the table already holds a column of that
+    /// name written in other case, which the check for the name does not see and the statement does.
+    #[test]
+    fn an_add_that_fails_on_its_second_column_leaves_the_table_as_it_was() {
+        let connection = Connection::open_in_memory().expect("a connection");
+        connection
+            .execute_batch(
+                "CREATE TABLE host_events (
+                     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                     PRODUCED_BOOT_MS INTEGER
+                 );",
+            )
+            .expect("a table that holds the second column under another case");
+
+        let added = add_production_evidence_columns(&connection, "host_events");
+        assert!(
+            added.is_err(),
+            "the second statement fails: the column is there already"
+        );
+        assert_eq!(
+            columns_in(&connection, "host_events"),
+            ["sequence INTEGER", "PRODUCED_BOOT_MS INTEGER"],
+            "and the first column the add made is gone with it, so the table has neither of the two"
+        );
+        assert!(
+            connection.is_autocommit(),
+            "and the connection holds no transaction"
         );
     }
 }
