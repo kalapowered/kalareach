@@ -149,6 +149,10 @@ fn edited(
     })
 }
 
+/// Which test of a report a case damages, and how.
+type Pick = fn(&Value) -> bool;
+type Change = fn(&mut Value);
+
 /// A test with one attempt that came to what it expected, which passed.
 fn passed_at_once(test: &Value) -> bool {
     test["status"] == "expected"
@@ -179,7 +183,7 @@ fn a_test_whose_attempts_do_not_give_its_reported_status_is_refused() {
         .expect_err("an attempt that is not the test's status is refused");
         assert!(why.contains("attempt"), "{attempt}: {why}");
     }
-    let damage: [(fn(&Value) -> bool, fn(&mut Value), &str); 4] = [
+    let damage: [(Pick, Change, &str); 4] = [
         (
             passed_at_once,
             |test| test["results"] = json!([]),
@@ -214,7 +218,7 @@ fn a_test_whose_attempts_do_not_give_its_reported_status_is_refused() {
 /// loses a test without a word; a suite with no `suites` member reads.
 #[test]
 fn a_suite_or_spec_of_the_wrong_type_or_a_spec_with_no_test_is_refused() {
-    let damage: [(fn(&mut Value), &str); 6] = [
+    let damage: [(Change, &str); 6] = [
         (
             |report| report["suites"][0]["specs"] = json!("damaged"),
             "specs",
@@ -1074,7 +1078,7 @@ fn a_test_declared_to_fail_that_failed_on_a_retry_does_not_call_its_passes_failu
 /// and a status, is refused.
 #[test]
 fn a_test_without_results_or_with_results_of_the_wrong_type_is_refused() {
-    let damage: [(fn(&mut Value), &str); 4] = [
+    let damage: [(Change, &str); 4] = [
         (
             |test| {
                 test.as_object_mut().expect("a test").remove("results");
