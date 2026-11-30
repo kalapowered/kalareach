@@ -469,3 +469,19 @@ fn a_spec_file_is_joined_to_the_reports_root_dir_and_made_relative_to_the_root()
         "{files:?}"
     );
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
+/// top-level error of the report is an error of the step, with the first line of its message and no
+/// colour codes; a report that holds an error and no test is read, and its step has failed.
+#[test]
+fn a_top_level_error_is_an_error_of_the_report_with_its_first_line_and_no_colour_codes() {
+    let broken = read("broken");
+    assert!(broken.cases.is_empty());
+    assert_eq!(broken.errors, ["Error: this file fails when it loads"]);
+    let stopped = read("stopped");
+    assert_eq!(
+        stopped.errors,
+        ["Testing stopped early after 1 maximum allowed failures."]
+    );
+    assert_eq!(stopped.cases.len(), 3);
+}
