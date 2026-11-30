@@ -485,3 +485,17 @@ fn a_top_level_error_is_an_error_of_the_report_with_its_first_line_and_no_colour
     );
     assert_eq!(stopped.cases.len(), 3);
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a report
+/// whose `suites` is empty and that holds no error never passes: it is refused with the words that
+/// the aggregation reads as a report that holds no test.
+#[test]
+fn a_report_with_an_empty_suites_list_never_passes() {
+    let directory = tempfile::tempdir().expect("a root");
+    let root = std::fs::canonicalize(directory.path()).expect("its canonical path");
+    let result = playwright::parse(&stored("empty", &root), &root);
+    assert_eq!(
+        result.map(|_| ()),
+        Err(kr_conformance::js::HOLDS_NO_TEST.to_owned())
+    );
+}
