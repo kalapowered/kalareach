@@ -11,9 +11,10 @@
 //!   encoding with application cursor keys, the mode the database's own `smkx` sets;
 //! - a report entry is a reply, owned by the engine. `u8` is the answer to the query `u9` expands
 //!   to, and `u6` is the answer to the query `u7` expands to, at a cursor position the examination
-//!   sets, beside the entry's own pattern filled in for that position. The `u6` pattern is the form
-//!   of the reply to read, not a `tparm` string, so the examination fills in its `%i` and `%d`
-//!   itself;
+//!   sets, beside the entry's own pattern filled in for that position, which is the expansion the
+//!   record holds for it. The `u6` pattern is the form of the reply to read, not a `tparm` string,
+//!   so the examination fills in its `%i` and `%d` itself, and an entry that does not stand for both
+//!   coordinates is not examined;
 //! - the data entry `acsc` is a table, owned by the line-drawing set that `smacs` designates, which
 //!   the grid library draws. The examination designates the set on a fresh engine, sends the second
 //!   character of each pair, which is what the terminal is sent, and reads the glyph that was drawn.

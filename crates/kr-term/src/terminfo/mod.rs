@@ -270,7 +270,9 @@ pub struct Coverage {
     pub name: &'static str,
     /// What kind of capability it is.
     pub direction: Direction,
-    /// The bytes its own value produced for the representative arguments.
+    /// The bytes its own value produced for the representative arguments. For the cursor position
+    /// report `u6`, whose value is a pattern to read a reply by and not a program to run, these are
+    /// the bytes of the pattern filled in for the cursor position the examination sets.
     pub expansion: Vec<u8>,
     /// The classes an output capability's expansion produced, in order; empty for the others, whose
     /// class is the kind of their `owner`.
