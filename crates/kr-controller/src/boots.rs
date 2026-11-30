@@ -1022,13 +1022,14 @@ mod tests {
     #[test]
     fn a_reach_lowers_the_stored_reading_by_the_span_within_its_floor() {
         // The span, the floor and the reading stored, for a point taken at 90,000.
-        let rows: [(u64, u64, u64); 8] = [
+        let rows: [(u64, u64, u64); 9] = [
             (30_000, 0, 60_000),
             (1, 0, 89_999),
             (90_000, 0, 0),
             (100_000, 0, 0),
             (u64::MAX, 0, 0),
             (0, 0, 90_000),
+            (30_000, 50_000, 60_000),
             (30_000, 70_000, 70_000),
             (30_000, 95_000, 90_000),
         ];
@@ -1104,6 +1105,15 @@ mod tests {
             span_ms: 10_000,
             floor_ms: 70_000,
         });
+        assert!(
+            first.boot_ms != point.boot_ms
+                && point.boot_ms != second.boot_ms
+                && first.boot_ms != second.boot_ms,
+            "the three points hold three different readings: {} (first), {} (without a reach), {} (second)",
+            first.boot_ms,
+            point.boot_ms,
+            second.boot_ms
+        );
         let other = [2; 16];
         file.immediately(|transaction| {
             first.write(transaction, &GRANT).expect("A's point");
@@ -1125,6 +1135,56 @@ mod tests {
             StartPoint::stored(&file.connection, &other).expect("the row"),
             Some(point),
             "a point without a reach, written first, keeps the true reading"
+        );
+    }
+
+    /// A stored point with a negative wall value or a negative reading is refused, not read as 0,
+    /// which would be the widest reading a point can hold. Zero and the largest value are read as
+    /// they were written.
+    #[test]
+    fn a_stored_point_with_a_negative_value_is_refused_and_not_read_as_the_widest_reading() {
+        let file = File::new();
+        let epoch = 7_u64.to_be_bytes();
+        let insert = |grant: [u8; 16], wall_ms: i64, boot_ms: i64| {
+            file.connection
+                .execute(
+                    "INSERT INTO grant_starts (grant_id, wall_ms, boot_epoch, boot_ms)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![grant.as_slice(), wall_ms, epoch.as_slice(), boot_ms],
+                )
+                .expect("a row");
+        };
+        let (zero, large, negative_wall, negative_boot) = ([1; 16], [2; 16], [3; 16], [4; 16]);
+        insert(zero, 0, 0);
+        insert(large, i64::MAX, i64::MAX);
+        insert(negative_wall, -1, 5);
+        insert(negative_boot, 5, -1);
+        let read = |grant: [u8; 16]| StartPoint::stored(&file.connection, &grant);
+        assert_eq!(
+            read(zero).expect("a point of zeros"),
+            Some(StartPoint {
+                wall_ms: 0,
+                boot_epoch: BootEpoch::new(7),
+                boot_ms: 0,
+            }),
+            "the control: zero is read as zero"
+        );
+        assert_eq!(
+            read(large).expect("a point of large values"),
+            Some(StartPoint {
+                wall_ms: i64::MAX.unsigned_abs(),
+                boot_epoch: BootEpoch::new(7),
+                boot_ms: i64::MAX.unsigned_abs(),
+            }),
+            "the control: a large value is read as written"
+        );
+        assert!(
+            read(negative_wall).is_err(),
+            "a negative wall value is refused"
+        );
+        assert!(
+            read(negative_boot).is_err(),
+            "a negative reading is refused"
         );
     }
 }

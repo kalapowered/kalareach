@@ -8016,11 +8016,13 @@ mod the_reach_of_a_share {
         path: PathBuf,
         parent: GrantId,
         child: GrantId,
+        /// How many times the issue read the order counter.
+        reads: u64,
     }
 
     /// Issues a share under a root grant in the state `parent` describes, in the boot 7 at a
-    /// reading of 9,000, with a span of 8,000: the reading less the span is 1,000.
-    fn issued_under(parent: &Parent) -> Delegated {
+    /// reading of 9,000, with a span of `span_ms`.
+    fn issued_under(parent: &Parent, span_ms: u64) -> Delegated {
         let directory = tempfile::tempdir().expect("a directory");
         let path = directory.path().join("registry.db");
         let store = GrantDirectory::open(&path).expect("the store");
@@ -8052,22 +8054,25 @@ mod the_reach_of_a_share {
                 issuer(),
                 NOW_MS,
                 &boot_in(&clock, 7),
-                Some(8_000),
+                Some(span_ms),
                 || Ok(()),
             )
             .expect("the share");
+        let reads = clock.reads();
         Delegated {
             _directory: directory,
             path,
             parent: root.grant.grant_id,
             child: share.grant.grant_id,
+            reads,
         }
     }
 
     /// A share under a parent reaches back as far as the parent's own rule serves it, and no
     /// further: the floor is the parent's reading in the same boot, and a parent that is not served
     /// the reading of the issue, or is in another boot, gives no reach. The reading at the issue is
-    /// 9,000 and the span takes it to 1,000.
+    /// 9,000, and the span of 8,000 takes it to 1,000 except in the last row, whose span of 1,000
+    /// takes it to 8,000, above the parent's point. The counter is read once in every row.
     #[test]
     fn a_delegated_share_reaches_back_only_as_far_as_its_parent_is_served() {
         let same = |boot_ms: u64, wall_ms: u64| StartPoint {
@@ -8081,30 +8086,34 @@ mod the_reach_of_a_share {
                 point,
                 earlier_boot,
             };
-        // The row of the design, the parent, the reading the child stores, and whether the child
-        // got a reach.
+        // The row of the design, the parent, the span, the reading the child stores, and whether
+        // the child got a reach.
         let rows = [
             (
                 "row 1: the same boot, a point at 5,000",
                 parent(None, Some(same(5_000, 2_000)), None),
+                8_000,
                 5_000,
                 true,
             ),
             (
                 "row 2: the same boot, a reach of its own at 3,000",
                 parent(None, Some(same(3_000, 2_000)), None),
+                8_000,
                 3_000,
                 true,
             ),
             (
                 "row 3: the same boot, a point at 8,500",
                 parent(None, Some(same(8_500, 2_000)), None),
+                8_000,
                 8_500,
                 true,
             ),
             (
                 "row 4: a tie with the reading of the issue",
                 parent(None, Some(same(9_000, 2_000)), None),
+                8_000,
                 9_000,
                 false,
             ),
@@ -8119,18 +8128,21 @@ mod the_reach_of_a_share {
                     }),
                     Some(6),
                 ),
+                8_000,
                 9_000,
                 false,
             ),
             (
                 "row 6, as the first part has it: a cursor of 0 is probed like any other",
                 parent(Some(0), Some(same(5_000, 2_000)), None),
+                8_000,
                 5_000,
                 true,
             ),
             (
                 "row 7: a parent with no point",
                 parent(None, None, None),
+                8_000,
                 9_000,
                 false,
             ),
@@ -8145,19 +8157,32 @@ mod the_reach_of_a_share {
                     }),
                     None,
                 ),
+                8_000,
                 9_000,
                 false,
             ),
             (
                 "row 8: a bound later than the parent's point's wall, in the parent's boot at 5,000",
                 parent(Some(2_000), Some(same(5_000, 1_500)), None),
+                8_000,
                 9_000,
                 false,
             ),
+            (
+                "row 9: a parent's point at 5,000 below the span's start at 8,000",
+                parent(None, Some(same(5_000, 2_000)), None),
+                1_000,
+                8_000,
+                true,
+            ),
         ];
-        for (name, state, stores, reached) in rows {
+        for (name, state, span_ms, stores, reached) in rows {
             let bound = state.bound.unwrap_or(1_000);
-            let delegated = issued_under(&state);
+            let delegated = issued_under(&state, span_ms);
+            assert_eq!(
+                delegated.reads, 1,
+                "{name}: the issue reads the order counter once"
+            );
             assert_eq!(
                 stored(&delegated.path, delegated.child).map(|point| point.boot_ms),
                 Some(stores),
@@ -8290,6 +8315,10 @@ mod the_reach_of_a_share {
         let child_before = stored(&path, share.grant.grant_id).expect("the child's point");
         assert_eq!(parent_before.boot_epoch, BootEpoch::new(e));
         assert_eq!(child_before.boot_epoch, BootEpoch::new(e));
+        assert_eq!(
+            child_before.boot_ms, 1_000,
+            "the child's reading is the issue's 1,800 lowered to its parent's point"
+        );
         assert!(
             child_before.boot_ms >= parent_before.boot_ms,
             "a child's reach is not below its parent's point"
