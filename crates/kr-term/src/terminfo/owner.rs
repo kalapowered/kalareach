@@ -340,7 +340,7 @@ fn table(cap: &StringCapability) -> Option<Examination> {
         // The first character is the curses name; the second is what an application sends.
         let sent = pair[1];
         let glyph = drawn(&designation, sent)?;
-        equal &= !glyph.is_empty() && glyph.chars().count() == 1 && glyph != sent.to_string();
+        equal &= is_one_drawn_glyph(&glyph, sent);
         glyphs.push((sent, glyph));
     }
     Some(Examination {
@@ -348,6 +348,12 @@ fn table(cap: &StringCapability) -> Option<Examination> {
         expansion: expand(cap.value, cap.arguments),
         owner: Owner::Table(glyphs),
     })
+}
+
+/// Whether `glyph`, what the engine drew in the cell for `sent`, is one glyph and not the character
+/// itself, which is what a pair of the line-drawing set promises. An empty cell is not one glyph.
+fn is_one_drawn_glyph(glyph: &str, sent: char) -> bool {
+    glyph.chars().count() == 1 && glyph != sent.to_string()
 }
 
 /// The glyph a fresh engine draws in its first cell for `sent`, after `designation`.
@@ -369,7 +375,7 @@ fn drawn(designation: &[u8], sent: char) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Owner, examine};
+    use super::{Owner, answer, examine, is_one_drawn_glyph};
     use crate::terminfo::{Direction, StringCapability};
 
     fn capability(
@@ -462,5 +468,104 @@ mod tests {
         );
         let kept = examine(&capability("acsc", "qqxx", Direction::Data));
         assert!(kept.checked && kept.supported);
+    }
+
+    /// KR-REQ-08.11: the first character of a pair is the curses name an application asks for, and
+    /// the engine draws the second. A table that exchanges the names of two pairs would draw a
+    /// vertical line for the horizontal one, so it is not supported; the record holds the glyph that
+    /// was drawn for each character sent.
+    #[test]
+    fn a_table_entry_that_exchanges_two_names_is_not_supported() {
+        let changed = examine(&capability("acsc", "xqqx", Direction::Data));
+        assert!(changed.checked);
+        assert!(
+            !changed.supported,
+            "the pairs xq and qx give each line the other's glyph"
+        );
+        assert_eq!(
+            changed.owner,
+            Some(Owner::Table(vec![
+                ('q', "\u{2500}".to_owned()),
+                ('x', "\u{2502}".to_owned()),
+            ])),
+            "the record holds what the engine drew for each character sent"
+        );
+        let kept = examine(&capability("acsc", "qqxx", Direction::Data));
+        assert!(kept.checked && kept.supported);
+    }
+
+    /// KR-REQ-08.11: a table of an odd number of characters has a character with no partner, so it
+    /// is not a table of pairs and is not supported.
+    #[test]
+    fn a_table_entry_with_an_odd_number_of_characters_is_not_supported() {
+        let changed = examine(&capability("acsc", "qqx", Direction::Data));
+        assert!(changed.checked, "the whole pair was examined");
+        assert!(!changed.supported, "a character with no partner");
+    }
+
+    /// KR-REQ-08.11: a pair whose character the engine draws as an empty cell is not supported, and
+    /// the record holds the empty glyph.
+    #[test]
+    fn a_table_entry_that_draws_an_empty_cell_is_not_supported() {
+        let changed = examine(&capability("acsc", "  ", Direction::Data));
+        assert!(changed.checked);
+        assert!(!changed.supported, "a space draws nothing");
+        assert_eq!(
+            changed.owner,
+            Some(Owner::Table(vec![(' ', String::new())])),
+            "the record holds the empty cell"
+        );
+    }
+
+    /// KR-REQ-08.11: a cell is a drawn glyph only when it holds one glyph that is not the character
+    /// itself: an empty cell, two glyphs and the character are each refused.
+    #[test]
+    fn a_cell_is_a_drawn_glyph_only_when_it_holds_one_glyph_other_than_the_character() {
+        assert!(is_one_drawn_glyph("\u{2500}", 'q'));
+        assert!(!is_one_drawn_glyph("", 'q'), "an empty cell");
+        assert!(
+            !is_one_drawn_glyph("\u{2500}\u{2500}", 'q'),
+            "two glyphs in one cell"
+        );
+        assert!(!is_one_drawn_glyph("q", 'q'), "the character itself");
+    }
+
+    /// KR-REQ-08.11: the cursor position pattern stands for both coordinates. A literal reply, a
+    /// pattern with the column fixed and a pattern with a third slot do not, so none is supported
+    /// even where the fixed coordinates happen to equal the reply at the examined position.
+    #[test]
+    fn a_cursor_position_pattern_needs_both_coordinate_slots() {
+        let right = examine(&capability("u6", "\x1b[%i%d;%dR", Direction::Report));
+        assert!(right.checked && right.supported, "both slots filled");
+        for pattern in ["\x1b[5;10R", "\x1b[%i%d;10R", "\x1b[%i%d;%d;%dR"] {
+            let entry = examine(&capability("u6", pattern, Direction::Report));
+            assert!(
+                !entry.supported,
+                "{pattern:?} does not stand for both coordinates"
+            );
+        }
+    }
+
+    /// KR-REQ-08.11: a query that gets no reply, or two, has no answer: the examination reads the
+    /// one reply the engine writes and nothing else.
+    #[test]
+    fn a_query_without_exactly_one_reply_has_no_answer() {
+        assert_eq!(
+            answer(b"", b"\x1b[c"),
+            Some(b"\x1b[?62;22c".to_vec()),
+            "one reply"
+        );
+        assert_eq!(answer(b"", b""), None, "no reply");
+        assert_eq!(answer(b"", b"\x1b[c\x1b[c"), None, "two replies");
+    }
+
+    /// KR-REQ-08.11: a function key name with a leading zero is not a name the database holds, so no
+    /// rule knows it and it is reported as not examined, even with the bytes of the key it resembles.
+    #[test]
+    fn a_function_key_name_with_a_leading_zero_is_not_covered() {
+        let entry = examine(&capability("kf05", "\x1b[15~", Direction::Input));
+        assert!(!entry.checked, "nothing was examined");
+        assert!(!entry.supported, "kf05 is not kf5");
+        assert!(entry.owner.is_none(), "no owner spoke");
     }
 }

@@ -954,7 +954,7 @@ fn every_entry_of_the_database_has_a_class_and_is_examined() {
 /// would compare it with itself. The case names each entry that disagrees.
 #[test]
 fn every_input_entry_equals_the_clients_key_spelling() {
-    let by_hand: [(&str, &[u8]); 30] = [
+    let by_hand: [(&str, &[u8]); 35] = [
         ("kcuu1", b"\x1bOA"),
         ("kcud1", b"\x1bOB"),
         ("kcuf1", b"\x1bOC"),
@@ -967,6 +967,9 @@ fn every_input_entry_equals_the_clients_key_spelling() {
         ("kLFT3", b"\x1b[1;3D"),
         ("kHOM3", b"\x1b[1;3H"),
         ("kDC5", b"\x1b[3;5~"),
+        ("kUP4", b"\x1b[1;4A"),
+        ("kDN6", b"\x1b[1;6B"),
+        ("kLFT7", b"\x1b[1;7D"),
         ("kind", b"\x1b[1;2B"),
         ("kri", b"\x1b[1;2A"),
         ("kf1", b"\x1bOP"),
@@ -976,8 +979,10 @@ fn every_input_entry_equals_the_clients_key_spelling() {
         ("kf13", b"\x1b[1;2P"),
         ("kf17", b"\x1b[15;2~"),
         ("kf25", b"\x1b[1;5P"),
+        ("kf37", b"\x1b[1;6P"),
         ("kf49", b"\x1b[1;3P"),
         ("kf61", b"\x1b[1;4P"),
+        ("kf63", b"\x1b[1;4R"),
         ("kdch1", b"\x1b[3~"),
         ("kich1", b"\x1b[2~"),
         ("kcbt", b"\x1b[Z"),
@@ -1043,7 +1048,9 @@ fn reply_after(setup: &[u8], query: &[u8]) -> Vec<u8> {
 
 /// KR-REQ-08.11: the two report entries are what the engine answers. `u8` is the reply to the query
 /// `u9` expands to; `u6` is the reply to the query `u7` expands to, at the cursor position the
-/// record names, and its own pattern filled in for that position gives the same bytes.
+/// record names, and its own pattern filled in for that position gives the same bytes. The pattern
+/// holds both coordinate slots, and filled in for further cursor positions it gives the engine's
+/// reply at each.
 #[test]
 fn the_report_entries_equal_the_engines_replies() {
     let strings = terminfo::strings();
@@ -1066,6 +1073,32 @@ fn the_report_entries_equal_the_engines_replies() {
         || value("u8").as_bytes() != da1
     {
         disagree.push(format!("u8: engine {da1:02x?}, record {u8_record:?}"));
+    }
+
+    // The pinned pattern stands for both coordinates, so that it holds for every cursor position: a
+    // literal reply, or a pattern with one coordinate fixed, equals the reply at one position only.
+    // Terminfo never pushes a parameter for this entry, so `expand` would print zeros; the slots
+    // `%i%d;%d` stand for the row and the column, counted from one as the reply counts, and are
+    // filled in by hand here.
+    let u6_pattern = value("u6");
+    if u6_pattern.matches("%d").count() != 2 {
+        disagree.push(format!(
+            "u6: the pattern {u6_pattern:?} does not hold both coordinate slots"
+        ));
+    }
+    for (row, column) in [(1, 1), (5, 10), (12, 40), (20, 70)] {
+        let at_position = reply_after(
+            format!("\x1b[{row};{column}H").as_bytes(),
+            value("u7").as_bytes(),
+        );
+        let filled = u6_pattern
+            .replace("%i%d;%d", &format!("{row};{column}"))
+            .into_bytes();
+        if filled != at_position {
+            disagree.push(format!(
+                "u6 at {row};{column}: engine {at_position:02x?}, pattern {filled:02x?}"
+            ));
+        }
     }
 
     let u6_record = record("u6");
@@ -1115,8 +1148,10 @@ fn the_report_entries_equal_the_engines_replies() {
 /// KR-REQ-08.11: the data entry `acsc` is the line-drawing set the engine draws once `smacs` has
 /// designated it. The table below is written by hand from xterm's control-sequence document, the
 /// DEC special graphics set that `ESC ( 0` designates (the VT100 table of it), not read from the
-/// engine or from the examination. The case names each pair that differs and asserts that the
-/// record holds a glyph for every pair of the entry.
+/// engine or from the examination. The set is keyed by the first character of a pair, the curses
+/// name an application asks for; the glyph recorded for the pair's second character, which is what
+/// the engine draws, must be that name's glyph. The case names each pair that differs and asserts
+/// that the record holds a glyph for every pair of the entry.
 #[test]
 fn the_line_drawing_entry_equals_the_engines_set() {
     let by_hand: [(char, char); 26] = [
@@ -1166,19 +1201,27 @@ fn the_line_drawing_entry_equals_the_engines_set() {
         acsc.chars().count() / 2,
         "a glyph for every pair"
     );
+    let characters: Vec<char> = acsc.chars().collect();
+    let pairs: Vec<&[char]> = characters.chunks(2).collect();
     let mut disagree: Vec<String> = Vec::new();
-    for pair in acsc.chars().collect::<Vec<_>>().chunks(2) {
-        if !by_hand.iter().any(|(sent, _)| *sent == pair[1]) {
-            disagree.push(format!("{}: not in the hand-written set", pair[1]));
+    for (index, pair) in pairs.iter().enumerate() {
+        let (name, sent) = (pair[0], pair[1]);
+        let Some((_, drawn)) = by_hand.iter().find(|(known, _)| *known == name) else {
+            disagree.push(format!("{name}: not in the hand-written set"));
+            continue;
+        };
+        let recorded = glyphs
+            .get(index)
+            .map(|(character, glyph)| (*character, glyph.as_str()));
+        if recorded != Some((sent, drawn.to_string().as_str())) {
+            disagree.push(format!(
+                "{name}{sent}: by hand {drawn:?} for the name {name}, recorded {recorded:?}"
+            ));
         }
     }
-    for (sent, drawn) in by_hand {
-        let recorded = glyphs
-            .iter()
-            .find(|(character, _)| *character == sent)
-            .map(|(_, glyph)| glyph.as_str());
-        if recorded != Some(drawn.to_string().as_str()) {
-            disagree.push(format!("{sent}: by hand {drawn:?}, recorded {recorded:?}"));
+    for (name, drawn) in by_hand {
+        if !pairs.iter().any(|pair| pair[0] == name) {
+            disagree.push(format!("{name}: by hand {drawn:?}, no pair names it"));
         }
     }
     assert!(
