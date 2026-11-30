@@ -3,6 +3,7 @@
 //! itself reads, and nothing sleeps.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use kr_client::transport::ControlTransport;
 use kr_client::{ClientError, Session};
@@ -77,6 +78,24 @@ fn beat(scene: &Scene, session: &Arc<Session>) -> JoinHandle<()> {
             .control(ActionId::new(kr_ipc::new_uuid()), &params)
             .await;
     })
+}
+
+/// Lets every task that can run do so, with the clock where it is.
+async fn let_the_tasks_run() {
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Lets the tasks run, with the clock where it is, until `holds`; whether it did.
+async fn until_it_holds(holds: impl Fn() -> bool) -> bool {
+    for _ in 0..50 {
+        if holds() {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    holds()
 }
 
 /// Whether a connection's book of actions is empty, after the tasks that settle what a cut write
@@ -161,6 +180,45 @@ async fn a_stop_the_writer_does_not_take_in_time_goes_once_on_another_connection
     assert_eq!(scene.queued[0].1.counts(Method::VoiceStop).whole, 1);
     assert_eq!(scene.reach.opened(), 1);
 
+    scene.held.release_parked();
+    heartbeat.await.expect("the heartbeat ended");
+}
+
+/// A stop whose connection's writer is held waits for the writer for the time its write is bound
+/// by, and no longer: just before that time ends no other connection has been asked for, and just
+/// after it the stop is on its way to one. The clock is moved by hand and what is read after each
+/// move is what the connections were asked, never the clock.
+#[tokio::test(start_paused = true)]
+async fn a_stop_waits_for_a_held_writer_until_its_bound_and_not_beyond_it() {
+    let scene = scene(2);
+    scene.held.script(Method::VoiceControl, [Fate::Park]);
+    let heartbeat = beat(&scene, &scene.host.session);
+    scene.held.until_started(Method::VoiceControl, 1).await;
+    let timings = Timings::default();
+
+    let moving = async {
+        scene.held.until_started(Method::VoiceStop, 1).await;
+        tokio::time::advance(timings.stop_write_within - Duration::from_millis(1)).await;
+        let_the_tasks_run().await;
+        assert_eq!(
+            scene.reach.asked(),
+            0,
+            "the stop still waits for the writer just before its bound"
+        );
+        tokio::time::advance(Duration::from_millis(2)).await;
+        let asked = until_it_holds(|| scene.reach.asked() == 1).await;
+        assert!(
+            asked,
+            "another connection was asked for as soon as the bound had ended"
+        );
+    };
+    let (stopped, ()) = tokio::join!(stop(&scene, timings), moving);
+
+    assert!(
+        matches!(stopped.end, HostEnd::Revoked { .. }),
+        "{:?}",
+        stopped.end
+    );
     scene.held.release_parked();
     heartbeat.await.expect("the heartbeat ended");
 }
