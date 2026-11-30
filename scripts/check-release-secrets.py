@@ -27,6 +27,12 @@ What this does not find: a key in a binary encoding (DER, PuTTY, age, minisign),
 format it does not read (tar.xz, apk, ipa, nupkg are read as raw bytes), and a secret that is not a
 key. A file it cannot inspect is reported as such and is never counted as clean.
 
+The keys of kr-client's recorded scripts are public test keys: each seed is the SHA-256 of a string
+in `crates/kr-client/tests/recording/mod.rs`, so anyone can derive it. They may stand in the tree
+because they sign only for accounts that each run makes afresh on a local deployment. That the tree
+holds no seed bytes is not the reason, and a seed written into source, rather than held as a whole
+file, is not found here.
+
     python3 scripts/check-release-secrets.py scan [--tracked] PATH...
     python3 scripts/check-release-secrets.py self-test
 

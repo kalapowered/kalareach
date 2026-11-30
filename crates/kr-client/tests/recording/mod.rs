@@ -1,6 +1,12 @@
 //! What a recording of a local Worker's answers is made of, shared by the suites that hold a
 //! stand-in to one: the transport that keeps every answer, the one that gives them back, the
 //! journal of what the clients decoded, and the shapes the stand-in is compared by.
+//!
+//! The keys the scripts sign with are public test keys. `keyed` makes each from the SHA-256 of a
+//! string that is written out below, `kr-service-script/<script>/<label>/<purpose>`, so anyone can
+//! derive every seed; the purpose in the string keeps the four purposes apart and gives no secrecy.
+//! They may stand in the tree because they sign only for accounts that each run makes afresh on a
+//! local deployment. That the tree holds no seed bytes is not the reason.
 
 #![allow(dead_code)]
 
@@ -14,7 +20,7 @@ use kr_client::services::{
 };
 use kr_crypto::keys::{AuthorisationKeyPair, DeviceKeys};
 use kr_crypto::sign::{SigningTranscript, sign};
-use kr_crypto::store::{MemoryStore, SecretStore};
+use kr_crypto::store::{MemoryStore, SecretName, SecretStore, load_device_keys};
 use kr_protocol::pairing::KeyPurpose;
 use kr_protocol::scalars::{AuthorisationKey, Signature64};
 use kr_protocol::service::ServiceRequestSigner;
@@ -299,25 +305,48 @@ pub fn seed(script: &str, label: &str, purpose: KeyPurpose) -> [u8; 32] {
 
 /// A store that holds the four key items of a script's label, under the names `load_device_keys`
 /// reads.
-pub fn script_store(_script: &str, _label: &str) -> MemoryStore {
-    MemoryStore::new()
+pub fn script_store(script: &str, label: &str) -> MemoryStore {
+    let store = MemoryStore::new();
+    for purpose in PURPOSES {
+        let name = SecretName::device_key(&scope(script, label), purpose).expect("a secret name");
+        store
+            .set(&name, &seed(script, label, purpose))
+            .expect("a seed is stored");
+    }
+    store
 }
 
-/// The device keys that a store holds under `scope`, or why it holds none.
-#[allow(clippy::unnecessary_wraps)]
-pub fn load_keys(_store: &dyn SecretStore, _scope: &str) -> Result<DeviceKeys, String> {
-    Ok(DeviceKeys::generate().expect("a device's keys"))
+/// The device keys that a store holds under `scope`, or why it holds none. A store that holds no
+/// keys under the scope is a failure here, never a reason to make keys.
+pub fn load_keys(store: &dyn SecretStore, scope: &str) -> Result<DeviceKeys, String> {
+    match load_device_keys(store, scope) {
+        Ok(Some(keys)) => Ok(keys),
+        Ok(None) => Err(format!("{scope} holds no device keys")),
+        Err(error) => Err(format!("{scope} does not load: {error}")),
+    }
 }
 
 /// The device keys of a script's label, read back from its store, or why there are none for that
 /// script, label and signer kind.
-#[allow(clippy::unnecessary_wraps)]
 pub fn try_device_keys(
-    _script: &str,
-    _label: &str,
-    _signer: ServiceRequestSigner,
+    script: &str,
+    label: &str,
+    signer: ServiceRequestSigner,
 ) -> Result<DeviceKeys, String> {
-    Ok(DeviceKeys::generate().expect("a device's keys"))
+    match KEYS
+        .iter()
+        .find(|declared| declared.script == script && declared.label == label)
+    {
+        None => return Err(format!("{script}/{label} is not a key of the scripts")),
+        Some(declared) if declared.signer != signer => {
+            return Err(format!(
+                "{script}/{label} signs as {:?}, not as {signer:?}",
+                declared.signer
+            ));
+        }
+        Some(_) => {}
+    }
+    load_keys(&script_store(script, label), &scope(script, label))
 }
 
 /// The device keys of a script's label; a label the table does not hold for that script and
