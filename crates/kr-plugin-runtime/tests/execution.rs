@@ -286,8 +286,9 @@ fn kr_req_11_40_an_ambient_import_is_refused_and_named() {
     assert!(cache.resident_component(engine.engine(), &key).is_none());
 }
 
-// KR-REQ-11.40: instructions are bounded with fuel, elapsed execution with deadlines, and neither
-// is reported as the other.
+// KR-REQ-11.40 and KR-ACC-016: instructions are bounded with fuel, elapsed execution with deadlines,
+// and neither is reported as the other. For KR-ACC-016 this is the fuel budget and the time budget of
+// one call on a held engine; it returns without checking where the test component is not built.
 #[test]
 fn kr_req_11_40_fuel_and_deadlines_are_separate_bounds() {
     let Some(wasm) = components::component("infinite-loop") else {
@@ -397,7 +398,9 @@ fn assert_stopped_after_its_ticks(kind: CallKind, ticks: u64) {
     );
 }
 
-// KR-REQ-11.38: every deadline section 11 states, on the export it belongs to.
+// KR-REQ-11.38 and KR-ACC-016: every deadline section 11 states, on the export it belongs to. For
+// KR-ACC-016 this is the time budget of each export; it returns without checking where the test
+// component is not built.
 #[test]
 fn kr_req_11_38_every_export_is_stopped_by_its_own_deadline() {
     let Some(wasm) = components::component("infinite-loop") else {
@@ -498,7 +501,9 @@ fn kr_req_11_38_every_export_is_stopped_by_its_own_deadline() {
     }
 }
 
-// KR-REQ-11.38: 64 MiB of linear memory, and a refusal that names the resource.
+// KR-REQ-11.38 and KR-ACC-016: 64 MiB of linear memory, and a refusal that names the resource. For
+// KR-ACC-016 this is the memory budget; it returns without checking where the test component is not
+// built.
 #[test]
 fn kr_req_11_38_linear_memory_is_bounded_at_sixty_four_mebibytes() {
     let Some(wasm) = components::component("memory-hog") else {
@@ -521,7 +526,9 @@ fn kr_req_11_38_linear_memory_is_bounded_at_sixty_four_mebibytes() {
     assert!(error.counts_as_fault());
 }
 
-// KR-REQ-11.38: 1 MiB of output per call, whether the component emits it or returns it.
+// KR-REQ-11.38 and KR-ACC-016: 1 MiB of output per call, whether the component emits it or returns
+// it. For KR-ACC-016 this is the output budget; it returns without checking where the test component
+// is not built.
 #[test]
 fn kr_req_11_38_output_is_bounded_at_one_mebibyte_per_call() {
     let Some(wasm) = components::component("oversized-output") else {
