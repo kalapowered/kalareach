@@ -567,11 +567,19 @@ impl ControlTransport for NetworkTransport {
             // The wait for room ends with the time. A frame abandoned before the stream took a
             // byte is taken back, and the connection stands as it was. A frame abandoned after it
             // took part of it leaves the peer the start of a frame, and `writing` ends the
-            // connection, so that the peer reads a frame that never completes.
-            match tokio::time::timeout_at(not_after, writing.offer(frame, &admits)).await {
-                Ok(outcome) => outcome,
-                Err(_) if writing.is_mid_frame() => Ok(SendOutcome::PartWent),
-                Err(_) => Ok(SendOutcome::NoneWent),
+            // connection, so that the peer reads a frame that never completes. The time is polled
+            // before the offer at every wake, so a wait that the time ends ends here on every
+            // runtime, with the offer dropped, and what went is read from the writer's mark.
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(not_after) => {
+                    if writing.is_mid_frame() {
+                        Ok(SendOutcome::PartWent)
+                    } else {
+                        Ok(SendOutcome::NoneWent)
+                    }
+                }
+                outcome = writing.offer(frame, &admits) => outcome,
             }
         })
     }
