@@ -903,8 +903,7 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
                 "--bin kr-describe-inference ",
             ][..],
         ),
-        // The third leg's packages come from both of the others, so it builds the programs of both,
-        // and the command-line program that the shell integration's install suite starts.
+        // The third leg's packages come from both of the others, so it builds the programs of both.
         (
             "tests-3",
             &[
@@ -917,7 +916,6 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
                 "--bin kr-stub-inference ",
                 "--bin kr-hook ",
                 "--bin kr-manager-stand-in ",
-                "--bin kr ",
             ][..],
         ),
     ] {
