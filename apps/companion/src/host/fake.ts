@@ -3914,8 +3914,20 @@ export function fakeHost(
       if (recovery.state !== 'on') {
         refuse('PERMISSION_DENIED', 'Recovery has not been turned on.')
       }
-      exportsMade.push({ path, archive })
+      // The backend refuses the copy of an archive that it would not export, whatever the page
+      // listed earlier: the checkpoints cannot be read, the bundle no longer names the archive, or
+      // the service offers no generation of it. The recovery bundle alone reads none of that.
       const held = archives.find((candidate) => candidate.archive_id === archive)
+      if (archive !== null) {
+        if (archivesRefused !== null) refuse('PERMISSION_DENIED', archivesRefused)
+        if (held === undefined) {
+          refuse('PERMISSION_DENIED', 'the recovery bundle names no such archive at this service')
+        }
+        if (held.withheld !== null) {
+          refuse('PERMISSION_DENIED', 'the service holds no generation of that archive')
+        }
+      }
+      exportsMade.push({ path, archive })
       // The standing is read as the copy is made, from the archives as they stand then, as the
       // backend reads it; the recovery bundle alone names no archive, so nothing is read for it.
       return Promise.resolve({
@@ -3923,7 +3935,7 @@ export function fakeHost(
         archive_id: archive,
         generation: held?.generation ?? null,
         bytes: 1024,
-        pairing: archive === null ? null : (held?.pairing ?? 'none')
+        pairing: held?.pairing ?? null
       })
     },
     recoveryCoverHost: (replace) => {
