@@ -2044,6 +2044,10 @@ async fn a_windows_backend_holds_its_executable_before_it_opens_the_directory() 
         refused.is_empty(),
         "the connector is installed again: {refused:?}"
     );
+    // The file beside the executable is made before the backend is, so that only the operations on
+    // the executable itself come after the reading has reached the directory.
+    let beside = setup.executable.with_file_name("beside.exe");
+    std::fs::copy(stand_in_program(), &beside).expect("a file beside the executable");
     let integration = Setup::integration();
     let claude = invocation(&["claude", "--resume"]);
     let (arrived, release) = setup.backends.pause_before_opening_the_directory();
@@ -2055,8 +2059,6 @@ async fn a_windows_backend_holds_its_executable_before_it_opens_the_directory() 
         .recv_timeout(std::time::Duration::from_secs(60))
         .expect("the reading comes to the directory's open");
 
-    let beside = setup.executable.with_file_name("beside.exe");
-    std::fs::copy(stand_in_program(), &beside).expect("a file beside the executable");
     assert!(
         std::fs::rename(&beside, &setup.executable).is_err(),
         "a rename over the executable is refused"
