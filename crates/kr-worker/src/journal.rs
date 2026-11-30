@@ -341,13 +341,52 @@ impl StoredEvidence {
         self.boot_ms
     }
 
-    /// The evidence two columns hold, when they hold it.
-    pub(crate) fn from_columns(
-        _boot_epoch: Option<Vec<u8>>,
-        _boot_ms: Option<i64>,
-    ) -> Option<Self> {
-        None
+    /// The evidence two columns hold, when they hold it: both are there, the epoch is eight bytes,
+    /// and the reading is not negative, which no reading of the counter is.
+    pub(crate) fn from_columns(boot_epoch: Option<Vec<u8>>, boot_ms: Option<i64>) -> Option<Self> {
+        let boot_epoch = u64::from_be_bytes(<[u8; 8]>::try_from(boot_epoch?.as_slice()).ok()?);
+        let boot_ms = u64::try_from(boot_ms?).ok()?;
+        Some(Self {
+            boot_epoch,
+            boot_ms,
+        })
     }
+}
+
+/// Gives a table the two nullable columns that say where in the order of a boot a row was decided,
+/// each when it is not there.
+///
+/// A table that an earlier build of the same schema version made has neither, and
+/// `CREATE TABLE IF NOT EXISTS` leaves a table that is already there alone. Each column is added
+/// by itself, so a store that holds one of them, because a start ended between the two statements,
+/// gets the other at its next open.
+///
+/// `table` is one of this build's two table names, and the columns are its own constants, which is
+/// why they are written into the statement.
+pub(crate) fn add_production_evidence_columns(
+    connection: &Connection,
+    table: &str,
+) -> rusqlite::Result<()> {
+    for (column, kind) in [
+        ("produced_boot_epoch", "BLOB"),
+        ("produced_boot_ms", "INTEGER"),
+    ] {
+        if !column_present(connection, table, column)? {
+            connection
+                .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind};"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a table has a column.
+fn column_present(connection: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let present: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        params![table, column],
+        |row| row.get(0),
+    )?;
+    Ok(present > 0)
 }
 
 /// The continuous reading below which a record this boot wrote is old enough to collect.
@@ -885,9 +924,10 @@ impl Journal {
         Ok(present > 0)
     }
 
-    /// Whether a table of this journal's file has a column.
-    fn has_column(&self, _table: &str, _column: &str) -> Result<bool> {
-        Ok(false)
+    /// Whether a table of this journal's file has a column. A table that is not there has none.
+    fn has_column(&self, table: &str, column: &str) -> Result<bool> {
+        column_present(&self.connection, table, column)
+            .map_err(|error| faulted(&self.health, error))
     }
 
     /// Gives an older delivery record the generation column it does not have.
@@ -964,9 +1004,19 @@ impl Journal {
     }
 
     /// Gives the host events the two columns that say where in the order of a boot each was
-    /// decided.
+    /// decided, to a journal an earlier build of this schema version wrote without them.
+    ///
+    /// Every row such a journal holds has neither, and a row with neither is no evidence: it is
+    /// never read as an early one. The question ledger adds the same two columns to its own feed
+    /// when it opens (`add_production_evidence_columns`).
+    ///
+    /// This runs outside the ladder, every time the journal is opened, and raises no version: a
+    /// release that reads the journal afterwards names the columns it reads, so two more of them
+    /// do not matter to it, which a version it refuses to read would not allow. Remove it once no
+    /// supported upgrade starts from a journal written without the columns.
     fn add_production_evidence(&self) -> Result<()> {
-        Ok(())
+        add_production_evidence_columns(&self.connection, "host_events")
+            .map_err(|error| faulted(&self.health, error))
     }
 
     /// Brings a version 2 journal forward.
@@ -1354,11 +1404,41 @@ impl Journal {
 
     /// Returns where in the order of a boot one host event was decided, when its row says.
     ///
+    /// A row that holds neither column, or only one of them, or a journal that has no such column,
+    /// has none.
+    ///
     /// # Errors
     ///
     /// Returns [`WorkerError::JournalUnavailable`] when the read fails.
-    pub fn host_event_evidence(&self, _sequence: u64) -> Result<Option<StoredEvidence>> {
-        Ok(None)
+    pub fn host_event_evidence(&self, sequence: u64) -> Result<Option<StoredEvidence>> {
+        self.evidence_of("host_events", sequence)
+    }
+
+    /// Reads the two columns of the row of `table` that has `sequence`, and the evidence they hold.
+    fn evidence_of(&self, table: &str, sequence: u64) -> Result<Option<StoredEvidence>> {
+        if !self.has_column(table, "produced_boot_epoch")?
+            || !self.has_column(table, "produced_boot_ms")?
+        {
+            return Ok(None);
+        }
+        let columns = self
+            .connection
+            .query_row(
+                &format!(
+                    "SELECT produced_boot_epoch, produced_boot_ms FROM {table}
+                     WHERE sequence = ?1"
+                ),
+                params![i64::try_from(sequence).unwrap_or(i64::MAX)],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<Vec<u8>>>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|error| faulted(&self.health, error))?;
+        Ok(columns.and_then(|(epoch, ms)| StoredEvidence::from_columns(epoch, ms)))
     }
 
     fn host_event_rows(
@@ -1563,11 +1643,15 @@ impl Journal {
     /// Returns where in the order of a boot one question transition was decided, when its row
     /// says.
     ///
+    /// The ledger is the question service's, kept in this same file: a file without its feed, or a
+    /// feed a ledger of an earlier release made, holds no evidence for any row, and neither does a
+    /// row that holds one column of the two.
+    ///
     /// # Errors
     ///
     /// Returns [`WorkerError::JournalUnavailable`] when the read fails.
-    pub fn question_event_evidence(&self, _sequence: u64) -> Result<Option<StoredEvidence>> {
-        Ok(None)
+    pub fn question_event_evidence(&self, sequence: u64) -> Result<Option<StoredEvidence>> {
+        self.evidence_of("question_events", sequence)
     }
 
     fn question_event_rows(
