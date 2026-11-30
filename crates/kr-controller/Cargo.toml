@@ -118,6 +118,8 @@ system-configuration.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-registry.workspace = true
+# The name of a value, for the registry's own query of it.
+windows-strings.workspace = true
 
 [dev-dependencies]
 # The reference bridge the tests drive the worker's endpoint with.
@@ -179,5 +181,13 @@ proc-macro2.workspace = true
 quote.workspace = true
 syn.workspace = true
 
-[lints]
-workspace = true
+# The workspace's lints, entry for entry, but for unsafe code, which is denied here and forbidden in
+# the workspace: the one module that reads a registry value in one query relaxes it
+# (`net/platform_proxy/windows/query.rs`). A case of `tests/platform_proxy.rs` fails when this table
+# differs from the workspace's in anything else, and when any other file of the crate names the lint.
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

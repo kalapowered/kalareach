@@ -4696,6 +4696,7 @@ dependencies = [
  "unicode-general-category",
  "url",
  "windows-registry",
+ "windows-strings 0.5.1",
 ]
 
 [[package]]
