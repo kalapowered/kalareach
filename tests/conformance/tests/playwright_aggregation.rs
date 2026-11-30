@@ -257,3 +257,25 @@ fn the_command_of_a_playwright_test_is_the_steps_with_its_project_and_the_file_a
         )]
     );
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a keyed
+/// test that no report holds, in a step that ran and wrote a report, is not run with the step's
+/// reason, and its command selects it by its file and line in every project.
+#[test]
+fn a_playwright_test_no_report_names_gets_a_command_without_a_project() {
+    use js::Outcome::Passed;
+    let document = assembled(
+        12,
+        "submits",
+        &[ran(
+            playwright_step(&WRAPPER, &["apps/companion/e2e/**"]),
+            report_of(vec![case(30, "another", Some("one"), Passed)]),
+        )],
+    );
+    let record = &document.identifiers[ROW].tests[0];
+    assert_eq!(record.outcome, Outcome::NotRun, "{record:?}");
+    assert_eq!(
+        record.command.as_deref(),
+        Some("KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e 'e2e/forms\\.spec\\.ts:12'")
+    );
+}
