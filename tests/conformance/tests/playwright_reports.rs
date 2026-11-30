@@ -277,3 +277,26 @@ fn a_test_the_runner_did_not_run_reads_not_run_and_says_so() {
         never_started[0].reason
     );
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// whose attempt was interrupted, as the run stopped at its failure limit while the test ran, reads not
+/// run and says that it was interrupted; the test that failed keeps its own outcome.
+#[test]
+fn an_interrupted_test_reads_not_run_and_says_it_was_interrupted() {
+    let report = read("stopped");
+    let running = stopped(&report, "is still running when the run stops");
+    assert_eq!(
+        came_to(&running),
+        [("is still running when the run stops", Outcome::NotRun)]
+    );
+    assert!(
+        text_of(running[0]).contains("interrupted"),
+        "{:?}",
+        running[0].reason
+    );
+    let failed = stopped(&report, "fails after a moment");
+    assert_eq!(
+        came_to(&failed),
+        [("fails after a moment", Outcome::Failed)]
+    );
+}
