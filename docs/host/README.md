@@ -384,15 +384,21 @@ bypass list (`ExceptionsList` on macOS, `ProxyOverride` on Windows) is not appli
 a service on this machine's own network goes through the proxy like any other. A proxy
 auto-configuration script is not run, and an entry for another protocol alone is not used.
 
-On Windows this host also reads the connection record that sits beside those values,
-`Connections\DefaultConnectionSettings`, and reads it only when its version is 70. The record can
-add a manual proxy or a script address that the plain values lack, and it never removes one that
-they name; where the record and the values disagree, the route closes. The record is not used when
-its version is another, when it is cut short, when a length in it runs past its data, or when its
-text is not ASCII: the plain values decide, and where they name nothing the route closes as a
-setting this host cannot read. This host does not read the record's flag for automatic proxy
-discovery, so on Windows `kr doctor` gives no note about it, and a proxy that only discovery would
-name is not used.
+On Windows the plain values are those of the user the daemon runs as, or of this machine where the
+policy `ProxySettingsPerUser` is 0. This host also reads the connection record that sits beside
+them, `Connections\DefaultConnectionSettings`, and uses it only when its version is 70, whatever
+bytes follow the script address that it holds. The record can switch on the proxy that `ProxyServer`
+names when `ProxyEnable` does not, and it never removes a proxy or a script that the plain values
+name. It adds no address: where it names a proxy or a script that the plain values lack, or one
+that differs from theirs, or where a proxy or a script is switched on in one place and off in the
+other, the route closes. A manual proxy that is switched on with no server closes the route
+whatever the record says. The record is not used when its version is another, when it is cut
+short, when a length in it runs past its data, or when its text is not ASCII: the plain values
+decide, and where they name nothing the route closes as a setting this host cannot read. A value
+over 64 KiB, the record or any other, closes the route as a setting this host cannot read, whatever
+the plain values name. This host does not read the record's flag for automatic proxy discovery, so
+on Windows `kr doctor` gives no note about it, and a proxy that only discovery would name is not
+used.
 
 A setting this host cannot follow closes its route when it starts: a script, a SOCKS proxy with no
 HTTPS entry, an address this host cannot use as a proxy, an address that carries a user name or a
