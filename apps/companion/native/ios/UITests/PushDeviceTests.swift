@@ -106,13 +106,23 @@ final class PushDeviceTests: DeviceTestCase {
                 let inFront = app.state == .runningForeground
                 if wanted == "background" && inFront {
                     // The person goes to another screen before going away, so that a tap on a notification
-                    // is seen to move the page to Attention and not to find it there already.
+                    // is seen to move the page to Attention and not to find it there already. A question's
+                    // sheet that an earlier act left open holds the rest of the page out of reach, the tab
+                    // bar among it, so the person closes it first.
+                    let sheet = anyElement(labelled: "Close item", within: app)
+                    if sheet.exists { sheet.tap() }
                     let hosts = app.buttons.matching(NSPredicate(format: "label == 'Hosts'")).firstMatch
+                    let heading = app.staticTexts.matching(NSPredicate(format: "label == 'Hosts'")).firstMatch
+                    // A tap that comes as a sheet goes or as a page starts is not always answered, and
+                    // a person whose screen has not changed taps again.
                     var onHosts = false
-                    if hosts.waitForExistence(timeout: 10) {
+                    var taps = 0
+                    while !onHosts && taps < 3 && hosts.waitForExistence(timeout: 10) {
                         hosts.tap()
-                        onHosts = app.staticTexts.matching(NSPredicate(format: "label == 'Hosts'")).firstMatch.waitForExistence(timeout: 10)
+                        taps += 1
+                        onHosts = heading.waitForExistence(timeout: 4)
                     }
+                    note("tapped Hosts \(taps) time(s)")
                     note("left the page on Hosts: \(onHosts)")
                     XCUIDevice.shared.press(.home)
                     // The application may stay a background application with its audio mode and not be
