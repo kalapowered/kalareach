@@ -2993,8 +2993,8 @@ fn stamp_events(journal: &Path, table: &str) {
 }
 
 /// Asks a question in a session's journal as a worker of this release does, through the question
-/// ledger that lives in the journal's own file.
-fn ask_in_the_journal(journal: &Path, session_id: SessionId) {
+/// ledger that lives in the journal's own file, and returns what it asked.
+fn ask_in_the_journal(journal: &Path, session_id: SessionId) -> String {
     let questions = kr_worker::questions::Questions::open(
         Some(journal),
         session_id,
@@ -3032,6 +3032,73 @@ fn ask_in_the_journal(journal: &Path, session_id: SessionId) {
             },
         )
         .expect("the question is created");
+    params.question
+}
+
+/// Raises, in a session of this build whose worker is live, the work its journal leaves for the
+/// attention inbox, and returns the question asked and the inbox the daemon lists once it holds all
+/// three items. The question is asked first and its item stands before the host events of an agent
+/// turn that ended and a command that failed go in, because a page of the worker can span two
+/// commits: the question's item is then the first the store takes. Both event tables of the
+/// journal are checked for the two evidence columns, and every row of both is given them filled.
+async fn this_build_raises_the_work_of_a_session(
+    endpoint: &kr_ipc::paths::Endpoint,
+    journal: &Path,
+    session_id: SessionId,
+) -> (String, kr_protocol::attention::AttentionReadResult) {
+    use kr_protocol::attention::{AttentionReadResult, AttentionRule};
+    let raised = |inbox: &AttentionReadResult, rule: AttentionRule| {
+        inbox.items.iter().any(|item| item.rule == rule)
+    };
+    let asked = ask_in_the_journal(journal, session_id);
+    until(
+        "the daemon of this release to raise the question's item",
+        || async {
+            let inbox = read_inbox_here(endpoint, session_id).await?;
+            raised(&inbox, AttentionRule::PendingInput).then_some(())
+        },
+    )
+    .await;
+    insert_host_events(journal, &rows_this_release_records_of_a_session_s_work());
+    let live = until("the daemon of this release to raise the work", || async {
+        let inbox = read_inbox_here(endpoint, session_id).await?;
+        (raised(&inbox, AttentionRule::ReviewReady)
+            && raised(&inbox, AttentionRule::CommandFailed)
+            && raised(&inbox, AttentionRule::PendingInput))
+        .then_some(inbox)
+    })
+    .await;
+    // The question's item stood before the host events existed, so it is the first the store
+    // took, and the two items listed after it were taken after.
+    let revision_of = |rule: AttentionRule| {
+        live.items
+            .iter()
+            .find(|item| item.rule == rule)
+            .map(|item| item.revision.get())
+            .expect("the item is listed")
+    };
+    let question_revision = revision_of(AttentionRule::PendingInput);
+    assert!(
+        question_revision < revision_of(AttentionRule::ReviewReady)
+            && question_revision < revision_of(AttentionRule::CommandFailed),
+        "the question's item was taken before the host events' items: {live:?}"
+    );
+    // The journal this build's worker made holds the two evidence columns, as nullable columns of
+    // the tables the release before reads by name, and the rows then carry them filled.
+    let columns = ["produced_boot_epoch BLOB", "produced_boot_ms INTEGER"];
+    assert_eq!(
+        evidence_columns(journal, "host_events"),
+        columns,
+        "the host events of the journal have both columns"
+    );
+    assert_eq!(
+        evidence_columns(journal, "question_events"),
+        columns,
+        "and so does the question feed"
+    );
+    stamp_events(journal, "host_events");
+    stamp_events(journal, "question_events");
+    (asked, live)
 }
 
 /// The attention inbox of one session as a paired device reads it, when it can be read.
@@ -3647,7 +3714,9 @@ async fn inside_the_level_an_update_leaves_the_worker_running_and_serves_a_devic
 /// without waiting, because the release speaks this level's frames; the workers of both releases are
 /// the processes they were; a device paired with the rolled-back daemon has the mutation it makes
 /// forwarded to this build's worker, which admits it; and the release's own `kr attach` reads that
-/// worker and a person types at it.
+/// worker and a person types at it. The session's journal holds the two evidence columns on both
+/// event tables with every row filled, and the release's daemon lists the work this build raised
+/// from it, the question of the live session and the two host events' items, with their words.
 #[tokio::test(flavor = "multi_thread")]
 async fn inside_the_level_a_rollback_goes_on_beside_a_worker_of_this_build_and_serves_a_device() {
     use kr_protocol::attachment::{
@@ -3681,6 +3750,16 @@ async fn inside_the_level_a_rollback_goes_on_beside_a_worker_of_this_build_and_s
         format!("kr-worker/{}", updated.two.name()),
         "the new session's worker is this build's"
     );
+    // The session's journal takes the work a worker of this build records of it: a question, an
+    // agent turn that ended and a command that failed, with the two evidence columns on both event
+    // tables and every row filled. This build's daemon raises an item for each.
+    let path = host.tree.environment().journal_database(session_now);
+    let endpoint = host
+        .tree
+        .environment()
+        .controller_endpoint()
+        .expect("an endpoint");
+    let (asked, _) = this_build_raises_the_work_of_a_session(&endpoint, &path, session_now).await;
 
     let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
     assert_eq!(
@@ -3704,6 +3783,48 @@ async fn inside_the_level_a_rollback_goes_on_beside_a_worker_of_this_build_and_s
         host.worker_build(session_now).await,
         format!("kr-worker/{}", updated.two.name()),
         "this build's worker still runs"
+    );
+
+    // The release's daemon lists what this build's daemon raised, with no gap, and serves the
+    // words of each through this build's worker, which stays live and reads its journal.
+    let inbox = until(
+        "the daemon of the release at this level to list the work this build raised",
+        || async {
+            let inbox = read_inbox_here(&endpoint, session_now).await?;
+            let listed = |rule: kr_protocol::attention::AttentionRule| {
+                inbox.items.iter().any(|item| item.rule == rule)
+            };
+            (listed(kr_protocol::attention::AttentionRule::ReviewReady)
+                && listed(kr_protocol::attention::AttentionRule::CommandFailed)
+                && listed(kr_protocol::attention::AttentionRule::PendingInput)
+                && inbox.items.iter().all(|item| item.summary.0.is_some()))
+            .then_some(inbox)
+        },
+    )
+    .await;
+    assert!(inbox.gaps.is_empty(), "{inbox:?}");
+    let words = |rule: kr_protocol::attention::AttentionRule| {
+        inbox
+            .items
+            .iter()
+            .find(|item| item.rule == rule)
+            .and_then(|item| item.summary.0.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        words(kr_protocol::attention::AttentionRule::ReviewReady),
+        "An agent turn finished.",
+        "{inbox:?}"
+    );
+    assert_eq!(
+        words(kr_protocol::attention::AttentionRule::CommandFailed),
+        "A command exited with status 3.",
+        "{inbox:?}"
+    );
+    assert_eq!(
+        words(kr_protocol::attention::AttentionRule::PendingInput),
+        asked,
+        "the release at this level lists the question of a live session, with its words: {inbox:?}"
     );
 
     // A device paired with the rolled-back daemon reaches this build's worker through it.
@@ -5485,8 +5606,6 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
     let (display, session_now) = host.new_session(&updated.kr_now());
     let worker_now = host.worker_process(session_now);
     let path = host.tree.environment().journal_database(session_now);
-    insert_host_events(&path, &rows_this_release_records_of_a_session_s_work());
-    ask_in_the_journal(&path, session_now);
     let endpoint = host
         .tree
         .environment()
@@ -5496,47 +5615,7 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
                   rule: kr_protocol::attention::AttentionRule| {
         inbox.items.iter().any(|item| item.rule == rule)
     };
-    let live = until("the daemon of this release to raise the work", || async {
-        let inbox = read_inbox_here(&endpoint, session_now).await?;
-        (raised(&inbox, kr_protocol::attention::AttentionRule::ReviewReady)
-            && raised(&inbox, kr_protocol::attention::AttentionRule::CommandFailed)
-            && raised(&inbox, kr_protocol::attention::AttentionRule::PendingInput))
-        .then_some(inbox)
-    })
-    .await;
-    // The store reads a session's question feed before its host events, so the item for the
-    // question is the first the store took, and the two items the release before lists after the
-    // rollback were taken after it.
-    let revision_of = |rule: kr_protocol::attention::AttentionRule| {
-        live.items
-            .iter()
-            .find(|item| item.rule == rule)
-            .map(|item| item.revision.get())
-            .expect("the item is listed")
-    };
-    let question_revision = revision_of(kr_protocol::attention::AttentionRule::PendingInput);
-    assert!(
-        question_revision < revision_of(kr_protocol::attention::AttentionRule::ReviewReady)
-            && question_revision
-                < revision_of(kr_protocol::attention::AttentionRule::CommandFailed),
-        "the question's item was taken before the host events' items: {live:?}"
-    );
-
-    // The journal this release's worker made holds the two evidence columns, as nullable columns
-    // of the tables the release before reads by name, and the rows then carry them filled.
-    let columns = ["produced_boot_epoch BLOB", "produced_boot_ms INTEGER"];
-    assert_eq!(
-        evidence_columns(&path, "host_events"),
-        columns,
-        "the host events of the journal have both columns"
-    );
-    assert_eq!(
-        evidence_columns(&path, "question_events"),
-        columns,
-        "and so does the question feed"
-    );
-    stamp_events(&path, "host_events");
-    stamp_events(&path, "question_events");
+    this_build_raises_the_work_of_a_session(&endpoint, &path, session_now).await;
 
     // The session closes, and its journal is then written as a command session's is: by this
     // release's own writer, from the summary the worker recorded with the marker set.
