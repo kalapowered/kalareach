@@ -9,7 +9,8 @@
 //! its time ending while the frame is written ends the send first.
 //!
 //! A case says what becomes of each frame it sends by the method's name: it goes whole and is
-//! answered, or it stops half written until the case lets it go.
+//! answered, it stops half written until the case lets it go, it is cut, it goes whole and the
+//! connection ends before an answer, or it goes whole and nothing answers.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -43,6 +44,12 @@ pub(super) enum Fate {
     /// Part of it goes and the writer stops there, until the case lets the parked frames go; then
     /// the frame completes and is answered. A frame whose send is dropped meanwhile is cut.
     Park,
+    /// Part of it goes, and the connection ends with it.
+    Cut,
+    /// It goes whole, and the connection ends before an answer.
+    WholeThenEnd,
+    /// It goes whole, and nothing answers it.
+    WholeUnanswered,
 }
 
 /// How many frames of one method the connection was given.
@@ -223,11 +230,12 @@ impl WriterStandIn {
     }
 
     /// Puts one frame on the stream under the writer's turn, as its fate says.
-    async fn put(&self, writing: &mut Writing<'_>, frame: &ControlFrame) {
+    async fn put(&self, writing: &mut Writing<'_>, frame: &ControlFrame) -> Written {
         match self.fate_of(&writing.method) {
             Fate::Whole => {
                 self.went_whole(&writing.method);
                 self.answer_to(frame);
+                Written::Whole
             }
             Fate::Park => {
                 writing.wire.mid_frame = true;
@@ -239,6 +247,23 @@ impl WriterStandIn {
                 writing.wire.mid_frame = false;
                 self.went_whole(&writing.method);
                 self.answer_to(frame);
+                Written::Whole
+            }
+            Fate::Cut => {
+                writing.wire.mid_frame = true;
+                writing.armed = false;
+                self.count(&writing.method, |counts| counts.cut += 1);
+                self.close();
+                Written::Cut
+            }
+            Fate::WholeThenEnd => {
+                self.went_whole(&writing.method);
+                self.close();
+                Written::Whole
+            }
+            Fate::WholeUnanswered => {
+                self.went_whole(&writing.method);
+                Written::Whole
             }
         }
     }
@@ -246,6 +271,12 @@ impl WriterStandIn {
     fn went_whole(&self, method: &str) {
         self.count(method, |counts| counts.whole += 1);
     }
+}
+
+/// How a frame came out on the stream.
+enum Written {
+    Whole,
+    Cut,
 }
 
 /// The stream's writer while one frame is put on it. A frame that stops in the middle when this is
@@ -331,8 +362,10 @@ impl ControlTransport for WriterStandIn {
                 writing.armed = false;
                 return Err(ClientError::ConnectionEnded);
             }
-            self.put(&mut writing, frame).await;
-            Ok(())
+            match self.put(&mut writing, frame).await {
+                Written::Whole => Ok(()),
+                Written::Cut => Err(ClientError::ConnectionEnded),
+            }
         })
     }
 
@@ -363,7 +396,10 @@ impl ControlTransport for WriterStandIn {
                         Ok(SendOutcome::NoneWent)
                     }
                 }
-                () = self.put(&mut writing, frame) => Ok(SendOutcome::Whole),
+                written = self.put(&mut writing, frame) => Ok(match written {
+                    Written::Whole => SendOutcome::Whole,
+                    Written::Cut => SendOutcome::PartWent,
+                }),
             }
         })
     }
@@ -429,6 +465,11 @@ impl ReachStandIn {
     /// How many connections were opened.
     pub(super) fn opened(&self) -> usize {
         self.opened.load(Ordering::SeqCst)
+    }
+
+    /// How many connections are still queued, which nothing has asked for.
+    pub(super) fn left(&self) -> usize {
+        self.queue.lock().expect("the queue").len()
     }
 }
 

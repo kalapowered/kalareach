@@ -197,3 +197,109 @@ async fn a_stop_whose_own_frame_is_still_being_written_at_its_bound_is_cut_and_n
     assert_eq!(scene.reach.asked(), 0, "no other connection was asked for");
     assert_eq!(scene.reach.opened(), 0);
 }
+
+/// A stop whose own frame the writer cuts, with the connection, may have reached the host. It is
+/// not sent again on another connection, though one is open, and the revocation stays owed.
+#[tokio::test(start_paused = true)]
+async fn a_stop_cut_inside_its_own_frame_is_not_sent_again() {
+    let scene = scene(1);
+    scene.held.script(Method::VoiceStop, [Fate::Cut]);
+
+    let stopped = stop(&scene, Timings::default()).await;
+
+    assert!(
+        matches!(stopped.end, HostEnd::NotTold { .. }),
+        "{:?}",
+        stopped.end
+    );
+    assert!(stopped.may_have_reached);
+    assert!(
+        stopped.end.owed_reason().is_some(),
+        "the revocation is owed"
+    );
+    assert_eq!(scene.held.counts(Method::VoiceStop).cut, 1);
+    assert_eq!(scene.reach.asked(), 0, "no other connection was asked for");
+    assert_eq!(scene.reach.opened(), 0);
+    assert_eq!(scene.queued[0].1.counts(Method::VoiceStop).whole, 0);
+}
+
+/// A stop that went whole, on a connection that ended before the host's answer came, may have been
+/// carried out. It is not sent again on another connection.
+#[tokio::test(start_paused = true)]
+async fn a_stop_written_whole_whose_connection_ends_before_the_answer_is_not_sent_again() {
+    let scene = scene(1);
+    scene.held.script(Method::VoiceStop, [Fate::WholeThenEnd]);
+
+    let stopped = stop(&scene, Timings::default()).await;
+
+    assert!(
+        matches!(stopped.end, HostEnd::NotTold { .. }),
+        "{:?}",
+        stopped.end
+    );
+    assert!(stopped.may_have_reached);
+    assert_eq!(scene.held.counts(Method::VoiceStop).whole, 1);
+    assert_eq!(scene.reach.asked(), 0, "no other connection was asked for");
+    assert_eq!(scene.reach.opened(), 0);
+    assert_eq!(scene.queued[0].1.counts(Method::VoiceStop).whole, 0);
+}
+
+/// A stop that went whole and that nothing answers ends at the bound the host is given, and is not
+/// sent again on another connection.
+#[tokio::test(start_paused = true)]
+async fn a_stop_written_whole_and_not_answered_is_not_sent_again() {
+    let scene = scene(1);
+    scene
+        .held
+        .script(Method::VoiceStop, [Fate::WholeUnanswered]);
+
+    let stopped = stop(&scene, Timings::default()).await;
+
+    assert!(
+        matches!(stopped.end, HostEnd::NotTold { .. }),
+        "{:?}",
+        stopped.end
+    );
+    assert!(stopped.may_have_reached);
+    assert_eq!(scene.held.counts(Method::VoiceStop).whole, 1);
+    assert_eq!(scene.reach.asked(), 0, "no other connection was asked for");
+    assert_eq!(scene.reach.opened(), 0);
+    assert_eq!(scene.queued[0].1.counts(Method::VoiceStop).whole, 0);
+}
+
+/// A stop that no connection took, not the held one and not the one opened for it, is told as not
+/// sent, and one connection is asked for once: a third is not.
+#[tokio::test(start_paused = true)]
+async fn a_stop_no_connection_took_is_told_as_not_sent_and_one_more_connection_is_asked_for_once() {
+    let scene = scene(2);
+    let second = scene.queued[0].clone();
+    let mut beats = Vec::new();
+    for (session, connection) in [(&scene.host.session, &scene.held), (&second.0, &second.1)] {
+        connection.script(Method::VoiceControl, [Fate::Park]);
+        beats.push(beat(&scene, session));
+        connection.until_started(Method::VoiceControl, 1).await;
+    }
+
+    let stopped = stop(&scene, Timings::default()).await;
+
+    assert!(
+        matches!(stopped.end, HostEnd::NotTold { .. }),
+        "{:?}",
+        stopped.end
+    );
+    assert!(
+        !stopped.may_have_reached,
+        "none of the stop went on either connection"
+    );
+    assert_eq!(scene.reach.opened(), 1);
+    assert_eq!(scene.reach.left(), 1, "a third connection was not taken");
+    assert_eq!(scene.held.counts(Method::VoiceStop).whole, 0);
+    assert_eq!(second.1.counts(Method::VoiceStop).whole, 0);
+    assert_eq!(scene.queued[1].1.counts(Method::VoiceStop).whole, 0);
+
+    scene.held.release_parked();
+    second.1.release_parked();
+    for beat in beats {
+        beat.await.expect("the heartbeat's task ends");
+    }
+}
