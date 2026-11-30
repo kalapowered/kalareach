@@ -24,8 +24,9 @@
 
 #![expect(
     unsafe_code,
-    reason = "the caller's own group and session, and a parent's group, have no safe interface that \
-              checks the kernel's answer: the safe wrappers make a process number from it unchecked"
+    reason = "the caller's own group and session, a parent's group and, on Linux and Android, the \
+              session of another process have no safe interface that checks the kernel's answer: \
+              the safe wrappers make a process number from it unchecked"
 )]
 
 use std::os::unix::process::parent_id;

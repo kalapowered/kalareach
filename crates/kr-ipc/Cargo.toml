@@ -86,9 +86,9 @@ sha2.workspace = true
 # `install::windows` (a store's junction, the image of a process and the access-control list of a
 # sealed release), `conditions::windows` (the power status and the thermal zones' performance
 # counters), `conditions::macos` (the system's thermal pressure level), `memory_limit` (a job
-# object that limits a process's committed memory), `own_numbers` (the caller's own group and session
-# and its parent's group, which the safe wrappers make a process number from without checking the
-# answer), `signal::leader` (whether a number leads its thread group, asked with the signal 0, which
+# object that limits a process's committed memory), `own_numbers` (the caller's own group and session,
+# its parent's group and, on Linux and Android, the session of another process, which the safe
+# wrappers make a process number from without checking the answer), `signal::leader` (whether a number leads its thread group, asked with the signal 0, which
 # no safe wrapper takes) and `background::platform` (the I/O class of a
 # thread or a process, a process's priority class, and the priority the kernel holds for a thread). Nothing else in this crate may relax the
 # rule.

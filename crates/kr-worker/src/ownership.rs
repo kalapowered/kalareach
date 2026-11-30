@@ -1880,8 +1880,6 @@ impl OwnedProcesses {
             .ok()
             .filter(|root| (1..=i32::MAX.cast_unsigned()).contains(root))?;
         let worker = std::process::id();
-        // The root shell leads its session, so the session keeps the root shell's identifier
-        // after the root shell has gone, and so do the processes still in it.
         let scopes = Scopes::default();
         let mut members: Vec<ProcessStartIdentity> = Vec::new();
         let mut walked = std::collections::BTreeSet::new();
@@ -1944,7 +1942,10 @@ impl OwnedProcesses {
             for child in adopted {
                 // A child of this worker in another session is read about no further: only the
                 // session's own are described, so what an observation reads follows this
-                // session's tree and not the worker's other children.
+                // session's tree and not the worker's other children. The session is the root
+                // shell's number: the root shell leads its session, so the session keeps the
+                // root shell's identifier after the root shell has gone, and so do the processes
+                // still in it.
                 if walked.contains(&child) || !in_session(child, root) {
                     continue;
                 }
@@ -2363,9 +2364,9 @@ pub fn boundary_after_placement(
 /// Whether the process `pid` is in the session whose leader is `session`.
 ///
 /// The kernel is asked, and no entry of the process is opened: the walk asks this of every child
-/// of the worker, those in other sessions included, and reads about no process that is not in the
-/// session. A session that lies outside this process's namespace has no number here, so a process
-/// in one is in no session this can name.
+/// of the worker, those in other sessions included, and opens the entry of a child of the worker
+/// only when it is in the session. A session that lies outside this process's namespace has no
+/// number here, so a process in one is in no session this can name.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn in_session(pid: u32, session: u32) -> bool {
     kr_ipc::identity::session_by_call(pid).number() == Some(session)
