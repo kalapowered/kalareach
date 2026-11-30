@@ -1158,15 +1158,34 @@ impl Session {
     /// Reads one page of a session's image list from a host that may be of a release that does not
     /// list them.
     ///
+    /// A host that does not list a method refuses it as it refuses any method it does not list: as
+    /// not permitted, in the words [`kr_transport::actor::METHOD_NOT_AVAILABLE`]. That one refusal
+    /// is [`SessionImagesRead::NotServed`]. Any other refusal as not permitted is a right the
+    /// connection lost, and comes back as the host's refusal. The read is not signalled: a host too
+    /// old for the method did not withdraw the connection, and a refusal of the read must not
+    /// start the review of one that did.
+    ///
     /// # Errors
     ///
-    /// Returns the host's refusal and any failure of the connection.
+    /// Returns the host's refusal for any reason but the method being unlisted, and any other
+    /// failure of the connection.
     pub async fn read_session_images(
         &self,
         params: &SessionImagesParams,
     ) -> Result<SessionImagesRead> {
-        let _ = params;
-        Ok(SessionImagesRead::NotServed)
+        match self
+            .read_unsignalled::<_, SessionImagesResult>(Method::SessionImages, params)
+            .await
+        {
+            Ok(page) => Ok(SessionImagesRead::Served(page)),
+            Err(ClientError::Host(refused))
+                if refused.code == ErrorCode::PermissionDenied
+                    && refused.message == kr_transport::actor::METHOD_NOT_AVAILABLE =>
+            {
+                Ok(SessionImagesRead::NotServed)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Reads the launch commands saved on a host that may be of a release that does not serve
