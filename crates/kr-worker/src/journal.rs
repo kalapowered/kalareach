@@ -317,9 +317,18 @@ pub struct PrivacyRecord {
 /// Where in the order of a boot a row of `host_events` or of `question_events` was decided: the
 /// boot's identity and the reading of its order counter.
 ///
-/// A row carries it in two nullable columns, `produced_boot_epoch` (eight bytes, big-endian) and
-/// `produced_boot_ms`. A row that an earlier release wrote has neither, and a row with only one of
-/// the two is no evidence either, so a reader that finds one without the other has none to give.
+/// A row carries it in two nullable columns: `produced_boot_epoch`, a blob of eight bytes that
+/// holds the boot's identity big-endian, and `produced_boot_ms`, an integer that holds the
+/// counter's reading in milliseconds. A row that an earlier release wrote has neither, and a row
+/// with only one of the two, or with a cell of another storage class, is no evidence either, so a
+/// reader that finds one has none to give.
+///
+/// The columns are a stored format and no version guards them: the journal stays at version 8 and
+/// the ledger at version 1, so a release that is rolled back to reads these columns with the
+/// meaning this build gives them. Their names, their types, the epoch's byte order and the unit of
+/// the reading are therefore fixed. A later change of what a cell means takes new columns, and
+/// never reuses these.
+///
 /// The fields are private and `from_columns` is the only function that fills them, so a value of
 /// this type is a reading of those two columns and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1048,7 +1057,8 @@ impl Journal {
     ///
     /// Every row such a journal holds has neither, and a row with neither is no evidence: it is
     /// never read as an early one. The question ledger adds the same two columns to its own feed
-    /// when it opens (`add_production_evidence_columns`).
+    /// when it opens (`add_production_evidence_columns`). The statement that creates the host
+    /// events defines them, so a journal made fresh, or made by the explicit importer, has them.
     ///
     /// This runs outside the ladder, every time the journal is opened, and raises no version: a
     /// release that reads the journal afterwards names the columns it reads, so two more of them
@@ -5688,11 +5698,13 @@ pub(crate) fn create_current_objects(connection: &Connection) -> rusqlite::Resul
                      application BLOB NOT NULL
                  );
                  CREATE TABLE IF NOT EXISTS host_events (
-                     sequence       INTEGER PRIMARY KEY AUTOINCREMENT,
-                     kind           TEXT    NOT NULL,
-                     detail         TEXT    NOT NULL,
-                     output_cursor  INTEGER NOT NULL,
-                     recorded_at_ms INTEGER NOT NULL
+                     sequence            INTEGER PRIMARY KEY AUTOINCREMENT,
+                     kind                TEXT    NOT NULL,
+                     detail              TEXT    NOT NULL,
+                     output_cursor       INTEGER NOT NULL,
+                     recorded_at_ms      INTEGER NOT NULL,
+                     produced_boot_epoch BLOB,
+                     produced_boot_ms    INTEGER
                  );
                  CREATE INDEX IF NOT EXISTS host_events_recorded_at
                      ON host_events (recorded_at_ms);

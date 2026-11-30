@@ -174,11 +174,13 @@ impl Store {
                      ON questions (source_key, request_id);
                  CREATE INDEX IF NOT EXISTS questions_by_state ON questions (state);
                  CREATE TABLE IF NOT EXISTS question_events (
-                     sequence       INTEGER PRIMARY KEY AUTOINCREMENT,
-                     kind           TEXT    NOT NULL,
-                     question_id    BLOB    NOT NULL,
-                     record         BLOB    NOT NULL,
-                     recorded_at_ms INTEGER NOT NULL
+                     sequence            INTEGER PRIMARY KEY AUTOINCREMENT,
+                     kind                TEXT    NOT NULL,
+                     question_id         BLOB    NOT NULL,
+                     record              BLOB    NOT NULL,
+                     recorded_at_ms      INTEGER NOT NULL,
+                     produced_boot_epoch BLOB,
+                     produced_boot_ms    INTEGER
                  );
                  CREATE TABLE IF NOT EXISTS alerts (
                      source_key     TEXT    NOT NULL,
@@ -222,11 +224,12 @@ impl Store {
             }
         }
         // The feed's two evidence columns, which say where in the order of a boot each transition
-        // was decided. A feed an earlier build of this version made has neither, and every row it
-        // holds is then no evidence. This runs outside the version, after it has been read, every
-        // time the ledger opens: a release that reads the ledger afterwards names the columns it
-        // reads, so two more of them do not matter to it, which a version it refuses to read would
-        // not allow. Remove it once no supported upgrade starts from a ledger written without them.
+        // was decided. The statement that creates the feed defines them, so a feed made fresh has
+        // them. A feed an earlier build of this version made has neither, and every row it holds is
+        // then no evidence. This runs outside the version, after it has been read, every time the
+        // ledger opens: a release that reads the ledger afterwards names the columns it reads, so
+        // two more of them do not matter to it, which a version it refuses to read would not
+        // allow. Remove it once no supported upgrade starts from a ledger written without them.
         crate::journal::add_production_evidence_columns(&self.connection, "question_events")
             .map_err(QuestionError::unavailable)?;
         Ok(())
