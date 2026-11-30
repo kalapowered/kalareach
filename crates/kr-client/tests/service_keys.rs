@@ -12,8 +12,7 @@ use kr_crypto::store::{SecretName, SecretStore};
 use kr_protocol::pairing::KeyPurpose;
 use kr_protocol::service::ServiceRequestSigner;
 use recording::{
-    Declared, KEYS, PURPOSES, derivation, keyed, load_keys, scope, script_store, seed,
-    try_device_keys,
+    Declared, KEYS, derivation, keyed, load_keys, scope, script_store, seed, try_device_keys,
 };
 
 /// The five scripts, as the table names them.
@@ -135,7 +134,7 @@ fn no_string_and_no_seed_of_the_five_scripts_is_derived_twice() {
             key.script,
             key.label
         );
-        for purpose in PURPOSES {
+        for purpose in KeyPurpose::ALL {
             let string = derivation(key.script, key.label, purpose);
             assert!(
                 SecretName::device_key(&scope(key.script, key.label), purpose).is_ok(),
@@ -148,7 +147,7 @@ fn no_string_and_no_seed_of_the_five_scripts_is_derived_twice() {
             assert!(strings.insert(string.clone()), "{string} is derived twice");
         }
     }
-    assert_eq!(strings.len(), KEYS.len() * PURPOSES.len());
+    assert_eq!(strings.len(), KEYS.len() * KeyPurpose::ALL.len());
 }
 
 /// The store a label's items are kept in loads as that label's device keys, and a store that does
@@ -159,12 +158,8 @@ fn the_store_of_each_label_loads_and_a_store_that_does_not_hold_the_keys_fails()
         let scope = scope(key.script, key.label);
         let store = script_store(key.script, key.label);
         let loaded = load_keys(&store, &scope);
-        assert!(
-            loaded.is_ok(),
-            "{scope} does not load: {:?}",
-            loaded.err().unwrap_or_default()
-        );
-        for purpose in PURPOSES {
+        assert!(loaded.is_ok(), "{}", loaded.err().unwrap_or_default());
+        for purpose in KeyPurpose::ALL {
             let item = store
                 .get(&SecretName::device_key(&scope, purpose).expect("a secret name"))
                 .expect("the store answers");

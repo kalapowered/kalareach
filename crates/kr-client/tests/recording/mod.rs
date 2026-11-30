@@ -283,14 +283,6 @@ pub const KEYS: &[Declared] = &[
     key("storage", "writer", ServiceRequestSigner::Host),
 ];
 
-/// The four purposes a device holds a key for, as the secret store names them.
-pub const PURPOSES: [KeyPurpose; 4] = [
-    KeyPurpose::Transport,
-    KeyPurpose::Authorisation,
-    KeyPurpose::StoredEnvelope,
-    KeyPurpose::NotificationPreview,
-];
-
 /// The scope of a script's key items in a secret store.
 pub fn scope(script: &str, label: &str) -> String {
     format!("kr-service-script/{script}/{label}")
@@ -310,7 +302,7 @@ pub fn seed(script: &str, label: &str, purpose: KeyPurpose) -> [u8; 32] {
 /// reads.
 pub fn script_store(script: &str, label: &str) -> MemoryStore {
     let store = MemoryStore::new();
-    for purpose in PURPOSES {
+    for purpose in KeyPurpose::ALL {
         let name = SecretName::device_key(&scope(script, label), purpose).expect("a secret name");
         store
             .set(&name, &seed(script, label, purpose))
