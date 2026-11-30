@@ -1435,17 +1435,21 @@ impl Journal {
         )
     }
 
-    /// Returns one host event by its sequence, when the journal still holds it.
+    /// Returns one host event by its sequence, when the journal still holds it. A sequence above
+    /// the largest one a row can have names no row, and is not the largest one's.
     ///
     /// # Errors
     ///
     /// Returns [`WorkerError::JournalUnavailable`] when the read fails.
     pub fn host_event(&self, sequence: u64) -> Result<Option<HostEvent>> {
+        let Ok(sequence) = i64::try_from(sequence) else {
+            return Ok(None);
+        };
         Ok(self
             .host_event_rows(
                 "SELECT sequence, kind, detail, output_cursor, recorded_at_ms FROM host_events
                  WHERE sequence = ?1",
-                params![i64::try_from(sequence).unwrap_or(i64::MAX)],
+                params![sequence],
             )?
             .into_iter()
             .next()
@@ -1688,7 +1692,8 @@ impl Journal {
         Ok(records)
     }
 
-    /// Returns one question transition by its sequence, when the ledger still holds it.
+    /// Returns one question transition by its sequence, when the ledger still holds it. A sequence
+    /// above the largest one a row can have names no transition, and is not the largest one's.
     ///
     /// # Errors
     ///
@@ -1700,10 +1705,13 @@ impl Journal {
         if !self.has_table("question_events")? {
             return Ok(None);
         }
+        let Ok(sequence) = i64::try_from(sequence) else {
+            return Ok(None);
+        };
         Ok(self
             .question_event_rows(
                 "SELECT sequence, record FROM question_events WHERE sequence = ?1",
-                params![i64::try_from(sequence).unwrap_or(i64::MAX)],
+                params![sequence],
             )?
             .into_iter()
             .next()
@@ -1715,7 +1723,9 @@ impl Journal {
     ///
     /// The ledger is the question service's, kept in this same file: a file without its feed, or a
     /// feed a ledger of an earlier release made, holds no evidence for any row, and neither does a
-    /// row that holds one column of the two.
+    /// row that holds one column of the two, or a cell that is not of the class the format keeps
+    /// (the reader is silent about it, as the host events' is), or a sequence above the largest
+    /// one a row can have.
     ///
     /// # Errors
     ///
@@ -7296,12 +7306,32 @@ mod tests {
         kept
     }
 
+    /// `text` with its SQL comments replaced by a space: `/* ... */`, and `--` up to the end of the
+    /// line.
+    fn without_comments(text: &str) -> String {
+        let mut kept = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(first) = rest.chars().next() {
+            if let Some(after) = rest.strip_prefix("/*") {
+                rest = after.split_once("*/").map_or("", |(_, after)| after);
+                kept.push(' ');
+            } else if let Some(after) = rest.strip_prefix("--") {
+                rest = after.split_once('\n').map_or("", |(_, after)| after);
+                kept.push(' ');
+            } else {
+                kept.push(first);
+                rest = &rest[first.len_utf8()..];
+            }
+        }
+        kept
+    }
+
     /// One name of a statement, read at `at`: bare, or in double quotes, backticks or brackets,
-    /// with the backslash that a quote carries inside a string literal passed over. It gives the
-    /// name and where it ends.
+    /// with the backslash that a quote or a line continuation carries inside a string literal, and
+    /// the spaces after it, passed over. It gives the name and where it ends.
     fn name_at(text: &str, mut at: usize) -> Option<(&str, usize)> {
         let rest = |at: usize| &text[at..];
-        while rest(at).starts_with('\\') {
+        while rest(at).starts_with(['\\', ' ']) {
             at += 1;
         }
         let closer = match rest(at).chars().next()? {
@@ -7337,8 +7367,9 @@ mod tests {
             }
         }
         let (first, end) = name_at(text, at)?;
-        if text[end..].starts_with('.') {
-            let (name, end) = name_at(text, end + 1)?;
+        let dot = end + (text[end..].len() - text[end..].trim_start_matches(' ').len());
+        if text[dot..].starts_with('.') {
+            let (name, end) = name_at(text, dot + 1)?;
             return (name == table).then_some(end);
         }
         (first == table).then_some(end)
@@ -7357,10 +7388,14 @@ mod tests {
 
     /// Whether a statement in `text` updates, deletes or replaces a row of `table`: an `UPDATE`
     /// (with an `OR <action>` or without), a `DELETE FROM`, a `REPLACE INTO` (which `INSERT OR
-    /// REPLACE INTO` holds), or an `INSERT INTO` that carries an `ON CONFLICT` clause before the
-    /// statement ends. The table is named bare, with a schema, or quoted in any of the three ways
-    /// SQLite reads. The statement ends at a semicolon or where another statement begins.
+    /// REPLACE INTO` holds), or an `INSERT INTO` (with an `OR <action>` or without) that carries an
+    /// `ON CONFLICT` clause before the statement ends. The table is named bare, with a schema
+    /// (spaces may stand around the dot), or quoted in any of the three ways SQLite reads, and a
+    /// comment or a line continuation may stand before the name. The statement ends at a semicolon
+    /// or where another statement begins. A name that is built when the statement is made, such as
+    /// a `{table}` in a format string, is outside the scan.
     fn changes_a_row_of(text: &str, table: &str) -> bool {
+        let text = without_comments(text);
         let text = text
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -7384,8 +7419,17 @@ mod tests {
         ["update ", "delete from ", "replace into "]
             .iter()
             .any(|lead| named_after(&text, lead, table).next().is_some())
-            || named_after(&text, "insert into ", table)
-                .any(|after| text[after..after + ends_at(after)].contains("on conflict"))
+            || [
+                "insert into ",
+                "insert or replace into ",
+                "insert or ignore into ",
+                "insert or abort into ",
+                "insert or fail into ",
+                "insert or rollback into ",
+            ]
+            .iter()
+            .flat_map(|lead| named_after(&text, lead, table))
+            .any(|after| text[after..after + ends_at(after)].contains("on conflict"))
     }
 
     #[test]
@@ -7647,7 +7691,8 @@ mod tests {
     }
 
     /// The add of the second column fails here, because the table already holds a column of that
-    /// name written in other case, which the check for the name does not see and the statement does.
+    /// name written in another letter case, which the check for the name does not see and the
+    /// statement does.
     #[test]
     fn an_add_that_fails_on_its_second_column_leaves_the_table_as_it_was() {
         let connection = Connection::open_in_memory().expect("a connection");
@@ -8132,8 +8177,8 @@ mod tests {
         ("produced_boot_ms", "produced_boot_epoch"),
     ];
 
-    /// A control: a store that holds one of the two columns, because an earlier start ended
-    /// between the two statements, gets the other when it is opened for writing.
+    /// A control: a store that holds one of the two columns, which this build's add cannot leave (it
+    /// is one transaction) but another writer can, gets the other when it is opened for writing.
     #[test]
     fn a_journal_that_holds_one_evidence_column_gets_the_other_when_it_is_opened_for_writing() {
         for (kept, lost) in ONE_COLUMN_LEFT {
