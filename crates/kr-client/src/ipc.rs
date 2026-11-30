@@ -866,12 +866,13 @@ mod tests {
         assert!(unbounded.is_err(), "{unbounded:?}");
     }
 
-    /// A bounded write to a peer that has gone, on Windows: the named pipe takes the frame while
-    /// the connection has not yet learnt that its peer is gone, so the write says that the frame
-    /// went whole, which is what the pipe did with it, and never that nothing went. The connection
-    /// stands, and a write after it finds the peer gone before a byte, sends nothing and says so,
-    /// as the write of the Unix case does at once. Nothing can be written from then on, and the
-    /// unbounded write of the same frame fails.
+    /// A bounded write to a peer that has gone, on Windows. The peer is in this process, and its
+    /// end of the pipe stays open until the runtime next turns, so a write made at once finds the
+    /// pipe open and the pipe takes the frame: the write says that the frame went whole, which is
+    /// what the pipe did with it, and never that nothing went. The connection stands, and a write
+    /// after it finds the peer gone before a byte, sends nothing and says so, as the write of the
+    /// Unix case does at once. Nothing can be written from then on, and the unbounded write of the
+    /// same frame fails.
     #[cfg(windows)]
     #[tokio::test]
     async fn a_bounded_write_to_a_peer_that_has_gone_is_taken_by_the_pipe_and_the_next_finds_it_gone()
@@ -926,47 +927,6 @@ mod tests {
         assert!(!transport.can_send(), "nothing can be written any more");
         let unbounded = transport.send(&frame).await;
         assert!(unbounded.is_err(), "{unbounded:?}");
-    }
-
-    /// Probe of the first answers of a bounded write to a peer that has gone, on Windows.
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn probe_the_first_answers_of_a_bounded_write_to_a_peer_that_has_gone() {
-        let mut lines = Vec::new();
-        for pause in 0..3 {
-            let (mut whole, mut none, mut other) = (0, 0, 0);
-            let mut later = Vec::new();
-            for _ in 0..40 {
-                let (transport, peer_reader, peer_writer, _tree) = over_a_raw_connection().await;
-                drop((peer_reader, peer_writer));
-                match pause {
-                    1 => tokio::task::yield_now().await,
-                    2 => tokio::time::sleep(Duration::from_millis(20)).await,
-                    _ => {}
-                }
-                let frame = request(1, 16);
-                let not_after = || Instant::now() + Duration::from_secs(60);
-                let first = transport.send_before(&frame, not_after(), &|| true).await;
-                match first {
-                    Ok(SendOutcome::Whole) => whole += 1,
-                    Ok(SendOutcome::NoneWent) => none += 1,
-                    _ => other += 1,
-                }
-                let mut wholes_after = 0;
-                for _ in 0..200 {
-                    match transport.send_before(&frame, not_after(), &|| true).await {
-                        Ok(SendOutcome::Whole) => wholes_after += 1,
-                        _ => break,
-                    }
-                    tokio::task::yield_now().await;
-                }
-                later.push(wholes_after);
-            }
-            lines.push(format!(
-                "pause {pause}: first whole {whole}, none {none}, other {other}; wholes after the first: {later:?}"
-            ));
-        }
-        println!("PROBE {}", lines.join(" | "));
     }
 
     /// A bounded write to a connection that has ended before the half was taken sends nothing, and
