@@ -10077,10 +10077,10 @@ async fn an_answer_after_two_misses_before_any_attachment_takes_back_the_notice(
     scene.stop_host().await;
 }
 
-/// A heartbeat held at the writer is not given up on: it stays on the connection's book, and no
-/// other heartbeat is written beside it while it is held, though the phone counts a miss for each
-/// period. Once it is let go its action leaves the book, whoever waited for it, and the next
-/// heartbeat goes.
+/// The phone gives up on the answer to a heartbeat held at the writer, not on the write: it stays
+/// on the connection's book, and no other heartbeat is written beside it while it is held, though
+/// the phone counts a miss for each period. Once it is let go its action leaves the book, whoever
+/// waited for it, and the next heartbeat goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_write_the_phone_gave_up_on_is_settled_in_the_connections_book() {
     let timings = Timings {

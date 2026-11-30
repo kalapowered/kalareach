@@ -66,8 +66,8 @@ async fn stop(scene: &Scene, timings: Timings) -> Stopped {
     .await
 }
 
-/// A heartbeat written to `session` on a task of its own, which a time-out drops in the owner's
-/// control.
+/// A heartbeat written to `session` over a link of its own, on a task that owns the link. Ending
+/// that task drops the link, which ends the write on the link's own task and cuts its frame.
 fn beat(scene: &Scene, session: &Arc<Session>) -> JoinHandle<()> {
     let link = SessionLink::new(
         Arc::clone(session),

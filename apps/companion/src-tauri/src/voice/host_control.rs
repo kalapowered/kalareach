@@ -99,8 +99,8 @@ pub(super) trait HostLink: Send + Sync + 'static {
         params: &'a VoiceContextSendParams,
     ) -> LinkFuture<'a, VoiceContextSendResult>;
 
-    /// Ends every write the link still carries, awaits their ends and takes no write after. A link
-    /// that carries none has nothing to end.
+    /// Ends the writes the link still carries and awaits their ends. A link that carries writes
+    /// takes none after it; the default carries none, so it ends nothing and refuses nothing.
     fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(std::future::ready(()))
     }
@@ -146,14 +146,21 @@ impl Drop for Settling {
 /// replaced while the call runs, and the next write goes over the one that reaches the host.
 ///
 /// A frame is written on a task of the link's own, so that a caller that gives up on its write does
-/// not cut a frame that stands half written, which would close the connection. The caller waits for
-/// the frame to be whole and then for the host's answer, each under its own bound. The tasks end
-/// with the link ([`HostLink::shutdown`]).
+/// not cut a frame that stands half written, which would close the connection. The caller has one
+/// bound for its wait for the frame and its wait for the host's answer together; the task's own
+/// deadline bounds the frame alone. The tasks end with the link ([`HostLink::shutdown`]).
+///
+/// A write whose caller gave up is not taken back: a note, a mute, a question about a delegation
+/// or a context send keeps its place among the connection's outstanding mutations and its entry on
+/// the connection's book until its frame goes or the link's deadline comes, not until its caller's
+/// own bound. Its frame can therefore reach the host after its caller was told that no answer
+/// came, which is what that word says: the request may have reached the host.
 pub(super) struct SessionLink {
     session: std::sync::Mutex<Arc<Session>>,
     environment_id: EnvironmentId,
-    /// How long the frame of a write is given to be written, counted from the start of its task. A
-    /// frame that is not whole by then is dropped half written, which closes the connection.
+    /// How long the frame of a write is given, counted from the start of its task and asked before
+    /// the frame at every wake. A frame that is not whole by then is dropped: when none of it was
+    /// written the connection stands, and when a part was written the connection closes.
     deadline: Duration,
     /// The one place of the heartbeat gate: a heartbeat's frame is written while its task holds it.
     beat: Arc<Semaphore>,
@@ -387,7 +394,9 @@ impl HostLink for SessionLink {
                 std::mem::take(&mut carrying.tasks)
             };
             // Every task is aborted and its end is awaited: a frame that stands half written is
-            // dropped, which closes the connection, and what a task held is given back.
+            // dropped, which closes the connection. The gate's place and the write's place among
+            // the connection's mutations are back when this returns; the book entry of an aborted
+            // task is settled on a task of its own, after it.
             tasks.shutdown().await;
         })
     }
