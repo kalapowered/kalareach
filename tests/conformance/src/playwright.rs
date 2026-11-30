@@ -12,12 +12,16 @@
 //!
 //! A damaged report is refused and never read as a pass: the report's version, its structure, its
 //! counts and the agreement of each test's status with its attempts are all checked.
+//!
+//! The module also holds Playwright's own words for the command that runs one test: the options of
+//! `playwright test` that take a value, and the notes that say where such a command may run more.
 
 use std::path::Path;
 
 use serde_json::Value;
 
 use crate::js::{Case, Outcome, Report};
+use crate::plan;
 
 /// The minor lines of Playwright whose reports the reader reads, every patch release of each: the
 /// layouts and statuses it reads are those of the reports captured with these versions. A line is
@@ -456,4 +460,170 @@ fn plain(text: &str) -> String {
         }
     }
     plain
+}
+
+/// Why a command through a wrapper script may run more than the one test.
+const WRAPPER_NOTE: &str = "may run more than this case: the step runs Playwright through a script, \
+                            and the words of that script may select tests";
+
+/// Why a command with a project whose name has a `*` may run more than the one test.
+const WILDCARD_NOTE: &str =
+    "may run more than this case: Playwright reads * in a project name as a wildcard";
+
+/// What a command that selects a place, not a test, runs.
+const SHARED_NOTE: &str = "this command runs every case at this line";
+
+/// The options of `playwright test` that take a value, which the value after them is not a file
+/// filter of (an option with an optional value takes the next word when it is not an option).
+const VALUE_OPTIONS: [&str; 29] = [
+    "--add-reporter",
+    "--browser",
+    "-c",
+    "--config",
+    "--debug",
+    "--global-timeout",
+    "-g",
+    "--grep",
+    "-G",
+    "--grep-invert",
+    "--last-failed-file",
+    "--max-failures",
+    "--only-changed",
+    "--output",
+    "--repeat-each",
+    "--retries",
+    "--run-agents",
+    "--test-list",
+    "--test-list-invert",
+    "--timeout",
+    "--trace",
+    "--tsconfig",
+    "--ui-host",
+    "--ui-port",
+    "-u",
+    "--update-snapshots",
+    "--update-source-method",
+    "-j",
+    "--workers",
+];
+
+/// What follows a word of a step's command.
+#[derive(Clone, Copy)]
+enum Next {
+    /// Any word.
+    Any,
+    /// The value of an option that the test's command does not repeat.
+    Dropped,
+    /// The value of an option that stays.
+    Kept,
+    /// The names of projects, which `--project` takes up to the next option.
+    Projects,
+}
+
+/// The words of a step's command that stay in the command of one test, and whether the command is
+/// a wrapper that names no `test` subcommand, whose own words cannot be read. Out go the reporter's
+/// options, the words that hold a placeholder, the `--project` and `--shard` words, and, after the
+/// `test` subcommand, every word that is no option and no option's value, which is a file filter:
+/// Playwright adds filters and projects together, so each would widen the run, and a shard can leave
+/// the test out. Words after `--` are the tests' own and stay.
+fn kept_words(step: &plan::Step) -> (Vec<String>, bool) {
+    let test_at = step.command.iter().position(|word| word == "test");
+    let mut kept = Vec::new();
+    let mut next = Next::Any;
+    let mut after_dashes = false;
+    for (index, word) in step.command.iter().enumerate() {
+        let own = std::mem::replace(&mut next, Next::Any);
+        if step.placeholder_words.contains(&index) {
+            continue;
+        }
+        if after_dashes {
+            kept.push(word.clone());
+            continue;
+        }
+        match own {
+            Next::Dropped => continue,
+            Next::Kept if !word.starts_with('-') => {
+                kept.push(word.clone());
+                continue;
+            }
+            Next::Projects if !word.starts_with('-') => {
+                next = Next::Projects;
+                continue;
+            }
+            _ => {}
+        }
+        let after_test = test_at.is_some_and(|at| index > at);
+        match word.as_str() {
+            "--reporter" | "--shard" => next = Next::Dropped,
+            "--project" => next = Next::Projects,
+            _ if ["--reporter=", "--shard=", "--project="]
+                .iter()
+                .any(|prefix| word.starts_with(prefix)) => {}
+            "--" => {
+                after_dashes = true;
+                kept.push(word.clone());
+            }
+            _ if after_test && VALUE_OPTIONS.contains(&word.as_str()) => {
+                kept.push(word.clone());
+                next = Next::Kept;
+            }
+            _ if after_test && !word.starts_with('-') => {}
+            _ => kept.push(word.clone()),
+        }
+    }
+    (kept, test_at.is_none())
+}
+
+/// The command that runs one Playwright test with the step that reported it: `cd <directory> && `
+/// where the step runs in a directory, then the step's variables that hold no placeholder, then its
+/// words that stay (see [`kept_words`]), and then the test's project and its file and line. The
+/// project is one word with `=`, since `--project` takes every word after it as a project's name. The
+/// file is `pattern`, the file's path relative to the package with the characters of a regular
+/// expression escaped, made a pattern that starts at a folder and ends at the file's end, since
+/// Playwright reads a filter as an unanchored expression. A command that can run more than the test,
+/// `shared` for tests that one call declares at one line, a wildcard in the project's name, or a
+/// wrapper's own words, says so in a note in front of it that every shell runs as nothing.
+pub(crate) fn command(
+    step: &plan::Step,
+    pattern: &str,
+    line: usize,
+    project: Option<&str>,
+    shared: bool,
+) -> String {
+    let mut text = String::new();
+    if !step.directory.is_empty() {
+        text.push_str(&format!("cd {} && ", plan::quote(&step.directory)));
+    }
+    for (variable, value) in &step.env {
+        if !step.placeholder_env.contains(variable) {
+            text.push_str(&format!("{variable}={} ", plan::quote(value)));
+        }
+    }
+    let (mut words, wrapper) = kept_words(step);
+    if let Some(project) = project {
+        words.push(format!("--project={project}"));
+    }
+    words.push(format!("(^|/){pattern}$:{line}"));
+    text.push_str(
+        &words
+            .iter()
+            .map(|word| plan::quote(word))
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    let mut notes = Vec::new();
+    if wrapper {
+        notes.push(WRAPPER_NOTE);
+    }
+    if project.is_some_and(|project| project.contains('*')) {
+        notes.push(WILDCARD_NOTE);
+    }
+    if shared {
+        notes.push(SHARED_NOTE);
+    }
+    if notes.is_empty() {
+        text
+    } else {
+        format!(": {} && {text}", plan::quote(&notes.join("; ")))
+    }
 }
