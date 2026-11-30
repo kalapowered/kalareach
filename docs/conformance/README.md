@@ -268,13 +268,13 @@ in its command or in one of its variables. A step that names an `output` has to 
 a step that holds `{output}` has to name an `output`. A Vitest step, a Playwright step and a lane
 step each name one, and the report reads that file and no word of the command. The run makes the
 directory that holds the output before the step runs, and the tool makes the output. Two outputs
-may not be equal or nested, and an output may not be in `logs` or be `result.json`, which are the report's own. Each
-part of an output holds only ASCII letters, digits, `.`, `-` and `_`, is not empty, `.` or `..`, does
-not end with a dot or a space, and is not a name Windows keeps for a device: `con`, `prn`, `aux`,
-`nul`, `com1` to `com9` and `lpt1` to `lpt9`, in any case, with or without an extension. The loader
-compares the parts without case, because the file systems of macOS and Windows take `Logs` and
-`logs`, and `x` and `x.`, for one file. A step whose
-output is there before it runs is not run: another step or command wrote it.
+may not be equal or nested, and an output may not be in `logs` or be `result.json`, which are the
+report's own. Each part of an output holds only ASCII letters, digits, `.`, `-` and `_`, is not
+empty, `.` or `..`, does not end with a dot or a space, and is not a name Windows keeps for a
+device: `con`, `prn`, `aux`, `nul`, `com1` to `com9` and `lpt1` to `lpt9`, in any case, with or
+without an extension. The loader compares the parts without case, because the file systems of macOS
+and Windows take `Logs` and `logs`, and `x` and `x.`, for one file. A step whose output is there
+before it runs is not run: another step or command wrote it.
 
 A set-up step (`setup = true`) reads `exit`: the report records its exit status and nothing else. A
 step names the set-up steps it needs in `after`. Each is an earlier step of the plan that runs on
@@ -816,11 +816,15 @@ step that lacks either:
   configuration's `outputFile` and over `PLAYWRIGHT_JSON_OUTPUT_NAME`, and Playwright resolves a
   relative value against its working folder, so the value is the absolute output.
 
-The reader reads the reports of Playwright 1.63, every patch release of that line, and refuses a
-report whose `config.version` is absent, is not text or is of another line, with the version it
-found. To read another version, capture its reports as the fixtures in
-`tests/conformance/tests/fixtures/js-reports` are captured, with a `PROVENANCE` file that names the
-version and the commands, and then add its line to the reader's list of versions.
+The reader reads the reports of Playwright 1.63, every patch release of that line. It refuses a
+report whose `config.version` is absent, is not text, or is not `1.63.` and a patch number, and it
+names the version it found. A version with no patch number, with a patch that is not a number, or
+with text after the patch (`1.63.0-next`) is refused. To read another line, capture its reports as
+the fixtures in `tests/conformance/tests/fixtures/js-reports` are captured, with a `PROVENANCE`
+file that names the version and the commands. Then check the reader's list of options that take a
+value (`VALUE_OPTIONS`) against the `playwright test` options of that line, and add the line to the
+reader's list of versions. An option that the list lacks loses its value in a test's command, since
+the reader takes the value for a file filter.
 
 A spec's `file` is relative to the report's own `config.rootDir`, which is the folder of the tests
 unless the configuration says otherwise. The reader joins the two and makes the path relative to
@@ -868,30 +872,43 @@ with that error and no test at all: the tests of the files that load are not in 
 report that holds no test and no error is no report, and its step fails with `the report holds no
 test`.
 
-A test's `command` is the step's command narrowed to the test, as far as the tool can read it. It
-leaves out the reporter options, the words that hold a placeholder, the step's own `--project` and
-`--shard` words and, where the command names the `test` subcommand, its file filters, since
-Playwright adds filters and projects together and a shard can leave the test out. The step's
-variables that hold no placeholder come in front, with `cd <directory> && ` before them where the
-step has a directory. The test's own `--project=<project>` and its file and line end the command.
-The project is one word because `--project` takes every word after it as a project's name. The file
-is a pattern that starts at a folder and ends at the file's end, `(^|/)<file>$:<line>`, which is how
-Playwright matches a file filter. It is read without regard to case, and a file of the same name
-below another folder of the same path still matches. A word that holds a placeholder is left out
-whole, so an option and its value that hold one belong in one word (`--output={evidence}/x`).
+A test's `command` is the step's command narrowed to the test, as far as the tool can read it. The
+`test` subcommand is a `test` word right after `playwright` or after the path of Playwright's
+`cli.js` (`playwright/cli.js`, `playwright-core/cli.js` or `@playwright/test/cli.js`). A package
+script called `test`, or a folder called `test`, is no subcommand. A command with no such word is a
+wrapper's, whose words the tool cannot read, and it keeps every word it has. The command leaves out
+the reporter options, the words that hold a placeholder, the step's own `--project` and `--shard`
+words and, after the subcommand, its file filters, since Playwright adds filters and projects
+together and a shard can leave the test out. The step's variables that hold no placeholder come in
+front, with `cd <directory> && ` before them where the step has a directory.
+
+The test's own `--project=<project>` and its file and line come right after the subcommand, before
+every other word of the step. No option of the step then takes them as its value (a bare
+`--update-snapshots` takes the next word that is no option), and no `--` comes before them:
+Playwright reads no option and no file filter after `--`. A wrapper's command takes them before its
+first `--`, or at its end. The project is one word because `--project` takes every word after it as
+a project's name. Playwright matches a project's name without regard to case, so `--project=one`
+also runs a project named `One`. The file is a pattern that starts at a folder and ends at the
+file's end, `(^|/)<file>$:<line>`, which is how Playwright matches a file filter. It is read without
+regard to case, and a file of the same name below another folder of the same path still matches. A
+word that holds a placeholder is left out whole, so an option and its value that hold one belong in
+one word (`--output={evidence}/x`).
 
 A command that can run more than the test it stands beside says so in a note in front of it,
-`: '<words>' && <command>`, which every shell runs as nothing. The note says `this command runs
-every case at this line` where the step's report holds more than one case at the test's line and
-project (the tests that one call declares share a line), and for a test that no report holds, which
-runs in every project. It says `may run more than this case` where the project's name holds a `*`,
-which Playwright reads as a wildcard and gives no literal form, and where the step's command has no
-`test` word: the step runs Playwright through a script, and the words of that script may select
-tests. The wrapper's own words stay in the command, with its environment. A test that no report
-holds never gets the command of another runner. It gets the command of the Playwright step that ran
-and covers its file, when only Playwright steps of the selection cover it. It gets none when the
-Playwright step that covers it did not run in this result, and none when a Vitest step covers the
-file too.
+`: '<words>' && <command>`, which every POSIX shell runs as nothing. The note says `this command
+runs every case at this line` where the step's report holds more than one case at the test's line
+and project (the tests that one call declares share a line), and for a test that no report holds,
+which runs in every project. It says `may run more than this case` where the project's name holds a
+`*`, which Playwright reads as a wildcard and gives no literal form, and where the step's command
+names no `test` subcommand: the step runs Playwright through a script, and the words of that script
+may select tests. The wrapper's own words stay in the command, with its environment.
+
+A test that no report holds never gets the command of another runner. The plan's steps decide, in
+every group and on every platform, whether the run selects them or not. The test gets the command
+of the Playwright step that ran and covers its file, when only Playwright steps of the plan cover
+it. It gets none when the Playwright step that covers it did not run in this result, and none when
+a Vitest step covers the file too. A run of the unit tests alone therefore gives a browser test no
+Vitest command.
 
 A file that a `[[lane]]` entry names is shown as not built whatever step covers it, so the plan of a
 tree with a Playwright step names no lane for the files that step covers.

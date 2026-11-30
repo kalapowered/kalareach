@@ -25,7 +25,9 @@ use crate::plan;
 
 /// The minor lines of Playwright whose reports the reader reads, every patch release of each: the
 /// layouts and statuses it reads are those of the reports captured with these versions. A line is
-/// added by capturing reports with that version, with their provenance.
+/// added by capturing reports with that version, with their provenance, and by checking
+/// [`VALUE_OPTIONS`] against the options of `playwright test` in that version: an option that the
+/// list lacks loses its value in a test's command, since the value is taken for a file filter.
 const VERSIONS: [&str; 1] = ["1.63"];
 
 /// What the reporter writes as the status of an attempt and as the status that a test expects.
