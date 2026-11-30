@@ -27,6 +27,7 @@
 #[cfg(target_os = "macos")]
 mod access_list;
 pub mod account;
+pub mod acquisition;
 pub mod agent;
 pub mod bound;
 pub mod channel_messages;
