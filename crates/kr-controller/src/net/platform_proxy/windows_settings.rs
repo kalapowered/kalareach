@@ -714,17 +714,16 @@ mod tests {
             bytes[..4].copy_from_slice(&version.to_le_bytes());
             // Nothing named: a recognised blob with no flag is direct; an unrecognised one leaves
             // the host unable to tell, and the route closes.
-            assert_eq!(
-                refused(with_blob(none.settings(), bytes.clone())),
-                Reason::Unreadable,
-                "{version:#x}"
+            let nothing = route(with_blob(none.settings(), bytes.clone()));
+            assert!(
+                matches!(&nothing, Followed::Closed(closed) if closed.reason == Reason::Unreadable),
+                "{version:#x}: {nothing:?}"
             );
             // A proxy the plain values name is kept, and not read against a blob that says nothing.
-            let named = with_blob(manual("proxy.example.com:8080"), bytes);
-            assert_eq!(
-                through(named),
-                "http://proxy.example.com:8080/",
-                "{version:#x}"
+            let named = route(with_blob(manual("proxy.example.com:8080"), bytes));
+            assert!(
+                matches!(&named, Followed::Through(proxy, ..) if proxy.to_string() == "http://proxy.example.com:8080/"),
+                "{version:#x}: {named:?}"
             );
         }
     }
@@ -739,19 +738,23 @@ mod tests {
         // short.
         let none = captured("none");
         let whole = none.blob();
+        // With nothing named, a blob that says nothing closes the route as unreadable, and a blob
+        // that was read would be direct.
+        let says_nothing = |bytes: Vec<u8>, what: &str| {
+            let followed = route(with_blob(none.settings(), bytes));
+            assert!(
+                matches!(&followed, Followed::Closed(closed) if closed.reason == Reason::Unreadable),
+                "{what}: {followed:?}"
+            );
+        };
         for length in 0..24 {
-            let cut = with_blob(none.settings(), whole[..length].to_vec());
-            assert_eq!(refused(cut), Reason::Unreadable, "cut at {length}");
+            says_nothing(whole[..length].to_vec(), &format!("cut at {length}"));
         }
         // A length that runs past the data, in each of the three places.
         for at in [12, 16, 20] {
             let mut bytes = whole.clone();
             bytes[at..at + 4].copy_from_slice(&1_000_u32.to_le_bytes());
-            assert_eq!(
-                refused(with_blob(none.settings(), bytes)),
-                Reason::Unreadable,
-                "length at {at}"
-            );
+            says_nothing(bytes, &format!("length at {at}"));
         }
         // Every cut inside the strings of the manual state: the blob says nothing, and the plain
         // values' proxy stands. Bytes 12 to 42 hold the proxy, the bypass list and the script.
@@ -766,11 +769,9 @@ mod tests {
         }
         // Text outside ASCII, in each of the three strings, even where it is valid UTF-8.
         for texts in [("\u{e9}", "", ""), ("", "\u{e9}", ""), ("", "", "\u{e9}")] {
-            let bytes = blob(0x46, 0x01, texts.0, texts.1, texts.2);
-            assert_eq!(
-                refused(with_blob(none.settings(), bytes)),
-                Reason::Unreadable,
-                "{texts:?}"
+            says_nothing(
+                blob(0x46, 0x01, texts.0, texts.1, texts.2),
+                &format!("{texts:?}"),
             );
         }
     }
