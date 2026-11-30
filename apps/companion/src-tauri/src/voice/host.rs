@@ -352,7 +352,9 @@ pub(super) async fn revoke_over(
 pub(super) struct StopOver {
     /// What came of the stop.
     pub asked: Asked,
-    /// The connection the stop was last offered to: none when no connection could be had for it.
+    /// The connection the stop was last offered to, or none when no connection could be had for it.
+    /// It is none, too, when the connection the call holds withheld the stop and no other
+    /// connection could be had: the stop was offered to the held one then.
     pub session: Option<Arc<Session>>,
 }
 
