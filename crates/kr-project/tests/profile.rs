@@ -109,7 +109,7 @@ fn no_planted_helper_runs_during_a_status_or_a_review_refresh() {
 }
 
 /// KR-REQ-14.23 and KR-ACC-030, the part about an external diff program and a text conversion: with
-/// both planted over a changed tracked file, a patch asked of the profile runs neither, and
+/// both planted over changed tracked files, a patch asked of the profile runs neither, and
 /// installed Git over the same repository runs both.
 ///
 /// The profile blanks an external diff program and a driver's text conversion with an empty command.
@@ -118,7 +118,10 @@ fn no_planted_helper_runs_during_a_status_or_a_review_refresh() {
 /// skip both. So two of the three diffs here are refusals, and the assertion on Git's words is what
 /// shows that each reached the point where an armed program would have started (the plain diff, the
 /// external program's; the diff told not to run an external program, the text conversion's) and did
-/// not stop for some other reason. The third diff gives the real patch of the changed file, which
+/// not stop for some other reason. A driver names an external program of its own for the paths it
+/// covers, and the profile blanks that with the driver, so the plain diff is run over a file that
+/// the repository's attribute file takes the driver away from: there `diff.external` is the program
+/// Git looks for. The third diff gives the real patch of the changed file, which
 /// shows that the repository is one the profile diffs; there the flags, not the blanks, keep the
 /// programs out.
 ///
@@ -126,7 +129,10 @@ fn no_planted_helper_runs_during_a_status_or_a_review_refresh() {
 /// nothing but Git's own programs, so a planted program the profile failed to blank would be
 /// stopped there, and the profile's own settings would go unshown. The direct run hands the
 /// profile's argument vector and environment to the real Git with nothing else around it, which is
-/// the run that shows the settings. The control is in the body: without it the sentinels' absence
+/// the run that shows the settings, and the only one whose Git words are asserted: the service
+/// gives a caller the class of what Git wrote to its standard error, not the words, so its run is
+/// held to the exit status and to the class `error`. The control is in the body: without it the
+/// sentinels' absence
 /// would hold for plants that never armed, so installed Git runs the same repository and must leave
 /// both, and a third time with `GIT_EXTERNAL_DIFF` on its own command, which the profile's
 /// environment, built from nothing, never carries.
@@ -135,26 +141,30 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
     let fixture = Fixture::create();
     // The fixture plants `diff.external`, a `diff` driver with a text conversion, and the attribute
     // that gives every path that driver. What a patch is made of is a tracked file with a change.
+    // The driver is also what an external program is looked for under, so one file is changed that
+    // the repository's own attribute file takes the driver away from: an external program is the
+    // driver's for the paths it covers and `diff.external`'s for the others.
     let planted = planted_repository(fixture.work(), "patch", false);
     write(&planted.path, "README.md", "changed after the commit\n");
+    write(
+        &planted.path,
+        "src/lib.rs",
+        "pub fn answer() -> u32 { 43 }\n",
+    );
+    write(&planted.path, ".git/info/attributes", "src/lib.rs diff\n");
     let profile = fixture.service().profile();
     let audit = ConfigurationAudit::take(profile, &planted.path, None, None, None)
         .expect("the configuration is read");
-    assert!(
-        audit
-            .drivers
-            .contains(&("diff".to_owned(), "marker".to_owned())),
-        "the planted diff driver is found by name: {:?}",
-        audit.drivers
-    );
     let temporary = fixture.work().join("patch-temporary");
     std::fs::create_dir_all(&temporary).expect("the invocation's temporary directory");
-    // What one run of Git said, and how it was run.
+    // What one run of Git said, and how it was run. The service gives a caller the class of what Git
+    // wrote to its standard error and not its words, so the words are the direct run's alone.
     struct Ran {
         how: &'static str,
         status: Option<i32>,
         stdout: String,
         stderr: String,
+        in_git_words: bool,
     }
     let diff = |flags: &[&str]| -> [Ran; 2] {
         let mut arguments: Vec<&OsStr> = vec![OsStr::new("diff")];
@@ -169,23 +179,28 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
                 status: direct.status.code(),
                 stdout: String::from_utf8_lossy(&direct.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&direct.stderr).into_owned(),
+                in_git_words: true,
             },
             Ran {
                 how: "through the service's own run",
                 status: service.status,
                 stdout: String::from_utf8_lossy(&service.stdout).into_owned(),
                 stderr: service.stderr,
+                in_git_words: false,
             },
         ]
     };
 
     // No `--raw` and no `--name-only`: a patch, which is what an external diff program and a text
     // conversion are for.
-    let external = diff(&[]);
-    let converting = diff(&["--no-ext-diff"]);
+    let external = diff(&["--", "src/lib.rs"]);
+    let converting = diff(&["--no-ext-diff", "--", "README.md"]);
     let patch = diff(&["--no-ext-diff", "--no-textconv"]);
 
-    for (asked, runs) in [("diff", &external), ("diff --no-ext-diff", &converting)] {
+    for (asked, runs) in [
+        ("diff -- src/lib.rs", &external),
+        ("diff --no-ext-diff -- README.md", &converting),
+    ] {
         for ran in runs {
             assert_eq!(
                 ran.status,
@@ -194,12 +209,16 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
                 ran.how,
                 ran.stderr
             );
+            let said = if ran.in_git_words {
+                ran.stderr.contains("cannot run")
+            } else {
+                ran.stderr.starts_with("error")
+            };
             assert!(
-                ran.stderr.contains("cannot run"),
+                said,
                 "`git {asked}` {} reached the point where the program would have started, and \
                  found only the empty command the profile blanked it with: {}",
-                ran.how,
-                ran.stderr
+                ran.how, ran.stderr
             );
         }
     }
@@ -207,8 +226,10 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
         assert!(
             ran.status == Some(0)
                 && ran.stdout.contains("diff --git a/README.md b/README.md")
-                && ran.stdout.contains("+changed after the commit"),
-            "`git diff --no-ext-diff --no-textconv` {} prints the real patch of the changed file: \
+                && ran.stdout.contains("+changed after the commit")
+                && ran.stdout.contains("diff --git a/src/lib.rs b/src/lib.rs")
+                && ran.stdout.contains("+pub fn answer() -> u32 { 43 }"),
+            "`git diff --no-ext-diff --no-textconv` {} prints the real patch of both changed files: \
              {:?} {} {}",
             ran.how,
             ran.status,
@@ -216,6 +237,13 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
             ran.stderr
         );
     }
+    assert!(
+        audit
+            .drivers
+            .contains(&("diff".to_owned(), "marker".to_owned())),
+        "the planted diff driver is found by name, so that its text conversion is blanked: {:?}",
+        audit.drivers
+    );
     assert_eq!(
         planted.escaped(),
         Vec::<String>::new(),
@@ -232,20 +260,23 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
         let _ = plain_git(&planted.path, &arguments, environment);
         planted.escaped()
     };
-    let left = on_installed_git(&[], &[]);
+    let left = on_installed_git(&["--", "src/lib.rs"], &[]);
     assert!(
         left.contains(&"external-diff".to_owned()),
         "installed Git runs the planted external diff program for a patch, so its absence above \
          is the profile's doing: {left:?}"
     );
-    let left = on_installed_git(&["--no-ext-diff"], &[]);
+    let left = on_installed_git(&["--no-ext-diff", "--", "README.md"], &[]);
     assert!(
         left.contains(&"textconv".to_owned()),
         "installed Git runs the planted text conversion for a patch, so its absence above is the \
          profile's doing: {left:?}"
     );
     let by_variable = OsString::from(format!("{} env-external-diff", planted.marker.display()));
-    let left = on_installed_git(&[], &[("GIT_EXTERNAL_DIFF", by_variable.as_os_str())]);
+    let left = on_installed_git(
+        &["--", "src/lib.rs"],
+        &[("GIT_EXTERNAL_DIFF", by_variable.as_os_str())],
+    );
     assert!(
         left.contains(&"env-external-diff".to_owned()),
         "installed Git runs the program `GIT_EXTERNAL_DIFF` names: {left:?}"
