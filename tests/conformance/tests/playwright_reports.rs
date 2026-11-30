@@ -394,3 +394,55 @@ fn a_failed_attempt_and_a_declared_skip_with_no_pass_reads_failed_and_not_flaky(
         }
     }
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: two
+/// projects of one spec are one spec of two tests when the working folder of the run is the report's
+/// root folder, and two specs of one test each when it is another folder; the reader reads every test
+/// of every spec, so both reports hold the same cases.
+#[test]
+fn two_projects_of_one_spec_read_the_same_whether_the_report_merges_them_or_not() {
+    let tests_in_each_spec = |name: &str| -> Vec<usize> {
+        let value = stored(name, Path::new("/capture"));
+        let mut counts = Vec::new();
+        let mut pending: Vec<&Value> = value["suites"].as_array().expect("suites").iter().collect();
+        while let Some(suite) = pending.pop() {
+            for spec in suite["specs"].as_array().into_iter().flatten() {
+                counts.push(spec["tests"].as_array().expect("tests").len());
+            }
+            pending.extend(suite["suites"].as_array().into_iter().flatten());
+        }
+        counts
+    };
+    let merged = tests_in_each_spec("outcomes-merged");
+    let split = tests_in_each_spec("outcomes-split");
+    assert!(
+        !merged.is_empty() && merged.iter().all(|count| *count == 2),
+        "{merged:?}"
+    );
+    assert!(
+        !split.is_empty() && split.iter().all(|count| *count == 1),
+        "{split:?}"
+    );
+    let keys = |name: &str| -> Vec<String> {
+        let mut keys: Vec<String> = read(name)
+            .cases
+            .iter()
+            .map(|case| {
+                format!(
+                    "{}:{} {} | {:?} | {:?} | {}",
+                    case.file,
+                    case.line,
+                    case.titles.join(" > "),
+                    case.project,
+                    case.outcome,
+                    case.flaky
+                )
+            })
+            .collect();
+        keys.sort();
+        keys
+    };
+    let (merged, split) = (keys("outcomes-merged"), keys("outcomes-split"));
+    assert_eq!(merged.len(), 28, "fourteen tests in each of two projects");
+    assert_eq!(merged, split);
+}
