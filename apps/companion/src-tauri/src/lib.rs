@@ -1161,14 +1161,19 @@ pub fn start_pairing<R: tauri::Runtime>(
     })?;
     let revocations = revocation::Revocations::new(Arc::clone(&device), revocation_ceremony);
     let emitter = app.clone();
-    let owner = owner::Owner::new(Arc::clone(&device), ceremony, move || {
-        if let Ok(owner) = emitter.state::<AppState>().owner() {
-            let view = owner.view();
-            #[cfg(feature = "testing")]
-            told::tap(&emitter, pairing::CONFIRMATIONS_EVENT, &view);
-            let _ = emitter.emit(pairing::CONFIRMATIONS_EVENT, view);
-        }
-    });
+    let owner = owner::Owner::with_rates(
+        Arc::clone(&device),
+        ceremony,
+        acquisition::Rates::PRODUCT,
+        move || {
+            if let Ok(owner) = emitter.state::<AppState>().owner() {
+                let view = owner.view();
+                #[cfg(feature = "testing")]
+                told::tap(&emitter, pairing::CONFIRMATIONS_EVENT, &view);
+                let _ = emitter.emit(pairing::CONFIRMATIONS_EVENT, view);
+            }
+        },
+    );
     let reading = Arc::clone(&intake);
     app.state::<AppState>()
         .opened(Arc::clone(&device), Arc::clone(&owner), intake, revocations);

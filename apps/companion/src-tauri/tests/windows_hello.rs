@@ -31,6 +31,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use companion_tauri::acquisition::Rates;
 use companion_tauri::device::{Device, Parts};
 use companion_tauri::owner::{Owner, RequestView};
 use companion_tauri::verify::hello::WindowsHello;
@@ -113,7 +114,7 @@ async fn the_ceremony_offered_is_the_one_windows_reports() {
     )
     .expect("the device opens");
     let ceremony = Arc::new(WindowsHello::for_window(HWND(std::ptr::null_mut())));
-    let owner = Owner::new(device, ceremony, || {});
+    let owner = Owner::with_rates(device, ceremony, Rates::PRODUCT, || {});
     let sent = serde_json::to_value(owner.view()).expect("serialises");
     println!("== the page is sent {sent}");
     let offered = if reported == UserConsentVerifierAvailability::Available {
@@ -351,7 +352,7 @@ impl Asked {
             hello: window.ceremony(),
             reasons: std::sync::Mutex::new(Vec::new()),
         });
-        let owner = Owner::new(device, ceremony.clone(), || {});
+        let owner = Owner::with_rates(device, ceremony.clone(), Rates::PRODUCT, || {});
         owner.start();
         let challenge = calls::request(
             host.environment_id,
