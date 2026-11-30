@@ -136,16 +136,16 @@ pub struct ThreadEnd {
     /// when the thread holds no process: none was created, or a start that created one gave up on
     /// ending it within the bound.
     pub collected_in_bound: bool,
-    /// What the probe's job still held when the cleanup ended.
+    /// What the probe's job still held when the bound passed.
     pub left_in_job: LeftInJob,
 }
 
-/// What a probe's job still held when its cleanup ended.
+/// What a probe's job still held when the bound passed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeftInJob {
     /// No job was read: this platform keeps none for a probe, or no process was made to be in one.
     NoJob,
-    /// The processes the job held when the cleanup ended, which is none for a job whose processes
+    /// The processes the job held when the bound passed, which is none for a job whose processes
     /// were all ended. It counts the processes the job holds now and not those it has held.
     Count(u32),
     /// The job would not say what it held, so the cleanup is not known to have ended everything.
