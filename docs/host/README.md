@@ -396,8 +396,9 @@ whatever the record says. The record is not used when its version is another, wh
 short, when a length in it runs past its data, or when its text is not ASCII: the plain values
 decide, and where they name nothing the route closes as a setting this host cannot read. A value
 over 64 KiB, the record or any other, closes the route as a setting this host cannot read, whatever
-the plain values name. This host does not read the record's flag for automatic proxy discovery, so
-on Windows `kr doctor` gives no note about it, and a proxy that only discovery would name is not
+the plain values name, and so does a `ProxyServer` or `AutoConfigURL` string of an odd number of
+bytes, which is not text. This host does not read the record's flag for automatic proxy discovery,
+so on Windows `kr doctor` gives no note about it, and a proxy that only discovery would name is not
 used.
 
 A setting this host cannot follow closes its route when it starts: a script, a SOCKS proxy with no
