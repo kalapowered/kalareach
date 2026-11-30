@@ -141,6 +141,20 @@ impl Pace for DaemonPace {
     }
 }
 
+/// What the reader asks before each read: `owner` is held weakly, upgraded for each read, and the
+/// [`Wall`] it gives holds that upgrade until the read and the write of its copy end. Once nothing
+/// else holds `owner` it gives nothing, and the reader's task ends.
+fn held_for_a_read<T: Send + Sync + 'static>(
+    owner: &Arc<T>,
+    now_ms: fn(&T) -> u64,
+) -> impl Fn() -> Option<Wall> + Send + Sync + 'static {
+    let owner = Arc::downgrade(owner);
+    move || {
+        let owner = owner.upgrade()?;
+        Some(Wall::new(now_ms(&owner), owner))
+    }
+}
+
 impl ReleaseMatrixRuntime {
     /// The reader for a host whose configuration selects the managed relay service, or nothing:
     /// any other origin, and a host that selects none, reads no matrix.
@@ -233,11 +247,8 @@ impl ReleaseMatrixRuntime {
     /// waits, so a daemon that is stopping is never cut off in the middle of a read, and the task
     /// ends at its next turn once nothing else holds the daemon.
     pub fn run(&self, controller: &Arc<Controller>) {
-        let controller = Arc::downgrade(controller);
-        self.reader.run(move || {
-            let controller = controller.upgrade()?;
-            Some(Wall::new(controller.wall_now_ms(), controller))
-        });
+        self.reader
+            .run(held_for_a_read(controller, Controller::wall_now_ms));
     }
 
     /// A count that changes each time the reader begins to wait between two reads.
@@ -518,5 +529,37 @@ mod tests {
             "the wait is asked for before anything polls it"
         );
         drop(sleeping);
+    }
+
+    /// KR-REQ-17.46: the source the reader asks before each read holds its owner weakly between
+    /// reads, holds it through a read until the wall it gave is dropped, and gives nothing once
+    /// nothing else holds it.
+    ///
+    /// The owner is the case's own, so no other task holds it, no count depends on a timer, and the
+    /// case waits for nothing.
+    #[test]
+    fn a_read_holds_its_owner_and_the_source_holds_nothing_between_reads() {
+        let owner = Arc::new(41_u64);
+        let source = held_for_a_read(&owner, |owner| *owner + 1);
+        assert_eq!(
+            Arc::strong_count(&owner),
+            1,
+            "the source holds its owner weakly"
+        );
+
+        let wall = source().expect("an owner that lives gives a wall");
+        assert_eq!(Arc::strong_count(&owner), 2, "a read holds its owner");
+        drop(wall);
+        assert_eq!(
+            Arc::strong_count(&owner),
+            1,
+            "the read lets go of its owner when it ends"
+        );
+
+        drop(owner);
+        assert!(
+            source().is_none(),
+            "an owner that nothing holds gives no wall, and the reader's task ends"
+        );
     }
 }
