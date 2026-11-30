@@ -38,9 +38,8 @@ per session.
   deterministic metadata. The gates are checked again where a profile is mapped, so a candidate
   obtained some other way still cannot run without them.
 - **Each WSL2 distribution** runs its own inference process, as a Linux host does. No native-host
-  broker exists, and nothing goes to the Windows host for inference. A native-host broker may
-  operate only after an explicit local data-access choice for that distribution and its Linux user,
-  and a grouping of machines grants no access.
+  broker exists, and nothing goes to the Windows host for inference. If a broker is added, it may
+  operate only after an explicit local data-access choice for that distribution and its Linux user.
 - **Mobile** never runs a model to label a host session.
 - Grouping machines together so you can see them in one list grants nothing: two environments in
   one group have their own mapping, their own context and their own transcripts.
