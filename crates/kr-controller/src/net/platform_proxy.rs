@@ -15,6 +15,8 @@ use std::fmt;
 mod macos;
 #[cfg(windows)]
 mod windows;
+#[cfg(test)]
+mod windows_goldens;
 mod windows_settings;
 
 #[cfg(windows)]

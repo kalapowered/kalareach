@@ -1,0 +1,67 @@
+{
+  "State": "manual-off-after-on",
+  "Options": {
+    "Bypass": null,
+    "Flags": 1,
+    "Url": null,
+    "Server": null
+  },
+  "Sent": [
+    "Flags"
+  ],
+  "Active": {
+    "Bypass": "<local>",
+    "Flags": 1,
+    "Server": "127.0.0.1:9",
+    "Url": "",
+    "FlagsUi": 1
+  },
+  "Focus": [
+    {
+      "Path": "",
+      "Name": "ProxyEnable",
+      "Present": true,
+      "Kind": "4",
+      "Hex": "00000000"
+    },
+    {
+      "Path": "",
+      "Name": "ProxyServer",
+      "Present": true,
+      "Kind": "1",
+      "Hex": "3100320037002E0030002E0030002E0031003A0039000000"
+    },
+    {
+      "Path": "",
+      "Name": "ProxyOverride",
+      "Present": true,
+      "Kind": "1",
+      "Hex": "3C006C006F00630061006C003E000000"
+    },
+    {
+      "Path": "",
+      "Name": "AutoConfigURL",
+      "Present": false,
+      "Kind": null,
+      "Hex": null
+    },
+    {
+      "Path": "Connections",
+      "Name": "DefaultConnectionSettings",
+      "Present": true,
+      "Kind": "3",
+      "Hex": "4600000004000000010000000B0000003132372E302E302E313A39070000003C6C6F63616C3E000000000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "Path": "Connections",
+      "Name": "SavedLegacySettings",
+      "Present": true,
+      "Kind": "3",
+      "Hex": "4600000004000000010000000B0000003132372E302E302E313A39070000003C6C6F63616C3E000000000000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "Foreign": {
+    "Count": 0,
+    "Focus": []
+  }
+}

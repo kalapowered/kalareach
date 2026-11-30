@@ -386,6 +386,7 @@ fn host_and_port(text: &str) -> Option<(String, Option<&str>)> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::windows_goldens::{self, State};
     use super::super::{Raw, Reading, route_of};
     use super::*;
     use kr_protocol::hostinfo::configuration::NetworkSelection;
@@ -658,42 +659,208 @@ mod tests {
         ));
     }
 
-    /// KR-REQ-10.02: until the evidence run's goldens exist, no layout of the blob is recognised,
-    /// for any version, including the ones that are widely reported. A blob present says nothing:
-    /// it never establishes direct, and it never changes what the plain values name.
+    /// The captured state called `name`.
+    fn captured(name: &str) -> State {
+        windows_goldens::all()
+            .into_iter()
+            .find(|state| state.name == name)
+            .expect("a captured state")
+    }
+
+    /// KR-REQ-10.02: each state that Windows was made to hold gives the route it names, through
+    /// the layout the build holds, and the notes the settings carry. The two states that follow a
+    /// switch-off are the stale ones: Windows leaves the proxy in `ProxyServer` and in the blob, and
+    /// the script address in the blob, with their flags off, and a stale string is no setting.
     #[test]
-    fn no_blob_layout_is_recognised_until_the_evidence_run_has_captured_one() {
-        assert!(LAYOUTS.is_empty());
-        for version in [0x28_u32, 0x3c, 0x46, 0x4c, 0x50] {
-            // Nothing named: with a recognised layout and no flag this is direct; without one the
-            // host cannot tell, and the route closes.
-            let nothing = with_blob(WindowsSettings::default(), blob(version, 0x01, "", "", ""));
-            assert_eq!(refused(nothing), Reason::Unreadable, "{version:#x}");
-            // A manual proxy named by the plain values with the manual flag off in the blob: a
-            // recognised layout is a conflict; here the plain values decide.
-            let named = with_blob(
-                manual("proxy.example.com:8080"),
-                blob(version, 0x01, "", "", ""),
+    fn each_captured_state_gives_the_route_it_names() {
+        for state in windows_goldens::all() {
+            let followed = route(state.settings());
+            assert!(state.route.is(&followed), "{}: {followed:?}", state.name);
+            if let Followed::Through(_, notes, from) | Followed::Direct(notes, from) = followed {
+                assert_eq!(from, Source::WindowsUser, "{}", state.name);
+                // Automatic discovery is unknown: no capture shows its bit.
+                let expected = Notes {
+                    bypass_list: state.bypass_list,
+                    discovery: false,
+                };
+                assert_eq!(notes, expected, "{}", state.name);
+            }
+        }
+    }
+
+    /// KR-REQ-10.02: the build holds the version of the blob that the captures show and no other:
+    /// a blob of any other version says nothing, it never establishes direct and never changes what
+    /// the plain values name.
+    #[test]
+    fn a_blob_of_a_version_no_capture_shows_says_nothing() {
+        let none = captured("none");
+        let whole = none.blob();
+        // The captured blob itself is recognised: with no flag on and nothing named, direct.
+        assert!(matches!(route(none.settings()), Followed::Direct(..)));
+        let held = u32::from_le_bytes(whole[..4].try_into().expect("a version"));
+        for version in [0, held - 1, held + 1, 0x28, 0x3c, 0x4c, 0x50, u32::MAX] {
+            let mut bytes = whole.clone();
+            bytes[..4].copy_from_slice(&version.to_le_bytes());
+            // Nothing named: a recognised blob with no flag is direct; an unrecognised one leaves
+            // the host unable to tell, and the route closes.
+            assert_eq!(
+                refused(with_blob(none.settings(), bytes.clone())),
+                Reason::Unreadable,
+                "{version:#x}"
             );
+            // A proxy the plain values name is kept, and not read against a blob that says nothing.
+            let named = with_blob(manual("proxy.example.com:8080"), bytes);
             assert_eq!(
                 through(named),
                 "http://proxy.example.com:8080/",
                 "{version:#x}"
             );
-            // The blob's flags and strings are not read: a manual flag does not make a proxy of
-            // an empty server, and a script address in the blob is no script.
-            let flagged = with_blob(
-                WindowsSettings::default(),
-                blob(
-                    version,
-                    0x06,
-                    "proxy.example.com:8080",
-                    "",
-                    "http://c.example.com/p.pac",
-                ),
-            );
-            assert_eq!(refused(flagged), Reason::Unreadable, "{version:#x}");
         }
+    }
+
+    /// KR-REQ-10.02: a blob of the held version that ends before its three strings do, or whose
+    /// lengths run past its data, or whose text is not ASCII (the captures hold nothing else), says
+    /// nothing.
+    #[test]
+    fn a_blob_cut_short_or_with_lengths_or_text_the_captures_do_not_show_says_nothing() {
+        // In the state with nothing set the three strings are empty, so they end at byte 24 (and
+        // zeros follow); every cut inside the version, the counter, the flags or a length is
+        // short.
+        let none = captured("none");
+        let whole = none.blob();
+        for length in 0..24 {
+            let cut = with_blob(none.settings(), whole[..length].to_vec());
+            assert_eq!(refused(cut), Reason::Unreadable, "cut at {length}");
+        }
+        // A length that runs past the data, in each of the three places.
+        for at in [12, 16, 20] {
+            let mut bytes = whole.clone();
+            bytes[at..at + 4].copy_from_slice(&1_000_u32.to_le_bytes());
+            assert_eq!(
+                refused(with_blob(none.settings(), bytes)),
+                Reason::Unreadable,
+                "length at {at}"
+            );
+        }
+        // Every cut inside the strings of the manual state: the blob says nothing, and the plain
+        // values' proxy stands. Bytes 12 to 42 hold the proxy, the bypass list and the script.
+        let manual_state = captured("manual");
+        let manual_blob = manual_state.blob();
+        for length in 12..42 {
+            let cut = with_blob(manual_state.settings(), manual_blob[..length].to_vec());
+            assert!(
+                matches!(route(cut), Followed::Through(..)),
+                "cut at {length}"
+            );
+        }
+        // Text outside ASCII, in each of the three strings, even where it is valid UTF-8.
+        for texts in [("\u{e9}", "", ""), ("", "\u{e9}", ""), ("", "", "\u{e9}")] {
+            let bytes = blob(0x46, 0x01, texts.0, texts.1, texts.2);
+            assert_eq!(
+                refused(with_blob(none.settings(), bytes)),
+                Reason::Unreadable,
+                "{texts:?}"
+            );
+        }
+    }
+
+    /// KR-REQ-10.02: the flags are read by the two bits whose meaning the captures show, manual and
+    /// script. A bit that no capture shows is not read, whichever bit it is: beside the word of each
+    /// captured state (`0x09` beside the state with nothing set, `0x0b` beside the manual state, and
+    /// the others) it changes neither the route nor the notes, it does not make the blob
+    /// unrecognised, and it adds no note, so that automatic discovery stays unknown.
+    #[test]
+    fn a_flag_bit_no_capture_shows_is_not_read() {
+        // Every bit but the manual and the script bit, so that the captured meaning is unchanged.
+        for extra in [0x01_u32, 0x08, 0x09, 0x10, 0x100, 0x8000_0000, 0xffff_fff9] {
+            for state in windows_goldens::all() {
+                let mut bytes = state.blob();
+                let flags = u32::from_le_bytes(bytes[8..12].try_into().expect("flags")) | extra;
+                bytes[8..12].copy_from_slice(&flags.to_le_bytes());
+                let followed = route(with_blob(state.settings(), bytes));
+                assert!(
+                    state.route.is(&followed),
+                    "{} with the word {flags:#x}: {followed:?}",
+                    state.name
+                );
+                if let Followed::Through(_, notes, _) | Followed::Direct(notes, _) = followed {
+                    assert!(!notes.discovery, "{} with the word {flags:#x}", state.name);
+                }
+            }
+        }
+    }
+
+    /// KR-REQ-10.02: a captured state changed in one place is a conflict, in each way the places
+    /// can differ, and the stale-script rule stands: Windows deletes `AutoConfigURL` when a script
+    /// is switched off (the capture after it holds no such value), so a script address beside a
+    /// blob whose script flag is off was not left by Windows. A flag alone still adds a reading.
+    #[test]
+    fn a_captured_state_changed_in_one_place_is_a_conflict() {
+        let change = |name: &str, edit: &dyn Fn(&mut WindowsSettings)| {
+            let mut settings = captured(name).settings();
+            edit(&mut settings);
+            route(settings)
+        };
+        let conflict = |followed: Followed, what: &str| {
+            assert!(
+                matches!(&followed, Followed::Closed(closed) if closed.reason == Reason::Conflict),
+                "{what}: {followed:?}"
+            );
+        };
+        // The proxy switched on while the blob's manual flag is off.
+        conflict(
+            change("manual-off-after-on", &|settings| {
+                settings.proxy_enable = Setting::Set(1);
+            }),
+            "ProxyEnable on, flag off",
+        );
+        // A script address while the blob's script flag is off (the stale-script rule).
+        conflict(
+            change("pac-off-after-on", &|settings| {
+                settings.auto_config_url = set("http://127.0.0.1:9/proxy.pac");
+            }),
+            "AutoConfigURL beside a script flag that is off",
+        );
+        // The blob's own strings against the plain values.
+        conflict(
+            change("manual", &|settings| {
+                settings.proxy_server = set("127.0.0.1:10");
+            }),
+            "ProxyServer differs from the blob's",
+        );
+        conflict(
+            change("manual", &|settings| {
+                settings.proxy_server = Setting::Absent;
+            }),
+            "ProxyServer absent, the blob's proxy named",
+        );
+        conflict(
+            change("pac", &|settings| {
+                settings.auto_config_url = set("http://127.0.0.1:9/other.pac");
+            }),
+            "AutoConfigURL differs from the blob's",
+        );
+        conflict(
+            change("pac", &|settings| {
+                settings.auto_config_url = Setting::Absent;
+            }),
+            "AutoConfigURL absent, the blob's script named",
+        );
+        // A conflict outranks the script refusal.
+        conflict(
+            change("manual-and-pac", &|settings| {
+                settings.proxy_server = set("127.0.0.1:10");
+            }),
+            "both set, ProxyServer differs",
+        );
+        // The manual flag alone adds the manual reading that `ProxyEnable` does not.
+        let followed = change("manual", &|settings| {
+            settings.proxy_enable = Setting::Absent;
+        });
+        assert!(
+            matches!(&followed, Followed::Through(proxy, ..) if proxy.to_string() == "http://127.0.0.1:9/"),
+            "{followed:?}"
+        );
     }
 
     /// KR-REQ-10.02: a blob that is absent leaves the plain values to decide, and an unrecognised
