@@ -35,6 +35,8 @@ import type {
   SessionCreateResult,
   AgentPromptParams,
   SessionDescribeResult,
+  SessionImage,
+  SessionImagesParams,
   SessionListResult,
   SessionReadResult,
   ShellLaunchResult,
@@ -581,6 +583,22 @@ export interface FakeSyncService {
 /** The desktops the fake host can stand on; macOS is where it starts. */
 export type FakeDesktop = 'macos' | 'x11' | 'wayland' | 'windows'
 
+/** The pictures the fake host lists for a session, and how it lists them. */
+export interface FakeImageList {
+  /** What the host lists for `sessionId`, newest first. */
+  set(sessionId: string, images: readonly SessionImage[]): void
+  /** How many images one page holds. A page holds two to begin with. */
+  pageSize(count: number): void
+  /** Refuses every read of the list in these words, until `lift`. */
+  refuse(code: string, message: string): void
+  /** Takes the refusal away. */
+  lift(): void
+  /** Answers every read as a host of a release that does not list the pictures does. */
+  notServed(on: boolean): void
+  /** The reads the host has been asked, in order. */
+  readonly asked: readonly SessionImagesParams[]
+}
+
 /** What the fake host can be told to do before a test drives the interface. */
 export interface FakeHostControls {
   /** The account. */
@@ -591,6 +609,8 @@ export interface FakeHostControls {
   readonly settings: FakeSettings
   /** The devices of the hosts this computer owns. */
   readonly revocation: FakeRevocation
+  /** The pictures the host lists for each session. */
+  readonly images: FakeImageList
   /** The sync service setting. */
   readonly syncService: FakeSyncService
   /** Pushes one event to every subscriber. */
@@ -1224,6 +1244,7 @@ export type HeldRead =
   | 'agentCommands'
   | 'approvalInspect'
   | 'historyPage'
+  | 'sessionImages'
   | 'reviewRead'
   | 'sessionList'
   | 'sessionDescribe'
@@ -2060,6 +2081,31 @@ export function fakeHost(
     })
   }
 
+  // The pictures the host lists for each session, newest first, and how it lists them.
+  const imageLists = new Map<string, readonly SessionImage[]>()
+  const imageAsks: SessionImagesParams[] = []
+  let imagePageSize = 2
+  let imageRefusal: { readonly code: string; readonly message: string } | null = null
+  let imagesNotServed = false
+  const imageControls: FakeImageList = {
+    set(sessionId, images) {
+      imageLists.set(sessionId, images)
+    },
+    pageSize(count) {
+      imagePageSize = count
+    },
+    refuse(code, message) {
+      imageRefusal = { code, message }
+    },
+    lift() {
+      imageRefusal = null
+    },
+    notServed(on) {
+      imagesNotServed = on
+    },
+    asked: imageAsks
+  }
+
   // What the host says each session is called, and what description setup says. A session the host
   // has said nothing about is called by its directory, as every host can.
   const describedAs = new Map<string, SessionDescribeResult>()
@@ -2790,6 +2836,28 @@ export function fakeHost(
       releasedActions.push(params.action_id)
       return Promise.resolve()
     },
+    sessionImages: (params, opening) =>
+      reading('sessionImages', () => {
+        requireConnection()
+        checkOpening('sessionImages', params.session_id, opening)
+        imageAsks.push(params)
+        if (imagesNotServed) return { state: 'not_served' as const }
+        if (imageRefusal !== null) refuse(imageRefusal.code, imageRefusal.message)
+        if (!listed().some((session) => session.session_id === params.session_id)) {
+          refuse('UNKNOWN_SESSION', 'This session is not running on this computer.')
+        }
+        const all = imageLists.get(params.session_id) ?? []
+        const after = params.after
+        const start =
+          after === null ? 0 : all.findIndex((image) => image.handle.transfer_id === after.transfer_id) + 1
+        const page = all.slice(start, start + imagePageSize)
+        const last = page.at(-1)
+        const next =
+          last === undefined || start + imagePageSize >= all.length
+            ? null
+            : { sent_at_ms: last.sent_at_ms, transfer_id: last.handle.transfer_id }
+        return { state: 'served' as const, list: { images: page, next } }
+      }),
     historyPage: (params, opening) =>
       reading('historyPage', () => {
         requireConnection()
@@ -4378,6 +4446,7 @@ export function fakeHost(
       }
       publishConnection()
     },
+    images: imageControls,
     hold(read) {
       const waiting: (() => void)[] = []
       holds.set(read, waiting)

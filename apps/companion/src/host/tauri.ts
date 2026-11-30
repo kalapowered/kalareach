@@ -457,6 +457,7 @@ export function tauriPort(): HostPort {
     agentCapabilities: (params, opening) => readIn('agent_capabilities', params, opening),
     agentSnapshot: (params, opening) => readIn('agent_snapshot', params, opening),
     agentCommands: (params, opening) => readIn('agent_commands', params, opening),
+    sessionImages: (params, opening) => readIn('session_images', params, opening),
     approvalInspect: (params, opening) => readIn('agent_approval_inspect', params, opening),
     composerSubmit: (params, opening, supersedes, mark) =>
       call('agent_prompt_submit', { params, opening, supersedes, mark }),

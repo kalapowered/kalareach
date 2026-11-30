@@ -92,6 +92,8 @@ import type {
   SessionCreateResult,
   SessionDescribeParams,
   SessionDescribeResult,
+  SessionImagesParams,
+  SessionImagesResult,
   SessionListResult,
   SessionReadResult,
   SessionScreenPreviewResult,
@@ -2627,6 +2629,13 @@ export interface HostPort {
    */
   historyPage(params: HistoryPageParams, opening?: string): Promise<HistoryPageResult>
   /**
+   * One page of a session's pictures, newest first, as the host lists them: the files that prompts
+   * of the session carried, each with the thumbnail the host made. Over a host the application is
+   * paired with, a screen reads it under its opening, which names the grant the list is read under.
+   * A host of a release that does not list them answers `not_served`.
+   */
+  sessionImages(params: SessionImagesParams, opening?: string): Promise<SessionImagesReading>
+  /**
    * The receipt an action stands at now.
    *
    * A request whose answer never came, or came as only its identity, is not asked again: what the
@@ -3660,6 +3669,14 @@ export interface TerminalView {
  */
 export type LaunchSurfaceReading =
   | { readonly state: 'served'; readonly surface: ShellLaunchSurfaceResult }
+  | { readonly state: 'not_served' }
+
+/**
+ * What a read of a session's picture list came to: one page of it, or that the host is of a release
+ * that does not list them.
+ */
+export type SessionImagesReading =
+  | { readonly state: 'served'; readonly list: SessionImagesResult }
   | { readonly state: 'not_served' }
 
 /**

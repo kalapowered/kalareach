@@ -46,10 +46,12 @@ describe('the Markdown renderer', () => {
     expect(screen.getByTestId('out').textContent).toContain('<script>')
   })
 
+  // KR-REQ-13.22: a link in a conversation that lists pictures opens only when the person clicks it.
   it('renders an https link as a control that asks the backend to open it', async () => {
     const { context } = show('[the guide](https://docs.example.org/guide)')
     const link = screen.getByRole('button', { name: 'the guide' })
     expect(link.tagName).toBe('BUTTON')
+    expect(context.openLink).not.toHaveBeenCalled()
     await userEvent.click(link)
     expect(context.openLink).toHaveBeenCalledWith('https://docs.example.org/guide')
   })
@@ -74,7 +76,7 @@ describe('the Markdown renderer', () => {
     expect(screen.getByTestId('out').querySelectorAll('a')).toHaveLength(0)
   })
 
-  // KR-REQ-13.23: an image an agent printed is not fetched automatically.
+  // KR-REQ-13.22 and KR-REQ-13.23: an image an agent printed is not fetched automatically.
   it('does not fetch an image because an agent printed a URL', () => {
     const { context } = show('![a screenshot](https://example.org/a.png)')
     expect(screen.getByTestId('out').querySelector('img')).toBeNull()

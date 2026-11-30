@@ -1,0 +1,451 @@
+/**
+ * The pictures a session lists on the phone (KR-REQ-13.22): a picture is drawn only from a thumbnail
+ * the page has checked, what is held belongs to one attempt of one connection and opening, and every
+ * limit and every clear holds. The model's cases call its functions; the screen's cases render the
+ * list over the fake host, which lists pages the way the host does.
+ */
+
+import { useState, type ReactNode } from 'react'
+import { describe, expect, it } from 'vitest'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+
+import { AppProvider } from '../src/app/state'
+import { useSessionOpening } from '../src/app/opening'
+import { useSessionImages } from '../src/app/session-images'
+import { fakeHost } from '../src/host/fake'
+import { MobileSession } from '../src/mobile/views/MobileSession'
+import { SessionImagesPanel } from '../src/mobile/components/session-images'
+import { useLifecycle } from '../src/mobile/useLifecycle'
+import {
+  HELD_MAX_BYTES,
+  HELD_MAX_ENTRIES,
+  NO_LISTING,
+  askFor,
+  begin,
+  clear,
+  settle,
+  type Listing,
+  type PageReply
+} from '../src/model/session-images'
+import { OTHER_ENVIRONMENT, OTHER_SESSION, listed, png } from './fixtures/png'
+
+const S = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+const ENV = '3f1a2c40-11aa-4b2c-9d3e-000000000001'
+const FROM = { environmentId: ENV, sessionId: S }
+const CURSOR = { sent_at_ms: '1', transfer_id: '00000000-0000-4000-8000-0000000000aa' }
+
+function served(numbers: readonly number[], next: typeof CURSOR | null = null): PageReply {
+  return { state: 'served', list: { images: numbers.map((n) => listed(ENV, S, n)), next } }
+}
+
+function names(listing: Listing): string[] {
+  return listing.entries.map((entry) => entry.name)
+}
+
+/** The first page applied: the state of a list a person has read. */
+function read(numbers: readonly number[], next: typeof CURSOR | null = null): Listing {
+  const started = begin(NO_LISTING)
+  return settle(started, askFor(started, 'g', null), { generation: 'g' }, served(numbers, next), FROM)
+}
+
+describe("the page's own check of a listed thumbnail", () => {
+  it('draws a picture from a thumbnail the host made, and holds its bytes whole', () => {
+    const bytes = png(8, 8)
+    const listing = read([1])
+    expect(listing.entries).toHaveLength(1)
+    expect(listing.entries[0]?.picture?.address).toBe(`data:image/png;base64,${btoa(String.fromCharCode(...bytes))}`)
+    expect(listing.entries[0]?.picture?.bytes).toBe(bytes.length)
+  })
+
+  /** One bad file beside a good one: the good one is drawn and the bad one is its name. */
+  function beside(bad: Parameters<typeof listed>[3]): Listing {
+    const started = begin(NO_LISTING)
+    const reply: PageReply = {
+      state: 'served',
+      list: { images: [listed(ENV, S, 1), listed(ENV, S, 2, { name: 'bad.png', ...bad })], next: null }
+    }
+    return settle(started, askFor(started, 'g', null), { generation: 'g' }, reply, FROM)
+  }
+
+  it("shows another environment's handle as a chip, beside a picture", () => {
+    const listing = beside({ environment: OTHER_ENVIRONMENT })
+    expect(listing.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+    expect(names(listing)[1]).toBe('bad.png')
+  })
+
+  it("shows another session's handle as a chip, beside a picture", () => {
+    const listing = beside({ session: OTHER_SESSION })
+    expect(listing.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+  })
+
+  it('shows a file the host did not present as an image as a chip, beside a picture', () => {
+    const listing = beside({ presented: false })
+    expect(listing.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+  })
+
+  it('shows a file with no preview as a chip, beside a picture', () => {
+    const listing = beside({ preview: null })
+    expect(listing.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+  })
+
+  it('shows a thumbnail that is not a PNG as a chip, beside a picture', () => {
+    const jpeg = Uint8Array.from({ length: 64 }, (_, i) => (i < 3 ? [0xff, 0xd8, 0xff][i] ?? 0 : 7))
+    const listing = beside({ preview: { bytes: jpeg } })
+    expect(listing.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+  })
+
+  it('shows a thumbnail whose header is wider than 512 as a chip when the preview claims 64', () => {
+    const listing = beside({ preview: { bytes: png(513, 64), width: '64', height: '64' } })
+    expect(listing.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+  })
+
+  it('shows a thumbnail over 48 KiB as a chip, and one of exactly 48 KiB as a picture', () => {
+    const over = beside({ preview: { bytes: png(8, 8, { size: 48 * 1024 + 1 }) } })
+    expect(over.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+    const exact = beside({ preview: { bytes: png(8, 8, { size: 48 * 1024 }) } })
+    expect(exact.entries.map((entry) => entry.picture !== null)).toEqual([true, true])
+  })
+
+  it('shows a thumbnail whose header says another size than the preview claims as a chip', () => {
+    const listing = beside({ preview: { bytes: png(8, 8), width: '16', height: '16' } })
+    expect(listing.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+  })
+
+  it('shows a thumbnail with a short header, or a header chunk of another name, as a chip', () => {
+    const short = beside({ preview: { bytes: png(8, 8).subarray(0, 20) } })
+    expect(short.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+    const named = beside({ preview: { bytes: png(8, 8, { chunkName: 'IHDX' }) } })
+    expect(named.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+  })
+
+  it('shows a thumbnail whose header says a width or a height of nought as a chip', () => {
+    const flat = beside({ preview: { bytes: png(0, 8), width: '0', height: '8' } })
+    expect(flat.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+    const thin = beside({ preview: { bytes: png(8, 0), width: '8', height: '0' } })
+    expect(thin.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+  })
+})
+
+describe('what the phone holds of a list', () => {
+  it('holds at most 64 entries and asks for no page once it holds them', () => {
+    const many = Array.from({ length: 70 }, (_, i) => i + 1)
+    const listing = read(many, CURSOR)
+    expect(listing.entries).toHaveLength(HELD_MAX_ENTRIES)
+    expect(listing.next).toBeNull()
+    expect(listing.capped).toBe(true)
+    const next = settle(
+      listing,
+      askFor(listing, 'g', CURSOR),
+      { generation: 'g' },
+      served([71]),
+      FROM
+    )
+    expect(next.entries).toHaveLength(HELD_MAX_ENTRIES)
+  })
+
+  it('holds at most 3 MiB of thumbnails, whatever the count allows', () => {
+    const big = (n: number) => listed(ENV, S, n, { preview: { bytes: png(8, 8, { size: 48 * 1024 }) } })
+    const started = begin(NO_LISTING)
+    const reply: PageReply = {
+      state: 'served',
+      list: { images: Array.from({ length: 70 }, (_, i) => big(i + 1)), next: CURSOR }
+    }
+    const limits = { entries: 1000, bytes: HELD_MAX_BYTES }
+    const listing = settle(started, askFor(started, 'g', null), { generation: 'g' }, reply, FROM, limits)
+    expect(listing.bytes).toBe(HELD_MAX_BYTES)
+    expect(listing.entries).toHaveLength(64)
+    expect(listing.next).toBeNull()
+  })
+
+  it('keeps the newest entries and the pages in order', () => {
+    const first = read([1, 2], CURSOR)
+    const next = settle(first, askFor(first, 'g', CURSOR), { generation: 'g' }, served([3]), FROM)
+    expect(names(next)).toEqual(['shot-1.png', 'shot-2.png', 'shot-3.png'])
+  })
+
+  it('replaces the held set with a new listing, so a file the host withdrew is gone', () => {
+    const before = read([1, 2])
+    const started = begin(before)
+    const after = settle(started, askFor(started, 'g', null), { generation: 'g' }, served([2]), FROM)
+    expect(names(after)).toEqual(['shot-2.png'])
+  })
+
+  it('drops a reply asked under another connection or opening, whatever its attempt', () => {
+    const started = begin(NO_LISTING)
+    const ask = askFor(started, 'old', null)
+    expect(settle(started, ask, { generation: 'new' }, served([1]), FROM)).toBe(started)
+    expect(settle(started, ask, { generation: 'old' }, served([1]), FROM).entries).toHaveLength(1)
+  })
+
+  it('clears the set and raises the attempt when it is cleared', () => {
+    const held = read([1, 2], CURSOR)
+    const cleared = clear(held)
+    expect(cleared.entries).toHaveLength(0)
+    expect(cleared.next).toBeNull()
+    expect(cleared.attempt).toBeGreaterThan(held.attempt)
+  })
+})
+
+describe('a reply of an attempt that has ended changes nothing', () => {
+  it('drops a delayed page of an earlier listing after a newer first page removed a file', () => {
+    const first = read([1, 2], CURSOR)
+    const late = askFor(first, 'g', CURSOR)
+    const started = begin(first)
+    const newer = settle(started, askFor(started, 'g', null), { generation: 'g' }, served([2]), FROM)
+    const after = settle(newer, late, { generation: 'g' }, served([3]), FROM)
+    expect(names(after)).toEqual(['shot-2.png'])
+    expect(after.attempt).toBe(newer.attempt)
+  })
+
+  it('drops the cursor of an earlier attempt when a new listing begins', () => {
+    const first = read([1, 2], CURSOR)
+    expect(first.next).toEqual(CURSOR)
+    expect(begin(first).next).toBeNull()
+  })
+
+  it('drops a delayed reply of a twin request of the first page after the first page replaced the set', () => {
+    const started = begin(NO_LISTING)
+    const ask = askFor(started, 'g', null)
+    const applied = settle(started, ask, { generation: 'g' }, served([1]), FROM)
+    const late = settle(applied, ask, { generation: 'g' }, served([2]), FROM)
+    expect(names(late)).toEqual(['shot-1.png'])
+  })
+
+  it('drops a delayed page after a refusal, and does not refill the set', () => {
+    const first = read([1, 2], CURSOR)
+    const one = askFor(first, 'g', CURSOR)
+    const two = askFor(first, 'g', CURSOR)
+    const refused = settle(first, one, { generation: 'g' }, { state: 'failed', words: 'No.' }, FROM)
+    expect(refused.status).toBe('refused')
+    const after = settle(refused, two, { generation: 'g' }, served([3]), FROM)
+    expect(after.entries).toHaveLength(0)
+    expect(after.status).toBe('refused')
+  })
+
+  it('drops a delayed page after a clear, and does not refill the set', () => {
+    const first = read([1, 2], CURSOR)
+    expect(first.entries).toHaveLength(2)
+    const late = askFor(first, 'g', CURSOR)
+    const after = settle(clear(first), late, { generation: 'g' }, served([3]), FROM)
+    expect(after.entries).toHaveLength(0)
+  })
+
+  it('drops a delayed failure of an earlier attempt, leaving the set and the attempt as they are', () => {
+    const first = read([1, 2], CURSOR)
+    const late = askFor(first, 'g', CURSOR)
+    const started = begin(first)
+    const after = settle(started, late, { generation: 'g' }, { state: 'failed', words: 'Too late.' }, FROM)
+    expect(after).toBe(started)
+    expect(after.entries).toHaveLength(2)
+    expect(after.attempt).toBe(started.attempt)
+  })
+
+  it('drops the set at a refusal, and at a host that does not list the pictures', () => {
+    const first = read([1, 2], CURSOR)
+    const refused = settle(first, askFor(first, 'g', CURSOR), { generation: 'g' }, { state: 'failed', words: 'No.' }, FROM)
+    expect(refused.entries).toHaveLength(0)
+    expect(refused.words).toBe('No.')
+    const old = settle(first, askFor(first, 'g', CURSOR), { generation: 'g' }, { state: 'not_served' }, FROM)
+    expect(old.entries).toHaveLength(0)
+    expect(old.status).toBe('not_served')
+  })
+})
+
+// The screen: the list over the fake host, read the way the phone reads it.
+
+async function world() {
+  const { port, controls } = fakeHost()
+  const environment = (await port.connectionState()).environment_id ?? ENV
+  return { port, controls, environment }
+}
+
+function Pictures({ sessionId, over }: { readonly sessionId: string; readonly over?: boolean }): ReactNode {
+  const { record, retry } = useSessionOpening(sessionId, null)
+  const [ended, setEnded] = useState(false)
+  const images = useSessionImages({
+    sessionId,
+    token: record?.token ?? null,
+    running: record?.standing?.state === 'open' && !ended && over !== true
+  })
+  return (
+    <>
+      <div data-testid="held" data-held={String(images.listing.entries.length)} />
+      <button type="button" onClick={retry}>
+        replace opening
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setEnded(true)
+        }}
+      >
+        end session
+      </button>
+      <SessionImagesPanel images={images} target={44} />
+    </>
+  )
+}
+
+async function opened(w: Awaited<ReturnType<typeof world>>, images: (env: string) => ReturnType<typeof listed>[]) {
+  w.controls.images.set(S, images(w.environment))
+  const view = render(
+    <AppProvider port={w.port}>
+      <Pictures sessionId={S} />
+    </AppProvider>
+  )
+  await userEvent.click(await screen.findByTestId('session-images-toggle'))
+  await screen.findByTestId('session-images-list')
+  return view
+}
+
+const held = () => screen.getByTestId('held').getAttribute('data-held')
+const pictures = () => screen.queryAllByTestId('session-image')
+
+describe("the phone's list of a session's pictures", () => {
+  it('draws the picture a listed handle carries, with the bytes the host sent', async () => {
+    const w = await world()
+    w.controls.images.set(S, [listed(w.environment, S, 1, { name: 'first.png' })])
+    function OnSession(): ReactNode {
+      const lifecycle = useLifecycle(null)
+      return <MobileSession sessionId={S} surface="ios" lifecycle={lifecycle} connected={true} onBack={() => undefined} />
+    }
+    render(
+      <AppProvider port={w.port}>
+        <OnSession />
+      </AppProvider>
+    )
+    await userEvent.click(await screen.findByTestId('session-images-toggle'))
+    await screen.findByTestId('session-images-list')
+    const drawn = pictures()
+    expect(drawn).toHaveLength(1)
+    const sent = png(8, 8)
+    const address = drawn[0]?.getAttribute('src') ?? ''
+    expect(Uint8Array.from(atob(address.split(',')[1] ?? ''), (c) => c.charCodeAt(0))).toEqual(sent)
+    expect(screen.getByText('first.png')).toBeInTheDocument()
+    cleanup()
+  })
+
+  it('shows a file the page could not check as its name, in the same list as a picture', async () => {
+    const w = await world()
+    await opened(w, (env) => [
+      listed(env, S, 1),
+      listed(env, S, 2, { name: 'foreign.png', environment: OTHER_ENVIRONMENT })
+    ])
+    expect(pictures()).toHaveLength(1)
+    expect(screen.getAllByTestId('session-image-chip').map((chip) => chip.textContent)).toEqual(['foreign.png'])
+  })
+
+  it('says the host must be updated and draws nothing when the host does not list the pictures', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1)])
+    expect(pictures()).toHaveLength(1)
+    w.controls.images.notServed(true)
+    await userEvent.click(screen.getByTestId('session-images-again'))
+    await waitFor(() => {
+      expect(screen.getByTestId('session-images-note').textContent).toContain('Update the host')
+    })
+    expect(pictures()).toHaveLength(0)
+    expect(held()).toBe('0')
+  })
+
+  it("clears the pictures and says the host's words for any other refusal as not permitted", async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1)])
+    w.controls.images.refuse('PERMISSION_DENIED', 'This share no longer reaches the session.')
+    await userEvent.click(screen.getByTestId('session-images-again'))
+    await waitFor(() => {
+      expect(screen.getByTestId('session-images-note').textContent).toBe('This share no longer reaches the session.')
+    })
+    expect(pictures()).toHaveLength(0)
+    expect(held()).toBe('0')
+  })
+
+  it('clears the pictures when the host refuses the list because privacy mode is on', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1)])
+    w.controls.images.refuse('RESOURCE_UNAVAILABLE', 'Privacy mode is on.')
+    await userEvent.click(screen.getByTestId('session-images-again'))
+    await waitFor(() => {
+      expect(held()).toBe('0')
+    })
+    expect(pictures()).toHaveLength(0)
+  })
+
+  it('clears the pictures when the connection ends', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1)])
+    expect(held()).toBe('1')
+    act(() => {
+      w.controls.setConnected(false)
+    })
+    await waitFor(() => {
+      expect(held()).toBe('0')
+    })
+  })
+
+  it('clears the pictures when the session ends', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1)])
+    expect(held()).toBe('1')
+    await userEvent.click(screen.getByText('end session'))
+    await waitFor(() => {
+      expect(held()).toBe('0')
+    })
+  })
+
+  it('replaces the pictures with the host’s new list when it is read again', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1), listed(env, S, 2)])
+    expect(held()).toBe('2')
+    w.controls.images.set(S, [listed(w.environment, S, 2)])
+    await userEvent.click(screen.getByTestId('session-images-again'))
+    await waitFor(() => {
+      expect(held()).toBe('1')
+    })
+    expect(screen.getByText('shot-2.png')).toBeInTheDocument()
+    expect(screen.queryByText('shot-1.png')).toBeNull()
+  })
+
+  it('asks for no page after the 64th entry', async () => {
+    const w = await world()
+    w.controls.images.pageSize(30)
+    await opened(w, (env) => Array.from({ length: 100 }, (_, i) => listed(env, S, i + 1)))
+    await waitFor(() => {
+      expect(held()).toBe('64')
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(w.controls.images.asked).toHaveLength(3)
+    expect(screen.getByTestId('session-images-capped')).toBeInTheDocument()
+  })
+
+  it('drops the answer of a read made under an opening that was replaced', async () => {
+    const w = await world()
+    const gate = w.controls.hold('sessionImages')
+    w.controls.images.set(S, [listed(w.environment, S, 1, { name: 'old-list.png' })])
+    render(
+      <AppProvider port={w.port}>
+        <Pictures sessionId={S} />
+      </AppProvider>
+    )
+    await userEvent.click(await screen.findByTestId('session-images-toggle'))
+    await waitFor(() => {
+      expect(gate.count).toBe(1)
+    })
+    w.controls.images.set(S, [listed(w.environment, S, 2, { name: 'new-list.png' })])
+    await userEvent.click(screen.getByText('replace opening'))
+    await waitFor(() => {
+      expect(gate.count).toBe(2)
+    })
+    gate.answer(1)
+    await screen.findByText('new-list.png')
+    await act(async () => {
+      gate.answer(0)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(screen.queryByText('old-list.png')).toBeNull()
+    expect(held()).toBe('1')
+  })
+})
