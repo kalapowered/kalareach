@@ -13,8 +13,8 @@
 //! | KR-REQ-07.64 | The mode is read from what the program prints, and a nonzero exit status does not change that; the program runs in the launch's directory with no input; one that prints too much or never finishes records no mode and is ended with everything it started; one that cannot start says so; a program is held to the deadline it is given, and an answer after it is not taken; the probe runs in the environment it is given and in no other; one that is created after the deadline is ended by the thread that created it, and the call returns at the deadline; one that prints and keeps running, or whose descendant holds the output, is ended within the cleanup bound; the whole call, a wait for a thread included, takes no longer than the deadline and the cleanup bound; a call that returns at the probe's answer leaves the ending of the process to the probe's thread, which keeps what the call was given until the process is ended, and the call that waits for the cleanup still does; a call that starts no thread says that no process was made; a job that is not empty when the cleanup ends is told apart from an empty one and from one that cannot be read |
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use kr_plugin_sdk::launch_probe::LaunchProbe;
@@ -1148,17 +1148,21 @@ fn kr_req_07_64_output_past_the_cap_that_is_read_after_the_deadline_is_late() {
 }
 
 /// What a call is asked to keep until the probe's thread has ended the process: it records when it
-/// is dropped, and whether the stand-in's process was gone by then.
+/// is dropped, whether the stand-in's process was gone by then, and whether the cell that the end is
+/// noted in was already set.
 struct Kept {
     directory: PathBuf,
+    end: Arc<OnceLock<ThreadEnd>>,
     dropped: Arc<AtomicBool>,
     process_gone: Arc<AtomicBool>,
+    noted_before: Arc<AtomicBool>,
 }
 
 /// What a case reads of a [`Kept`] it has handed over.
 struct Watch {
     dropped: Arc<AtomicBool>,
     process_gone: Arc<AtomicBool>,
+    noted_before: Arc<AtomicBool>,
 }
 
 impl Drop for Kept {
@@ -1166,24 +1170,40 @@ impl Drop for Kept {
         let gone = written_pid(&self.directory, "main.pid")
             .is_some_and(|pid| kr_ipc::identity::process_start_identity(pid).is_err());
         self.process_gone.store(gone, Ordering::SeqCst);
+        self.noted_before
+            .store(self.end.get().is_some(), Ordering::SeqCst);
         self.dropped.store(true, Ordering::SeqCst);
     }
 }
 
-fn kept_in(directory: &Path) -> (Kept, Watch) {
+/// What a call to `run` is given to keep in `directory`, and what its case reads of it.
+fn kept_in(directory: &Path, run: &ProbeRun) -> (Kept, Watch) {
     let dropped = Arc::new(AtomicBool::new(false));
     let process_gone = Arc::new(AtomicBool::new(false));
+    let noted_before = Arc::new(AtomicBool::new(false));
     (
         Kept {
             directory: directory.to_path_buf(),
+            end: Arc::clone(&run.end),
             dropped: Arc::clone(&dropped),
             process_gone: Arc::clone(&process_gone),
+            noted_before: Arc::clone(&noted_before),
         },
         Watch {
             dropped,
             process_gone,
+            noted_before,
         },
     )
+}
+
+/// What a call reports of its end is the cell the caller made beside the deadline, so that a caller
+/// that gave up early still finds the end there.
+fn assert_the_callers_cell(probed: &Probed, run: &ProbeRun) {
+    assert!(
+        Arc::ptr_eq(&probed.thread, &run.end),
+        "the call reports the end in the cell the caller made: {probed:?}"
+    );
 }
 
 /// The stand-in that writes its number and prints a mode. On Unix it closes its output and goes on
@@ -1221,17 +1241,19 @@ fn kr_req_07_64_an_answer_is_returned_while_the_process_is_still_running() {
         here.path(),
         Some(CLEANUP_HELD_BACK),
     );
-    let (kept, watch) = kept_in(here.path());
+    let run = ProbeRun::within(GENEROUS);
+    let (kept, watch) = kept_in(here.path(), &run);
     let probed = probe::answer_within(
         &standin.program,
         &standin.probe(&[]),
         &[],
         here.path(),
         &given(&[]),
-        &ProbeRun::within(GENEROUS),
+        &run,
         probe::MAX_OUTPUT_BYTES,
         kept,
     );
+    assert_the_callers_cell(&probed, &run);
     assert_eq!(probed.mode.as_deref(), Some("elevated"), "{probed:?}");
     assert!(!probed.late, "{probed:?}");
     let pid = written_pid(here.path(), "main.pid").expect("main.pid was written");
@@ -1272,6 +1294,10 @@ fn kr_req_07_64_an_answer_is_returned_while_the_process_is_still_running() {
         watch.process_gone.load(Ordering::SeqCst),
         "the process was gone when what the call kept was dropped"
     );
+    assert!(
+        !watch.noted_before.load(Ordering::SeqCst),
+        "the end was noted before what the call kept was dropped"
+    );
 }
 
 /// KR-REQ-07.64: a cleanup that outlasts the bound is noted as one, and what the call kept is let go
@@ -1284,17 +1310,19 @@ fn kr_req_07_64_a_cleanup_that_outlasts_the_bound_keeps_what_the_call_kept_until
     let here = directory();
     let standin = printing_and_running();
     probe::seams::hold_collection(here.path(), Some(COLLECTION_HELD));
-    let (kept, watch) = kept_in(here.path());
+    let run = ProbeRun::within(GENEROUS);
+    let (kept, watch) = kept_in(here.path(), &run);
     let probed = probe::answer_within(
         &standin.program,
         &standin.probe(&[]),
         &[],
         here.path(),
         &given(&[]),
-        &ProbeRun::within(GENEROUS),
+        &run,
         probe::MAX_OUTPUT_BYTES,
         kept,
     );
+    assert_the_callers_cell(&probed, &run);
     assert_eq!(probed.mode.as_deref(), Some("elevated"), "{probed:?}");
     assert!(
         probed.thread.get().is_none(),
@@ -1317,6 +1345,10 @@ fn kr_req_07_64_a_cleanup_that_outlasts_the_bound_keeps_what_the_call_kept_until
     assert!(
         watch.process_gone.load(Ordering::SeqCst),
         "the process was collected when what the call kept was dropped"
+    );
+    assert!(
+        !watch.noted_before.load(Ordering::SeqCst),
+        "the end was noted before what the call kept was dropped"
     );
 }
 
@@ -1390,7 +1422,11 @@ fn kr_req_07_64_the_call_that_waits_for_the_cleanup_still_waits_and_counts_its_t
 #[test]
 fn kr_req_07_64_a_call_that_starts_no_thread_says_that_no_process_was_made() {
     let standin = printing_and_running();
-    let no_process = |label: &str, probed: &Probed, watch: &Watch| {
+    let no_process = |label: &str, probed: &Probed, run: &ProbeRun, watch: &Watch| {
+        assert!(
+            Arc::ptr_eq(&probed.thread, &run.end),
+            "{label}: the call reports the end in the cell the caller made: {probed:?}"
+        );
         let end = probed.thread.get().copied();
         assert!(end.is_some(), "{label}: the cell was not set: {probed:?}");
         let end = end.expect("the cell is set");
@@ -1400,18 +1436,23 @@ fn kr_req_07_64_a_call_that_starts_no_thread_says_that_no_process_was_made() {
             watch.dropped.load(Ordering::SeqCst),
             "{label}: the call did not drop what it was to keep"
         );
+        assert!(
+            !watch.noted_before.load(Ordering::SeqCst),
+            "{label}: the end was noted before what the call kept was dropped"
+        );
         assert_eq!(probed.mode, None, "{label}: {probed:?}");
     };
 
     let here = directory();
-    let (kept, watch) = kept_in(here.path());
+    let run = ProbeRun::within(GENEROUS);
+    let (kept, watch) = kept_in(here.path(), &run);
     let valueless = probe::answer_within(
         &standin.program,
         &standin.probe(&["-c"]),
         &["-c".to_owned()],
         here.path(),
         &given(&[]),
-        &ProbeRun::within(GENEROUS),
+        &run,
         probe::MAX_OUTPUT_BYTES,
         kept,
     );
@@ -1423,26 +1464,28 @@ fn kr_req_07_64_a_call_that_starts_no_thread_says_that_no_process_was_made() {
         "{valueless:?}"
     );
     assert!(!valueless.late, "{valueless:?}");
-    no_process("an option with no value", &valueless, &watch);
+    no_process("an option with no value", &valueless, &run, &watch);
 
     let passed = directory();
-    let (kept, watch) = kept_in(passed.path());
+    let run = ProbeRun::within(Duration::ZERO);
+    let (kept, watch) = kept_in(passed.path(), &run);
     let expired = probe::answer_within(
         &standin.program,
         &standin.probe(&[]),
         &[],
         passed.path(),
         &given(&[]),
-        &ProbeRun::within(Duration::ZERO),
+        &run,
         probe::MAX_OUTPUT_BYTES,
         kept,
     );
     assert!(expired.late, "{expired:?}");
     assert_eq!(probe::seams::threads_started(passed.path()), 0);
-    no_process("a deadline that had passed", &expired, &watch);
+    no_process("a deadline that had passed", &expired, &run, &watch);
 
     let refused = directory();
-    let (kept, watch) = kept_in(refused.path());
+    let run = ProbeRun::within(GENEROUS);
+    let (kept, watch) = kept_in(refused.path(), &run);
     probe::seams::refuse_thread(refused.path(), true);
     let thread_refused = probe::answer_within(
         &standin.program,
@@ -1450,7 +1493,7 @@ fn kr_req_07_64_a_call_that_starts_no_thread_says_that_no_process_was_made() {
         &[],
         refused.path(),
         &given(&[]),
-        &ProbeRun::within(GENEROUS),
+        &run,
         probe::MAX_OUTPUT_BYTES,
         kept,
     );
@@ -1467,7 +1510,7 @@ fn kr_req_07_64_a_call_that_starts_no_thread_says_that_no_process_was_made() {
         written_pid(refused.path(), "main.pid").is_none(),
         "the stand-in ran though no thread was started"
     );
-    no_process("a refused thread", &thread_refused, &watch);
+    no_process("a refused thread", &thread_refused, &run, &watch);
 }
 
 /// KR-REQ-07.64: on Windows a job that still holds a process when the cleanup ends is told apart from
