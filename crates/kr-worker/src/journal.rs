@@ -7570,4 +7570,182 @@ mod tests {
             "a statement after the declaration of an out-of-line test module is production"
         );
     }
+
+    /// Each column of a table of a journal file as its position, name, declared type, whether it
+    /// must hold a value, its default and whether it is part of the key, in order.
+    fn shape_of(path: &std::path::Path, table: &str) -> Vec<String> {
+        let connection = Connection::open(path).expect("the file opens");
+        let mut statement = connection
+            .prepare(
+                "SELECT cid || ' ' || name || ' ' || type || ' ' || \"notnull\" || ' '
+                        || COALESCE(dflt_value, '-') || ' ' || pk
+                 FROM pragma_table_info(?1) ORDER BY cid",
+            )
+            .expect("prepares");
+        statement
+            .query_map(params![table], |row| row.get::<_, String>(0))
+            .expect("reads")
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .expect("the columns")
+    }
+
+    /// The evidence columns a table of the file at `path` has at the moment an opener comes to the
+    /// add of the columns, before the opener has asked the store for anything there.
+    fn evidence_columns_where_the_add_is_entered<Open>(
+        path: &std::path::Path,
+        table: &str,
+        open: Open,
+    ) -> Vec<String>
+    where
+        Open: FnOnce() -> std::result::Result<(), String> + Send + 'static,
+    {
+        use crate::testing::evidence_add::{Held, Place};
+
+        let held = Held::start(Some(Place::Entered), open);
+        assert_eq!(
+            held.until_at_one_of(&[Place::Entered]),
+            Some(Place::Entered),
+            "the opener came to the add"
+        );
+        let found = evidence_columns_of(path, table);
+        held.let_go();
+        assert_eq!(held.finish(), Ok(()), "and then opened the store");
+        found
+    }
+
+    #[test]
+    fn the_statement_that_creates_the_host_events_defines_the_evidence_columns() {
+        // The explicit importer makes its target with the journal's creation statements and no
+        // add, so a journal it makes has the columns only if those statements define them.
+        let connection = Connection::open_in_memory().expect("a connection");
+        create_current_objects(&connection).expect("the journal's tables are made");
+        assert_eq!(
+            columns_in(&connection, "host_events")
+                .into_iter()
+                .filter(|column| column.starts_with("produced_"))
+                .collect::<Vec<_>>(),
+            EVIDENCE_COLUMNS,
+            "the host events the creation statements make have both columns"
+        );
+    }
+
+    #[test]
+    fn a_journal_made_fresh_has_the_evidence_columns_before_the_add_runs() {
+        let (path, directory) = a_journal_file();
+        assert_eq!(
+            evidence_columns_where_the_add_is_entered(
+                &path,
+                "host_events",
+                opening_the_journal(&path)
+            ),
+            EVIDENCE_COLUMNS,
+            "a journal made fresh defines both columns, so the add finds them there"
+        );
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_ledger_made_fresh_has_the_evidence_columns_before_the_add_runs() {
+        let (path, directory) = a_journal_file();
+        drop(Journal::open(&path).expect("a journal"));
+        assert_eq!(
+            evidence_columns_where_the_add_is_entered(
+                &path,
+                "question_events",
+                opening_the_ledger(&path)
+            ),
+            EVIDENCE_COLUMNS,
+            "a ledger made fresh defines both columns, so the add finds them there"
+        );
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    /// A control: it holds before the columns are in the definitions, because the add gives an
+    /// earlier store the same columns in the same place.
+    #[test]
+    fn a_store_made_fresh_and_a_store_brought_forward_have_the_same_event_tables() {
+        let (fresh, fresh_directory) = a_journal_file();
+        drop(Journal::open(&fresh).expect("a journal"));
+        drop(the_ledger(&fresh));
+
+        let (earlier, earlier_directory) = a_journal_file();
+        drop(Journal::open(&earlier).expect("a journal"));
+        drop(the_ledger(&earlier));
+        for table in ["host_events", "question_events"] {
+            without_the_evidence_columns(&earlier, table);
+            assert_eq!(
+                evidence_columns_of(&earlier, table),
+                Vec::<String>::new(),
+                "the control: the {table} are as an earlier build left them"
+            );
+        }
+        drop(Journal::open(&earlier).expect("the earlier journal opens"));
+        drop(the_ledger(&earlier));
+
+        for table in ["host_events", "question_events"] {
+            assert_eq!(
+                shape_of(&earlier, table),
+                shape_of(&fresh, table),
+                "a store brought forward has the {table} a fresh store has"
+            );
+        }
+        std::fs::remove_dir_all(&fresh_directory).ok();
+        std::fs::remove_dir_all(&earlier_directory).ok();
+    }
+
+    /// The two columns, each with the one the store holds when it holds that one alone.
+    const ONE_COLUMN_LEFT: [(&str, &str); 2] = [
+        ("produced_boot_epoch", "produced_boot_ms"),
+        ("produced_boot_ms", "produced_boot_epoch"),
+    ];
+
+    /// A control: a store that holds one of the two columns, because an earlier start ended
+    /// between the two statements, gets the other when it is opened for writing.
+    #[test]
+    fn a_journal_that_holds_one_evidence_column_gets_the_other_when_it_is_opened_for_writing() {
+        for (kept, lost) in ONE_COLUMN_LEFT {
+            let (path, directory) = a_journal_file();
+            drop(Journal::open(&path).expect("a journal"));
+            without_the_evidence_column(&path, "host_events", lost);
+            assert_eq!(
+                evidence_columns_of(&path, "host_events").len(),
+                1,
+                "the control: the journal holds {kept} and not {lost}"
+            );
+
+            drop(Journal::open(&path).expect("the journal opens for writing"));
+            let mut found = evidence_columns_of(&path, "host_events");
+            found.sort();
+            assert_eq!(
+                found, EVIDENCE_COLUMNS,
+                "a journal that held {kept} alone has both columns once it is opened for writing"
+            );
+            std::fs::remove_dir_all(&directory).ok();
+        }
+    }
+
+    /// A control, as the journal's: the same for the ledger's feed.
+    #[test]
+    fn a_ledger_that_holds_one_evidence_column_gets_the_other_when_it_is_opened_for_writing() {
+        for (kept, lost) in ONE_COLUMN_LEFT {
+            let (path, directory) = a_journal_file();
+            drop(Journal::open(&path).expect("a journal"));
+            drop(the_ledger(&path));
+            without_the_evidence_column(&path, "question_events", lost);
+            assert_eq!(
+                evidence_columns_of(&path, "question_events").len(),
+                1,
+                "the control: the feed holds {kept} and not {lost}"
+            );
+
+            drop(the_ledger(&path));
+            let mut found = evidence_columns_of(&path, "question_events");
+            found.sort();
+            assert_eq!(
+                found, EVIDENCE_COLUMNS,
+                "a feed that held {kept} alone has both columns once the ledger is opened"
+            );
+            std::fs::remove_dir_all(&directory).ok();
+        }
+    }
 }
