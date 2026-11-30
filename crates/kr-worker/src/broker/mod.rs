@@ -2172,7 +2172,7 @@ impl Broker {
         frame: &[u8],
         now: TimestampMs,
     ) -> Result<(Forwarded, Option<PendingResource>)> {
-        let mut state = self.state();
+        let state = self.state();
         let forwarded = state.gateway.forward_native(connection, frame)?;
         if let Some(operation) = state.reverse_operation(connection, &forwarded.method) {
             return Err(BrokerError::invalid(format!(
@@ -2181,9 +2181,28 @@ impl Broker {
                 forwarded.method
             )));
         }
+        let resource = self.record_and_offer_native(state, connection, &forwarded, frame, now)?;
+        Ok((forwarded, resource))
+    }
+
+    /// Records one native request the table read, and offers it to the observation.
+    ///
+    /// These are the steps [`Broker::receive_upstream`] takes for a request it forwards, once it
+    /// has told that request from one this host performs; [`Broker::forward_native`] takes them
+    /// through the same function. The guard is taken by value: the request is recorded and its
+    /// observation tap is built under the lock, and the guard is dropped before the offer, which
+    /// runs without the lock.
+    fn record_and_offer_native(
+        &self,
+        mut state: std::sync::MutexGuard<'_, BrokerState>,
+        connection: GatewayConnectionId,
+        forwarded: &Forwarded,
+        frame: &[u8],
+        now: TimestampMs,
+    ) -> Result<Option<PendingResource>> {
         let resource = state.record_native(
             connection,
-            &forwarded,
+            forwarded,
             frame,
             now,
             self.observation.is_private(),
@@ -2191,11 +2210,11 @@ impl Broker {
         let tap = self
             .observation
             .wants_native()
-            .then(|| state.observation_tap(connection, &forwarded, resource.as_ref()))
+            .then(|| state.observation_tap(connection, forwarded, resource.as_ref()))
             .flatten();
         drop(state);
         self.offer_upstream(tap, frame, now);
-        Ok((forwarded, resource))
+        Ok(resource)
     }
 
     /// Takes one request frame the upstream sent: records it and says where it goes.
@@ -2233,20 +2252,8 @@ impl Broker {
         let mut state = self.state();
         let forwarded = state.gateway.forward_native(connection, frame)?;
         let Some(operation) = state.reverse_operation(connection, &forwarded.method) else {
-            let resource = state.record_native(
-                connection,
-                &forwarded,
-                frame,
-                now,
-                self.observation.is_private(),
-            )?;
-            let tap = self
-                .observation
-                .wants_native()
-                .then(|| state.observation_tap(connection, &forwarded, resource.as_ref()))
-                .flatten();
-            drop(state);
-            self.offer_upstream(tap, frame, now);
+            let resource =
+                self.record_and_offer_native(state, connection, &forwarded, frame, now)?;
             return Ok(UpstreamArrival::Forward {
                 forwarded,
                 resource,
