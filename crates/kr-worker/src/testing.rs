@@ -903,6 +903,7 @@ pub fn settle_written_input(session: &Session, batches: &[InputBatch]) {
 // buffer's size, what the receipt answers and why it refuses, and the helper with the rooms, the
 // reservations and the readings of its calls. No program of the product reads them through this
 // module.
+#[cfg(unix)]
 pub use crate::acp::receipt::{RIGHTS_ROOM, Received, Refusal};
 #[cfg(feature = "testing")]
 pub use crate::helper::ThreadFault;
@@ -983,6 +984,7 @@ pub const RUNTIME_END: std::time::Duration = std::time::Duration::from_secs(5);
 /// # Errors
 ///
 /// Returns the reason the receipt took no descriptor.
+#[cfg(unix)]
 pub async fn receive_descriptors(
     socket: &tokio::net::UnixStream,
     helper: &Helper,

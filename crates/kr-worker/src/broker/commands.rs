@@ -2062,6 +2062,9 @@ async fn admit(
         Opening::Launch(presented) => {
             let _ = admit_launch(&backend, &broker, environment_id, presented).await;
         }
+        // Nothing admits a launcher's connection yet: dropping it closes it.
+        #[cfg(unix)]
+        Opening::Acp(presented) => drop(presented),
         Opening::Bridge(pending) => {
             let Some(registration) = committed(
                 &backend.lifecycle.state,

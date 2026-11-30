@@ -895,20 +895,14 @@ mod first_frame {
 
 /// KR-REQ-11.26: a launcher's first frame with nothing after it is read and not taken for a
 /// bridge's hello or an invocation's.
-///
-/// Red until the first frame of a launcher is read.
 #[test]
 fn kr_req_11_26_a_launchers_first_frame_is_read_as_neither_a_bridge_nor_an_invocation() {
     let _turn = turn();
     let opening = first_frame::opened(first_frame::FRAME)
         .expect("a launcher's first frame with nothing after it is accepted");
     assert!(
-        !matches!(
-            opening,
-            kr_worker::broker::attach::Opening::Bridge(_)
-                | kr_worker::broker::attach::Opening::Launch(_)
-        ),
-        "a launcher's first frame opened as a bridge or an invocation"
+        matches!(opening, kr_worker::broker::attach::Opening::Acp(_)),
+        "a launcher's first frame did not open as a launcher"
     );
 }
 
@@ -916,8 +910,6 @@ fn kr_req_11_26_a_launchers_first_frame_is_read_as_neither_a_bridge_nor_an_invoc
 ///
 /// A clean frame is read first, so that a worker that refuses every such line does not pass for
 /// one that refuses the byte.
-///
-/// Red until the first frame of a launcher is read.
 #[test]
 fn kr_req_11_26_a_launchers_first_frame_with_a_byte_after_it_is_refused() {
     let _turn = turn();
