@@ -703,8 +703,11 @@ fn an_observation_of_an_action_this_host_never_admitted_creates_nothing() {
 // KR-REQ-09.06, 23.46: cancellation
 // ---------------------------------------------------------------------------------------------
 
-/// KR-REQ-09.06: a cancellation before dispatch is atomically `rejected(cancelled)`, and after a
-/// dispatch marker there is nothing here to cancel.
+/// KR-REQ-09.06 and KR-REQ-23.46: a cancellation before dispatch is atomically
+/// `rejected(cancelled)`, and after a dispatch marker there is nothing here to cancel: the journal
+/// refuses with an invalid-argument error that says the action cannot be cancelled here, and the
+/// receipt stays as it was. For KR-REQ-23.46 this is the journal's side only; the separate upstream
+/// cancellation that a dispatched action takes, and its own receipt, are not shown by this case.
 #[test]
 fn a_cancellation_before_dispatch_is_atomic_and_after_it_is_refused() {
     let mut journal = Journal::in_memory().expect("a journal");
@@ -724,9 +727,10 @@ fn a_cancellation_before_dispatch_is_atomic_and_after_it_is_refused() {
         .expect("a marker");
     let refused = journal.cancel(actor("device:phone"), action(2), TimestampMs::new(4_000));
     assert!(
-        refused.is_err(),
+        matches!(refused, Err(kr_worker::WorkerError::InvalidArgument(ref detail))
+            if detail.contains("cannot be cancelled here")),
         "past the marker the effect may already have happened, so cancelling it is a separate \
-         upstream action with its own receipt"
+         upstream action with its own receipt: {refused:?}"
     );
     let unchanged = journal
         .read(actor("device:phone"), action(2))
