@@ -479,6 +479,8 @@ pub(super) async fn hand_over(handover: Handover) -> Exchange {
             | ClientError::TooManyOutstandingMutations { .. }
             | ClientError::TooManyUnresolvedActions { .. },
         )) => Delivered::Withheld(Cause::NotComposed),
+        // A frame cut off by the connection's end reads here too: the host acted on none of it, and
+        // the host's record is what says so when it is asked.
         Ok(Err(_)) | Err(_) => Delivered::Unknown,
     };
     Exchange {

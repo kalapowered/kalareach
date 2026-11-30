@@ -99,6 +99,24 @@ pub struct DeviceEnd {
 
 crate::debug_fields!(DeviceEnd { action });
 
+/// What became of one control frame offered under a bound
+/// ([`ControlTransport::send_before`]): how much of it the peer can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendOutcome {
+    /// Every byte of the frame went to the connection.
+    Whole,
+    /// None of the frame went, so the peer has nothing of it. The time ran out or the caller no
+    /// longer wanted it, or the connection could take no frame (it had ended, its writer was
+    /// left in the middle of another frame, or its write failed before the stream took a byte).
+    /// The one case in which the same frame may be offered again, on this connection when it
+    /// stands and on another otherwise.
+    NoneWent,
+    /// Part of the frame went and the rest never will: the connection was ended, so that the peer
+    /// reads a frame that stops short and acts on none of it ([`ControlTransport::is_closed`] is
+    /// then true). What became of the request on another connection is for the caller to ask.
+    PartWent,
+}
+
 /// What a client needs from whichever transport it connected over.
 ///
 /// The trait is narrow on purpose: everything above it works in control frames and data streams,
@@ -134,7 +152,7 @@ pub trait ControlTransport: Send + Sync + std::fmt::Debug {
     fn send<'a>(&'a self, frame: &'a ControlFrame) -> TransportFuture<'a, ()>;
 
     /// Sends one control frame unless `not_after` has passed, or `wanted` has come to say no, and
-    /// says whether it was written whole.
+    /// says how much of it went ([`SendOutcome`]).
     ///
     /// A caller whose request is only good for a bounded time, and only while something it read
     /// before sending still holds, sends this way, so that the time spent waiting for the writer
@@ -142,14 +160,15 @@ pub trait ControlTransport: Send + Sync + std::fmt::Debug {
     /// it. A transport looks before the frame is started and again before every write that hands
     /// bytes to the connection.
     ///
-    /// `false` means the frame was not written whole, and the peer acts on none of it: either none
-    /// of it went and the connection is as it was, or the answer changed once the transport had
-    /// begun to write it, and the connection was ended so that the peer reads a frame that never
-    /// completes ([`ControlTransport::is_closed`] is then true). None of it went, too, when the
-    /// connection had already ended or its writer had been left in the middle of another frame, for
-    /// a writer in that state takes no frame. A transport that cannot say whether a byte went when
-    /// it stops a write it has begun ends the connection all the same. A failure of a write that
-    /// was not stopped is the caller's to read as an outcome that is not known.
+    /// The answer separates the three things a caller must tell apart. The frame went whole
+    /// ([`SendOutcome::Whole`]). None of it went ([`SendOutcome::NoneWent`]): the connection is as
+    /// it was, or it had ended or its writer had been left in the middle of another frame, for a
+    /// writer in that state takes no frame. Or part of it went ([`SendOutcome::PartWent`]): the
+    /// answer changed once the transport had begun to write it, and the connection was ended so
+    /// that the peer reads a frame that never completes. A transport that cannot say whether a
+    /// byte went when it stops a write it has begun ends the connection all the same, and says
+    /// that part went. A failure of a write that took part of the frame, or whose first byte is not
+    /// known to have been refused, is the caller's to read as an outcome that is not known.
     ///
     /// The provided method looks once, before it asks the transport to send, which is all a
     /// transport can do whose writer it cannot see into.
@@ -158,13 +177,13 @@ pub trait ControlTransport: Send + Sync + std::fmt::Debug {
         frame: &'a ControlFrame,
         not_after: Instant,
         wanted: &'a (dyn Fn() -> bool + Send + Sync),
-    ) -> TransportFuture<'a, bool> {
+    ) -> TransportFuture<'a, SendOutcome> {
         Box::pin(async move {
             if Instant::now() > not_after || !wanted() {
-                return Ok(false);
+                return Ok(SendOutcome::NoneWent);
             }
             self.send(frame).await?;
-            Ok(true)
+            Ok(SendOutcome::Whole)
         })
     }
 
@@ -419,18 +438,34 @@ impl<'a> Writing<'a> {
         Ok(outcome?)
     }
 
-    /// Writes one frame while `admits` holds, and says how it came out. A frame that the admission
-    /// stopped after the stream took part of it stays armed, and ends the connection with this.
+    /// Whether the stream holds the start of a frame: after a send whose time ran out while it
+    /// wrote, part of its frame went.
+    fn is_mid_frame(&self) -> bool {
+        self.writer.is_mid_frame()
+    }
+
+    /// Writes one frame while `admits` holds, and says how much of it went. A frame that the
+    /// admission stopped after the stream took part of it stays armed, and ends the connection
+    /// with this. A write that failed on the stream's own account before the stream took a byte
+    /// sent nothing, and says so.
     async fn offer(
         &mut self,
         frame: &ControlFrame,
         admits: kr_transport::codec::Admission<'_>,
-    ) -> Result<FrameWhile> {
+    ) -> Result<SendOutcome> {
         let outcome = self.writer.offer_message_while(frame, admits).await;
         if !matches!(outcome, Ok(FrameWhile::Cut)) {
             self.armed = false;
         }
-        Ok(outcome?)
+        match outcome {
+            Ok(FrameWhile::Sent) => Ok(SendOutcome::Whole),
+            Ok(FrameWhile::Withdrawn) => Ok(SendOutcome::NoneWent),
+            Ok(FrameWhile::Cut) => Ok(SendOutcome::PartWent),
+            Err(kr_transport::TransportError::Stream(_)) if !self.writer.is_mid_frame() => {
+                Ok(SendOutcome::NoneWent)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
@@ -501,21 +536,21 @@ impl ControlTransport for NetworkTransport {
         frame: &'a ControlFrame,
         not_after: Instant,
         wanted: &'a (dyn Fn() -> bool + Send + Sync),
-    ) -> TransportFuture<'a, bool> {
+    ) -> TransportFuture<'a, SendOutcome> {
         Box::pin(async move {
             // The writer is shared with every other sender on this connection: the time and what
             // the caller wants are looked at once the lock is held, and then before every byte
             // the stream takes, so that a stream with no room until after the time never carries
             // the frame.
             let Ok(writer) = tokio::time::timeout_at(not_after, self.writer.lock()).await else {
-                return Ok(false);
+                return Ok(SendOutcome::NoneWent);
             };
             let mut writing = Writing::of(self, writer);
             // A writer that a cut or a failed write left in the middle of a frame, and a connection
-            // that has ended, take no frame: none of this one went, so the caller is told that it
-            // was withheld and not that what became of it is not known.
+            // that has ended, take no frame: none of this one went, so the caller is told so and
+            // not that what became of it is not known.
             if writing.takes_nothing() {
-                return Ok(false);
+                return Ok(SendOutcome::NoneWent);
             }
             let admits = |attempt: &mut dyn FnMut()| {
                 if Instant::now() > not_after || !wanted() {
@@ -527,15 +562,16 @@ impl ControlTransport for NetworkTransport {
             // Asked before anything is written, so that a frame refused at once leaves the stream
             // whole.
             if !admits(&mut || {}) {
-                return Ok(false);
+                return Ok(SendOutcome::NoneWent);
             }
             // The wait for room ends with the time. A frame abandoned before the stream took a
             // byte is taken back, and the connection stands as it was. A frame abandoned after it
             // took part of it leaves the peer the start of a frame, and `writing` ends the
             // connection, so that the peer reads a frame that never completes.
             match tokio::time::timeout_at(not_after, writing.offer(frame, &admits)).await {
-                Ok(outcome) => Ok(outcome? == FrameWhile::Sent),
-                Err(_) => Ok(false),
+                Ok(outcome) => outcome,
+                Err(_) if writing.is_mid_frame() => Ok(SendOutcome::PartWent),
+                Err(_) => Ok(SendOutcome::NoneWent),
             }
         })
     }

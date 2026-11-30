@@ -32,7 +32,7 @@ use kr_client::error::{ClientError, Result};
 use kr_client::organisation::LeaseStop;
 use kr_client::services::account::AccountStatus;
 use kr_client::transport::DeviceEnd;
-use kr_client::transport::{ControlTransport, Reach, StreamOpener, TransportFuture};
+use kr_client::transport::{ControlTransport, Reach, SendOutcome, StreamOpener, TransportFuture};
 use kr_protocol::envelope::ControlFrame;
 use kr_protocol::error::ProtocolError;
 use kr_protocol::frame::StreamHeader;
@@ -243,7 +243,7 @@ impl ControlTransport for BoundTransport {
         frame: &'a ControlFrame,
         not_after: tokio::time::Instant,
         wanted: &'a (dyn Fn() -> bool + Send + Sync),
-    ) -> TransportFuture<'a, bool> {
+    ) -> TransportFuture<'a, SendOutcome> {
         Box::pin(async move {
             if self.binding.check().is_some() || self.binding.gate(frame).is_some() {
                 return Err(ClientError::ConnectionEnded);

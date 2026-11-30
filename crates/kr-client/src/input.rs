@@ -505,9 +505,10 @@ impl EventQueue {
 /// cannot be sent without the bound. The wait for the connection's turn ends with the time. The
 /// connection looks at the time and at the lane once it holds the turn and before every write to
 /// the socket. A request that either stops before a byte went is not sent, and the connection
-/// stands. One that either stops after part of it went is cut off and the connection ends with it,
-/// so that its peer reads a frame that stops short and acts on none of it. In both the request's
-/// caller is told [`ClientError::Withheld`].
+/// stands: the request's caller is told [`ClientError::Withheld`]. One that either stops after
+/// part of it went is cut off and the connection ends with it, so that its peer reads a frame
+/// that stops short and acts on none of it: the request's caller is told
+/// [`ClientError::ConnectionEnded`].
 pub struct SendLimit {
     not_after: tokio::time::Instant,
     wanted: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -540,10 +541,11 @@ enum Delivery {
     /// The request was not sent. The connection stands, or ended in a way that the session
     /// recorded before it said that the send stopped.
     Stopped,
-    /// The connection is gone under the write: what became of the frame is not known. A request
-    /// that the session refused as not sent, because the connection had ended or lost its writing
-    /// side, is this too: the connection's end is what the lane is told, and nothing is waited for
-    /// beyond it.
+    /// The connection ended under the write: a frame that was cut off ended it, or it failed, so
+    /// that what became of the frame is not known when the write failed. A request that the
+    /// session refused as not sent, because the connection had ended or lost its writing side, is
+    /// this too: the connection's end is what the lane is told, and nothing is waited for beyond
+    /// it.
     Broken,
 }
 
@@ -1754,7 +1756,8 @@ impl InputLane {
     /// worker that stopped reading. Past it, or once the lane has ended, the request is not sent
     /// and its channel resolves with [`ClientError::Withheld`]. When that comes after part of the
     /// frame went, the connection is ended with it, so the worker reads a frame that stops short
-    /// and acts on none of it, and the lane ends with the connection's cause.
+    /// and acts on none of it, the channel resolves with [`ClientError::ConnectionEnded`], and the
+    /// lane ends with the connection's cause.
     ///
     /// A request is not typing: it outlives an epoch that ends, and waits for its turn under the
     /// next one. When the lane ends before its turn, the request is never sent and the channel

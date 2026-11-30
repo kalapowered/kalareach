@@ -38,7 +38,7 @@ use kr_client::pairing::BoxFuture;
 use kr_client::pairing::link::{HostLink, LinkError, Presentation};
 use kr_client::pairing::paired::{HostCredentials, PairedHost};
 use kr_client::session::Session;
-use kr_client::transport::{ControlTransport, Reach, StreamOpener, TransportFuture};
+use kr_client::transport::{ControlTransport, Reach, SendOutcome, StreamOpener, TransportFuture};
 use kr_protocol::envelope::ControlFrame;
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::hello::{ActionWindow, ReceiveLimits};
@@ -464,7 +464,7 @@ impl ControlTransport for Placed {
         frame: &'a ControlFrame,
         not_after: tokio::time::Instant,
         wanted: &'a (dyn Fn() -> bool + Send + Sync),
-    ) -> TransportFuture<'a, bool> {
+    ) -> TransportFuture<'a, SendOutcome> {
         self.inner.send_before(frame, not_after, wanted)
     }
 
@@ -547,7 +547,7 @@ mod tests {
             _frame: &'a ControlFrame,
             _not_after: tokio::time::Instant,
             _wanted: &'a (dyn Fn() -> bool + Send + Sync),
-        ) -> TransportFuture<'a, bool> {
+        ) -> TransportFuture<'a, SendOutcome> {
             unreachable!("a case that only closes")
         }
         fn claim_receiver(&self) -> Result<()> {
@@ -657,7 +657,7 @@ mod tests {
             _frame: &'a ControlFrame,
             _not_after: tokio::time::Instant,
             _wanted: &'a (dyn Fn() -> bool + Send + Sync),
-        ) -> TransportFuture<'a, bool> {
+        ) -> TransportFuture<'a, SendOutcome> {
             unreachable!("a case that only opens streams and closes")
         }
         fn claim_receiver(&self) -> Result<()> {

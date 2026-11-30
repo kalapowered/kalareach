@@ -19,7 +19,9 @@ use kr_client::input::{
     LOCAL_SEND_BOUND, NotReached, Over, Sets,
 };
 use kr_client::session::Session;
-use kr_client::transport::{ControlTransport, NetworkTransport, StreamOpener, TransportFuture};
+use kr_client::transport::{
+    ControlTransport, NetworkTransport, SendOutcome, StreamOpener, TransportFuture,
+};
 use kr_crypto::connect::{ChallengeLedger, PairedPeer};
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::envelope::{ControlFrame, Outcome, ParamsValue, Response};
@@ -3223,7 +3225,7 @@ mod local {
             frame: &'a ControlFrame,
             not_after: tokio::time::Instant,
             wanted: &'a (dyn Fn() -> bool + Send + Sync),
-        ) -> TransportFuture<'a, bool> {
+        ) -> TransportFuture<'a, SendOutcome> {
             Box::pin(async move {
                 let stall = self.stalled.lock().expect("stalled").take();
                 if let Some(stall) = stall {
@@ -3240,7 +3242,7 @@ mod local {
                                 || tokio::time::Instant::now() > not_after
                                 || !wanted()
                             {
-                                return Ok(false);
+                                return Ok(SendOutcome::NoneWent);
                             }
                         }
                         // The time passed or the lane's wish changed with part of the frame gone:
@@ -3249,16 +3251,16 @@ mod local {
                             if freed.is_err() || !wanted() {
                                 self.closed.store(true, Ordering::Release);
                                 self.ended.notify_one();
-                                return Ok(false);
+                                return Ok(SendOutcome::PartWent);
                             }
                         }
                         Stall::Broken => {}
                     }
                 } else if tokio::time::Instant::now() > not_after || !wanted() {
-                    return Ok(false);
+                    return Ok(SendOutcome::NoneWent);
                 }
                 self.send(frame).await?;
-                Ok(true)
+                Ok(SendOutcome::Whole)
             })
         }
         fn claim_receiver(&self) -> kr_client::Result<()> {
@@ -3670,8 +3672,8 @@ mod local {
 
     /// A request whose write stalls past the bound with part of its frame gone is cut off, and the
     /// connection ends with it, so that the worker reads a frame that stops short and acts on none
-    /// of it: its caller is told that it was not sent, the session says that its connection ended,
-    /// and the lane ends with the connection's cause.
+    /// of it: its caller is told that the connection ended, the session says so too, and the lane
+    /// ends with the connection's cause.
     #[tokio::test(start_paused = true)]
     async fn a_request_whose_write_stalls_past_the_bound_is_cut_off_with_the_connection() {
         let (socket, session, lane, mut events) = local_lane(false).await;
@@ -3681,7 +3683,10 @@ mod local {
         lane.try_send(&key(0)).expect("admitted");
         socket.stalled_send().await;
         let told = told_by_the_bound(request).await;
-        assert!(matches!(told, Err(ClientError::Withheld)), "{told:?}");
+        assert!(
+            matches!(told, Err(ClientError::ConnectionEnded)),
+            "a request cut off with the connection is told that the connection ended: {told:?}"
+        );
         let ended = event_soon(&mut events).await;
         assert!(
             matches!(
@@ -3717,7 +3722,10 @@ mod local {
         lane.finish();
         socket.stalled_send().await;
         let told = told_by_the_bound(request).await;
-        assert!(matches!(told, Err(ClientError::Withheld)), "{told:?}");
+        assert!(
+            matches!(told, Err(ClientError::ConnectionEnded)),
+            "a request cut off with the connection is told that the connection ended: {told:?}"
+        );
         let ends = ends_of(&mut events).await;
         assert_eq!(
             ends.len(),

@@ -41,7 +41,7 @@ use crate::cursors::{Delivery, ReceiptTracker, StreamCursors};
 use crate::error::{ClientError, HostWord, Result};
 use crate::ordered::Ended;
 use crate::retry::{Attempts, Failure, Recovery, RequestClass};
-use crate::transport::{ControlTransport, Reach};
+use crate::transport::{ControlTransport, Reach, SendOutcome};
 
 /// How many events the session buffers for each subscriber.
 ///
@@ -1705,9 +1705,9 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Withheld`] when the limit stopped the send before the frame was
-    /// taken whole, and otherwise as [`Session::send`], for everything that happens before the frame
-    /// is written.
+    /// Returns [`ClientError::Withheld`] when the limit stopped the send before any of the frame
+    /// went, [`ClientError::ConnectionEnded`] when it stopped it after part of the frame went, and
+    /// otherwise as [`Session::send`], for everything that happens before the frame is written.
     pub async fn send_written(
         &self,
         composed: &ComposedMutation,
@@ -1726,18 +1726,21 @@ impl Session {
     /// For a request that is only good while something the caller read before sending still
     /// holds. The time and `wanted` are looked at where it matters, once this connection holds the
     /// right to write, so waiting for the book or for another sender's write counts against it.
-    /// When the time had passed or `wanted` said no before the connection took the frame whole, no
-    /// request was delivered and the action is not on the book: the answer is
-    /// [`ClientError::Withheld`], and the same request can be sent again under the same
-    /// identifier unless part of it had gone, which ends the connection. Every outcome after the
-    /// frame was taken whole is as for [`Session::send`].
+    /// When none of the frame had gone by the time the send stopped, no request was delivered and
+    /// the action is not on the book: the answer is [`ClientError::Withheld`], and the same
+    /// request can be sent again under the same identifier. When part of it had gone, the
+    /// connection ended with it, so that the host reads a frame that stops short and acts on none
+    /// of it; the action is not on the book either, and the answer is
+    /// [`ClientError::ConnectionEnded`]: the request is not sent again on this connection. Every
+    /// outcome after the frame was taken whole is as for [`Session::send`].
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Withheld`] when no request was delivered because `not_after` had
-    /// passed or `wanted` said no, or because the connection's writer could take no frame: a cut
-    /// that came first has left it in the middle of another frame, or the connection has ended. And
-    /// otherwise as [`Session::send`].
+    /// Returns [`ClientError::Withheld`] when none of the frame went: `not_after` had passed or
+    /// `wanted` said no, or the connection's writer could take no frame (a cut that came first has
+    /// left it in the middle of another frame, the connection has ended, or its write failed before
+    /// a byte went). Returns [`ClientError::ConnectionEnded`] when part of the frame went and the
+    /// connection ended with it. And otherwise as [`Session::send`].
     pub async fn send_before(
         &self,
         composed: &ComposedMutation,
@@ -1904,7 +1907,11 @@ impl Session {
             )?;
         }
         let written = match limit {
-            None => self.transport.send(&frame).await.map(|()| true),
+            None => self
+                .transport
+                .send(&frame)
+                .await
+                .map(|()| SendOutcome::Whole),
             Some((not_after, wanted)) => {
                 self.transport.send_before(&frame, not_after, wanted).await
             }
@@ -1913,19 +1920,27 @@ impl Session {
         // short closes it. The session records that end here, before it says that the send
         // stopped, so that whoever is told reads the end with it and need not wait for the control
         // stream's own end to be read.
-        if !matches!(written, Ok(true)) && self.transport.is_closed() {
+        if !matches!(written, Ok(SendOutcome::Whole)) && self.transport.is_closed() {
             self.state.end();
         }
         match written {
-            Ok(true) => {}
-            Ok(false) => {
-                // Nothing left: the record made before the send is withdrawn with the request.
+            Ok(SendOutcome::Whole) => {}
+            // A host that refused the connection decided nothing of the request: the waiter holds
+            // that refusal, whether the write failed or the frame was withheld.
+            Ok(SendOutcome::NoneWent) | Err(_) if self.connection_was_refused() => {}
+            Ok(SendOutcome::NoneWent) => {
+                // None of it went: the record made before the send is withdrawn with the request,
+                // and the same request can be sent again.
                 self.state.outcomes.lock().await.settle_action(action_id);
                 return Err(ClientError::Withheld);
             }
-            // A host that refused the connection decided nothing of the request: the waiter holds
-            // that refusal.
-            Err(_) if self.connection_was_refused() => {}
+            Ok(SendOutcome::PartWent) => {
+                // Part of it went and the connection ended with it, so that the host reads a frame
+                // that stops short and acts on none of it: the record is withdrawn with the
+                // request, and the request is not sent again on this connection.
+                self.state.outcomes.lock().await.settle_action(action_id);
+                return Err(ClientError::ConnectionEnded);
+            }
             Err(_) => return Err(ClientError::SubmissionUncertain { action_id }),
         }
         Ok(Box::pin(async move {

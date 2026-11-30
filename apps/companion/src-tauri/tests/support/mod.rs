@@ -2897,9 +2897,9 @@ impl Tapped {
         frame: &ControlFrame,
         not_after: tokio::time::Instant,
         wanted: &(dyn Fn() -> bool + Send + Sync),
-    ) -> kr_client::Result<bool> {
+    ) -> kr_client::Result<kr_client::transport::SendOutcome> {
         if tokio::time::Instant::now() > not_after || !wanted() {
-            return Ok(false);
+            return Ok(kr_client::transport::SendOutcome::NoneWent);
         }
         if let Some(refusal) = self.control.refusal_of(frame) {
             return Err(kr_client::ClientError::Host(refusal));
@@ -2915,14 +2915,15 @@ impl Tapped {
         if let Some(request) = self.control.admitted_request(frame) {
             self.admitted.lock().expect("the record").push(request);
         }
-        if !self.inner.send_before(frame, not_after, wanted).await? {
-            return Ok(false);
+        let outcome = self.inner.send_before(frame, not_after, wanted).await?;
+        if outcome != kr_client::transport::SendOutcome::Whole {
+            return Ok(outcome);
         }
         if lost {
             // The host has the request and acts on it; the caller never hears.
             return Err(kr_client::ClientError::ConnectionEnded);
         }
-        Ok(true)
+        Ok(kr_client::transport::SendOutcome::Whole)
     }
 }
 
@@ -2970,7 +2971,7 @@ impl kr_client::transport::ControlTransport for Tapped {
         frame: &'a ControlFrame,
         not_after: tokio::time::Instant,
         wanted: &'a (dyn Fn() -> bool + Send + Sync),
-    ) -> kr_client::transport::TransportFuture<'a, bool> {
+    ) -> kr_client::transport::TransportFuture<'a, kr_client::transport::SendOutcome> {
         Box::pin(async move {
             // A request the test holds waits here, where a transport waits for its writer, and the
             // time and what the caller wants are looked at once it is let go.

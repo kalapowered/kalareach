@@ -33,7 +33,7 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::error::{ClientError, Result};
-use crate::transport::{ControlTransport, Reach, StreamOpener, TransportFuture};
+use crate::transport::{ControlTransport, Reach, SendOutcome, StreamOpener, TransportFuture};
 
 /// What the host stamped on a local connection, in place of a device proof.
 ///
@@ -227,15 +227,17 @@ async fn put_on(
 
 impl IpcTransport {
     /// Writes `frame` when this connection has its turn, unless `limit` says its time has passed
-    /// or it is no longer wanted by then, and says whether it was written whole.
+    /// or it is no longer wanted by then, and says how much of it went.
     ///
     /// A frame that is stopped part way is not finished: the connection ends, and the peer reads a
-    /// frame that stops short and acts on nothing of it.
+    /// frame that stops short and acts on nothing of it. A bounded write that finds the
+    /// connection ended before it took a byte has sent nothing, and says so; an unbounded one
+    /// fails.
     async fn write(
         &self,
         frame: &ControlFrame,
         limit: Option<(Instant, &(dyn Fn() -> bool + Send + Sync))>,
-    ) -> Result<bool> {
+    ) -> Result<SendOutcome> {
         // One frame at a time. A second caller waits for the first's turn rather than finding
         // an empty slot and reporting a connection that is perfectly alive as ended.
         let _turn = match limit {
@@ -243,26 +245,35 @@ impl IpcTransport {
             Some((not_after, _)) => {
                 match tokio::time::timeout_at(not_after, self.turn.lock()).await {
                     Ok(turn) => turn,
-                    Err(_) => return Ok(false),
+                    Err(_) => return Ok(SendOutcome::NoneWent),
                 }
             }
         };
         if limit.is_some_and(|(not_after, wanted)| Instant::now() > not_after || !wanted()) {
-            return Ok(false);
+            return Ok(SendOutcome::NoneWent);
         }
+        // No byte of the frame has gone before the half is taken, so a connection that has ended
+        // by then has sent nothing of a bounded frame.
+        let ended_before_a_byte = || {
+            if limit.is_some() {
+                Ok(SendOutcome::NoneWent)
+            } else {
+                Err(ClientError::ConnectionEnded)
+            }
+        };
         // The notification is registered *before* the last look at the flag, so a close
         // that lands between the two is delivered to this future rather than missed: a `Notified`
         // created afterwards would wait for the next notification, and there is not one.
         let closing = self.ending.notified();
         if self.has_closed() {
-            return Err(ClientError::ConnectionEnded);
+            return ended_before_a_byte();
         }
         // The write half is taken out of its slot for the duration of the write, and `Lent` says
         // what a write that is dropped or that fails leaves behind: it cannot be resumed (the frame
         // writer refuses to continue a stream an interrupted write left in pieces), so a frame that
         // part of went ends the connection, and one that none of went gives the half back.
         let Some(half) = self.writer.lock().await.take() else {
-            return Err(ClientError::ConnectionEnded);
+            return ended_before_a_byte();
         };
         let mut lent = Lent {
             transport: self,
@@ -281,10 +292,10 @@ impl IpcTransport {
             Ok(Written::Cut) => {
                 lent.half.take();
                 self.close();
-                return Ok(false);
+                return Ok(SendOutcome::PartWent);
             }
-            Ok(Written::Whole) => true,
-            Ok(Written::Withdrawn) => false,
+            Ok(Written::Whole) => SendOutcome::Whole,
+            Ok(Written::Withdrawn) => SendOutcome::NoneWent,
             // The peer has gone. The connection is not closed: what the peer sent before it went
             // (an answer, the last output, a refusal that names no request) is still in the socket
             // for the read loop, which reads to the peer's end and ends the session there. The half
@@ -401,7 +412,7 @@ impl ControlTransport for IpcTransport {
         frame: &'a ControlFrame,
         not_after: Instant,
         wanted: &'a (dyn Fn() -> bool + Send + Sync),
-    ) -> TransportFuture<'a, bool> {
+    ) -> TransportFuture<'a, SendOutcome> {
         Box::pin(async move { self.write(frame, Some((not_after, wanted))).await })
     }
 

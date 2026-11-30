@@ -121,16 +121,22 @@ pub enum ClientError {
     /// It is not the host's answer: the earlier request can still be in flight or have been
     /// answered, and a caller that classifies answers must not take this for a refusal of it.
     StillAccounting,
-    /// The caller's time for sending the request had run out, or the caller no longer wanted it
-    /// sent, before the connection had taken it whole, so the host reads no request and the action
-    /// is not on this client's book.
+    /// None of the request was written: the caller's time for sending it had run out, or the
+    /// caller no longer wanted it sent, or the connection could take no frame (it had ended, its
+    /// writer was left in the middle of another frame, or its write failed before a byte went). The
+    /// host reads no request and the action is not on this client's book.
     ///
     /// It is not the host's answer: the host never acted on the request. A caller that bounded the
-    /// send ([`crate::session::Session::send_before`]) learns here that no request left. When the
-    /// transport had begun to write the frame, the connection's stream was ended with it, so that
-    /// the host reads a frame that stops short.
+    /// send ([`crate::session::Session::send_before`]) learns here that no request left, and may
+    /// send the same request again. When the transport had begun to write the frame, the
+    /// connection ended with it, so that the host reads a frame that stops short, and the answer
+    /// is [`Self::ConnectionEnded`] and not this one.
     Withheld,
     /// The connection ended before the request was answered.
+    ///
+    /// A bounded send ([`crate::session::Session::send_before`]) that was stopped after part of its
+    /// frame went is answered so: the connection ended with the frame, the host reads a frame that
+    /// stops short and acts on none of it, and the request is not sent again on this connection.
     ConnectionEnded,
     /// The connection ended after a mutation was sent, so its outcome is unknown.
     ///
@@ -385,8 +391,8 @@ impl Said for ClientError {
                  another request",
             ),
             Self::Withheld => Shown::said(
-                "the time given for sending the request ran out before it could be written, so \
-                 nothing was sent",
+                "nothing of the request was written, because the time given for sending it ran \
+                 out or the connection could take no frame",
             ),
             Self::ConnectionEnded => {
                 Shown::said("the connection ended before the request was answered")

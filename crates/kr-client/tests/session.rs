@@ -1043,7 +1043,7 @@ impl kr_client::transport::ControlTransport for HeldReader {
         frame: &'a ControlFrame,
         not_after: tokio::time::Instant,
         wanted: &'a (dyn Fn() -> bool + Send + Sync),
-    ) -> kr_client::transport::TransportFuture<'a, bool> {
+    ) -> kr_client::transport::TransportFuture<'a, kr_client::transport::SendOutcome> {
         self.inner.send_before(frame, not_after, wanted)
     }
 
@@ -1268,8 +1268,11 @@ async fn a_send_dropped_inside_a_frame_closes_the_network_connection() {
 }
 
 /// A bounded send that its wish stops after part of its frame went closes the connection in the
-/// same way, and says so to its caller: the session records the end before the send's answer, so it
-/// is ready on one poll, and the host acts on none of the frame.
+/// same way, and says so to its caller: the answer is that the connection ended, which is not the
+/// answer of a frame that none of went (`Withheld`), so that a caller that may send again only
+/// when nothing went reads the difference. The session records the end before the send's answer,
+/// so it is ready on one poll, the book keeps nothing of the frame, and the host acts on none of
+/// it.
 #[tokio::test]
 async fn a_bounded_send_stopped_inside_a_frame_closes_the_network_connection() {
     let stalled = StalledHost::start(0x84, 0x85, 0x86).await;
@@ -1290,17 +1293,73 @@ async fn a_bounded_send_stopped_inside_a_frame_closes_the_network_connection() {
     wanted.store(false, Ordering::Release);
     let stopped = poll_once(sending.as_mut());
     assert!(
-        matches!(stopped, std::task::Poll::Ready(Err(ClientError::Withheld))),
-        "the frame was not stopped when it stopped being wanted: {stopped:?}"
+        matches!(
+            stopped,
+            std::task::Poll::Ready(Err(ClientError::ConnectionEnded))
+        ),
+        "a frame stopped after part of it went was not answered as the connection's end: {stopped:?}"
     );
     assert!(
         session.transport().is_closed() && !session.can_write(),
         "the connection that the stopped frame left in pieces stands"
     );
+    assert!(
+        session
+            .submitted_actions()
+            .await
+            .iter()
+            .all(|action| action.action_id != stalled.second.action_id()),
+        "a frame that was cut off is on the book"
+    );
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(
         std::future::Future::poll(std::pin::pin!(session.closed()), &mut context).is_ready(),
         "the session did not record the end of the connection that the stop closed, before the send answered"
+    );
+
+    stalled.reads_to_the_end().await;
+    let read = stalled.read_by_the_host().await;
+    assert!(
+        read.iter()
+            .all(|action| *action != stalled.second.action_id()),
+        "the host read a request from a frame that stops short: {read:?}"
+    );
+    session.close();
+    stalled.serving.abort();
+}
+
+/// A bounded send whose time runs out after part of its frame went is cut off as one that its wish
+/// stops is: the connection ends with it, and the answer says so and not that nothing was written.
+/// The time is the send's own bound, so the case waits for it and for nothing else.
+#[tokio::test]
+async fn a_bounded_send_whose_time_runs_out_inside_a_frame_closes_the_network_connection() {
+    let stalled = StalledHost::start(0x91, 0x92, 0x93).await;
+    let session = &stalled.session;
+
+    let cut = bounded_send(
+        "a frame that the stream cannot take is not stopped by its time",
+        session.send_before(
+            &stalled.second,
+            tokio::time::Instant::now() + Duration::from_millis(300),
+            &|| true,
+        ),
+    )
+    .await;
+    assert!(
+        matches!(cut, Err(ClientError::ConnectionEnded)),
+        "a frame whose time ran out after part of it went was not answered as the connection's end: {cut:?}"
+    );
+    assert!(
+        session.transport().is_closed() && !session.can_write(),
+        "the connection that the stopped frame left in pieces stands"
+    );
+    assert!(
+        session
+            .submitted_actions()
+            .await
+            .iter()
+            .all(|action| action.action_id != stalled.second.action_id()),
+        "a frame that was cut off is on the book"
     );
 
     stalled.reads_to_the_end().await;
@@ -4883,8 +4942,9 @@ async fn a_request_that_waits_for_the_connections_writer_past_its_time_is_never_
 }
 
 /// A request that the socket cannot take whole before its time runs out is cut off: the connection
-/// ends with it, nothing of it is on the book, and the peer, which reads what part of it went and
-/// then the end of the connection, acts on none of it.
+/// ends with it and says so (it is not withheld, for part of the frame went), nothing of it is on
+/// the book, and the peer, which reads what part of it went and then the end of the connection, acts
+/// on none of it.
 #[tokio::test]
 async fn a_request_the_socket_cannot_take_before_its_time_runs_out_is_cut_off_and_acted_on_by_nobody()
  {
@@ -4904,7 +4964,7 @@ async fn a_request_the_socket_cannot_take_before_its_time_runs_out_is_cut_off_an
     let session = Session::start(transport.shared()).expect("a session");
 
     let request = padded_request(&session, 0x63, 900_000).await;
-    let withheld = bounded_send(
+    let cut = bounded_send(
         "a request that the socket cannot take is not stopped by its time",
         session.send_before(
             &request,
@@ -4914,8 +4974,8 @@ async fn a_request_the_socket_cannot_take_before_its_time_runs_out_is_cut_off_an
     )
     .await;
     assert!(
-        matches!(withheld, Err(ClientError::Withheld)),
-        "the socket held part of the frame and took no more before the time ran out"
+        matches!(cut, Err(ClientError::ConnectionEnded)),
+        "the socket held part of the frame and took no more before the time ran out: {cut:?}"
     );
     // The transport says at once that it closed, so the session's end is ready on one poll, before
     // anything is awaited and before its read loop has run.

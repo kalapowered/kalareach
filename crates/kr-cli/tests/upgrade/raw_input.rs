@@ -10,7 +10,9 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use kr_client::transport::{ControlTransport, DeviceEnd, Reach, StreamOpener, TransportFuture};
+use kr_client::transport::{
+    ControlTransport, DeviceEnd, Reach, SendOutcome, StreamOpener, TransportFuture,
+};
 use kr_protocol::envelope::{ControlFrame, ParamsValue, Request, Response};
 use kr_protocol::hello::{ActionWindow, ReceiveLimits};
 use kr_protocol::ids::{ConnectionId, RequestId};
@@ -99,7 +101,7 @@ impl ControlTransport for RawInput {
         frame: &'a ControlFrame,
         not_after: tokio::time::Instant,
         wanted: &'a (dyn Fn() -> bool + Send + Sync),
-    ) -> TransportFuture<'a, bool> {
+    ) -> TransportFuture<'a, SendOutcome> {
         self.inner.send_before(frame, not_after, wanted)
     }
 
