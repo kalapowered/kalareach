@@ -74,7 +74,7 @@ impl std::fmt::Display for Said {
 /// What one run of the runtime's namespace step came to.
 #[derive(Debug)]
 pub enum Ran {
-    /// It ended with success.
+    /// It ended with success, and both its streams then closed within [`OUTPUT_LIMIT`].
     Worked,
     /// It ended with a failure, and printed this on its two streams.
     Failed {
@@ -85,8 +85,8 @@ pub enum Ran {
     },
     /// It did not end within its bound, and was ended.
     NotEnded,
-    /// It ended with a failure, but a process it started still holds its output, which then did
-    /// not close within the bound.
+    /// It ended, with success or with a failure, but a process it started still holds its output,
+    /// which then did not close within the bound.
     OutputHeld,
     /// One of its streams held more than [`OUTPUT_LIMIT`] bytes, and the call was ended.
     OutputTooLong,
@@ -180,7 +180,7 @@ pub fn judge(ran: &Ran) -> Verdict {
                 .to_owned(),
         ),
         Ran::NotStarted(error) => Verdict::Broken(format!(
-            "the container runtime's user namespace step could not be started: {error}"
+            "the container runtime's user namespace step could not be started or waited for: {error}"
         )),
     }
 }
@@ -226,8 +226,10 @@ impl<R: Read> Stream<R> {
                 Taken::Closed
             }
             Ok(read) => {
-                self.text.extend_from_slice(&piece[..read]);
-                if self.text.len() > OUTPUT_LIMIT {
+                // The limit is checked before the buffer grows: what lies past it is not kept.
+                let room = OUTPUT_LIMIT.saturating_sub(self.text.len());
+                self.text.extend_from_slice(&piece[..read.min(room)]);
+                if read > room {
                     Taken::TooMuch
                 } else {
                     Taken::Open
@@ -315,7 +317,11 @@ fn end(child: &mut Child) {
 /// The call's two streams are read here, one poll at a time, while the call runs, so that it is
 /// never held at a full pipe and no thread outlives this function: what a process the call started
 /// goes on to print after this returns finds the pipes closed. Each stream is given
-/// [`OUTPUT_LIMIT`] bytes.
+/// [`OUTPUT_LIMIT`] bytes, and no byte past it is kept.
+///
+/// Whatever status the call ends with is kept until both streams have closed: success is answered
+/// only then, so that a call that ends with success while a process it started holds its output, or
+/// goes on to print past the limit, has not worked.
 ///
 /// A signal is sent only to a call that its own `try_wait` has just found running. Where that
 /// fails, another waiter in this process may have collected the child, and its number may name
@@ -338,7 +344,6 @@ pub fn run_unshare(program: &OsStr, bound: Duration) -> Ran {
     loop {
         if ended.is_none() {
             match child.try_wait() {
-                Ok(Some(status)) if status.success() => return Ran::Worked,
                 Ok(Some(status)) => ended = Some((status, Instant::now())),
                 Ok(None) => {}
                 Err(error) => return Ran::NotStarted(error.to_string()),
@@ -351,6 +356,10 @@ pub fn run_unshare(program: &OsStr, bound: Duration) -> Ran {
             }
             Some((status, at)) => {
                 if streams.iter().all(|stream| stream.open.is_none()) {
+                    // Success counts only here, once both streams have closed within the limit.
+                    if status.success() {
+                        return Ran::Worked;
+                    }
                     return Ran::Failed {
                         code: status.code(),
                         said: Said {
