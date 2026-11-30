@@ -2375,7 +2375,9 @@ fn undeclared_path(method: kr_protocol::transfer::InsertionMethod) -> ProtocolEr
 ///
 /// Returns `RESOURCE_UNAVAILABLE` when the admissions could not be computed, or when no package
 /// declares the path and one the admissions name could not be read: whether it is declared is not
-/// known, and the refusal says nothing of the path.
+/// known, and the refusal says nothing of the path. A package left out of the reading because
+/// another admitted package integrates the same command is not one that could not be read: it is
+/// known not to declare, so the path is refused as undeclared.
 fn declaration_stands(
     contribution: &kr_protocol::transfer::AttachmentContribution,
     snapshot: Option<&crate::catalogue::admissions::Snapshot>,
@@ -2395,11 +2397,20 @@ fn declaration_stands(
         InsertionMethod::TypedSubmission => {
             let snapshot =
                 snapshot.ok_or_else(|| not_known("the admissions could not be computed"))?;
+            let reading = integrations.read(&snapshot.packages);
+            // A connector the reader leaves out because another admitted package integrates the
+            // same command is known not to declare: no worker uses it, whatever its manifest says.
+            let left_out: Vec<_> = reading
+                .conflicting
+                .iter()
+                .map(|connector| connector.package_digest())
+                .collect();
             let mut unread = false;
-            for (_, read) in integrations.read(&snapshot.packages).packages {
+            for (admitted, read) in reading.packages {
                 match read {
                     Ok(package) if declares(&package, contribution) => return Ok(true),
                     Ok(_) => {}
+                    Err(_) if left_out.contains(&admitted.package_digest) => {}
                     Err(_) => unread = true,
                 }
             }
