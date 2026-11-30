@@ -2534,7 +2534,7 @@ impl TransferService {
         let store = self.locked()?;
         let row = draft_of(&store, draft_id, actor)?;
         self.check_environment(row.environment_id)?;
-        check_targets(&store, &row, session_id)?;
+        check_targets(&store, &row, session_id, Sent::Never)?;
         let bindings = store.bindings(draft_id)?;
         let handles = self.handles_of(&store, &bindings)?;
         let facts = facts_of(&row, &bindings, &handles);
@@ -2563,7 +2563,7 @@ impl TransferService {
         let store = self.locked()?;
         let row = draft_of(&store, draft_id, actor)?;
         self.check_environment(row.environment_id)?;
-        check_targets(&store, &row, session_id)?;
+        check_targets(&store, &row, session_id, Sent::ToTheSession)?;
         let bindings = store.bindings(draft_id)?;
         let handles = self.handles_of(&store, &bindings)?;
         let submission = DraftSubmission {
@@ -2577,7 +2577,8 @@ impl TransferService {
     /// Claims one binding for an offer to the agent, and issues the read grant over its file.
     ///
     /// One transaction: the draft is open, targets the worker's session and has not been sent by a
-    /// prompt; the binding is at the attempt the worker read and is `recorded`; its attachment is
+    /// prompt (a claim made `at_submission` expects it to have been sent to that session instead,
+    /// and every other test stands); the binding is at the attempt the worker read and is `recorded`; its attachment is
     /// published, so there is a file to offer; the draft holds no more attachments than the
     /// operation accepts; the claim's deadline has not passed, read once the store is held; and the
     /// draft, as the claim leaves it and with the longest report of every offer in flight added,
@@ -2606,7 +2607,16 @@ impl TransferService {
         let mut store = self.locked()?;
         let row = draft_of(&store, begin.draft_id, actor)?;
         self.check_environment(row.environment_id)?;
-        check_targets(&store, &row, session_id)?;
+        check_targets(
+            &store,
+            &row,
+            session_id,
+            if begin.at_submission {
+                Sent::ToTheSession
+            } else {
+                Sent::Never
+            },
+        )?;
         let owner = owner_of(actor, begin.action_id);
         let attempt = attempt_of(begin.attempt)?;
         let bindings = store.bindings(begin.draft_id)?;
@@ -4315,9 +4325,10 @@ fn cut_to(text: &str, max: usize) -> String {
 /// Refuses a draft the worker asking is not the worker of.
 ///
 /// A draft of another session is as unknown as one that is not the actor's. One that targets no
-/// session, and one a prompt has already sent to a session, are not offered attachments by a
-/// worker, and say so.
-fn check_targets(store: &Store, row: &DraftRow, session_id: SessionId) -> Result<()> {
+/// session is not served by a worker, and says so. A worker that offers an attachment ([`Sent::Never`])
+/// is refused a draft a prompt has already sent; one that serves the prompt that sent the draft
+/// ([`Sent::ToTheSession`]) is refused one that no prompt has sent to its session.
+fn check_targets(store: &Store, row: &DraftRow, session_id: SessionId, sent: Sent) -> Result<()> {
     match row.session_id {
         Some(target) if target == session_id => {}
         Some(_) => {
@@ -4332,12 +4343,25 @@ fn check_targets(store: &Store, row: &DraftRow, session_id: SessionId) -> Result
             });
         }
     }
-    if store.draft_sent_to(row.draft_id)?.is_some() {
-        return Err(TransferError::DraftConflict {
+    let sent_to = store.draft_sent_to(row.draft_id)?;
+    match sent {
+        Sent::Never if sent_to.is_some() => Err(TransferError::DraftConflict {
             detail: "this draft was sent to its session by a prompt".to_owned(),
-        });
+        }),
+        Sent::ToTheSession if sent_to != Some(session_id) => Err(TransferError::DraftConflict {
+            detail: "this draft has not been sent to this session by a prompt".to_owned(),
+        }),
+        Sent::Never | Sent::ToTheSession => Ok(()),
     }
-    Ok(())
+}
+
+/// What a worker expects of a draft's prompt when it asks about the draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sent {
+    /// None has sent it: the worker is offering an attachment to its agent.
+    Never,
+    /// A prompt has sent it to the worker's session: the worker serves that prompt.
+    ToTheSession,
 }
 
 /// What became of a file offered to a page of the session image list.
