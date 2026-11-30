@@ -636,7 +636,16 @@ export interface RecoveryArchive {
    * checkpoint decides, or when no host is involved.
    */
   readonly host: RecoveryHost | null
+  /** What the checkpoints that paired hosts gave this device say of the archive, read when the list was made. */
+  readonly pairing: RecoveryPairing
 }
+
+/**
+ * What the checkpoints that paired hosts gave this device say of an archive: `held`, a host gave
+ * one; `owed`, a host this device owns has not given one yet; `none`, no host is owed an answer
+ * for it or this device holds none.
+ */
+export type RecoveryPairing = 'held' | 'owed' | 'none'
 
 /**
  * A host as an archive's line names it: by the name it gives people, which is its own text and is
@@ -659,6 +668,12 @@ export interface ExportSaved {
   /** The generation exported, as decimal text. */
   readonly generation: string | null
   readonly bytes: number
+  /**
+   * What the checkpoints that paired hosts gave this device say of the archive, read when the copy
+   * was made. Null for the recovery bundle alone, for which nothing is read: `none` is a reading
+   * that found no standing, and null is no reading.
+   */
+  readonly pairing: RecoveryPairing | null
 }
 
 /**

@@ -485,7 +485,10 @@ export interface FakeRecovery {
   coverHostAnswers(answer: HostCoverView): void
   /** The destinations the page asked to have the kit drawn as a QR code to. */
   readonly qrSaved: readonly string[]
-  /** Sets the archives the backend lists for an offline copy. */
+  /**
+   * Sets the archives the backend lists for an offline copy. A copy of an archive reports the
+   * standing that the archive has when the copy is made, so a later call changes it.
+   */
   setArchives(archives: readonly RecoveryArchive[]): void
   /** Makes the backend refuse the list of archives with these words, or answer it again with null. */
   refuseArchives(message: string | null): void
@@ -3913,11 +3916,14 @@ export function fakeHost(
       }
       exportsMade.push({ path, archive })
       const held = archives.find((candidate) => candidate.archive_id === archive)
+      // The standing is read as the copy is made, from the archives as they stand then, as the
+      // backend reads it; the recovery bundle alone names no archive, so nothing is read for it.
       return Promise.resolve({
         path,
         archive_id: archive,
         generation: held?.generation ?? null,
-        bytes: 1024
+        bytes: 1024,
+        pairing: archive === null ? null : (held?.pairing ?? 'none')
       })
     },
     recoveryCoverHost: (replace) => {

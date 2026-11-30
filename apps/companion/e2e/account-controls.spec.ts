@@ -517,7 +517,8 @@ const RECOVERY_ARCHIVES = [
     withheld: null,
     held_generation: null,
     checkpoint_generation: null,
-    host: null
+    host: null,
+    pairing: 'none'
   },
   {
     archive_id: 'a2',
@@ -526,7 +527,8 @@ const RECOVERY_ARCHIVES = [
     withheld: 'refused',
     held_generation: null,
     checkpoint_generation: null,
-    host: null
+    host: null,
+    pairing: 'none'
   }
 ] as const
 

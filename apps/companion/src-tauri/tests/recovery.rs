@@ -7436,3 +7436,191 @@ async fn an_unusable_lock_path_beside_a_handle_that_still_holds_the_lock_says_to
     assert!(close < remove, "closing comes first: {words}");
     kr_flush::lock::release(&earlier).expect("released");
 }
+
+/// A computer whose recovery is on and whose host's archive the service holds at generation 1,
+/// offered: the page, the host, the archive and the generation put at the service, and the folder
+/// in which this computer lists the hosts it paired with.
+struct Offered {
+    page: Page,
+    host: Arc<Host>,
+    archive: kr_protocol::ids::ArchiveId,
+    published: PublishedGeneration,
+    folder: std::path::PathBuf,
+    out: tempfile::TempDir,
+}
+
+impl Offered {
+    async fn on(computer: &Computer) -> Self {
+        let page = computer.page().await;
+        page.call("recovery_turn_on", json!({})).expect("on");
+        let out = tempfile::tempdir().expect("a directory");
+        let (_, kit) = page.kit(out.path());
+        let host = Arc::new(Host::new(computer, computer.served.origin()));
+        host.sets_up();
+        page.cover_host(&host, false).expect("the host is covered");
+        let archive = host.setups_sent()[0].0.archive_id;
+        let seed = RecoverySeed::from_kit(&kit).expect("the kit's seed");
+        let published = publish_generation(
+            computer,
+            &seed,
+            &host,
+            archive,
+            &[("host/configuration.json", b"{\"revision\":1}".to_vec())],
+        )
+        .await;
+        let folder = computer
+            .data
+            .path()
+            .join(companion_tauri::device::HOSTS_DIRECTORY);
+        Self {
+            page,
+            host,
+            archive,
+            published,
+            folder,
+            out,
+        }
+    }
+
+    /// An owner pairing of the host, listed in this computer's hosts, that has given no checkpoint.
+    fn lists_an_owner(&self) -> kr_client::pairing::paired::PairedHost {
+        let owner = an_owner_of(
+            self.host.keys.producer_public_key,
+            0x42,
+            0x40,
+            Some("kitchen-pc"),
+        );
+        kr_client::pairing::paired::PairedHosts::open(&self.folder)
+            .expect("a list of hosts")
+            .record(owner.clone())
+            .expect("the pairing is listed");
+        owner
+    }
+
+    /// The owner's answer: the checkpoint that names the generation the service holds, as the
+    /// service holds it.
+    fn keeps_the_answer_of(
+        &self,
+        owner: &kr_client::pairing::paired::PairedHost,
+        computer: &Computer,
+    ) {
+        let held = self
+            .published
+            .publication
+            .payload
+            .descriptor
+            .encrypted_manifest
+            .encrypted_object_hash;
+        kr_client::pairing::paired::PairedHosts::open(&self.folder)
+            .expect("a list of hosts")
+            .checkpoints()
+            .settle_checkpoint(
+                owner,
+                &kr_client::pairing::checkpoint::Answer::Checkpoint(
+                    kr_protocol::backup_checkpoint::HostCheckpoint {
+                        service_origin: computer.origin(),
+                        archive_id: self.archive,
+                        backup_generation: kr_protocol::ids::BackupGeneration::new(1),
+                        encrypted_manifest_hash: held,
+                    },
+                ),
+                3_000,
+            )
+            .expect("the host's checkpoint settles");
+    }
+
+    /// What the page is told of the archive when it lists the archives: the one offered archive.
+    fn listed(&self) -> Value {
+        let listed = self
+            .page
+            .call("recovery_archives", json!({}))
+            .expect("the archives");
+        assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+        assert_eq!(listed[0]["archive_id"], self.archive.to_string());
+        assert_eq!(listed[0]["withheld"], Value::Null, "offered: {listed}");
+        assert_eq!(listed[0]["generation"], "1");
+        listed[0].clone()
+    }
+
+    /// What the page is told when an offline copy is saved to `name`, of the archive or of the
+    /// bundle alone.
+    fn exported(&self, name: &str, archive: Option<kr_protocol::ids::ArchiveId>) -> Value {
+        let path = self.out.path().join(name);
+        self.page.dialog_returns(&path);
+        let saved = self
+            .page
+            .call(
+                "recovery_export_offline",
+                json!({
+                    "path": path.to_string_lossy(),
+                    "archive": archive.map(|archive| archive.to_string()),
+                }),
+            )
+            .expect("the export is saved");
+        assert!(path.exists());
+        saved
+    }
+}
+
+/// KR-REQ-20.12: an owner host that has given this computer no checkpoint leaves an offered archive
+/// owed, in the list and in the export of that archive, and the export says what the computer holds
+/// when the export is made, not what the list said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_host_that_gave_no_checkpoint_leaves_an_offered_archive_owed_in_the_list_and_its_export()
+ {
+    let computer = Computer::new().await;
+    let offered = Offered::on(&computer).await;
+    let owner = offered.lists_an_owner();
+
+    assert_eq!(offered.listed()["pairing"], "owed");
+    let saved = offered.exported("owed.krexport", Some(offered.archive));
+    assert_eq!(saved["archive_id"], offered.archive.to_string());
+    assert_eq!(saved["pairing"], "owed");
+
+    // The host answers after the list was read: the export reads the file when it is made.
+    offered.keeps_the_answer_of(&owner, &computer);
+    let saved = offered.exported("answered.krexport", Some(offered.archive));
+    assert_eq!(saved["pairing"], "held");
+}
+
+/// KR-REQ-20.12: a checkpoint kept from a host for the archive, at the service and under the
+/// archive's producer, leaves it held, in the list and in the export of that archive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_checkpoint_kept_for_an_offered_archive_leaves_it_held_in_the_list_and_its_export() {
+    let computer = Computer::new().await;
+    let offered = Offered::on(&computer).await;
+    let owner = offered.lists_an_owner();
+    offered.keeps_the_answer_of(&owner, &computer);
+
+    assert_eq!(offered.listed()["pairing"], "held");
+    let saved = offered.exported("held.krexport", Some(offered.archive));
+    assert_eq!(saved["pairing"], "held");
+}
+
+/// KR-REQ-20.12, a control: with no owner host listed, no host is owed an answer, so an offered
+/// archive's standing is none, in the list and in the export of that archive. It is the value a
+/// reading that found no owner host gives, and the one that the owed and held cases must differ
+/// from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_no_owner_host_listed_an_offered_archive_has_no_standing_in_the_list_and_its_export() {
+    let computer = Computer::new().await;
+    let offered = Offered::on(&computer).await;
+
+    assert_eq!(offered.listed()["pairing"], "none");
+    let saved = offered.exported("none.krexport", Some(offered.archive));
+    assert_eq!(saved["pairing"], "none");
+}
+
+/// KR-REQ-20.12: an offline copy of the recovery bundle alone names no archive and reads no
+/// checkpoint, so it carries no standing at all: not `none`, which would say that a reading found
+/// none. An owed owner host makes no difference to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offline_copy_of_the_bundle_alone_carries_no_standing() {
+    let computer = Computer::new().await;
+    let offered = Offered::on(&computer).await;
+    offered.lists_an_owner();
+
+    let saved = offered.exported("bundle.krexport", None);
+    assert_eq!(saved["archive_id"], Value::Null);
+    assert_eq!(saved["pairing"], Value::Null);
+}

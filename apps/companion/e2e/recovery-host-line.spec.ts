@@ -48,7 +48,8 @@ const ARCHIVES = [
     withheld: 'held_back',
     held_generation: '3',
     checkpoint_generation: '18446744073709551615',
-    host: { mark: MARK, name: LONG_NAME, listed: true }
+    host: { mark: MARK, name: LONG_NAME, listed: true },
+    pairing: 'none'
   },
   {
     archive_id: '1a2b3c4d-0000-4000-8000-000000000002',
@@ -57,7 +58,8 @@ const ARCHIVES = [
     withheld: 'disagree',
     held_generation: null,
     checkpoint_generation: '9',
-    host: { mark: '77bc-db3b-2424-b1f2', name: null, listed: true }
+    host: { mark: '77bc-db3b-2424-b1f2', name: null, listed: true },
+    pairing: 'none'
   },
   {
     archive_id: '1a2b3c4d-0000-4000-8000-000000000003',
@@ -66,7 +68,8 @@ const ARCHIVES = [
     withheld: 'host_contradicts',
     held_generation: null,
     checkpoint_generation: '9',
-    host: { mark: '4885-5ba2-e7cf-e3f2', name: null, listed: false }
+    host: { mark: '4885-5ba2-e7cf-e3f2', name: null, listed: false },
+    pairing: 'none'
   },
   {
     archive_id: '1a2b3c4d-0000-4000-8000-000000000004',
@@ -75,7 +78,8 @@ const ARCHIVES = [
     withheld: 'held_back',
     held_generation: '4',
     checkpoint_generation: '6',
-    host: null
+    host: null,
+    pairing: 'none'
   },
   {
     archive_id: '1a2b3c4d-0000-4000-8000-000000000005',
@@ -84,7 +88,8 @@ const ARCHIVES = [
     withheld: null,
     held_generation: null,
     checkpoint_generation: null,
-    host: null
+    host: null,
+    pairing: 'none'
   }
 ] as const
 

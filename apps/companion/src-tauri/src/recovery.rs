@@ -192,6 +192,9 @@ pub struct ArchiveView {
     /// that names another backup than the service holds. None when the recovery bundle's own
     /// checkpoint decides, and when no host is involved.
     pub host: Option<HostView>,
+    /// What the checkpoints that paired hosts gave this computer say of the archive, read when the
+    /// list was made.
+    pub pairing: PairingView,
 }
 
 impl ArchiveView {
@@ -205,8 +208,23 @@ impl ArchiveView {
             held_generation: None,
             checkpoint_generation: None,
             host: None,
+            pairing: PairingView::None,
         }
     }
+}
+
+/// What the checkpoints that paired hosts gave this computer say of an archive, as the page is told:
+/// a word of three, never the generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingView {
+    /// A host this computer paired with gave a checkpoint for the archive.
+    Held,
+    /// A host this computer owns has not given one yet: it has not answered, its answer did not
+    /// prove itself, or its answer could not be kept.
+    Owed,
+    /// No paired host is owed an answer for the archive, or this computer holds none.
+    None,
 }
 
 /// A host as an archive's line names it, as data: the page puts the name into its sentence as text,
@@ -272,6 +290,10 @@ pub struct ExportSaved {
     pub generation: Option<String>,
     /// How many bytes were written.
     pub bytes: u64,
+    /// What the checkpoints that paired hosts gave this computer say of the archive exported, read
+    /// when the export was made. Nothing for the bundle alone, for which nothing is read: `none`
+    /// is a reading that found no standing, and nothing is no reading.
+    pub pairing: Option<PairingView>,
 }
 
 /// What covering the host on this computer with this computer's recovery came to.
@@ -931,6 +953,7 @@ impl Recovery {
             archive_id,
             generation,
             bytes: written,
+            pairing: Some(PairingView::None),
         })
     }
 
@@ -1380,6 +1403,7 @@ fn archive_view(candidate: Candidate, listed: &[(EndpointKey, Option<String>)]) 
             held_generation: None,
             checkpoint_generation: None,
             host: None,
+            pairing: PairingView::None,
         },
         CandidateState::Nothing => {
             ArchiveView::withheld(candidate.archive_id, WithheldView::Nothing)

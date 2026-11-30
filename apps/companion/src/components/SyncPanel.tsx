@@ -62,11 +62,13 @@ import {
   SYNC_SERVICE_HELP,
   describeArchive,
   describeBlocker,
+  describeExportSaved,
   describeHostCover,
   describeRecovery,
   describeRestoreCommand,
   describeRestored,
   describeSettingsLine,
+  describeStanding,
   describeStaysAt,
   exportFileName,
   offersReplacement
@@ -105,11 +107,12 @@ interface Finished {
 }
 
 /**
- * What the list of offline copies says of one archive: its line, and, when a host's report keeps the
- * archive back, the way that exists beneath it, folded under a summary: the way is a second path
- * that most people never take, and at a large text size it is longer than the line it follows. A
- * host's mark stays in groups on the line. The summary is as high as the row's own button, which is
- * the least that a control of the list may be.
+ * What the list of offline copies says of one archive: its line, a note under an offered archive
+ * that no host's checkpoint covers yet, and, when a host's report keeps the archive back, the way
+ * that exists beneath it, folded under a summary: the way is a second path that most people never
+ * take, and at a large text size it is longer than the line it follows. A host's mark stays in
+ * groups on the line. The summary is as high as the row's own button, which is the least that a
+ * control of the list may be.
  */
 function ArchiveWords({
   archive,
@@ -119,11 +122,17 @@ function ArchiveWords({
   readonly target: number
 }): ReactElement {
   const way = describeRestoreCommand(archive)
+  const standing = describeStanding(archive)
   return (
     <>
       <p className="account-lead">
         <WithMark text={describeArchive(archive)} mark={archive.host?.mark ?? null} />
       </p>
+      {standing === null ? null : (
+        <p className="small muted" data-testid={`recovery-standing-${archive.archive_id}`}>
+          {standing}
+        </p>
+      )}
       {way === null ? null : (
         <details className="archive-way-fold">
           <summary style={{ minBlockSize: target }}>{RESTORE_WAY_SUMMARY}</summary>
@@ -1004,8 +1013,11 @@ export function SyncPanel({
                           step('recovery', async () => {
                             const path = await port.chooseExportPath(exportFileName(archive))
                             if (path === null) return null
-                            await port.recoveryExportOffline(path, archive?.archive_id ?? null)
-                            return 'Offline copy saved. It opens only with the kit.'
+                            const saved = await port.recoveryExportOffline(
+                              path,
+                              archive?.archive_id ?? null
+                            )
+                            return describeExportSaved(saved)
                           })
                         }}
                       >

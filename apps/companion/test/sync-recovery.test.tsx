@@ -15,7 +15,12 @@ import userEvent from '@testing-library/user-event'
 import { App } from '../src/App'
 import { AppProvider } from '../src/app/state'
 import { fakeHost } from '../src/host/fake'
-import type { RecoveryArchive, RecoveryHost, RecoveryView } from '../src/host/port'
+import type {
+  RecoveryArchive,
+  RecoveryHost,
+  RecoveryPairing,
+  RecoveryView
+} from '../src/host/port'
 import { MobileApp } from '../src/mobile/MobileApp'
 import * as recoveryWords from '../src/model/recovery'
 import { describeArchive, describeRestoreCommand } from '../src/model/recovery'
@@ -168,7 +173,26 @@ function withheldArchive(suffix: string, fields: Partial<RecoveryArchive>): Reco
     held_generation: null,
     checkpoint_generation: null,
     host: null,
+    pairing: 'none',
     ...fields
+  }
+}
+
+/** An archive the service offers at generation `generation`, with the standing `pairing`. */
+function offeredArchive(
+  suffix: string,
+  generation: string,
+  pairing: RecoveryPairing
+): RecoveryArchive {
+  return {
+    archive_id: `0a1b2c3d-0000-4000-8000-0000000000${suffix}`,
+    generation,
+    published_at_ms: Date.UTC(2026, 9, 12),
+    withheld: null,
+    held_generation: null,
+    checkpoint_generation: null,
+    host: null,
+    pairing
   }
 }
 
@@ -184,6 +208,40 @@ function wayOf(recovery: HTMLElement, suffix: string): string | null {
     within(recovery).queryByTestId(`recovery-way-0a1b2c3d-0000-4000-8000-0000000000${suffix}`)
       ?.textContent ?? null
   )
+}
+
+/** The note under the archive that `suffix` names that says its standing is owed, or null when it has none. */
+function standingOf(recovery: HTMLElement, suffix: string): string | null {
+  return (
+    within(recovery).queryByTestId(`recovery-standing-0a1b2c3d-0000-4000-8000-0000000000${suffix}`)
+      ?.textContent ?? null
+  )
+}
+
+/** The words for an archive that no host's checkpoint covers yet: a host owes this device one. */
+const OWED =
+  'This device does not yet hold a backup checkpoint from a host it owns, because the host has not answered, its answer could not be checked or saved, or the host runs a version that cannot answer. It cannot tell whether the service offers an older backup than that host published, and it asks that host again while the host is in contact.'
+
+/** What the page says of an offline copy that has been saved, before anything about the standing. */
+const COPY_SAVED = 'Offline copy saved. It opens only with the kit.'
+
+/**
+ * Presses "Save a copy" on the row that `suffix` names (`bundle` for the recovery bundle alone) and
+ * returns the line the page says once the copy is saved. A step clears the line when it starts, so
+ * the line that is there once it is not empty is the step's own.
+ */
+async function savedCopy(
+  person: ReturnType<typeof userEvent.setup>,
+  recovery: HTMLElement,
+  suffix: string
+): Promise<string | null> {
+  const id = suffix === 'bundle' ? 'bundle' : `0a1b2c3d-0000-4000-8000-0000000000${suffix}`
+  await person.click(within(recovery).getByTestId(`recovery-copy-${id}`))
+  const said = () => within(recovery).queryByTestId('recovery-said')?.textContent ?? null
+  await waitFor(() => {
+    expect(said()).not.toBeNull()
+  })
+  return said()
 }
 
 /** What the recovery page's sentences must not say. */
@@ -541,7 +599,8 @@ describe('recovery', () => {
           withheld: null,
           held_generation: null,
           checkpoint_generation: null,
-          host: null
+          host: null,
+          pairing: 'none'
         },
         {
           archive_id: '0a1b2c3d-0000-4000-8000-000000000002',
@@ -550,7 +609,8 @@ describe('recovery', () => {
           withheld: 'nothing',
           held_generation: null,
           checkpoint_generation: null,
-          host: null
+          host: null,
+          pairing: 'none'
         }
       ])
     })
@@ -612,7 +672,8 @@ describe('recovery', () => {
           withheld: 'held_back',
           held_generation: '9007199254740992',
           checkpoint_generation: '9007199254740993',
-          host: null
+          host: null,
+          pairing: 'none'
         }
       ])
     })
@@ -662,15 +723,7 @@ describe('recovery', () => {
         withheldArchive('b2', { withheld: 'refused' }),
         withheldArchive('b3', { withheld: 'nothing' }),
         withheldArchive('b4', { withheld: 'bundle_disagree', checkpoint_generation: '8' }),
-        {
-          archive_id: '0a1b2c3d-0000-4000-8000-0000000000b5',
-          generation: '5',
-          published_at_ms: Date.UTC(2026, 9, 12),
-          withheld: null,
-          held_generation: null,
-          checkpoint_generation: null,
-          host: null
-        }
+        offeredArchive('b5', '5', 'none')
       ])
     })
     const recovery = await within(sheet).findByTestId('recovery')
@@ -700,6 +753,127 @@ describe('recovery', () => {
     expect(
       within(recovery).getByTestId('recovery-copy-0a1b2c3d-0000-4000-8000-0000000000b5')
     ).toBeEnabled()
+  })
+
+  it('says, under an offered archive whose standing is owed, that no host has given a checkpoint yet', async () => {
+    const { person, controls, sheet } = await openSheet()
+    act(() => {
+      controls.recovery.set({ state: 'on', kept_at: 'reach.kala.to' })
+      controls.account.set(SIGNED_IN)
+      controls.recovery.setArchives([offeredArchive('c1', '4', 'owed')])
+    })
+    const recovery = await within(sheet).findByTestId('recovery')
+    await person.click(within(recovery).getByTestId('recovery-export-offline'))
+    await within(recovery).findByTestId('recovery-copies')
+
+    expect(standingOf(recovery, 'c1')).toBe(OWED)
+    // The archive's own line is the one it had, and the copy is still offered.
+    expect(lineOf(recovery, 'c1')).toBe('Archive 0a1b2c3d, generation 4, backed up 2026-10-12.')
+    expect(
+      within(recovery).getByTestId('recovery-copy-0a1b2c3d-0000-4000-8000-0000000000c1')
+    ).toBeEnabled()
+  })
+
+  it('says nothing of the hosts under an archive that is held or has no standing, or that is withheld whatever its standing', async () => {
+    const { person, controls, sheet } = await openSheet()
+    act(() => {
+      controls.recovery.set({ state: 'on', kept_at: 'reach.kala.to' })
+      controls.account.set(SIGNED_IN)
+      controls.recovery.setArchives([
+        offeredArchive('d1', '4', 'held'),
+        offeredArchive('d2', '5', 'none'),
+        // A withheld archive has its own words: a host's older backup has no meaning for it.
+        withheldArchive('d3', { withheld: 'nothing', pairing: 'owed' }),
+        withheldArchive('d4', {
+          withheld: 'held_back',
+          held_generation: '3',
+          checkpoint_generation: '9',
+          pairing: 'owed'
+        }),
+        withheldArchive('d5', { withheld: 'refused', pairing: 'owed' })
+      ])
+    })
+    const recovery = await within(sheet).findByTestId('recovery')
+    // Before the list is read there is no archive and so no note.
+    expect(recovery.querySelector('[data-testid^="recovery-standing-"]')).toBeNull()
+    await person.click(within(recovery).getByTestId('recovery-export-offline'))
+    const copies = await within(recovery).findByTestId('recovery-copies')
+
+    for (const suffix of ['d1', 'd2', 'd3', 'd4', 'd5']) {
+      expect(standingOf(recovery, suffix), suffix).toBeNull()
+    }
+    expect(copies.querySelector('[data-testid^="recovery-standing-"]')).toBeNull()
+    expect(copies).not.toHaveTextContent('does not yet hold a backup checkpoint')
+  })
+
+  it('says, once a copy of an archive is saved, that no host has given a checkpoint yet when its standing is owed', async () => {
+    const { person, controls, sheet } = await openSheet()
+    act(() => {
+      controls.recovery.set({ state: 'on', kept_at: 'reach.kala.to' })
+      controls.account.set(SIGNED_IN)
+      controls.recovery.setArchives([offeredArchive('e1', '4', 'owed')])
+    })
+    const recovery = await within(sheet).findByTestId('recovery')
+    await person.click(within(recovery).getByTestId('recovery-export-offline'))
+    await within(recovery).findByTestId('recovery-copies')
+
+    expect(await savedCopy(person, recovery, 'e1')).toBe(`${COPY_SAVED} ${OWED}`)
+    expect(controls.recovery.exportsMade).toEqual([
+      {
+        path: '/tmp/kalareach-archive-0a1b2c3d.krexport',
+        archive: '0a1b2c3d-0000-4000-8000-0000000000e1'
+      }
+    ])
+  })
+
+  it('says only that a copy is saved for an archive that is held or has no standing, and for the bundle alone', async () => {
+    const { person, controls, sheet } = await openSheet()
+    act(() => {
+      controls.recovery.set({ state: 'on', kept_at: 'reach.kala.to' })
+      controls.account.set(SIGNED_IN)
+      controls.recovery.setArchives([
+        offeredArchive('f1', '4', 'held'),
+        offeredArchive('f2', '5', 'none')
+      ])
+    })
+    const recovery = await within(sheet).findByTestId('recovery')
+    await person.click(within(recovery).getByTestId('recovery-export-offline'))
+    await within(recovery).findByTestId('recovery-copies')
+
+    // The bundle alone is saved with no standing at all: null, which is no reading, is not `none`,
+    // which is a reading that found no standing. Neither gives the page anything to say.
+    for (const suffix of ['f1', 'f2', 'bundle']) {
+      expect(await savedCopy(person, recovery, suffix), suffix).toBe(COPY_SAVED)
+    }
+    expect(controls.recovery.exportsMade).toHaveLength(3)
+    expect(controls.recovery.exportsMade[2]?.archive).toBeNull()
+  })
+
+  it('says of a saved copy what the standing was when the copy was made, not what the list said', async () => {
+    const { person, controls, sheet } = await openSheet()
+    act(() => {
+      controls.recovery.set({ state: 'on', kept_at: 'reach.kala.to' })
+      controls.account.set(SIGNED_IN)
+      controls.recovery.setArchives([offeredArchive('g1', '4', 'held')])
+    })
+    const recovery = await within(sheet).findByTestId('recovery')
+    await person.click(within(recovery).getByTestId('recovery-export-offline'))
+    await within(recovery).findByTestId('recovery-copies')
+    expect(standingOf(recovery, 'g1')).toBeNull()
+
+    // A host's checkpoint is lost after the list was read: the list is not read again, and the copy
+    // is made with the standing it has now.
+    act(() => {
+      controls.recovery.setArchives([offeredArchive('g1', '4', 'owed')])
+    })
+    expect(standingOf(recovery, 'g1')).toBeNull()
+    expect(await savedCopy(person, recovery, 'g1')).toBe(`${COPY_SAVED} ${OWED}`)
+
+    // A host then gives its checkpoint: the next copy says nothing of it.
+    act(() => {
+      controls.recovery.setArchives([offeredArchive('g1', '4', 'held')])
+    })
+    expect(await savedCopy(person, recovery, 'g1')).toBe(COPY_SAVED)
   })
 
   it('names the host whose report keeps an archive back, in each form of the host, with the way that exists beneath it', async () => {

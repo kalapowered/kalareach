@@ -8,6 +8,7 @@
  */
 
 import type {
+  ExportSaved,
   HostCoverView,
   HostLeft,
   NotSavedWhy,
@@ -199,6 +200,24 @@ export function exportFileName(archive: RecoveryArchive | null): string {
   return archive === null
     ? 'kalareach-recovery-bundle.krexport'
     : `kalareach-archive-${archive.archive_id.slice(0, 8)}.krexport`
+}
+
+/** What the page says once an offline copy has been saved. */
+const COPY_SAVED = 'Offline copy saved. It opens only with the kit.'
+
+/**
+ * What the list says under an offered archive whose standing is owed, or null when it says
+ * nothing: a withheld archive has its own words, and held and none need none.
+ */
+export function describeStanding(archive: RecoveryArchive): string | null {
+  void archive
+  return null
+}
+
+/** What the page says once an offline copy has been saved, from the standing the copy was made with. */
+export function describeExportSaved(saved: ExportSaved): string {
+  void saved
+  return COPY_SAVED
 }
 
 /**
