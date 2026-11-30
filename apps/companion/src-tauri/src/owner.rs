@@ -20,9 +20,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use kr_client::pairing::checkpoint::PairingId;
+use kr_client::pairing::checkpoint::{
+    Acquisition, Answer, PairingId, Settled, SnapshotCause, Unsettled, read_checkpoint,
+};
 use kr_client::pairing::link::LinkError;
 use kr_client::pairing::owner::{
     CannotCheck, Ceremony, CeremonyKind, FIELD_CHARS, Listed, OwnerConfirmations, ReviewOutcome,
@@ -30,6 +32,7 @@ use kr_client::pairing::owner::{
     policy_key_identifier, reason, shown, shown_host, shows_value, utc_second,
 };
 use kr_client::pairing::paired::PairedHost;
+use kr_client::session::Session;
 use kr_protocol::confirmation::{
     CatalogueTrustPlan, PluginInstallPlan, install_notices, split_install_statement,
 };
@@ -38,7 +41,7 @@ use kr_protocol::ids::{ConfirmationId, DeviceId};
 use kr_protocol::pairing::{OwnerConfirmationRequest, SensitiveAction, group_verification_value};
 use serde::{Deserialize, Serialize};
 
-use crate::acquisition::Rates;
+use crate::acquisition::{Rates, ReadFailure, Schedule, Steps, attempt};
 use crate::connection::Unopened;
 use crate::device::hosts::UNNAMED_HOST;
 use crate::device::{Contact, Device};
@@ -185,12 +188,16 @@ impl Owner {
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Arc<Self> {
         let told = Mutex::new(ceremony.kind());
+        let acquirer = Acquirer {
+            device: Arc::clone(&device),
+            schedule: Schedule::new(rates),
+        };
         Arc::new(Self {
             device,
             ceremony,
             rates,
             sessions: Sessions::new(),
-            acquirer: Acquirer,
+            acquirer,
             entries: Mutex::new(Vec::new()),
             references: Mutex::new(BTreeMap::new()),
             told,
@@ -267,18 +274,34 @@ impl Owner {
             Held::Changed => ReviewOutcome::CannotCheck,
             Held::Gone => ReviewOutcome::Expired,
         };
-        self.refresh(&host).await;
+        // The ceremony can last until its challenge expires, and the person may have forgotten the
+        // host and paired it again meanwhile: the closing visit is made for the record as it stands
+        // now, and not at all for a host that is no longer an owner host.
+        if let Some(host) = self
+            .device
+            .owner_hosts()
+            .into_iter()
+            .find(|owned| owned.host_device_id == host_id)
+        {
+            self.refresh(&host).await;
+        }
         Ok(outcome)
     }
 
     /// Asks every owned host once what it wants confirmed, one after another.
     async fn cycle(&self) {
-        let owned = self.device.owner_hosts();
-        for host in &owned {
+        // A list that cannot be read is read as no host, as everywhere else the owned hosts are
+        // listed; it says nothing about the pairings, so it prunes nothing.
+        let read = self.device.read_owner_hosts();
+        let owned = read.as_deref().unwrap_or_default();
+        for host in owned {
             self.refresh(host).await;
         }
         let owns = |host: &DeviceId| owned.iter().any(|owned| owned.host_device_id == *host);
         let current: BTreeSet<PairingId> = owned.iter().map(PairingId::of).collect();
+        if read.is_ok() {
+            self.acquirer.prune(&current);
+        }
         self.sessions.retain_current(&current);
         // A challenge's reference outlives its host's visits until the challenge expires, and no
         // longer, whether or not any host is left to visit.
@@ -346,27 +369,7 @@ impl Owner {
         host: &PairedHost,
     ) -> std::result::Result<Arc<OwnerConfirmations>, Missed> {
         let pairing = self.device.pairing();
-        let identity = pairing.paired_identity_for(host);
-        let session = pairing
-            .link
-            .connect_paired(&host.credentials(), &identity)
-            .await
-            .map_err(|error| match error {
-                // The host was reached and was asked nothing: this computer could not give it the
-                // lease it needs, and the words say why.
-                LinkError::Membership(refusal, _) => Missed::Refused(refusal.message),
-                // The host is not out of contact when this computer's own budget of connections to it
-                // is used, or when it has no room for this computer's connection: the next visit asks
-                // again. Any other cause is out of contact, a connection that the host refused at its
-                // admission among them.
-                other => match Unopened::of_link(other) {
-                    unopened @ (Unopened::BudgetFull | Unopened::HostFull) => {
-                        Self::no_room(&unopened)
-                    }
-                    _ => Missed::OutOfContact,
-                },
-            })?;
-        let session = Arc::new(session);
+        let session = Arc::new(dial(&self.device, host).await?);
         let channel = SessionChannel::open(Arc::clone(&session))
             .await
             .map_err(|error| {
@@ -374,7 +377,7 @@ impl Owner {
                 // computer for now: it is not out of contact, and the next visit asks again. Any
                 // other refusal, of the connection or of the request, is out of contact as before.
                 match Unopened::of_connection(&session, &error) {
-                    Some(unopened @ Unopened::HostFull) => Self::no_room(&unopened),
+                    Some(unopened @ Unopened::HostFull) => no_room(&unopened),
                     _ => Missed::OutOfContact,
                 }
             })?;
@@ -384,18 +387,6 @@ impl Owner {
             Arc::new(channel),
             Arc::clone(&pairing.clock),
         )))
-    }
-
-    /// What a person reads when a connection for a confirmation was not opened for want of room
-    /// (the host's or this computer's own): the cause, and that the next visit asks again.
-    fn no_room(unopened: &Unopened) -> Missed {
-        let cause = match unopened {
-            Unopened::HostFull => crate::places::HOST_FULL,
-            _ => crate::places::BUDGET_FULL,
-        };
-        Missed::Refused(format!(
-            "{cause}; this computer asks again at its next visit"
-        ))
     }
 
     /// Replaces what is shown for `host` with `listed`, each request under its own reference.
@@ -466,6 +457,7 @@ impl<S> Sessions<S> {
     fn session(&self, pairing: PairingId) -> Option<Arc<S>> {
         lock(&self.0)
             .get(&pairing.host_device_id)
+            .filter(|kept| kept.pairing == pairing)
             .map(|kept| Arc::clone(&kept.confirmations))
     }
 
@@ -495,20 +487,121 @@ impl<S> Sessions<S> {
 
     /// Drops every session that was not opened for a pairing in `current`.
     fn retain_current(&self, current: &BTreeSet<PairingId>) {
-        lock(&self.0).retain(|_, kept| {
-            current
-                .iter()
-                .any(|pairing| pairing.host_device_id == kept.pairing.host_device_id)
-        });
+        lock(&self.0).retain(|_, kept| current.contains(&kept.pairing));
     }
 }
 
-/// Asks an owned host for its backup checkpoint.
-struct Acquirer;
+/// Asks the hosts this computer owns for their backup checkpoints, until each pairing holds one.
+/// `Owner` holds one. A task it starts never holds the `Owner`: the loop that visits the hosts keeps
+/// only a `Weak` one so that it ends with the owner, and a task must not keep an old owner alive
+/// beside a new one.
+struct Acquirer {
+    device: Arc<Device>,
+    schedule: Schedule,
+}
 
 impl Acquirer {
-    /// Asks `host`, when it is an owner host that is due.
-    fn ask(&self, _host: &PairedHost) {}
+    /// Starts an attempt to get the checkpoint of `host`, if it is an owner host and its pairing is
+    /// due and no other attempt to the host runs. The attempt runs in a task of its own that no
+    /// visit waits for: it dials a connection of its own and touches neither the contact the page
+    /// shows, nor the confirmations it lists, nor the open sessions, so a slow or hung attempt holds
+    /// back no confirmation and makes no host look out of contact.
+    fn ask(&self, host: &PairedHost) {
+        if !host.is_owner() {
+            return;
+        }
+        let Some(turn) = self.schedule.start(PairingId::of(host), Instant::now()) else {
+            return;
+        };
+        let steps = Arc::new(OwnSteps {
+            device: Arc::clone(&self.device),
+            host: host.clone(),
+        });
+        tauri::async_runtime::spawn(attempt(turn, steps));
+    }
+
+    /// Drops the schedule of every pairing that is not in `current`. Called only with a list of
+    /// hosts that was read.
+    fn prune(&self, current: &BTreeSet<PairingId>) {
+        self.schedule.prune(current);
+    }
+}
+
+/// The steps of one attempt, over the device. The record is the one the attempt was started with: it
+/// serves the dial, the proof of the answer and the settle.
+struct OwnSteps {
+    device: Arc<Device>,
+    host: PairedHost,
+}
+
+impl Steps for OwnSteps {
+    fn look(&self) -> std::result::Result<Acquisition, SnapshotCause> {
+        self.device
+            .pairing()
+            .hosts
+            .checkpoints()
+            .acquisition(&self.host)
+    }
+
+    async fn read(&self) -> std::result::Result<Answer, ReadFailure> {
+        let session = dial(&self.device, &self.host).await.map_err(|missed| {
+            let words = match missed {
+                Missed::OutOfContact => "the host was not reached".to_owned(),
+                Missed::Refused(words) => words,
+            };
+            // The attempt writes a sentence of its own for a dial that failed; these words say why.
+            tracing::debug!(pairing = ?PairingId::of(&self.host), reason = %words, "the dial gave these words");
+            ReadFailure::Dial(words)
+        })?;
+        let answer = read_checkpoint(&session, &self.host).await;
+        session.close();
+        answer.map_err(ReadFailure::Read)
+    }
+
+    fn settle(&self, answer: Answer) -> std::result::Result<Settled, Unsettled> {
+        let now_ms = self.device.pairing().clock.wall_clock_ms();
+        self.device
+            .pairing()
+            .hosts
+            .checkpoints()
+            .settle_checkpoint(&self.host, &answer, now_ms)
+    }
+}
+
+/// A connection to `host`, made as the device this computer is there, through the host's own
+/// network configuration.
+async fn dial(device: &Device, host: &PairedHost) -> std::result::Result<Session, Missed> {
+    let pairing = device.pairing();
+    let identity = pairing.paired_identity_for(host);
+    pairing
+        .link
+        .connect_paired(&host.credentials(), &identity)
+        .await
+        .map_err(|error| match error {
+            // The host was reached and was asked nothing: this computer could not give it the
+            // lease it needs, and the words say why.
+            LinkError::Membership(refusal, _) => Missed::Refused(refusal.message),
+            // The host is not out of contact when this computer's own budget of connections to it
+            // is used, or when it has no room for this computer's connection: the next visit asks
+            // again. Any other cause is out of contact, a connection that the host refused at its
+            // admission among them.
+            other => match Unopened::of_link(other) {
+                unopened @ (Unopened::BudgetFull | Unopened::HostFull) => no_room(&unopened),
+                _ => Missed::OutOfContact,
+            },
+        })
+}
+
+/// What a person reads when a connection for a confirmation was not opened for want of room (the
+/// host's or this computer's own): the cause, and that the next visit asks again.
+fn no_room(unopened: &Unopened) -> Missed {
+    let cause = match unopened {
+        Unopened::HostFull => crate::places::HOST_FULL,
+        _ => crate::places::BUDGET_FULL,
+    };
+    Missed::Refused(format!(
+        "{cause}; this computer asks again at its next visit"
+    ))
 }
 
 /// Why a visit to an owned host found nothing.

@@ -710,16 +710,27 @@ impl Device {
         Ok(was_in_use)
     }
 
-    /// The hosts this computer is an owner of, which it watches for confirmations.
+    /// The hosts this computer is an owner of, which it watches for confirmations: none when the
+    /// list of paired hosts cannot be read.
     #[must_use]
     pub fn owner_hosts(&self) -> Vec<PairedHost> {
-        self.pairing
+        self.read_owner_hosts().unwrap_or_default()
+    }
+
+    /// The hosts this computer is an owner of.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the list of paired hosts could not be read, which says nothing about which hosts
+    /// there are.
+    pub fn read_owner_hosts(&self) -> std::result::Result<Vec<PairedHost>, PairingFailure> {
+        Ok(self
+            .pairing
             .hosts
-            .list()
-            .unwrap_or_default()
+            .list()?
             .into_iter()
             .filter(PairedHost::is_owner)
-            .collect()
+            .collect())
     }
 
     /// Records how this computer found its contact with the host `host`.
