@@ -670,6 +670,59 @@ async fn a_lease_end_a_caller_found_is_compared_with_a_clock_read_after_the_boun
     }
 }
 
+/// KR-REQ-17.54: the landing a local caller's mutation carries holds the end its caller found the
+/// lease to have at the door, through the path the records take: the caller the door decides
+/// (`local_caller`), given the door's landing, decided again where it is recorded (`decided_now`),
+/// and asked after the bound is copied. The same rights presented again after the door move the
+/// bound's end on, so where the end the caller found comes right after the copy, only the end the
+/// landing holds can refuse, and the question refuses as a lease that ended. The control: where no
+/// clock moves after the copy, the question lets the record through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_landing_holds_the_lease_end_its_caller_found_at_the_door() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    for ends in [false, true] {
+        let (_temp, controller, continuous, presenter, _writer, _reader) =
+            connected_under_a_lease_that_can_be_presented_again().await;
+        let actor = kr_protocol::ids::ActorId::new("local:501").expect("an actor");
+        // The door: the caller found under the lease as it is now, whose end is fifteen minutes
+        // away, and the landing made for its mutation under a deadline no clock of the case
+        // reaches.
+        let (connection_id, revision, _) = registered(&controller);
+        let deadline = controller
+            .clock
+            .now()
+            .checked_add(std::time::Duration::from_secs(60 * 60))
+            .expect("a deadline");
+        let caller = controller
+            .local_caller(&actor)
+            .landed(controller.pairing_landing(connection_id, Some(revision), Some(deadline)));
+        continuous.advance(std::time::Duration::from_secs(5 * 60));
+        presenter.wall.fetch_add(5 * 60 * 1000, SeqCst);
+        // The same rights again keep the bound's run and move its end to about twenty minutes.
+        presenter.present(&[kr_protocol::rights::ActionRight::SessionView]);
+        let decided = caller.decided_now();
+        let landing = decided.landing().expect("the door landed the caller");
+        if ends {
+            let later = continuous.clone();
+            crate::grants::policy::publishing::stop_after_a_copy(move || {
+                later.advance(std::time::Duration::from_secs(11 * 60));
+            });
+        }
+        let copied = landing.copies_the_bound();
+        let asked = landing.asks(&copied);
+        let expected = if ends {
+            Err(LeasedLapse::Lapse(Lapse::LeaseEnded))
+        } else {
+            Ok(())
+        };
+        assert_eq!(
+            asked, expected,
+            "the end the caller found came right after the copy: {ends}"
+        );
+    }
+}
+
 /// KR-REQ-17.54: the wall clock is read after the bound's published snapshot is copied. A lease
 /// whose UTC end comes right after the copy, with the continuous clock still inside the end the
 /// caller found, is read as ended at the host's reading of UTC, and the question refuses. The
