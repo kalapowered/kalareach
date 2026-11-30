@@ -47,6 +47,30 @@ fn of<'r>(report: &'r Report, file: &str) -> Vec<&'r Case> {
         .collect()
 }
 
+/// The cases of the outcomes file that stand in the suite `suite` and ran in `project`, in the
+/// report's order.
+fn group<'r>(report: &'r Report, suite: &str, project: &str) -> Vec<&'r Case> {
+    of(report, OUTCOMES)
+        .into_iter()
+        .filter(|case| {
+            case.titles.first().is_some_and(|title| title == suite)
+                && case.project.as_deref() == Some(project)
+        })
+        .collect()
+}
+
+/// The last title of each case, and what it came to.
+fn came_to<'r>(cases: &[&'r Case]) -> Vec<(&'r str, Outcome)> {
+    cases
+        .iter()
+        .map(|case| (case.titles.last().map_or("", String::as_str), case.outcome))
+        .collect()
+}
+
+fn text_of(case: &Case) -> &str {
+    case.reason.as_deref().unwrap_or_default()
+}
+
 /// Every string of `value` that starts with `/`, which is an absolute path of the machine that
 /// captured the report: the stored reports write the capture's root as `${ROOT}`.
 fn absolute_paths(value: &Value, found: &mut Vec<String>) {
@@ -155,5 +179,52 @@ fn a_test_reads_passed_or_failed_by_its_status_in_the_project_that_ran_it() {
                 .all(|case| case.reason.is_none() && !case.flaky && case.identity.is_none()),
             "{name}"
         );
+    }
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// its author declared skipped or fixme, by its title or at run time, reads ignored with the text of
+/// the annotation: its kind, and what the author wrote beside it.
+#[test]
+fn a_declared_skip_reads_ignored_with_the_annotations_kind_and_text() {
+    for name in ["outcomes-merged", "outcomes-split"] {
+        let report = read(name);
+        for project in ["one", "two"] {
+            let wanted = [
+                ("skipped by its title", "skip", None),
+                (
+                    "skipped at run time with a reason",
+                    "skip",
+                    Some("needs the second server"),
+                ),
+                ("fixme by its title", "fixme", None),
+                (
+                    "fixme at run time with a reason",
+                    "fixme",
+                    Some("waits for the next release"),
+                ),
+            ];
+            let declared = group(&report, "declared", project);
+            assert_eq!(
+                came_to(&declared),
+                wanted.map(|(title, _, _)| (title, Outcome::Ignored)),
+                "{name} {project}"
+            );
+            for (case, (title, kind, written)) in declared.iter().zip(wanted) {
+                assert!(
+                    text_of(case).contains(kind),
+                    "{name} {project} {title}: {:?}",
+                    case.reason
+                );
+                if let Some(written) = written {
+                    assert!(
+                        text_of(case).contains(written),
+                        "{name} {project} {title}: {:?}",
+                        case.reason
+                    );
+                }
+                assert!(!case.flaky, "{name} {project} {title}");
+            }
+        }
     }
 }
