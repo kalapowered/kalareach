@@ -300,3 +300,34 @@ fn an_interrupted_test_reads_not_run_and_says_it_was_interrupted() {
         [("fails after a moment", Outcome::Failed)]
     );
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// declared to fail that failed reads passed, and one declared to fail that passed reads failed and
+/// says that its author declared that it fails.
+#[test]
+fn an_expected_failure_reads_passed_and_an_unexpected_pass_reads_failed() {
+    for name in ["outcomes-merged", "outcomes-split"] {
+        let report = read(name);
+        for project in ["one", "two"] {
+            let declared = group(&report, "declared to fail", project);
+            assert_eq!(
+                came_to(&declared),
+                [
+                    ("fails as it says", Outcome::Passed),
+                    ("passes though it says it fails", Outcome::Failed)
+                ],
+                "{name} {project}"
+            );
+            assert!(
+                declared[0].reason.is_none() && !declared[0].flaky,
+                "{name} {project}: {:?}",
+                declared[0].reason
+            );
+            assert!(
+                text_of(declared[1]).contains("declared"),
+                "{name} {project}: {:?}",
+                declared[1].reason
+            );
+        }
+    }
+}
