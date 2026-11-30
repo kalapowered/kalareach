@@ -81,7 +81,9 @@ pub mod viewport;
 mod wss;
 
 pub use error::{ClientError, Result};
-pub use session::{Answering, LaunchCommandsRead, LaunchSurfaceRead, Session, Settled};
+pub use session::{
+    Answering, LaunchCommandsRead, LaunchSurfaceRead, Session, SessionImagesRead, Settled,
+};
 pub use shown::{IoFault, Plain, Said, Shown};
 // The proxy a login is for, the login the daemon is given and the kind of a proxy's refusal that a
 // request's error carries, which the command line names through this crate and not through the

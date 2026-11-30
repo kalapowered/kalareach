@@ -139,6 +139,9 @@ struct HostScript {
     /// Answer every read of this method with this error instead of a result: as a host that does
     /// not list the method does, or one whose worker does not serve it.
     refuse_method_with: Mutex<Option<(kr_protocol::method::Method, ErrorCode)>>,
+    /// Answer every read of this method as a host of an earlier release does that does not list
+    /// it: as not permitted, in the words of an unlisted method.
+    unlist_method: Mutex<Option<kr_protocol::method::Method>>,
     /// Answer every mutation with a correlated protocol error instead of a receipt.
     refuse_mutations_with: Mutex<Option<ErrorCode>>,
     /// Every mutation the client sent, whole, in order.
@@ -315,7 +318,15 @@ fn spawn_host(
                             } else {
                                 None
                             };
+                            let unlisted =
+                                (*script.unlist_method.lock().await).is_some_and(|method| {
+                                    method.entry().name == request.method.as_str()
+                                });
                             let outcome = match (refusal, record) {
+                                _ if unlisted => Outcome::Error(ProtocolError::new(
+                                    ErrorCode::PermissionDenied,
+                                    kr_transport::actor::METHOD_NOT_AVAILABLE,
+                                )),
                                 (Some(code), _) => {
                                     Outcome::Error(ProtocolError::new(code, "refused"))
                                 }
@@ -482,6 +493,19 @@ fn answer_read(request: &kr_protocol::envelope::Request) -> ParamsValue {
     }
     if request.method.as_str() == kr_protocol::method::Method::SessionRead.entry().name {
         return ParamsValue::from_typed(&live_session()).expect("a result");
+    }
+    if request.method.as_str() == kr_protocol::method::Method::SessionImages.entry().name {
+        // A page that holds no image and names the cursor it was asked from, so a case reads from
+        // the answer that the request reached the host whole.
+        let asked = request
+            .params
+            .to_typed::<kr_protocol::transfer::SessionImagesParams>()
+            .expect("the parameters of the list");
+        return ParamsValue::from_typed(&kr_protocol::transfer::SessionImagesResult {
+            images: Vec::new(),
+            next: asked.after,
+        })
+        .expect("a result");
     }
     if request.method.as_str() == kr_protocol::method::Method::ShellLaunchSurface.entry().name {
         return ParamsValue::from_typed(&launch_surface()).expect("a result");
@@ -2386,6 +2410,136 @@ async fn a_launch_surface_refused_with_the_right_it_reads_under_is_a_refusal_and
     tokio::time::timeout(Duration::from_secs(5), session.standing_in_doubt())
         .await
         .expect("the refusal of the right was raised");
+
+    session.close();
+    serving.abort();
+}
+
+/// What a case asks of the image list: the first page of the session, or the page after a cursor.
+fn images_after(
+    after: Option<kr_protocol::transfer::SessionImagesCursor>,
+) -> kr_protocol::transfer::SessionImagesParams {
+    kr_protocol::transfer::SessionImagesParams {
+        session_id: SessionId::new(Uuid::from_bytes([5; 16])),
+        after: after.map_or_else(Nullable::null, Nullable::some),
+    }
+}
+
+/// KR-REQ-13.22: a host that lists a session's images answers a page, and the request reaches it
+/// whole, the cursor of a later page included.
+#[tokio::test]
+async fn a_session_image_list_is_read_a_page_at_a_time_from_the_host() {
+    let host = side(1, true).await;
+    let client = side(2, false).await;
+    let script = Arc::new(HostScript::default());
+    let serving = spawn_host(&host, client.record, Arc::clone(&script), None);
+    let session = connect(&client, &host).await;
+
+    let first = session
+        .read_session_images(&images_after(None))
+        .await
+        .expect("the host served the first page");
+    assert_eq!(
+        first,
+        kr_client::SessionImagesRead::Served(kr_protocol::transfer::SessionImagesResult {
+            images: Vec::new(),
+            next: Nullable::null(),
+        }),
+        "the first page names no cursor"
+    );
+    let cursor = kr_protocol::transfer::SessionImagesCursor {
+        sent_at_ms: TimestampMs::new(1_700_000_000_000),
+        transfer_id: kr_protocol::ids::TransferId::new(Uuid::from_bytes([8; 16])),
+    };
+    let later = session
+        .read_session_images(&images_after(Some(cursor)))
+        .await
+        .expect("the host served the next page");
+    assert_eq!(
+        later,
+        kr_client::SessionImagesRead::Served(kr_protocol::transfer::SessionImagesResult {
+            images: Vec::new(),
+            next: Nullable::some(cursor),
+        }),
+        "the host was asked for the page after the cursor"
+    );
+
+    session.close();
+    serving.abort();
+}
+
+/// KR-REQ-13.22: a host of a release that does not list the method refuses it as an unlisted
+/// method, and only that refusal is "the host does not serve the list". Nothing is raised to the
+/// holder of the session: a host too old for the method did not withdraw the connection. The served
+/// read of the same host before the refusal is the control.
+#[tokio::test]
+async fn a_host_that_does_not_list_the_session_images_does_not_serve_them_and_raises_nothing() {
+    let host = side(1, true).await;
+    let client = side(2, false).await;
+    let script = Arc::new(HostScript::default());
+    let serving = spawn_host(&host, client.record, Arc::clone(&script), None);
+    let session = connect(&client, &host).await;
+
+    assert!(
+        matches!(
+            session.read_session_images(&images_after(None)).await,
+            Ok(kr_client::SessionImagesRead::Served(_))
+        ),
+        "the control: the host that lists the method serves it"
+    );
+    *script.unlist_method.lock().await = Some(kr_protocol::method::Method::SessionImages);
+    assert_eq!(
+        session
+            .read_session_images(&images_after(None))
+            .await
+            .expect("the unlisted method is answered"),
+        kr_client::SessionImagesRead::NotServed
+    );
+    assert!(
+        tokio::time::timeout(Duration::ZERO, session.standing_in_doubt())
+            .await
+            .is_err(),
+        "a host too old for the method did not withdraw the connection"
+    );
+
+    session.close();
+    serving.abort();
+}
+
+/// KR-REQ-13.22: any other refusal as not permitted is a lost right, and is returned as the host's
+/// refusal, not as "the host does not serve the list". The read is sent unsignalled, as the read of
+/// `transfer.streams` is, so it raises nothing to the holder of the session whichever way it is
+/// refused. The served read of the same host is the control.
+#[tokio::test]
+async fn a_session_image_list_refused_as_not_permitted_is_a_refusal_and_not_an_old_host() {
+    let host = side(1, true).await;
+    let client = side(2, false).await;
+    let script = Arc::new(HostScript::default());
+    let serving = spawn_host(&host, client.record, Arc::clone(&script), None);
+    let session = connect(&client, &host).await;
+
+    assert!(
+        matches!(
+            session.read_session_images(&images_after(None)).await,
+            Ok(kr_client::SessionImagesRead::Served(_))
+        ),
+        "the control: the host serves the list"
+    );
+    *script.refuse_reads_with.lock().await = Some((ErrorCode::PermissionDenied, 1));
+    let refused = session
+        .read_session_images(&images_after(None))
+        .await
+        .expect_err("the grant lost its right");
+    assert!(
+        matches!(&refused, ClientError::Host(error) if error.code == ErrorCode::PermissionDenied && error.message == "refused"),
+        "{refused:?}"
+    );
+    assert!(
+        tokio::time::timeout(Duration::ZERO, session.standing_in_doubt())
+            .await
+            .is_err(),
+        "the list's refusal started no review of the connection"
+    );
 
     session.close();
     serving.abort();

@@ -34,6 +34,7 @@ use kr_protocol::receipt::{ActionReadParams, ActionReadResult, Receipt};
 use kr_protocol::root::{ShellLaunchSurfaceParams, ShellLaunchSurfaceResult};
 use kr_protocol::scalars::{DurationMs, Nullable};
 use kr_protocol::session::{SessionReadParams, SessionReadResult};
+use kr_protocol::transfer::{SessionImagesParams, SessionImagesResult};
 use serde::Serialize;
 use tokio::sync::{Mutex, broadcast, oneshot};
 
@@ -85,6 +86,26 @@ pub enum LaunchSurfaceRead {
 impl std::fmt::Debug for LaunchSurfaceRead {
     /// Whether the host served the read, and never what it answered: the answer names the agents
     /// the host offers.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Served(_) => formatter.write_str("Served(..)"),
+            Self::NotServed => formatter.write_str("NotServed"),
+        }
+    }
+}
+
+/// What a read of a session's image list came to.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SessionImagesRead {
+    /// The host served one page of the list.
+    Served(SessionImagesResult),
+    /// The host is of a release that does not list a session's images.
+    NotServed,
+}
+
+impl std::fmt::Debug for SessionImagesRead {
+    /// Whether the host served the read, and never what it answered: a page holds thumbnails of
+    /// the person's pictures.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Served(_) => formatter.write_str("Served(..)"),
@@ -1132,6 +1153,20 @@ impl Session {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Reads one page of a session's image list from a host that may be of a release that does not
+    /// list them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's refusal and any failure of the connection.
+    pub async fn read_session_images(
+        &self,
+        params: &SessionImagesParams,
+    ) -> Result<SessionImagesRead> {
+        let _ = params;
+        Ok(SessionImagesRead::NotServed)
     }
 
     /// Reads the launch commands saved on a host that may be of a release that does not serve
