@@ -9974,12 +9974,14 @@ fn a_daemon_that_closed_the_connection_and_goes_is_waited_for_to_its_end_whichev
 /// and the environment's roots: clearing the service start leaves the login item's file and its
 /// record, and removing the login item leaves the service definition and its record, each byte for
 /// byte. The daemon the manager started keeps answering while the login item is written. It needs
-/// a real user manager, so a host with none fails it (`KR_REQUIRE_SERVICE_MANAGER=1`).
+/// a real user manager: a host with none says why the case did not run, and a host that sets
+/// `KR_REQUIRE_SERVICE_MANAGER` fails it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_login_item_and_the_service_start_are_independent_offers_on_a_real_user_manager() {
-    let host = ServiceHost::create()
-        .expect("this case needs a user service manager: run it with KR_REQUIRE_SERVICE_MANAGER=1");
+    let Some(host) = ServiceHost::create() else {
+        return;
+    };
     let run = |arguments: &[&str]| {
         let what = format!("kr {}", arguments.join(" "));
         let output = start(host.kr(arguments)).finish(&what);
