@@ -875,7 +875,7 @@ fn prove_the_build_names_a_peer(
             ),
         )),
         PeerAnswer::NoProcess => Err(PeerRefusal::new(
-            GatewayPeerCheck::NamesNoProcess,
+            GatewayPeerCheck::CallFailed,
             format!(
                 "this Windows build ({build}) answered SIO_AF_UNIX_GETPEERPID and named no \
                  process, so the process at the other end of a Unix-domain socket cannot be named"
