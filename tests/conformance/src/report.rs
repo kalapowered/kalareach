@@ -1641,13 +1641,14 @@ impl<'a> Resolver<'a> {
             .collect()
     }
 
-    /// The cases that a Vitest step reported for a file that none of its `covers` patterns match,
-    /// each as a problem of the result: the step's `covers` and its tool's configuration disagree,
-    /// and a test of such a file would read as not run, or, when it failed, count nowhere.
+    /// The cases that a Vitest or Playwright step reported for a file that none of its `covers`
+    /// patterns match, each as a problem of the result: the step's `covers` and its tool's
+    /// configuration disagree, and a test of such a file would read as not run, or, when it failed,
+    /// count nowhere.
     fn reported_outside_cover(&self) -> Vec<String> {
         let mut found = Vec::new();
         for (index, done) in self.executed.iter().enumerate() {
-            let plan::Reading::Vitest { covers, .. } = &done.step.reading else {
+            let Some((_, covers)) = done.step.reading.package_cover() else {
                 continue;
             };
             for case in done.js.iter().flat_map(|report| &report.cases) {
@@ -1862,21 +1863,28 @@ impl<'a> Resolver<'a> {
             known_differences: Vec::new(),
             flaky: false,
         };
-        // The command that runs one test with the configuration of the step that reported it.
-        let command = |config: Option<&str>, pattern: String| {
-            let config = config.map_or_else(String::new, |config| {
-                format!("--config {} ", plan::quote(config))
-            });
+        // The command that runs one test with the step that reported it: Vitest's own, with the
+        // configuration of the step, or the step's own command for a Playwright test.
+        let command = |reporting: Option<&Executed>, project: Option<&str>, pattern: String| {
+            if let Some(done) = reporting
+                && matches!(done.step.reading, plan::Reading::Playwright { .. })
+            {
+                return playwright_command(&done.step, relative, line, project);
+            }
+            let config = reporting
+                .and_then(|done| match &done.step.reading {
+                    plan::Reading::Vitest { config, .. } => config.as_deref(),
+                    _ => None,
+                })
+                .map_or_else(String::new, |config| {
+                    format!("--config {} ", plan::quote(config))
+                });
             format!(
                 "pnpm --dir {} exec vitest run {config}{} -t {}",
                 plan::quote(package),
                 plan::quote(relative),
                 plan::quote(&pattern)
             )
-        };
-        let configuration = |step: &Executed| match &step.step.reading {
-            plan::Reading::Vitest { config, .. } => config.clone(),
-            _ => None,
         };
         if let Some(lane) = self
             .options
@@ -1898,9 +1906,13 @@ impl<'a> Resolver<'a> {
             .iter()
             .enumerate()
             .filter(|(_, step)| {
-                matches!(&step.step.reading, plan::Reading::Vitest { directory, covers, .. }
-                    if directory == package
-                        && covers.iter().any(|pattern| plan::matches(pattern, file)))
+                step.step
+                    .reading
+                    .package_cover()
+                    .is_some_and(|(directory, covers)| {
+                        directory == package
+                            && covers.iter().any(|pattern| plan::matches(pattern, file))
+                    })
             })
             .collect();
         let Some(&(_, first_step)) = covering.first() else {
@@ -1914,7 +1926,7 @@ impl<'a> Resolver<'a> {
                 Outcome::NotRun,
                 Some(reason),
                 Vec::new(),
-                Some(command(None, escape_pattern(title))),
+                Some(command(None, None, escape_pattern(title))),
             )];
         };
         // The cases that each step with a readable report holds at this place.
@@ -1927,7 +1939,7 @@ impl<'a> Resolver<'a> {
             })
             .collect();
         if reported.is_empty() {
-            let unreported = command(configuration(first_step).as_deref(), escape_pattern(title));
+            let unreported = command(Some(first_step), None, escape_pattern(title));
             return typescript_unreported(&covering, file, title, record, unreported);
         }
         let mut records = Vec::new();
@@ -1965,7 +1977,6 @@ impl<'a> Resolver<'a> {
                     .join("(?: > | )")
             );
             let reporting = reproducing(&runs).map_or(first.step, |run| run.step - 1);
-            let config = configuration(&self.executed[reporting]);
             let (outcome, reason) = combine(&runs).unwrap_or((Outcome::NotRun, None));
             let mut test = record(
                 case_name(
@@ -1978,7 +1989,11 @@ impl<'a> Resolver<'a> {
                 outcome,
                 reason,
                 runs,
-                Some(command(config.as_deref(), pattern)),
+                Some(command(
+                    Some(&self.executed[reporting]),
+                    first.case.project.as_deref(),
+                    pattern,
+                )),
             );
             test.identity = Identity::Script {
                 file: file.to_owned(),
@@ -2233,6 +2248,54 @@ fn case_name(
     } else {
         format!("{name} ({})", told_apart.join(", "))
     }
+}
+
+/// The command that runs one Playwright test with the step that reported it: `cd <directory> && `
+/// where the step runs in a directory, then the step's variables that hold no placeholder, then its
+/// command without the reporter's options and the words that hold a placeholder (a command that
+/// reproduces a test cannot repeat their values, and the reporter's words would write a report), and
+/// then the test's project and its file and line, the file as a pattern relative to the package, as
+/// Playwright matches a file filter. The project is one word with `=`, since `--project` takes every
+/// word after it as a project's name.
+fn playwright_command(
+    step: &plan::Step,
+    relative: &str,
+    line: usize,
+    project: Option<&str>,
+) -> String {
+    let mut text = String::new();
+    if !step.directory.is_empty() {
+        text.push_str(&format!("cd {} && ", plan::quote(&step.directory)));
+    }
+    for (variable, value) in &step.env {
+        if !step.placeholder_env.contains(variable) {
+            text.push_str(&format!("{variable}={} ", plan::quote(value)));
+        }
+    }
+    let mut words: Vec<String> = Vec::new();
+    let mut value_of_reporter = false;
+    for (index, word) in step.command.iter().enumerate() {
+        if std::mem::take(&mut value_of_reporter) {
+            continue;
+        }
+        if word == "--reporter" {
+            value_of_reporter = true;
+        } else if !word.starts_with("--reporter=") && !step.placeholder_words.contains(&index) {
+            words.push(word.clone());
+        }
+    }
+    if let Some(project) = project {
+        words.push(format!("--project={project}"));
+    }
+    words.push(format!("{}:{line}", escape_pattern(relative)));
+    text.push_str(
+        &words
+            .iter()
+            .map(|word| plan::quote(word))
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    text
 }
 
 /// The directory of a step's workspace as a package names it: `.` for the repository's root.

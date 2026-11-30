@@ -93,6 +93,21 @@ pub enum Reading {
     Lane(Tests),
 }
 
+impl Reading {
+    /// The package's directory and the patterns of the files whose tests the step covers, for a
+    /// reading of a package's tests by Vitest or Playwright.
+    #[must_use]
+    pub fn package_cover(&self) -> Option<(&str, &[String])> {
+        match self {
+            Self::Vitest {
+                directory, covers, ..
+            }
+            | Self::Playwright { directory, covers } => Some((directory, covers)),
+            _ => None,
+        }
+    }
+}
+
 /// How a lane's tool reports the tests it ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
