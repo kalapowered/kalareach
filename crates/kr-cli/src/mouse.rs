@@ -757,11 +757,16 @@ impl SgrMouseFilter {
                         break;
                     }
                     Held::Neither => {
-                        // The first byte is text; the ones after it may begin something.
+                        // The first byte is text, and so are the ones after it up to the next
+                        // escape. That escape may begin a report or a marker of its own, and is
+                        // looked at again from there with what follows it.
                         text.push(self.held.remove(0));
-                        if self.held.first() != Some(&0x1b) {
-                            text.append(&mut self.held);
-                        }
+                        let next = self
+                            .held
+                            .iter()
+                            .position(|&byte| byte == 0x1b)
+                            .unwrap_or(self.held.len());
+                        text.extend(self.held.drain(..next));
                         if self.held.is_empty() {
                             break;
                         }
