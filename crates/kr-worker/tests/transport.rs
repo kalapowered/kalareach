@@ -2418,7 +2418,11 @@ async fn kr_req_12_13_traffic_in_both_directions_keeps_identifiers_that_look_ali
     let Carried::UpstreamRequest { resource_id, .. } = opaque else {
         panic!("a request is what this was");
     };
-    let upstream_seven = resource_id.expect("it expects a response");
+    assert!(
+        resource_id.is_some(),
+        "the upstream's request was recorded as a resource"
+    );
+    let upstream_seven = resource_id.expect("recorded");
     let notification = owner
         .from_upstream(
             br#"{"method":"session/update","params":{}}"#,

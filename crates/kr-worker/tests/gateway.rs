@@ -739,8 +739,12 @@ fn kr_req_12_13_downstream_identifiers_are_namespaced_and_transition_once() {
             TimestampMs::new(2),
         )
         .expect("forwarded")
-        .1
-        .expect("it expects a response");
+        .1;
+    assert!(
+        first.is_some(),
+        "the first connection's request was recorded as a resource"
+    );
+    let first = first.expect("recorded");
     let second = broker
         .forward_native(
             GatewayConnectionId::new(2),
@@ -748,8 +752,12 @@ fn kr_req_12_13_downstream_identifiers_are_namespaced_and_transition_once() {
             TimestampMs::new(3),
         )
         .expect("forwarded")
-        .1
-        .expect("it expects a response");
+        .1;
+    assert!(
+        second.is_some(),
+        "the second connection's request was recorded as a resource"
+    );
+    let second = second.expect("recorded");
     assert_ne!(first.resource_id, second.resource_id);
     assert_ne!(first.request, second.request);
     assert_eq!(first.request.upstream, second.request.upstream);
