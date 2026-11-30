@@ -2,17 +2,18 @@
  * Reading the pictures a host lists for one session while its screen is open.
  *
  * The list is read when the person opens it, again when they ask, and again when the connection or
- * the screen's opening is replaced while it is open. It is never read behind the person's back: a
- * screen that is not looking at its pictures asks the host nothing. The pages of one attempt are
- * read one after the other until the host has no more or the phone's limits are reached.
+ * the screen's opening changes while it is open. Nothing asks the host for it before the person has
+ * opened it. The pages of one attempt are read one after the other until the host has no more or the
+ * phone's limits are reached.
  *
  * Every request carries the connection and the opening it was made under and the attempt it
  * belongs to (`model/session-images.ts`), so a reply that arrives after the screen moved on, a
- * failure included, changes nothing. What the phone holds is cleared when the session is over or
- * the connection ends, and replaced or cleared by what the host says at the next attempt.
+ * failure included, changes nothing. What the phone holds belongs to one connection and one opening:
+ * it is cleared when either changes, and when the session is over, and is replaced or cleared by
+ * what the host says at the next attempt.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { useApp } from './state'
 import { failureWords, type ConnectionState } from '../host/port'
@@ -45,9 +46,11 @@ interface Reach {
   readonly connected: boolean
   readonly environmentId: string | null
   readonly link: number
+  /** How many times the connection has been delivered as changed: it only goes up. */
+  readonly changes: number
 }
 
-const UNREACHED: Reach = { connected: false, environmentId: null, link: 0 }
+const UNREACHED: Reach = { connected: false, environmentId: null, link: 0, changes: 0 }
 
 /**
  * The list of `sessionId`'s pictures, read under the opening named by `token`.
@@ -69,33 +72,53 @@ export function useSessionImages({
   const [open, setOpen] = useState(false)
   const [reach, setReach] = useState<Reach>(UNREACHED)
   const held = useRef<Listing>(NO_LISTING)
-
-  // The connection the page is on, as the connection's own feed says.
-  useEffect(
-    () =>
-      port.watchConnection(
-        (state: ConnectionState) => {
-          setReach({ connected: state.connected, environmentId: state.environment_id, link: state.link })
-        },
-        () => {
-          setReach(UNREACHED)
-        }
-      ),
-    [port]
-  )
-
-  // What this screen is reading under: the connection and the opening, or none while either is
-  // missing. A request names it, and a reply is kept only where it is still the one.
-  const generation =
-    running && reach.connected && token !== null ? `${String(reach.link)}:${token}` : null
-  const from: ListedFrom = { environmentId: reach.environmentId, sessionId }
-  const now = useRef({ generation, from })
-  const next = useRef<(ask: PageAsk) => void>(() => undefined)
+  const delivered = useRef<Reach>(UNREACHED)
 
   const keep = useCallback((kept: Listing) => {
     held.current = kept
     setListing(kept)
   }, [])
+
+  // The connection the page is on, as the connection's own feed says. The feed can deliver an end
+  // and the next connection together, and one render then sees only the second, so what is held is
+  // cleared as each change is delivered and not only when a render finds the connection gone. A
+  // read still on its way is made stale by the clear.
+  useEffect(() => {
+    const deliver = (next: Reach) => {
+      delivered.current = next
+      setReach(next)
+      if (held.current.status !== 'idle') keep(clear(held.current))
+    }
+    return port.watchConnection(
+      (state: ConnectionState) => {
+        const last = delivered.current
+        if (
+          last.connected === state.connected &&
+          last.environmentId === state.environment_id &&
+          last.link === state.link
+        ) {
+          return
+        }
+        deliver({
+          connected: state.connected,
+          environmentId: state.environment_id,
+          link: state.link,
+          changes: last.changes + 1
+        })
+      },
+      () => {
+        deliver({ ...UNREACHED, changes: delivered.current.changes + 1 })
+      }
+    )
+  }, [port, keep])
+
+  // What this screen is reading under: the connection and the opening, or none while either is
+  // missing. A request names it, and a reply is kept only where it is still the one.
+  const generation =
+    running && reach.connected && token !== null ? `${String(reach.changes)}:${token}` : null
+  const from: ListedFrom = { environmentId: reach.environmentId, sessionId }
+  const now = useRef({ generation, from })
+  const next = useRef<(ask: PageAsk) => void>(() => undefined)
 
   // What a reply is held against is what the page stands on when the reply comes, not when it was
   // asked for.
@@ -145,9 +168,13 @@ export function useSessionImages({
     }
   }, [sessionId, keep])
 
-  // The session is over, or the connection ended: nothing is held.
-  useEffect(() => {
-    if (generation === null && held.current.status !== 'idle') keep(clear(held.current))
+  // The connection or the opening changed, or the session is over: what is held was read under
+  // another, and nothing of it stays on screen while the replacement is read.
+  const readUnder = useRef(generation)
+  useLayoutEffect(() => {
+    if (readUnder.current === generation) return
+    readUnder.current = generation
+    if (held.current.status !== 'idle') keep(clear(held.current))
   }, [generation, keep])
 
   // The list is open: it is read when it is opened and again under a new connection or opening.
