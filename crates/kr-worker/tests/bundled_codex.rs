@@ -10,8 +10,8 @@
 //! The package the host ships is a later release, read from `bundled-plugins/` itself. One case
 //! shows that the index shipped with it lists the build its table is qualified for, and what the
 //! table compiler does with that build's digest and with others. Three more read what that package
-//! declares, after the checks the worker runs first: the operations of its rich table, its answer
-//! and the places its stream names, and its manifest.
+//! declares, after the checks that their helper `shipped` makes and names: the operations of its
+//! rich table, its answer and the places its stream names, and its manifest.
 //!
 //! Not claimed: Windows, where no gateway runs.
 
@@ -459,12 +459,18 @@ fn the_shipped_codex_table_compiles_for_the_listed_build_and_refuses_other_diges
     );
 }
 
-/// The Codex package the host ships, read the way the worker reads it for the build the shipped
-/// index lists for macOS on arm64, and its table compiled for that build.
+/// The Codex package the host ships, read from `bundled-plugins/` through the worker's loader, and
+/// its table compiled for the one build the shipped index lists for macOS on arm64.
 ///
-/// Every check that comes before what a case asserts runs here, so a copy that fails one of them
-/// stops in this function and not in a case: the index names the manifest by its digest, the
-/// package check accepts the package, the worker reads it, and the table compiles.
+/// The source the worker is handed is built here by hand from the index: every capability the
+/// entry asks for, and that build. Every check that comes before what a case asserts runs here, so
+/// a copy that fails one of them stops in this function and not in a case: the index names the
+/// manifest by its digest; the index entry equals what the catalogue derives from the manifest and
+/// its length (`IndexEntry::from_manifest`), except the builds, the qualification and the
+/// revocation, which a manifest does not hold; the package check accepts the package; the worker
+/// reads it; and its table compiles for the build. It does not run the catalogue's admission or
+/// check the bundle's lock or signatures, so a copy that is consistent in all of the above and is
+/// not what was published passes here.
 struct Shipped {
     connector: InstalledConnector,
     tables: NativeTables,
@@ -575,7 +581,7 @@ fn the_shipped_table_declares_a_prompt_a_steer_and_a_cancel_and_no_queue() {
         .iter()
         .filter_map(|entry| entry.operation.as_ref().copied())
         .collect();
-    // The queue is asserted before the count, so that a table that adds one is refused for it.
+    // The queue is asserted before the count, so that a table that adds one fails for the queue.
     assert!(
         !operations.contains(&RichOperation::PromptQueue),
         "the table declares a queue: {operations:?}"
@@ -616,14 +622,17 @@ fn the_shipped_table_declares_a_prompt_a_steer_and_a_cancel_and_no_queue() {
     }
 }
 
-/// KR-REQ-12.04: the shipped table names the places where a stream gives the thread a launch
-/// selects or a connection leaves, the thread and the turn a turn starts and ends under, and the
-/// request a resolution clears; the case shows those places as the worker compiles them, not that
-/// an observation is bound to them. KR-REQ-11.21: the shipped table answers the two approvals
-/// Codex asks for, in the member `decision`, with the four decisions it offers and the value
-/// Codex reads for each, so the answer is shaped by the declaration; the case shows the shape, not
-/// that a live Codex accepts it or that no component takes part, which the manifest case shows
-/// for the package. It runs on Unix only, like the file.
+/// KR-REQ-12.04: the shipped table names, member by member, where the stream names the thread in
+/// the replies to `thread/start`, `thread/resume` and `thread/fork`, where it names the thread in
+/// the four notices that a thread is unsubscribed, closed, archived or deleted, and the thread and
+/// the turn that a turn starts and ends under; the case shows those places as the worker compiles
+/// them, not that an observation is bound to them, and the place that names a resolved request,
+/// which it also asserts, belongs to no key here. KR-REQ-11.21: the shipped table answers the two
+/// approvals Codex asks for, in the answer's member `decision` that the table itself declares,
+/// with the four decisions it offers and the value Codex reads for each, so the answer is shaped
+/// by the declaration; the case shows the shape, not that a live Codex accepts it or that no
+/// component takes part, which the manifest case shows for the package. It runs on Unix only,
+/// like the file.
 #[test]
 fn the_shipped_table_shapes_the_answer_and_names_where_the_stream_names_the_thread_and_the_turn() {
     let Shipped { tables, .. } = shipped();
@@ -747,15 +756,18 @@ fn the_shipped_table_shapes_the_answer_and_names_where_the_stream_names_the_thre
 
 /// KR-REQ-12.05 and KR-REQ-02.10: the shipped manifest declares the words that launch the
 /// server, `resume` and `fork`, and with them the saved conversation a launch names: the bare
-/// word after a launching word, and none after any other word or after none; the case shows the
-/// declaration and the production reading of it, not that a second launch against the same
-/// conversation is refused. KR-REQ-11.01: the manifest declares how Codex is recognised, its own
-/// launch and its three actions, and installs no native bridge and no attachment; the case shows
-/// the declaration, not an installation, a binding or a control reaching the agent. KR-REQ-11.21:
-/// the manifest answers approvals through an action that names the member `decision`, and
-/// carries no component payload and no action that a component implements; the case shows the
-/// package's declarations, not the route a live approval takes. It runs on Unix only, like the
-/// file.
+/// word after a launching word, not an option, and none after any other word or after none; the
+/// case shows the declaration and the production reading of it, not that a second launch against
+/// the same conversation is refused. KR-REQ-11.01: the manifest declares, and the case checks, the
+/// identifier, file stem, npm package and confidence of its two match rules, the command `codex`
+/// and its launching words, and the identifier, effect and implementation form of its three
+/// actions, and it declares no native bridge and no attachment; the case checks none of the launch
+/// flags, the backend's arguments, the rules' path suffixes or version ranges, and shows no
+/// installation, no binding and no control reaching the agent. KR-REQ-11.21: the manifest answers
+/// approvals through a decision destination whose choice parameter `decision` carries the decision,
+/// declares no component payload, and implements none of its three actions by a component (the
+/// form of each is asserted); the case shows the package's declarations, not the route a live
+/// approval takes. It runs on Unix only, like the file.
 #[test]
 fn the_shipped_manifest_declares_the_launching_words_three_actions_and_no_component() {
     let Shipped { connector, .. } = shipped();
@@ -847,7 +859,7 @@ fn the_shipped_manifest_declares_the_launching_words_three_actions_and_no_compon
             Some(ActionImplementation::DecisionDestination { decision })
                 if decision.as_str() == "decision"
         ),
-        "the approval action names the member the decision goes in"
+        "the approval action is a decision destination whose choice parameter is `decision`"
     );
 
     assert!(
@@ -856,13 +868,6 @@ fn the_shipped_manifest_declares_the_launching_words_three_actions_and_no_compon
             .iter()
             .all(|payload| payload.role != PayloadRole::Component),
         "the package ships a component"
-    );
-    assert!(
-        !manifest
-            .actions
-            .iter()
-            .any(|action| matches!(action.implementation, ActionImplementation::Component {})),
-        "an action is implemented by a component"
     );
     assert_eq!(
         manifest
