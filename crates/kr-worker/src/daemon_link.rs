@@ -685,7 +685,7 @@ mod tests {
                                 "no",
                             )),
                         },
-                        DraftStep::Facts { .. } => return,
+                        DraftStep::Facts { .. } | DraftStep::Submission { .. } => return,
                     };
                     let _ = writer
                         .write_message(&ControlFrame::DraftAnswer(Box::new(answer)))
@@ -704,6 +704,7 @@ mod tests {
             attempt: U64::new(0),
             max_count: U64::new(4),
             deadline_boot_ms: U64::new(deadline_boot_ms),
+            at_submission: false,
         }
     }
 

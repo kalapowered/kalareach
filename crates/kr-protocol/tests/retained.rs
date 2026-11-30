@@ -484,6 +484,101 @@ fn a_frame_of_the_level_is_read_and_one_outside_its_surface_is_refused() {
     );
 }
 
+/// A draft question a worker asks the daemon, as the frame that carries it.
+fn a_draft_question(step: kr_protocol::insertion::DraftStep) -> ControlFrame {
+    use kr_protocol::ids::{ActorId, SessionId};
+    use kr_protocol::scalars::Uuid;
+
+    ControlFrame::DraftWanted(Box::new(kr_protocol::insertion::DraftWanted {
+        session_id: SessionId::new(Uuid::from_bytes([1; 16])),
+        actor_id: ActorId::new("local:a-person").expect("an actor"),
+        step,
+    }))
+}
+
+/// A claim of one binding, with or without the flag that says it is made for a submission.
+fn a_claim(at_submission: bool) -> kr_protocol::insertion::DraftStep {
+    use kr_protocol::ids::{ActionId, DraftId, TransferId};
+    use kr_protocol::insertion::InsertionBegin;
+    use kr_protocol::scalars::Uuid;
+
+    kr_protocol::insertion::DraftStep::Begin(InsertionBegin {
+        action_id: ActionId::new(Uuid::from_bytes([2; 16])),
+        draft_id: DraftId::new(Uuid::from_bytes([3; 16])),
+        transfer_id: TransferId::new(Uuid::from_bytes([4; 16])),
+        attempt: U64::new(0),
+        max_count: U64::new(4),
+        deadline_boot_ms: U64::new(60_000),
+        at_submission,
+    })
+}
+
+/// The submission read, its answer and the claim flag are new at this level, and a worker of the
+/// retained level neither sends nor is sent them: the check has an entry with its reason for each,
+/// the frame of a claim without the flag is the retained level's bytes, and a frame that carries
+/// what the level lacks is refused by name and not written.
+#[test]
+fn a_worker_of_the_retained_level_is_neither_sent_nor_sends_the_submission_members() {
+    use kr_protocol::insertion::DraftStep;
+    use kr_protocol::retained::RETAINED;
+
+    // Each member the retained surface lacks has an entry that says why it needs no rewrite.
+    let kept = &RETAINED[0];
+    for place in [
+        "DraftStep#key:submission",
+        "DraftAnswer#key:submission",
+        "InsertionBegin.at_submission",
+    ] {
+        let entry = kept.compatible.iter().find(|entry| entry.at == place);
+        assert!(
+            entry.is_some_and(|entry| entry.reason.contains("retained level")),
+            "{place} has no entry that names the retained level"
+        );
+    }
+    if let Err(problems) = kr_protocol::retained::check() {
+        panic!("{}", problems.join("\n"));
+    }
+
+    let level = Level::of(Some(&stated(78, 0))).expect("the retained level");
+    assert!(!level.is_this());
+
+    // The claim of an offer is the frame the retained level reads, byte for byte.
+    let offer = a_draft_question(a_claim(false));
+    let written = level
+        .encode(&offer, &limits())
+        .expect("a claim without the flag is written for the level");
+    assert_eq!(
+        written,
+        Level::this().encode(&offer, &limits()).expect("written"),
+        "the claim of an offer is the same bytes at both levels"
+    );
+    assert!(
+        !written.windows(13).any(|window| window == b"at_submission"),
+        "the flag is left out of the frame when it is false"
+    );
+    assert_eq!(level.decode(&written, &limits()).expect("read"), offer);
+
+    // What the level lacks is refused by name and nothing is written.
+    for (lacking, name) in [
+        (a_draft_question(a_claim(true)), "at_submission"),
+        (
+            a_draft_question(DraftStep::Submission {
+                draft_id: kr_protocol::ids::DraftId::new(kr_protocol::scalars::Uuid::from_bytes(
+                    [3; 16],
+                )),
+            }),
+            "submission",
+        ),
+    ] {
+        match level.encode(&lacking, &limits()) {
+            Err(CodecError::NotInLevel { refusal, .. }) => {
+                assert!(refusal.to_string().contains(name), "{refusal}");
+            }
+            other => panic!("expected a refusal by name for {name}, got {other:?}"),
+        }
+    }
+}
+
 /// A rewrite is applied to each instance of its definition, going out and coming in, and the golden
 /// pair of its entry comes out both ways.
 #[test]

@@ -1145,6 +1145,9 @@ export type DraftAnswer =
       facts: DraftFacts
     }
   | {
+      submission: DraftSubmission
+    }
+  | {
       claim: InsertionClaim
     }
   | {
@@ -10589,6 +10592,14 @@ export interface DraftWanted {
         }
       }
     | {
+        submission: {
+          /**
+           * One durable device-owned draft, independent of an attachment.
+           */
+          draft_id: string
+        }
+      }
+    | {
         begin: InsertionBegin
       }
     | {
@@ -10603,6 +10614,16 @@ export interface InsertionBegin {
    * The action the offer is made for, which owns the claim.
    */
   action_id: string
+  /**
+   * Whether the claim is made for the submission of the prompt that sent the draft. The daemon
+   * then expects the draft to have been sent to the worker's session, and skips the one refusal
+   * of an offer's claim that says it was; every other test stands. The worker states it of its
+   * own action, which the daemon cannot check against the prompt.
+   *
+   * Absent from the wire when false, so the claim of an offer is byte for byte what a worker
+   * of a release that wrote no such member sends and reads.
+   */
+  at_submission?: boolean
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -10741,16 +10762,58 @@ export interface BindingFacts {
   transfer_id: string
 }
 /**
- * A claim the daemon made.
+ * A draft as its submission needs it: what it holds and its text, both of one revision.
+ *
+ * The facts never carry the text, so that every offer can read them; the submission is the one
+ * answer that does.
  */
-export interface InsertionClaim {
+export interface DraftSubmission {
   facts: DraftFacts1
-  grant: AttachmentReadGrant1
+  /**
+   * The draft's text, as stored. It may be empty.
+   */
+  text: string
 }
 /**
  * What a draft holds, without its text.
  */
 export interface DraftFacts1 {
+  /**
+   * The application instance it targets.
+   */
+  application_instance_id: ApplicationInstanceId | null
+  /**
+   * Its bindings, in the order they were bound.
+   */
+  bindings: BindingFacts[]
+  /**
+   * One durable device-owned draft, independent of an attachment.
+   */
+  draft_id: string
+  /**
+   * Its revision.
+   */
+  revision: string
+  /**
+   * The session it targets.
+   */
+  session_id: SessionId | null
+  /**
+   * Its state.
+   */
+  state: 'open' | 'conflicted' | 'orphaned'
+}
+/**
+ * A claim the daemon made.
+ */
+export interface InsertionClaim {
+  facts: DraftFacts2
+  grant: AttachmentReadGrant1
+}
+/**
+ * What a draft holds, without its text.
+ */
+export interface DraftFacts2 {
   /**
    * The application instance it targets.
    */

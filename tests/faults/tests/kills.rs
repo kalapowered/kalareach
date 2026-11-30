@@ -475,6 +475,7 @@ impl Host {
                     attempt: offer.attempt,
                     max_count: U64::new(2),
                     deadline_boot_ms: U64::new(now + 60_000),
+                    at_submission: false,
                 },
                 &kr_ipc::clock::SystemSharedClock,
             )

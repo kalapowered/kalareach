@@ -28,7 +28,7 @@ use kr_protocol::ids::{
     EnvironmentId, GrantId, SessionId, TransferId,
 };
 use kr_protocol::insertion::{
-    BindingFacts, DraftFacts, InsertionBegin, InsertionClaim, InsertionReport,
+    BindingFacts, DraftFacts, DraftSubmission, InsertionBegin, InsertionClaim, InsertionReport,
     MAX_INSERTION_REPORT_BYTES, ReportedOutcome,
 };
 use kr_protocol::scalars::{Bytes, Digest256, Nullable, TimestampMs, U64, Uuid};
@@ -2540,6 +2540,38 @@ impl TransferService {
         let facts = facts_of(&row, &bindings, &handles);
         check_result_size(&facts, "this draft's facts")?;
         Ok(facts)
+    }
+
+    /// What a draft holds and its text, from one revision, for the worker of the session it
+    /// targets.
+    ///
+    /// The row, its text and its bindings are read under one hold of the store, so the facts and
+    /// the text are of the revision the facts name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::UnknownDraft`] for a draft that is not the actor's or targets
+    /// another session, [`TransferError::DraftConflict`] for one that targets no session or has
+    /// not been sent to one by a prompt, and [`TransferError::QuotaExceeded`] for one whose
+    /// submission does not fit a reply.
+    pub fn insertion_submission(
+        &self,
+        actor: &ActorId,
+        session_id: SessionId,
+        draft_id: DraftId,
+    ) -> Result<DraftSubmission> {
+        let store = self.locked()?;
+        let row = draft_of(&store, draft_id, actor)?;
+        self.check_environment(row.environment_id)?;
+        check_targets(&store, &row, session_id)?;
+        let bindings = store.bindings(draft_id)?;
+        let handles = self.handles_of(&store, &bindings)?;
+        let submission = DraftSubmission {
+            facts: facts_of(&row, &bindings, &handles),
+            text: row.text.clone(),
+        };
+        check_result_size(&submission, "this draft's submission")?;
+        Ok(submission)
     }
 
     /// Claims one binding for an offer to the agent, and issues the read grant over its file.

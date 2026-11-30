@@ -256,6 +256,7 @@ impl Harness {
             attempt,
             max_count: U64::new(4),
             deadline_boot_ms: U64::new(BOOT_NOW_MS + 60_000),
+            at_submission: false,
         }
     }
 

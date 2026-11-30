@@ -611,6 +611,7 @@ impl Broker {
                 deadline_boot_ms: U64::new(kr_ipc::clock::boot_elapsed_ms().saturating_add(
                     u64::try_from(left_until(until).as_millis()).unwrap_or(u64::MAX),
                 )),
+                at_submission: false,
             };
         let (hold, claimed) = self
             .drafts

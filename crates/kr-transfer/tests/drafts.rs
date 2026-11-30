@@ -1411,6 +1411,7 @@ fn ending_a_session_fails_an_insertion_by_its_draft_when_its_upload_names_no_ses
                     attempt: U64::new(0),
                     max_count: U64::new(4),
                     deadline_boot_ms: U64::new(0),
+                    at_submission: false,
                 },
                 ReportedOutcome::AcceptedByAgent {
                     provenance: ActionProvenance::UpstreamTypedRpc,

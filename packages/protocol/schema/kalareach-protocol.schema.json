@@ -15118,6 +15118,19 @@
         },
         {
           "additionalProperties": false,
+          "description": "What the draft holds and its text, from one revision.",
+          "properties": {
+            "submission": {
+              "$ref": "#/$defs/DraftSubmission"
+            }
+          },
+          "required": [
+            "submission"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "The claim.",
           "properties": {
             "claim": {
@@ -15529,6 +15542,29 @@
         },
         {
           "additionalProperties": false,
+          "description": "What the draft holds and its text, read together, for a draft already sent to the worker's\nsession by a prompt.",
+          "properties": {
+            "submission": {
+              "additionalProperties": false,
+              "properties": {
+                "draft_id": {
+                  "$ref": "#/$defs/DraftId",
+                  "description": "The draft."
+                }
+              },
+              "required": [
+                "draft_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "submission"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Claim one binding to be offered to the agent.",
           "properties": {
             "begin": {
@@ -15554,6 +15590,25 @@
           "type": "object"
         }
       ]
+    },
+    "DraftSubmission": {
+      "additionalProperties": false,
+      "description": "A draft as its submission needs it: what it holds and its text, both of one revision.\n\nThe facts never carry the text, so that every offer can read them; the submission is the one\nanswer that does.",
+      "properties": {
+        "facts": {
+          "$ref": "#/$defs/DraftFacts",
+          "description": "What the draft holds, at the revision its text was read at."
+        },
+        "text": {
+          "description": "The draft's text, as stored. It may be empty.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "facts",
+        "text"
+      ],
+      "type": "object"
     },
     "DraftUpdateParams": {
       "additionalProperties": false,
@@ -20801,6 +20856,10 @@
         "action_id": {
           "$ref": "#/$defs/ActionId",
           "description": "The action the offer is made for, which owns the claim."
+        },
+        "at_submission": {
+          "description": "Whether the claim is made for the submission of the prompt that sent the draft. The daemon\nthen expects the draft to have been sent to the worker's session, and skips the one refusal\nof an offer's claim that says it was; every other test stands. The worker states it of its\nown action, which the daemon cannot check against the prompt.\n\nAbsent from the wire when false, so the claim of an offer is byte for byte what a worker\nof a release that wrote no such member sends and reads.",
+          "type": "boolean"
         },
         "attempt": {
           "$ref": "#/$defs/U64",

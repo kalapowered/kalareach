@@ -263,6 +263,7 @@ fn the_agent_takes(
                 attempt,
                 max_count: U64::new(4),
                 deadline_boot_ms: U64::new(61_000),
+                at_submission: false,
             },
             &clock,
         )

@@ -1994,6 +1994,7 @@ async fn a_process_that_is_not_a_sessions_worker_reads_claims_and_settles_nothin
         attempt: U64::new(0),
         max_count: U64::new(4),
         deadline_boot_ms: U64::new(u64::MAX),
+        at_submission: false,
     };
     let steps = [
         DraftStep::Facts {

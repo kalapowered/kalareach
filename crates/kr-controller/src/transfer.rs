@@ -1151,6 +1151,9 @@ impl TransferModule {
                     after_a_read.wait();
                     DraftAnswer::Facts(read?)
                 }
+                DraftStep::Submission { draft_id } => DraftAnswer::Submission(Box::new(
+                    service.insertion_submission(&actor_id, session_id, draft_id)?,
+                )),
                 DraftStep::Begin(begin) => {
                     #[cfg(feature = "testing")]
                     before_a_claim.wait();

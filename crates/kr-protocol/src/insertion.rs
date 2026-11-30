@@ -12,6 +12,12 @@
 //! a claim by its owner is answered with the same grant and the draft as it now stands, so a reply
 //! that was lost does not leave a binding that nothing owns; a report names the owner it was claimed
 //! by, so a worker that did not claim a binding cannot settle it.
+//!
+//! A worker that submits a draft's text and attachments in one request reads the draft's
+//! submission instead of its facts: the facts and the text, from one revision, for a draft the
+//! daemon has already recorded as sent to the worker's session. Its claims are made `at_submission`,
+//! which is the one test of an offer's claim that changes: the draft is expected to have been sent
+//! to the session, where an offer's claim expects it not to have been.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -52,6 +58,12 @@ pub enum DraftStep {
         /// The draft.
         draft_id: DraftId,
     },
+    /// What the draft holds and its text, read together, for a draft already sent to the worker's
+    /// session by a prompt.
+    Submission {
+        /// The draft.
+        draft_id: DraftId,
+    },
     /// Claim one binding to be offered to the agent.
     Begin(InsertionBegin),
     /// Report what became of an offer.
@@ -76,6 +88,15 @@ pub struct InsertionBegin {
     /// The latest moment the claim may be made, on the machine's boot clock in milliseconds. The
     /// daemon makes no claim after it, so a claim the worker gave up on cannot commit later.
     pub deadline_boot_ms: U64,
+    /// Whether the claim is made for the submission of the prompt that sent the draft. The daemon
+    /// then expects the draft to have been sent to the worker's session, and skips the one refusal
+    /// of an offer's claim that says it was; every other test stands. The worker states it of its
+    /// own action, which the daemon cannot check against the prompt.
+    ///
+    /// Absent from the wire when false, so the claim of an offer is byte for byte what a worker
+    /// of a release that wrote no such member sends and reads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_submission: bool,
 }
 
 /// What an offer came to.
@@ -123,6 +144,8 @@ pub enum ReportedOutcome {
 pub enum DraftAnswer {
     /// What the draft holds.
     Facts(DraftFacts),
+    /// What the draft holds and its text, from one revision.
+    Submission(Box<DraftSubmission>),
     /// The claim.
     Claim(Box<InsertionClaim>),
     /// The report is recorded, and the binding is in this state.
@@ -147,6 +170,19 @@ pub struct DraftFacts {
     pub application_instance_id: Nullable<ApplicationInstanceId>,
     /// Its bindings, in the order they were bound.
     pub bindings: Vec<BindingFacts>,
+}
+
+/// A draft as its submission needs it: what it holds and its text, both of one revision.
+///
+/// The facts never carry the text, so that every offer can read them; the submission is the one
+/// answer that does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DraftSubmission {
+    /// What the draft holds, at the revision its text was read at.
+    pub facts: DraftFacts,
+    /// The draft's text, as stored. It may be empty.
+    pub text: String,
 }
 
 /// One binding of a draft, without the attachment's name.
