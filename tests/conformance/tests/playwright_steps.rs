@@ -130,3 +130,22 @@ fn a_playwright_step_whose_command_does_not_select_the_json_reporter_is_refused(
         );
     }
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
+/// step that reads Playwright's report and does not set `PLAYWRIGHT_JSON_OUTPUT_FILE` to `{output}`
+/// in its `env` is refused, whether the variable is absent, holds another value or is another
+/// variable of Playwright's reporter, since only that one wins over the configuration's output file.
+#[test]
+fn a_playwright_step_that_does_not_set_the_output_variable_to_output_is_refused() {
+    for env in [
+        "OTHER = '{output}'",
+        "PLAYWRIGHT_JSON_OUTPUT_FILE = 'report.json', OTHER = '{output}'",
+        "PLAYWRIGHT_JSON_OUTPUT_NAME = '{output}'",
+    ] {
+        let refusal = steps_of(&plan("'--reporter=json'", env, "")).expect_err(env);
+        assert!(
+            refusal.contains("PLAYWRIGHT_JSON_OUTPUT_FILE"),
+            "{env}: {refusal}"
+        );
+    }
+}
