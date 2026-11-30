@@ -1378,6 +1378,9 @@ fn read_console(
         left: Vec::new(),
     };
     let mut spelled = false;
+    // Whether the console was written what its spelling needs, since it last began to spell. The
+    // console's mode says that it spells, and nothing says that of the write, so it is kept apart.
+    let mut entered = false;
     let mut filter = crate::mouse::SgrMouseFilter::default();
     let mut in_a_row = 0_u32;
     loop {
@@ -1463,11 +1466,16 @@ fn read_console(
                     if !outlet.may_touch_the_console() {
                         break;
                     }
-                    // A console that already spells its keys is not asked again.
-                    if spelled {
+                    // A console that already spells its keys, and was written what that input
+                    // needs, is not asked again. One that spells but was not written it (the
+                    // write failed, and so did giving the records back) is asked again, and the
+                    // write is made again with it.
+                    if spelled && entered {
                         Ok(())
                     } else {
-                        switched(console, true, &*switching.ask, &mut spelled)
+                        let answer = switched(console, true, &*switching.ask, &mut spelled);
+                        entered = answer.is_ok();
+                        answer
                     }
                 } else if !spelled {
                     // A console that was never asked has nothing to give back.
@@ -1486,8 +1494,10 @@ fn read_console(
                                 switched(console, false, &*switching.give_back, &mut spelled);
                             if !spelled {
                                 // A paste that never closed does not go on into the next time the
-                                // console spells its keys.
+                                // console spells its keys, and the console is written again at
+                                // that time.
                                 filter = crate::mouse::SgrMouseFilter::default();
+                                entered = false;
                             }
                             answer
                         }
