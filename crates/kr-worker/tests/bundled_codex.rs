@@ -7,9 +7,11 @@
 //! thread, the turn and the cleared request, the four decisions the package's answer action
 //! labels, and a rich table that lists exactly the operations the package declares.
 //!
-//! The package the host ships is a later release, read from `bundled-plugins/` itself: the last
-//! case shows that the index shipped with it lists the build its table is qualified for, and what
-//! the table compiler does with that build's digest and with others.
+//! The package the host ships is a later release, read from `bundled-plugins/` itself. One case
+//! shows that the index shipped with it lists the build its table is qualified for, and what the
+//! table compiler does with that build's digest and with others. Three more read what that package
+//! declares, after the checks the worker runs first: the operations of its rich table, its answer
+//! and the places its stream names, and its manifest.
 //!
 //! Not claimed: Windows, where no gateway runs.
 
@@ -19,13 +21,16 @@ use std::path::{Path, PathBuf};
 
 use kr_plugin_sdk::capability::PluginCapability;
 use kr_plugin_sdk::catalogue::CatalogueIndex;
-use kr_plugin_sdk::matching::{Architecture, OperatingSystem};
+use kr_plugin_sdk::connector::{FieldPath, FieldSegment};
+use kr_plugin_sdk::effect::{ActionImplementation, EffectClass};
+use kr_plugin_sdk::matching::{Architecture, DistributionMatch, MatchConfidence, OperatingSystem};
+use kr_plugin_sdk::plugin::PayloadRole;
 use kr_plugin_sdk::validate::validate_package_directory;
-use kr_protocol::gateway::RichOperation;
+use kr_protocol::gateway::{NativeMethodClass, RichOperation};
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::Digest256;
 use kr_worker::broker::connectors::{
-    ConnectorSource, InstalledConnector, QualifiedExecutable, fixture,
+    ConnectorSource, InstalledConnector, NativeTables, QualifiedExecutable, fixture,
 };
 
 /// The directory of the copied package.
@@ -452,4 +457,386 @@ fn the_shipped_codex_table_compiles_for_the_listed_build_and_refuses_other_diges
         "{}",
         refused.detail
     );
+}
+
+/// The Codex package the host ships, read the way the worker reads it for the build the shipped
+/// index lists for macOS on arm64, and its table compiled for that build.
+///
+/// Every check that comes before what a case asserts runs here, so a copy that fails one of them
+/// stops in this function and not in a case: the index names the manifest by its digest, the
+/// package check accepts the package, the worker reads it, and the table compiles.
+struct Shipped {
+    connector: InstalledConnector,
+    tables: NativeTables,
+}
+
+fn shipped() -> Shipped {
+    let bundle = bundle();
+    let index: CatalogueIndex = serde_json::from_slice(
+        &std::fs::read(bundle.join("targets/index.json")).expect("the shipped index"),
+    )
+    .expect("an index");
+    let entries: Vec<_> = index
+        .entries
+        .iter()
+        .filter(|entry| entry.plugin_id.as_str() == "kalareach/codex")
+        .collect();
+    assert_eq!(entries.len(), 1, "one release of the Codex package ships");
+    let entry = entries[0];
+    let listed: Vec<_> = entry
+        .builds_for(OperatingSystem::MacOs, Architecture::Aarch64)
+        .collect();
+    assert_eq!(listed.len(), 1, "builds listed for macOS on arm64");
+    let digest = Digest256::from_bytes(*listed[0].executable_digest.as_bytes());
+    let directory = bundle
+        .join("targets/packages/kalareach/codex")
+        .join(entry.version.to_string());
+    let package_digest = digest_of(&directory.join("plugin.json"));
+    assert_eq!(
+        package_digest,
+        Digest256::from_bytes(*entry.manifest_digest.as_bytes()),
+        "the package in the bundle is the one the index names"
+    );
+    let checked = validate_package_directory(&directory);
+    assert!(
+        checked.report.is_valid(),
+        "the package check refuses the shipped package: {:?}",
+        checked.report.findings
+    );
+    let connector = InstalledConnector::read(ConnectorSource {
+        package_digest,
+        package_dir: directory,
+        bridge: None,
+        granted: entry
+            .capabilities
+            .iter()
+            .map(|request| request.capability)
+            .collect(),
+        qualified: vec![QualifiedExecutable {
+            digest,
+            version: listed[0].version.to_string(),
+        }],
+    })
+    .expect("the worker reads the shipped package");
+    let tables = connector.native_tables(&digest).unwrap_or_else(|refusal| {
+        panic!(
+            "the table is not compiled for the listed build: {}",
+            refusal.detail
+        )
+    });
+    Shipped { connector, tables }
+}
+
+/// A field path as the names of its members, joined by dots.
+fn dotted(path: &FieldPath) -> String {
+    path.segments
+        .iter()
+        .map(|segment| match segment {
+            FieldSegment::Member { name } => name.clone(),
+            FieldSegment::Index { index } => format!("[{index}]"),
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// KR-REQ-12.12: the rich table of the Codex package the host ships is closed at a prompt, a steer
+/// and a cancel, with no queue and no other operation, and its cancel is the upstream's
+/// `turn/interrupt`; the case shows the table the worker compiles from the shipped bytes, not that
+/// a request for another operation is refused. KR-REQ-12.08: each of the three operations is a
+/// mutation, a prompt and a steer needing the right to prompt and a cancel the right to cancel;
+/// the case shows the rights of the compiled table, not that a connection's capability map
+/// follows them or what a live Codex does with the operations. It runs on Unix only, like the
+/// file.
+#[test]
+fn the_shipped_table_declares_a_prompt_a_steer_and_a_cancel_and_no_queue() {
+    let Shipped { tables, .. } = shipped();
+    let operations: Vec<RichOperation> = tables
+        .rich
+        .entries
+        .iter()
+        .filter_map(|entry| entry.operation.as_ref().copied())
+        .collect();
+    // The queue is asserted before the count, so that a table that adds one is refused for it.
+    assert!(
+        !operations.contains(&RichOperation::PromptQueue),
+        "the table declares a queue: {operations:?}"
+    );
+    assert_eq!(operations.len(), 3, "{operations:?}");
+    for wanted in [
+        RichOperation::PromptSubmit,
+        RichOperation::TurnSteer,
+        RichOperation::TurnCancel,
+    ] {
+        assert!(operations.contains(&wanted), "{wanted} is declared");
+    }
+    for entry in &tables.rich.entries {
+        assert_eq!(entry.class, NativeMethodClass::Mutation, "{}", entry.method);
+        let wanted = match entry.operation.as_ref().copied() {
+            Some(RichOperation::PromptSubmit | RichOperation::TurnSteer) => {
+                ActionRight::AgentPrompt
+            }
+            Some(RichOperation::TurnCancel) => ActionRight::AgentCancel,
+            other => panic!("the table declares {other:?}"),
+        };
+        assert_eq!(entry.required_right, wanted, "{}", entry.method);
+    }
+    for (operation, method) in [
+        (RichOperation::PromptSubmit, "turn/start"),
+        (RichOperation::TurnSteer, "turn/steer"),
+        (RichOperation::TurnCancel, "turn/interrupt"),
+    ] {
+        assert_eq!(
+            tables
+                .reading
+                .operations
+                .get(&operation)
+                .map(|template| template.method.as_str()),
+            Some(method),
+            "the method of {operation}"
+        );
+    }
+}
+
+/// KR-REQ-12.04: the shipped table names the places where a stream gives the thread a launch
+/// selects or a connection leaves, the thread and the turn a turn starts and ends under, and the
+/// request a resolution clears; the case shows those places as the worker compiles them, not that
+/// an observation is bound to them. KR-REQ-11.21: the shipped table answers the two approvals
+/// Codex asks for, in the member `decision`, with the four decisions it offers and the value
+/// Codex reads for each, so the answer is shaped by the declaration; the case shows the shape, not
+/// that a live Codex accepts it or that no component takes part, which the manifest case shows
+/// for the package. It runs on Unix only, like the file.
+#[test]
+fn the_shipped_table_shapes_the_answer_and_names_where_the_stream_names_the_thread_and_the_turn() {
+    let Shipped { tables, .. } = shipped();
+
+    let answered: Vec<&str> = tables
+        .table
+        .entries
+        .iter()
+        .filter(|entry| entry.approval_option_field.is_present())
+        .map(|entry| entry.method.as_str())
+        .collect();
+    assert_eq!(
+        answered,
+        [
+            "item/commandExecution/requestApproval",
+            "item/fileChange/requestApproval"
+        ]
+    );
+    let Some(answers) = tables.reading.answers.as_ref() else {
+        panic!("the table declares no decision response");
+    };
+    assert_eq!(answers.result_member, "decision");
+    assert_eq!(
+        answers
+            .offered
+            .iter()
+            .map(|decision| (decision.option_id.as_str(), decision.label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("accept", "Allow once"),
+            ("accept-for-session", "Allow for the session"),
+            ("decline", "Decline"),
+            ("decline-and-stop", "Decline and stop"),
+        ]
+    );
+    for (option, value) in [
+        ("accept", "accept"),
+        ("accept-for-session", "acceptForSession"),
+        ("decline", "decline"),
+        ("decline-and-stop", "cancel"),
+    ] {
+        assert_eq!(
+            answers.values.get(option).map(String::as_str),
+            Some(value),
+            "the value Codex reads for {option}"
+        );
+    }
+
+    let reading = &tables.reading;
+    let selecting: Vec<(&str, String)> = reading
+        .selections
+        .iter()
+        .map(|(method, places)| (method.as_str(), dotted(&places.thread)))
+        .collect();
+    assert_eq!(
+        selecting,
+        [
+            ("thread/fork", "result.thread.id".to_owned()),
+            ("thread/resume", "result.thread.id".to_owned()),
+            ("thread/start", "result.thread.id".to_owned()),
+        ]
+    );
+    let leaving: Vec<(&str, String)> = reading
+        .leaves
+        .iter()
+        .map(|(method, thread)| (method.as_str(), dotted(thread)))
+        .collect();
+    assert_eq!(
+        leaving,
+        [
+            ("thread/archived", "params.threadId".to_owned()),
+            ("thread/closed", "params.threadId".to_owned()),
+            ("thread/deleted", "params.threadId".to_owned()),
+            ("thread/unsubscribe", "params.threadId".to_owned()),
+        ]
+    );
+    for (declared, method) in [
+        (reading.turn_started.as_ref(), "turn/started"),
+        (reading.turn_ended.as_ref(), "turn/completed"),
+    ] {
+        let Some(places) = declared else {
+            panic!("the table declares no place for {method}");
+        };
+        assert_eq!(
+            (
+                places.method.as_str(),
+                dotted(&places.thread),
+                dotted(&places.turn)
+            ),
+            (
+                method,
+                "params.threadId".to_owned(),
+                "params.turn.id".to_owned()
+            )
+        );
+    }
+    let Some((resolved, request)) = reading.request_resolved.as_ref() else {
+        panic!("the table declares no place for a resolved request");
+    };
+    assert_eq!(
+        (resolved.as_str(), dotted(request)),
+        ("serverRequest/resolved", "params.requestId".to_owned())
+    );
+}
+
+/// KR-REQ-12.05 and KR-REQ-02.10: the shipped manifest declares the words that launch the
+/// server, `resume` and `fork`, and with them the saved conversation a launch names: the bare
+/// word after a launching word, and none after any other word or after none; the case shows the
+/// declaration and the production reading of it, not that a second launch against the same
+/// conversation is refused. KR-REQ-11.01: the manifest declares how Codex is recognised, its own
+/// launch and its three actions, and installs no native bridge and no attachment; the case shows
+/// the declaration, not an installation, a binding or a control reaching the agent. KR-REQ-11.21:
+/// the manifest answers approvals through an action that names the member `decision`, and
+/// carries no component payload and no action that a component implements; the case shows the
+/// package's declarations, not the route a live approval takes. It runs on Unix only, like the
+/// file.
+#[test]
+fn the_shipped_manifest_declares_the_launching_words_three_actions_and_no_component() {
+    let Shipped { connector, .. } = shipped();
+    let manifest = connector.manifest();
+
+    let rules: Vec<(&str, &str, Option<&str>, MatchConfidence)> = manifest
+        .match_rules
+        .iter()
+        .map(|rule| {
+            let package = match rule.distribution.as_ref() {
+                Some(DistributionMatch::Npm { package }) => Some(package.as_str()),
+                Some(other) => panic!("a rule names {other:?}"),
+                None => None,
+            };
+            (
+                rule.id.as_str(),
+                rule.executable.file_stem.as_str(),
+                package,
+                rule.confidence,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            (
+                "codex-npm",
+                "codex",
+                Some("@openai/codex"),
+                MatchConfidence::Exact
+            ),
+            ("codex-executable", "codex", None, MatchConfidence::Inferred),
+        ]
+    );
+
+    let Some(integration) = manifest.command_integration.as_ref() else {
+        panic!("the package declares no command integration");
+    };
+    assert_eq!(integration.command, "codex");
+    let Some(backend) = integration.backend.as_ref() else {
+        panic!("the integration declares no backend");
+    };
+    assert_eq!(backend.launching_words, ["resume", "fork"]);
+    for (words, named) in [
+        (["codex", "resume", "thread-9"].as_slice(), Some("thread-9")),
+        (["codex", "fork", "thread-9"].as_slice(), Some("thread-9")),
+        (["codex", "exec", "thread-9"].as_slice(), None),
+        (["codex"].as_slice(), None),
+    ] {
+        let typed: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        assert_eq!(backend.saved_conversation(&typed), named, "{typed:?}");
+    }
+
+    let actions: Vec<(&str, EffectClass, &str)> = manifest
+        .actions
+        .iter()
+        .map(|action| {
+            (
+                action.id.as_str(),
+                action.effect,
+                action.implementation.kind(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            (
+                "turn.cancel",
+                EffectClass::UpstreamCancel,
+                "upstream_cancel"
+            ),
+            ("thread.refresh", EffectClass::Observe, "presentation"),
+            (
+                "approval.answer",
+                EffectClass::ApprovalRespond,
+                "decision_destination"
+            ),
+        ]
+    );
+    assert!(
+        matches!(
+            manifest
+                .actions
+                .iter()
+                .find(|action| action.id.as_str() == "approval.answer")
+                .map(|action| &action.implementation),
+            Some(ActionImplementation::DecisionDestination { decision })
+                if decision.as_str() == "decision"
+        ),
+        "the approval action names the member the decision goes in"
+    );
+
+    assert!(
+        manifest
+            .payloads
+            .iter()
+            .all(|payload| payload.role != PayloadRole::Component),
+        "the package ships a component"
+    );
+    assert!(
+        !manifest
+            .actions
+            .iter()
+            .any(|action| matches!(action.implementation, ActionImplementation::Component {})),
+        "an action is implemented by a component"
+    );
+    assert_eq!(
+        manifest
+            .payloads
+            .iter()
+            .filter(|payload| payload.role == PayloadRole::Connector)
+            .count(),
+        1,
+        "the package ships one connector table"
+    );
+    assert!(!manifest.attachments.is_present(), "attachments");
+    assert!(!manifest.native_bridge.is_present(), "a native bridge");
 }
