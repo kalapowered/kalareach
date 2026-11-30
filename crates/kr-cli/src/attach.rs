@@ -729,7 +729,8 @@ impl InputSwitch {
     /// # Errors
     ///
     /// Returns why the console would not, and the reader goes on handing on records, or that the
-    /// reader did not answer.
+    /// reader did not answer. A reader that did not answer in the two waits may still make the
+    /// change afterwards: the next call settles that request before it decides anything.
     pub fn engage(&self) -> Result<()> {
         let mut why = self
             .why
@@ -750,8 +751,9 @@ impl InputSwitch {
     ///
     /// # Errors
     ///
-    /// Returns why the console would not, or that the reader did not answer: nothing has changed
-    /// then, and the next call asks again.
+    /// Returns why the console would not, which leaves it as it was, or that the reader did not
+    /// answer. A reader that did not answer in the two waits may still make the change afterwards:
+    /// the next call settles that request before it decides what to ask.
     pub fn follow_paste(&self, wanted: bool) -> Result<()> {
         let mut why = self
             .why
@@ -1099,8 +1101,10 @@ pub struct Stopped {
     /// may not have needed it; the console gives the next key to a read that was cancelled.
     pub cancel_asked: bool,
     /// What the reader had taken from the console and not handed on when it ended, the first half
-    /// of a character among it. Records are counted as lost typing when the session refused the
-    /// records; text is kept for the caller but is not counted, as text left in the channel is not.
+    /// of a key record's character among it. The first half of a character that the reader of
+    /// spelled text holds is not among it: it is dropped when the reader ends. Records are counted
+    /// as lost typing when the session refused the records; text is kept for the caller but is not
+    /// counted, as text left in the channel is not.
     pub left: Vec<TerminalInput>,
 }
 
