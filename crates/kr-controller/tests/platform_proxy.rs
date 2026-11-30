@@ -2204,6 +2204,13 @@ mod windows_registry_chain {
                 std::process::id(),
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             );
+            // A key that a run killed before its guard was dropped left under this name is removed
+            // first, so that a case starts from nothing.
+            if CURRENT_USER.open(&path).is_ok() {
+                CURRENT_USER
+                    .remove_tree(&path)
+                    .expect("removes the key an earlier run left");
+            }
             CURRENT_USER.create(&path).expect("a scratch key");
             Self { path }
         }
