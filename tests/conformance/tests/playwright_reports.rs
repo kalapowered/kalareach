@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use kr_conformance::js::{Case, Outcome, Report};
 use kr_conformance::playwright;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The file of the tests that every outcome is in, as the repository holds it: the reports' root
 /// folder is the folder of the tests, so the reader joins it to the file's own name.
@@ -498,4 +498,46 @@ fn a_report_with_an_empty_suites_list_never_passes() {
         result.map(|_| ()),
         Err(kr_conformance::js::HOLDS_NO_TEST.to_owned())
     );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a report
+/// that is missing, is not JSON, has the wrong shape, or holds a test status that Playwright does not
+/// write is refused with what is wrong, so that its step fails whatever its exit status.
+#[test]
+fn a_report_that_is_missing_not_json_or_of_the_wrong_shape_is_refused() {
+    let directory = tempfile::tempdir().expect("a root");
+    let root = std::fs::canonicalize(directory.path()).expect("its canonical path");
+    let refused = |result: Result<Report, String>, words: &str| {
+        assert!(
+            result.as_ref().is_err_and(|why| why.contains(words)),
+            "{words}: {result:?}"
+        );
+    };
+    refused(
+        playwright::read(&root.join("none.json"), &root),
+        "could not be read",
+    );
+    std::fs::write(root.join("text.json"), "no JSON here").expect("a file");
+    refused(
+        playwright::read(&root.join("text.json"), &root),
+        "is not JSON",
+    );
+    refused(playwright::parse(&json!({}), &root), "suites");
+    refused(
+        playwright::parse(
+            &json!({"config": {"rootDir": "/x"}, "suites": 3, "errors": []}),
+            &root,
+        ),
+        "suites",
+    );
+    refused(
+        playwright::parse(&json!({"suites": [], "errors": []}), &root),
+        "rootDir",
+    );
+    let mut odd = stored("outcomes-merged", &root);
+    odd["suites"][0]["specs"][0]["tests"][0]["status"] = json!("weird");
+    refused(playwright::parse(&odd, &root), "weird");
+    let mut odd = stored("outcomes-merged", &root);
+    odd["suites"][0]["specs"][0]["tests"][0]["expectedStatus"] = json!(3);
+    refused(playwright::parse(&odd, &root), "expectedStatus");
 }
