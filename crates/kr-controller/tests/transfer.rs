@@ -2085,6 +2085,441 @@ async fn two_packages_that_integrate_one_command_leave_the_path_undeclared_and_t
     );
 }
 
+/// How long a case that waits for the admissions' bound may take in all: past it the case fails by
+/// its own assertion and does not hang.
+#[cfg(unix)]
+const CASE_BOUND: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// The wait for a held package check to be reached.
+#[cfg(unix)]
+const REACHED_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Holds the package check of the first admissions snapshot that reaches one, on its blocking
+/// thread, until the returned sender is dropped or sends. Returns the end that hears the check
+/// arrive and the sender that lets it go. Every later check goes through.
+#[cfg(unix)]
+fn hold_the_first_package_check(
+    host: &Host,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    use kr_controller::catalogue::TestingPoint;
+    use std::sync::PoisonError;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (reached, heard) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (reached, released) = (
+        std::sync::Mutex::new(reached),
+        std::sync::Mutex::new(released),
+    );
+    let first = AtomicBool::new(true);
+    host.controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::PackageChecks && first.swap(false, Ordering::SeqCst) {
+            let _ = reached
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .send(());
+            let _ = released
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .recv_timeout(std::time::Duration::from_secs(60));
+        }
+    });
+    (heard, release)
+}
+
+/// The actor that owns `draft_id`, read from the transfer journal beside the running daemon.
+#[cfg(unix)]
+fn owner_of(host: &Host, draft_id: kr_protocol::ids::DraftId) -> kr_protocol::ids::ActorId {
+    the_draft_in_the_journal(host, draft_id).actor_id
+}
+
+/// `draft_id` as the transfer journal holds it, read beside the running daemon.
+#[cfg(unix)]
+fn the_draft_in_the_journal(
+    host: &Host,
+    draft_id: kr_protocol::ids::DraftId,
+) -> kr_transfer::store::DraftRow {
+    kr_transfer::Store::open(
+        kr_transfer::StagingArea::store_path(&host.temp.environment()),
+        host.environment_id,
+    )
+    .expect("opens the transfer journal")
+    .draft(draft_id)
+    .expect("reads the draft")
+    .expect("the draft is there")
+}
+
+/// The binding of `handle` to `draft` for the files of a prompt, with the contribution the
+/// installed package declares: the parameters of the action the next cases perform.
+#[cfg(unix)]
+fn declared_binding(
+    draft: &kr_protocol::transfer::DraftRecord,
+    handle: &kr_protocol::transfer::AttachmentHandle,
+) -> kr_protocol::transfer::AgentDraftAddAttachmentParams {
+    kr_protocol::transfer::AgentDraftAddAttachmentParams {
+        draft_id: draft.draft_id,
+        expected_revision: draft.revision,
+        transfer_id: handle.transfer_id,
+        contribution: declared_contribution(
+            handle,
+            kr_protocol::transfer::InsertionMethod::TypedSubmission,
+        ),
+    }
+}
+
+/// KR-REQ-12.29, KR-REQ-23.41: a package whose manifest inserts attachments by the composer, with a
+/// table that routes the files of a prompt, does not declare a typed submission: the contribution
+/// that equals everything else the package states is refused as an undeclared path.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_package_that_inserts_by_the_composer_does_not_declare_a_typed_submission() {
+    use kr_protocol::transfer::InsertionMethod;
+    use kr_worker::broker::connectors::fixture::Shape;
+
+    let shape = Shape {
+        attachments: Some(serde_json::json!({
+            "accepted_media_types": ["application/octet-stream"],
+            "max_bytes": "1024",
+            "max_count": 2,
+            "insertion": "native_composer",
+            "external_destination": null
+        })),
+        ..Shape::codex_backend_attaching()
+    };
+    let (host, _installed) = host_declaring(&shape).await;
+    let mut control = client(&host).await;
+    let mut chunks = channel(&host).await;
+    let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let draft = a_draft_through_the_daemon(&host, &mut control).await;
+
+    let answer = bound_with(
+        &mut control,
+        &host,
+        ActionId::new(kr_ipc::new_uuid()),
+        &draft,
+        &handle,
+        declared_contribution(&handle, InsertionMethod::TypedSubmission),
+    )
+    .await;
+
+    assert_eq!(
+        answer.as_ref().err().map(|error| error.code),
+        Some(ErrorCode::UnsupportedCapability),
+        "a package that inserts by the composer declares no upload to the upstream: {answer:?}"
+    );
+}
+
+/// KR-REQ-12.29: one admitted package declares the contribution and another cannot be read: the
+/// binding is admitted, because the package that declares it settles the question, whatever order
+/// the packages are read in. The admissions are computed first, by a read of the plugin list, so
+/// that the table of the other package is gone after they were and before the daemon reads the
+/// packages for the first time.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_package_that_declares_the_contribution_binds_while_another_cannot_be_read() {
+    use kr_worker::broker::connectors::fixture::Shape;
+
+    // A package of another name that integrates another command, so that the two are not in
+    // conflict and the second is only unreadable.
+    let mut integration = Shape::codex_backend()
+        .integration
+        .expect("the package integrates a command");
+    integration["command"] = "codexspare".into();
+    let spare = Shape {
+        plugin_name: "codex-spare",
+        display_name: "Codex CLI spare",
+        executable: "codexspare",
+        integration: Some(integration),
+        ..Shape::codex_backend_answering()
+    };
+    let temp = kr_ipc::testing::TempHost::create();
+    let _first = declared_package::install(&temp, &Shape::codex_backend_attaching()).await;
+    let _second = declared_package::install_beside(&temp, &spare).await;
+    let catalogue = temp.environment().state_dir().join("catalogue");
+    let host = host_on(temp).await;
+    let mut control = client(&host).await;
+    let mut chunks = channel(&host).await;
+    let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let draft = a_draft_through_the_daemon(&host, &mut control).await;
+    let listed = control
+        .request(
+            Method::PluginList,
+            &kr_protocol::catalogue::PluginListParams {
+                environment_id: host.environment_id,
+            },
+        )
+        .await
+        .expect("the call reaches the daemon");
+    let aside = declared_package::put_aside(&catalogue, &declared_package::plugin_of(&spare));
+
+    let answer = bound_with(
+        &mut control,
+        &host,
+        ActionId::new(kr_ipc::new_uuid()),
+        &draft,
+        &handle,
+        declared_contribution(
+            &handle,
+            kr_protocol::transfer::InsertionMethod::TypedSubmission,
+        ),
+    )
+    .await;
+    aside.restore();
+
+    assert_eq!(
+        (
+            listed.as_ref().err().map(|error| error.code),
+            answer.as_ref().err().map(|error| error.code),
+        ),
+        (None, None),
+        "{listed:?} {answer:?}"
+    );
+}
+
+/// KR-REQ-12.29: admissions that are not computed within the bound refuse the attempt and leave
+/// nothing behind. A package check is held beyond the bound of the wait for the admissions: the
+/// bind is refused as unavailable, nothing is retained for the action and the draft is as it was,
+/// and the same action asked again once the check is let go binds.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn admissions_that_are_not_computed_in_time_refuse_the_attempt_and_leave_nothing_retained() {
+    use kr_protocol::transfer::AgentDraftAddAttachmentResult;
+    use kr_worker::broker::connectors::fixture::Shape;
+
+    let ran = tokio::time::timeout(CASE_BOUND, async {
+        let (host, _installed) = host_declaring(&Shape::codex_backend_attaching()).await;
+        let mut control = client(&host).await;
+        let mut chunks = channel(&host).await;
+        let handle =
+            published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+        let draft = a_draft_through_the_daemon(&host, &mut control).await;
+        let actor = owner_of(&host, draft.draft_id);
+        let action = ActionId::new(kr_ipc::new_uuid());
+        let mutation = control
+            .compose(
+                Method::AgentDraftAddAttachment,
+                action,
+                ActionTarget::environment(host.environment_id),
+                &declared_binding(&draft, &handle),
+            )
+            .await
+            .expect("composes the mutation");
+        let digest = kr_protocol::digest::mutation_digest(&mutation, &actor).expect("digests it");
+        let service = Arc::clone(host.controller.transfer().service());
+        let retained = || {
+            service
+                .retained_action(
+                    &actor,
+                    action.get(),
+                    Method::AgentDraftAddAttachment.as_str(),
+                    digest,
+                )
+                .expect("reads the record")
+        };
+        let (reached, release) = hold_the_first_package_check(&host);
+
+        let refused = control
+            .repeat(&mutation)
+            .await
+            .expect("the call reaches the daemon");
+        let holding = tokio::task::spawn_blocking(move || reached.recv_timeout(REACHED_WITHIN))
+            .await
+            .expect("the wait ran");
+
+        assert!(
+            holding.is_ok(),
+            "the bind waited for the admissions, whose package check is the one that was held"
+        );
+        assert_eq!(
+            refused.as_ref().err().map(|error| error.code),
+            Some(ErrorCode::ResourceUnavailable),
+            "{refused:?}"
+        );
+        assert!(
+            retained().is_none(),
+            "nothing is retained for the action while its refusal stands"
+        );
+        assert_eq!(
+            the_draft_in_the_journal(&host, draft.draft_id).revision,
+            draft.revision,
+            "the draft is as it was"
+        );
+
+        drop(release);
+        let again = control
+            .repeat(&mutation)
+            .await
+            .expect("the call reaches the daemon");
+        assert_eq!(
+            again.as_ref().err().map(|error| error.code),
+            None,
+            "the same action binds once the check is let go: {again:?}"
+        );
+        let bound: AgentDraftAddAttachmentResult = typed(&again.expect("bound"));
+        assert!(
+            bound.draft.revision.get() > draft.revision.get(),
+            "the bind took a revision"
+        );
+        assert!(retained().is_some(), "the binding is retained as made");
+    })
+    .await;
+    assert!(
+        ran.is_ok(),
+        "the case did not end within its bound of {CASE_BOUND:?}"
+    );
+}
+
+/// KR-REQ-12.29, KR-REQ-24.09: two copies of one action pass the door before either has a record,
+/// and the copy whose declaration is not known at the bound is answered with the record the other
+/// copy made: the daemon looks for the record before it asks whether the path is declared, so
+/// what the other copy did stands for it, and it keeps nothing of its own.
+///
+/// The first copy waits for the admissions, whose package check is held beyond the bound of that
+/// wait. The other copy completes the same action through the transfer service, as a copy that
+/// arrived another way would have: a copy of the mutation over a second connection is refused for
+/// its window while the first is carried out, so it cannot be the one that completes.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_that_could_not_learn_the_declaration_is_answered_with_the_record_another_copy_made()
+{
+    use kr_protocol::transfer::AgentDraftAddAttachmentResult;
+    use kr_worker::broker::connectors::fixture::Shape;
+
+    let ran = tokio::time::timeout(CASE_BOUND, async {
+        let (host, _installed) = host_declaring(&Shape::codex_backend_attaching()).await;
+        let mut first = client(&host).await;
+        let mut chunks = channel(&host).await;
+        let handle =
+            published_through_the_daemon(&host, &mut first, &mut chunks, &pattern(64)).await;
+        let draft = a_draft_through_the_daemon(&host, &mut first).await;
+        let actor = owner_of(&host, draft.draft_id);
+        let action = ActionId::new(kr_ipc::new_uuid());
+        let params = declared_binding(&draft, &handle);
+        let mutation = first
+            .compose(
+                Method::AgentDraftAddAttachment,
+                action,
+                ActionTarget::environment(host.environment_id),
+                &params,
+            )
+            .await
+            .expect("composes the mutation");
+        let digest = kr_protocol::digest::mutation_digest(&mutation, &actor).expect("digests it");
+        let service = Arc::clone(host.controller.transfer().service());
+        let retained = || {
+            service
+                .retained_action(
+                    &actor,
+                    action.get(),
+                    Method::AgentDraftAddAttachment.as_str(),
+                    digest,
+                )
+                .expect("reads the record")
+        };
+        let (reached, release) = hold_the_first_package_check(&host);
+
+        let held = {
+            let copy = mutation.clone();
+            tokio::spawn(async move { first.repeat(&copy).await })
+        };
+        let holding = tokio::task::spawn_blocking(move || reached.recv_timeout(REACHED_WITHIN))
+            .await
+            .expect("the wait ran");
+        assert!(
+            holding.is_ok(),
+            "the first copy reached the package check of its admissions"
+        );
+        assert!(
+            retained().is_none(),
+            "no copy has a record while the first waits"
+        );
+
+        let completed = {
+            let (service, actor, params) = (Arc::clone(&service), actor.clone(), params.clone());
+            tokio::task::spawn_blocking(move || {
+                service.draft_add_attachment(
+                    &actor,
+                    &params,
+                    Some(&kr_transfer::service::Action {
+                        actor_id: actor.clone(),
+                        action_id: action.get(),
+                        method: Method::AgentDraftAddAttachment.as_str().to_owned(),
+                        payload_digest: digest,
+                        admission: kr_transfer::service::Admission::none(),
+                    }),
+                    None,
+                )
+            })
+            .await
+            .expect("the task ran")
+            .expect("the other copy binds")
+        };
+        let record = retained();
+        let answer = held
+            .await
+            .expect("the first copy ran")
+            .expect("the call reaches the daemon");
+
+        assert_eq!(
+            answer.as_ref().err().map(|error| error.code),
+            None,
+            "the first copy is answered with the record of the other: {answer:?}"
+        );
+        let answered: AgentDraftAddAttachmentResult = typed(&answer.expect("answered"));
+        assert_eq!(
+            answered, completed,
+            "the answer is the record the other copy made"
+        );
+        assert!(record.is_some(), "the other copy's record stands");
+        assert_eq!(
+            retained(),
+            record,
+            "the first copy retained nothing of its own"
+        );
+        drop(release);
+    })
+    .await;
+    assert!(
+        ran.is_ok(),
+        "the case did not end within its bound of {CASE_BOUND:?}"
+    );
+}
+
+/// KR-REQ-12.29: a contribution that names no image type may state a model media capability and
+/// binds: the daemon reads the capability as an implication of naming an image type, not as an
+/// equivalence with it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_contribution_that_names_no_image_type_may_state_the_model_media_capability() {
+    use kr_protocol::transfer::InsertionMethod;
+
+    let (host, _installed) =
+        host_declaring(&kr_worker::broker::connectors::fixture::Shape::codex_backend_attaching())
+            .await;
+    let mut control = client(&host).await;
+    let mut chunks = channel(&host).await;
+    let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let draft = a_draft_through_the_daemon(&host, &mut control).await;
+    let mut stating = declared_contribution(&handle, InsertionMethod::TypedSubmission);
+    stating.model_media_capability = true;
+
+    let answer = bound_with(
+        &mut control,
+        &host,
+        ActionId::new(kr_ipc::new_uuid()),
+        &draft,
+        &handle,
+        stating,
+    )
+    .await;
+
+    assert_eq!(
+        answer.as_ref().err().map(|error| error.code),
+        None,
+        "{answer:?}"
+    );
+}
+
 /// KR-REQ-24.09: the daemon's own expiry sweep runs against the archive's view of its sessions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_daemon_sweeps_under_the_archives_view_of_its_sessions() {
