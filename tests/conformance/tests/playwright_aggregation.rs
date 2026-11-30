@@ -1,5 +1,6 @@
 //! How the result reads the report of a step with the `playwright` reading: its projects, the command
-//! that reproduces a test, and which steps cover a test's file.
+//! that reproduces a test, and which steps cover a test's file. The tests are in a folder that no
+//! lane of core's plan names: a lane answers for its files before any step is read.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use kr_conformance::report::{self, Document, Gathered, Options, Outcome};
 use kr_conformance::run::Executed;
 
 const PACKAGE: &str = "apps/companion";
-const FILE: &str = "apps/companion/e2e/forms.spec.ts";
+const FILE: &str = "apps/companion/browser/forms.spec.ts";
 const ROW: &str = "KR-REQ-29.01";
 
 fn core_plan() -> Plan {
@@ -168,7 +169,7 @@ fn each_project_of_one_spec_is_a_record_of_its_own_naming_its_project() {
                 report_of(vec![case(99, "unit", None, Passed)]),
             ),
             ran(
-                playwright_step(&WRAPPER, &["apps/companion/e2e/**"]),
+                playwright_step(&WRAPPER, &["apps/companion/browser/**"]),
                 report_of(vec![
                     case(12, "submits", Some("one"), Passed),
                     case(12, "submits", Some("two"), Failed),
@@ -220,11 +221,11 @@ fn the_command_of_a_playwright_test_is_the_steps_with_its_project_and_the_file_a
             .map(|test| test.command.clone())
             .collect::<Vec<_>>()
     };
-    let covers = ["apps/companion/e2e/**"];
+    let covers = ["apps/companion/browser/**"];
     assert_eq!(
         on(playwright_step(&WRAPPER, &covers), Some("one")),
         [Some(
-            "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --project=one 'e2e/forms\\.spec\\.ts:12'"
+            "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --project=one 'browser/forms\\.spec\\.ts:12'"
                 .to_owned()
         )]
     );
@@ -240,7 +241,7 @@ fn the_command_of_a_playwright_test_is_the_steps_with_its_project_and_the_file_a
     assert_eq!(
         on(playwright_step(&spelled, &covers), Some("two")),
         [Some(
-            "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --workers=1 --project=two 'e2e/forms\\.spec\\.ts:12'"
+            "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --workers=1 --project=two 'browser/forms\\.spec\\.ts:12'"
                 .to_owned()
         )]
     );
@@ -253,7 +254,8 @@ fn the_command_of_a_playwright_test_is_the_steps_with_its_project_and_the_file_a
     assert_eq!(
         on(placed, None),
         [Some(
-            "cd apps/companion && KR_E2E_BROWSERS=1 pnpm e2e 'e2e/forms\\.spec\\.ts:12'".to_owned()
+            "cd apps/companion && KR_E2E_BROWSERS=1 pnpm e2e 'browser/forms\\.spec\\.ts:12'"
+                .to_owned()
         )]
     );
 }
@@ -268,7 +270,7 @@ fn a_playwright_test_no_report_names_gets_a_command_without_a_project() {
         12,
         "submits",
         &[ran(
-            playwright_step(&WRAPPER, &["apps/companion/e2e/**"]),
+            playwright_step(&WRAPPER, &["apps/companion/browser/**"]),
             report_of(vec![case(30, "another", Some("one"), Passed)]),
         )],
     );
@@ -276,7 +278,7 @@ fn a_playwright_test_no_report_names_gets_a_command_without_a_project() {
     assert_eq!(record.outcome, Outcome::NotRun, "{record:?}");
     assert_eq!(
         record.command.as_deref(),
-        Some("KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e 'e2e/forms\\.spec\\.ts:12'")
+        Some("KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e 'browser/forms\\.spec\\.ts:12'")
     );
 }
 
