@@ -3154,3 +3154,307 @@ async fn a_stop_whose_clear_panics_answers_that_it_could_not_confirm() {
         .await
         .expect("the stop that follows ends the new attempt");
 }
+
+/// A session to the host `record` names, made as this computer's owner device makes one: through
+/// the device's own link, as the device the record gives it.
+async fn dialled(device: &Device, record: &PairedHost) -> kr_client::session::Session {
+    let pairing = device.pairing();
+    pairing
+        .link
+        .connect_paired(&record.credentials(), &pairing.paired_identity_for(record))
+        .await
+        .expect("a session to the scripted host")
+}
+
+/// KR-REQ-20.12: the scripted host that the watcher's cases run against answers as a host does,
+/// proven against a client session of this computer with no watcher. It answers `host.info`, lists
+/// a request its owner can check and keeps it listed as answered once the owner's proof is taken,
+/// and answers the completion with the one frame a host answers it with. Each step of its
+/// `backup.checkpoint` script is read as scripted by the client's own read: a proven checkpoint
+/// and a proven `nothing_published` are taken, each of the four unproven forms is `NotProven`, a
+/// refusal that a host of an earlier release gives is `HostLacksIt`, generation 0 is `Malformed`,
+/// and an ask that is held or never answered waits for its release or for the end of the
+/// connection. The log names each request's connection, authenticated device, method and instant,
+/// and sees a connection end. The settle takes a proven answer, and what a directory at the
+/// checkpoints file or at its lock does to the look and to the settle is what the last rows say.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h0_the_scripted_host_answers_as_a_host_does() {
+    use companion_tauri::device::HOSTS_DIRECTORY;
+    use kr_client::pairing::checkpoint::{
+        Acquisition, Answer, Outcome as Standing, ReadCause, SnapshotCause, Unsettled,
+        read_checkpoint,
+    };
+    use kr_client::pairing::owner::{OwnerConfirmations, SessionChannel};
+    use kr_client::session::Settled;
+    use kr_protocol::confirmation::{
+        OwnerConfirmationCompleteParams, OwnerConfirmationCompleteResult,
+    };
+    use kr_protocol::envelope::ActionTarget;
+    use kr_protocol::hostinfo::HostInfoResult;
+    use kr_protocol::pairing::ConfirmationChannel;
+    use kr_protocol::scalars::DurationMs;
+    use support::scripted::{self, Event, Form, ScriptedHost, Step, a_checkpoint};
+
+    let owner_keys = DeviceKeys::generate().expect("keys");
+    let host = ScriptedHost::start(&owner_keys, "a scripted host").await;
+    let data = tempfile::tempdir().expect("a directory");
+    let device = scripted::owner_device(&host, &owner_keys, data.path());
+    let pairing = device.pairing();
+    let session = Arc::new(dialled(&device, &host.record).await);
+
+    // The host tells who it is.
+    let info: HostInfoResult = session
+        .read(Method::HostInfo, &serde_json::json!({}))
+        .await
+        .expect("host.info is answered with a result");
+    let channel = SessionChannel::open(Arc::clone(&session))
+        .await
+        .expect("the channel reads host.info");
+
+    // It lists nothing, then one request this computer checks, and keeps it listed once it is
+    // answered. The completion is answered by the owner's review, through the same code the
+    // watcher's owner runs.
+    let confirmations = OwnerConfirmations::new(
+        host.record.clone(),
+        device.identity().keys.authorisation.clone(),
+        Arc::new(channel),
+        Arc::clone(&pairing.clock),
+    );
+    assert!(
+        confirmations
+            .pending()
+            .await
+            .expect("pending is answered")
+            .is_empty(),
+        "nothing is asked of the owner"
+    );
+    let first = host.ask_owner();
+    let listed = confirmations.pending().await.expect("pending is answered");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].request.confirmation_id, first);
+    assert!(
+        listed[0].subject.is_ok(),
+        "the request passes this computer's check: {:?}",
+        listed[0].subject.as_ref().err()
+    );
+    assert!(!listed[0].answered);
+    let ceremony = StubCeremony::answering(CeremonyOutcome::Confirmed);
+    assert_eq!(
+        confirmations.review(&listed[0], &*ceremony).await,
+        ReviewOutcome::Confirmed
+    );
+    let listed = confirmations.pending().await.expect("pending is answered");
+    assert_eq!(listed.len(), 1, "an answered request stays listed");
+    assert!(listed[0].answered, "and is listed as answered");
+    assert_eq!(host.completions().len(), 1);
+    assert_eq!(host.completions()[0].confirmation_id, first);
+
+    // The answer to a completion is one frame, the method's own result, and no receipt.
+    let second = host.ask_owner();
+    let listed = confirmations.pending().await.expect("pending is answered");
+    let request = &listed
+        .iter()
+        .find(|each| each.request.confirmation_id == second)
+        .expect("the second request is listed")
+        .request;
+    let proof = kr_pairing::confirm::sign_confirmation(
+        &device.identity().keys.authorisation,
+        request,
+        ConfirmationChannel::OwnerDevicePresence,
+    )
+    .expect("a proof");
+    let settled = session
+        .mutate(
+            Method::OwnerConfirmationComplete,
+            ActionTarget::environment(info.environment_id),
+            None,
+            &serde_json::json!({}),
+            &OwnerConfirmationCompleteParams {
+                proof,
+                bootstrap_signer: Nullable::null(),
+            },
+            DurationMs::new(60_000),
+        )
+        .await
+        .expect("the completion is answered");
+    let Settled::Result(result) = settled else {
+        panic!("the completion is answered with its result, not a receipt");
+    };
+    let result: OwnerConfirmationCompleteResult = result.to_typed().expect("the result");
+    assert_eq!(result.confirmation_id, second);
+    assert_eq!(result.channel, ConfirmationChannel::OwnerDevicePresence);
+    assert_eq!(host.completions().len(), 2);
+
+    // The checkpoint script, changed between asks on one connection. A proven answer is taken, and
+    // a box that is not proven is refused in each of its four forms.
+    let record = &host.record;
+    let named = a_checkpoint(1, 7);
+    for (step, expected) in [
+        (
+            Step::Checkpoint(named.clone()),
+            Ok(Answer::Checkpoint(named.clone())),
+        ),
+        (Step::NothingPublished, Ok(Answer::NothingPublished)),
+        (
+            Step::Unproven(Form::AnotherChallenge, named.clone()),
+            Err(ReadCause::NotProven),
+        ),
+        (
+            Step::Unproven(Form::AnotherEndpoint, named.clone()),
+            Err(ReadCause::NotProven),
+        ),
+        (
+            Step::Unproven(Form::AnotherCheckpoint, named.clone()),
+            Err(ReadCause::NotProven),
+        ),
+        (
+            Step::Unproven(Form::AnotherKey, named.clone()),
+            Err(ReadCause::NotProven),
+        ),
+        (Step::PermissionDenied, Err(ReadCause::HostLacksIt)),
+        (Step::Malformed, Err(ReadCause::Malformed)),
+    ] {
+        host.script(step.clone());
+        assert_eq!(
+            read_checkpoint(&session, record).await,
+            expected,
+            "{step:?}"
+        );
+    }
+    let asked = host.asked(Method::BackupCheckpoint).len();
+    assert_eq!(asked, 8, "each ask reached the host once");
+
+    // A held ask is not answered until the case releases it.
+    host.script(Step::Held(Box::new(Step::Checkpoint(named.clone()))));
+    let held = tokio::spawn({
+        let (session, record) = (Arc::clone(&session), record.clone());
+        async move { read_checkpoint(&session, &record).await }
+    });
+    host.until_asked(Method::BackupCheckpoint, asked + 1).await;
+    assert!(!held.is_finished(), "a held ask is not answered");
+    host.release();
+    assert_eq!(
+        tokio::time::timeout(WATCHDOG, held)
+            .await
+            .expect("the released ask is answered")
+            .expect("the read ran"),
+        Ok(Answer::Checkpoint(named.clone()))
+    );
+
+    // The settle takes what the host proved, and the look then says so.
+    let checkpoints = pairing.hosts.checkpoints();
+    assert_eq!(checkpoints.acquisition(record), Ok(Acquisition::Owed));
+    host.script(Step::Checkpoint(named.clone()));
+    let answer = read_checkpoint(&session, record)
+        .await
+        .expect("a proven answer");
+    let now_ms = kr_ipc::now_ms().get();
+    let settled = checkpoints
+        .settle_checkpoint(record, &answer, now_ms)
+        .expect("the proven answer is settled");
+    assert_eq!(settled.outcome, Standing::New);
+    assert!(settled.confirmed);
+    assert_eq!(checkpoints.acquisition(record), Ok(Acquisition::Told));
+
+    // A directory where the checkpoints file stands fails the look, and the settle too: the settle
+    // reads the file under the lock before it decides anything.
+    let hosts_directory = data.path().join(HOSTS_DIRECTORY);
+    let file = hosts_directory.join("checkpoints.json");
+    let lock = hosts_directory.join("checkpoints.lock");
+    std::fs::remove_file(&file).expect("the file is removed");
+    std::fs::create_dir(&file).expect("a directory stands where the file stood");
+    assert_eq!(
+        checkpoints.acquisition(record),
+        Err(SnapshotCause::Unreadable)
+    );
+    assert_eq!(
+        checkpoints.settle_checkpoint(record, &answer, now_ms),
+        Err(Unsettled::Unreadable(SnapshotCause::Unreadable))
+    );
+    std::fs::remove_dir(&file).expect("the directory is removed");
+
+    // The same where the lock file stands.
+    std::fs::remove_file(&lock).expect("the lock file is removed");
+    std::fs::create_dir(&lock).expect("a directory stands where the lock file stood");
+    assert_eq!(checkpoints.acquisition(record), Err(SnapshotCause::Lock));
+    assert_eq!(
+        checkpoints.settle_checkpoint(record, &answer, now_ms),
+        Err(Unsettled::Unreadable(SnapshotCause::Lock))
+    );
+    std::fs::remove_dir(&lock).expect("the directory is removed");
+    assert_eq!(
+        checkpoints.acquisition(record),
+        Ok(Acquisition::Owed),
+        "with both paths clear the file is read as empty"
+    );
+
+    // An ask that is never answered waits until the host ends the connection, and the read then
+    // says the connection was lost.
+    host.script(Step::Silent);
+    let before = host.asked(Method::BackupCheckpoint).len();
+    let silent = tokio::spawn({
+        let (session, record) = (Arc::clone(&session), record.clone());
+        async move { read_checkpoint(&session, &record).await }
+    });
+    host.until_asked(Method::BackupCheckpoint, before + 1).await;
+    assert!(!silent.is_finished(), "a silent host answers nothing");
+    host.end_connections();
+    assert_eq!(
+        tokio::time::timeout(WATCHDOG, silent)
+            .await
+            .expect("the read ends with the connection")
+            .expect("the read ran"),
+        Err(ReadCause::Lost)
+    );
+    host.until_ended(1).await;
+
+    // The peer's device switches from A's to B's, and the log tells the two apart.
+    let device_b = DeviceId::new(kr_ipc::new_uuid());
+    let record_b = host.pair(&owner_keys, device_b);
+    let session_b = dialled(&device, &record_b).await;
+    let _: HostInfoResult = session_b
+        .read(Method::HostInfo, &serde_json::json!({}))
+        .await
+        .expect("host.info is answered to the second pairing");
+    session_b.close();
+    host.until_ended(2).await;
+
+    // The log: connection, authenticated device, method and instant of each request, the beginning
+    // of each connection and its end, in the order they happened.
+    let log = host.log();
+    assert!(
+        log.windows(2).all(|pair| pair[0].at <= pair[1].at),
+        "the instants never go back"
+    );
+    for connection in [1_u64, 2] {
+        let lines: Vec<_> = log
+            .iter()
+            .filter(|seen| seen.connection == connection)
+            .collect();
+        assert_eq!(lines.first().map(|seen| &seen.event), Some(&Event::Began));
+        assert_eq!(lines.last().map(|seen| &seen.event), Some(&Event::Ended));
+        let device_of = if connection == 1 {
+            host.record.device_id
+        } else {
+            device_b
+        };
+        assert!(
+            lines.iter().all(|seen| seen.device_id == device_of),
+            "connection {connection} is authenticated as one device"
+        );
+    }
+    assert_eq!(
+        log.iter()
+            .filter(|seen| seen.connection == 2)
+            .filter_map(|seen| seen.method())
+            .collect::<Vec<_>>(),
+        vec![Method::HostInfo.entry().name],
+        "the second pairing's connection asked for host.info and nothing else"
+    );
+    assert_eq!(
+        log.iter().filter(|seen| seen.event == Event::Began).count(),
+        2,
+        "two connections were accepted"
+    );
+    host.stop().await;
+}
