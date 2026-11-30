@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::client_state;
+use common::credential::LaunchCredential;
 use common::{LIVENESS, Placed};
 use kr_protocol::broker::IntegrationMode;
 use kr_protocol::ids::{ApplicationInstanceId, EnvironmentId, SessionId};
@@ -116,6 +118,9 @@ struct Shell {
     /// for a case that expects the installation says so in its own body; every other shell
     /// asserts it when it is built.
     installed: bool,
+    /// The session's view, where the shell was built with one: the backends announce the
+    /// instances they launch to it, as the worker's service does for the views it holds.
+    view: Option<common::session::View>,
     // Declared last: the directory is removed after every field above has let go of its files.
     placed: Placed,
 }
@@ -129,6 +134,19 @@ impl Shell {
     fn expecting_the_installation(self) -> Self {
         assert!(self.installed, "the connector is installed");
         self
+    }
+
+    /// A shell whose backends announce what they launch to a view of the session, as the worker's
+    /// service installs them with the views it holds.
+    fn viewed() -> Self {
+        Self::build_viewed(
+            |source, _| source,
+            fixture::Shape::gemini_cli(&[]),
+            &[],
+            0,
+            true,
+        )
+        .expecting_the_installation()
     }
 
     /// A shell whose package is a Gemini CLI package written for launch variables: its table
@@ -209,6 +227,18 @@ impl Shell {
         flags: &[&str],
         padding: u64,
     ) -> Self {
+        Self::build_viewed(installed, shape, flags, padding, false)
+    }
+
+    /// As [`Self::build_shaped`], with a view of the session that the backends announce to where
+    /// `viewed` is true.
+    fn build_viewed(
+        installed: impl FnOnce(ConnectorSource, &Path) -> ConnectorSource,
+        shape: fixture::Shape,
+        flags: &[&str],
+        padding: u64,
+        viewed: bool,
+    ) -> Self {
         let placed = Placed::new();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -249,7 +279,11 @@ impl Shell {
             );
             assert!(sources.for_command("gemini").is_some());
         }
-        let backends = Arc::new(CommandBackends::new(
+        let view = viewed.then(|| {
+            let _entered = runtime.enter();
+            common::session::View::open(&placed.host)
+        });
+        let mut backends = CommandBackends::new(
             Arc::clone(&broker),
             CommandBackendsConfig {
                 session_id: session(),
@@ -261,7 +295,11 @@ impl Shell {
                 registered_forwarder: Some(placed.forwarder.clone()),
             },
             runtime.handle().clone(),
-        ));
+        );
+        if let Some(view) = view.as_ref() {
+            backends = backends.with_views(Arc::downgrade(&view.runtime));
+        }
+        let backends = Arc::new(backends);
         let reports = placed.host.root().join("reports");
         std::fs::create_dir_all(&reports).expect("a directory for reports");
         let script = reports.join("report.cmd");
@@ -279,6 +317,7 @@ impl Shell {
             job: SessionJob::create().expect("a job for what this shell starts"),
             barrier: std::sync::Mutex::new(None),
             installed,
+            view,
         }
     }
 
@@ -2274,9 +2313,12 @@ exit /b 0\r\n";
 /// created, and the launch's credential stays with the launcher and the broker and is in none of
 /// the program. The part of KR-REQ-12.14 about process arguments is the program's command line,
 /// which the case reads and finds without the credential. The part about what a launch publishes is
-/// the registration the launch wrote and the launch record the backend keeps, which the case reads
-/// for the credential as it does the program's environment and command line. Not read on Windows:
-/// a URL (no gateway socket runs here) and what a client is told of a launch.
+/// the registration the launch wrote, the launch record the backend keeps, the answer the shell is
+/// given and the names in the launch's folder, which the case reads for the credential as it does
+/// the program's environment and command line. The credential is searched for in the six forms
+/// of the shared helper (and its hexadecimal text in any case, in the program's memory too). Not
+/// read here: a URL (no gateway socket runs on Windows), and what a client is told of a launch,
+/// which the case after this one reads.
 ///
 /// The launcher presents the credential it reads from the owner-only file beside the registration,
 /// over the backend's named pipe, and the broker registers the program with the digest of the file
@@ -2404,13 +2446,42 @@ fn kr_req_11_23_a_launch_is_bound_to_the_program_it_created_and_the_credential_i
         "the launch record was read: {:?}",
         String::from_utf8_lossy(&record)
     );
+    // The answer the shell is given, and the name of every entry in the launch's folder.
+    let answered = serde_json::to_vec(&answer).expect("the answer is JSON");
+    let names = std::fs::read_dir(&directory)
+        .expect("the launch's folder")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes();
+    let forms = LaunchCredential::read(&directory.join("credential"));
+    for (form, planted) in forms.planted() {
+        assert_eq!(
+            forms.found_in(&planted),
+            Some(form),
+            "the search finds the {form} form of a credential"
+        );
+    }
     for (what, written) in [
         ("the program's environment", &environment),
         ("the program's command line", &command_line),
         ("the registration the launch published", &registration),
         ("the launch record the backend keeps", &record),
+        ("the answer the shell is given", &answered),
+        ("the names in the launch's folder", &names),
     ] {
         assert!(!holds(written, &credential), "the credential is in {what}");
+        assert_eq!(
+            forms.found_in(written),
+            None,
+            "the credential, in a form, is in {what}"
+        );
     }
     let wide = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
     // The program's own environment block is in its memory as UTF-16 text, and `REPORT` is in it
@@ -2451,6 +2522,97 @@ fn kr_req_11_23_a_launch_is_bound_to_the_program_it_created_and_the_credential_i
          {launcher_holds:?}",
         launcher.id()
     );
+}
+
+/// KR-REQ-12.14: the credential is in no record a client is told of a launch on Windows, and in no
+/// answer a paired device pulls of it.
+///
+/// The shell here holds a view of the session, which the backends announce to as the worker's
+/// service has them do. What is read, of a launch whose program has reported: every delivery the
+/// view is sent from the start announcement of the instance to its end (the announcements as the
+/// JSON they travel as), and, while the program runs, the answers a paired device pulls: the
+/// broker's answers to `agent.snapshot`, `agent.capabilities`, `agent.commands` and
+/// `agent.approval.inspect` (the program asks for no approval, so the inspection of a resource the
+/// broker does not hold is the one inspection, and it is refused, which the case asserts) and the
+/// session's list of instances. The credential is searched for in the six forms of the shared
+/// helper, in two scans in this order: what is pulled, then what the view is told. The control for
+/// the search is each form planted in a text of its own, and the controls for the reading are that
+/// the view was told the instance began and ended, that the methods answer, and that the list
+/// holds the running instance.
+///
+/// Not read: the result of `agent.instances` whole, which only a worker service makes and this
+/// shell has none, the frames the service writes around the answers, and what the controller
+/// sends over the transport.
+#[test]
+fn kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_windows_launch() {
+    let shell = Shell::viewed();
+    let view = shell.view.as_ref().expect("the shell holds a view");
+    let answer = shell.establish();
+    let mut launcher = shell.launch(&answer, "told", &[]);
+    let _ = shell.report_from("told", &mut launcher);
+    let directory = Shell::registration(&answer)
+        .parent()
+        .expect("the registration's directory")
+        .to_path_buf();
+    let forms = LaunchCredential::read(&directory.join("credential"));
+    for (form, planted) in forms.planted() {
+        assert_eq!(
+            forms.found_in(&planted),
+            Some(form),
+            "the search finds the {form} form of a credential"
+        );
+    }
+    let (mut told, began) = client_state::told_until(&shell.runtime, view, |_| true);
+    let instance = began[0].instance.application_instance_id;
+    assert_eq!(
+        instance,
+        Shell::instance_of(&answer),
+        "the first announcement is of the launch's instance"
+    );
+    assert!(
+        !began[0].instance.ended_at.is_present(),
+        "the first announcement is of the instance running: {:?}",
+        began[0]
+    );
+    let mut pulled = client_state::pulled_from_the_broker(&shell.broker, instance, false);
+    let listed = view.runtime.session().agent_instances();
+    assert!(
+        listed
+            .instances
+            .iter()
+            .any(|entry| entry.application_instance_id == instance),
+        "the control: the list of instances holds the running one"
+    );
+    pulled.push((
+        "the session's list of instances",
+        serde_json::to_vec(&listed).expect("the list is JSON"),
+    ));
+
+    shell.job.terminate(1).expect("the job ends");
+    let (rest, ended) = client_state::told_until(&shell.runtime, view, |event| {
+        event.instance.ended_at.is_present()
+    });
+    told.extend(rest);
+    assert!(
+        ended
+            .last()
+            .is_some_and(|event| event.instance.ended_at.is_present()),
+        "the view was told the instance ended"
+    );
+    for (what, bytes) in pulled {
+        assert_eq!(
+            forms.found_in(&bytes),
+            None,
+            "{what}, which a paired device pulls, carries the credential"
+        );
+    }
+    for (what, bytes) in told {
+        assert_eq!(
+            forms.found_in(&bytes),
+            None,
+            "{what}, which the view is told, carries the credential"
+        );
+    }
 }
 
 /// KR-REQ-12.02: the profile a launch on Windows records says what the launch started. The
