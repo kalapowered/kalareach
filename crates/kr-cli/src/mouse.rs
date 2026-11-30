@@ -104,21 +104,41 @@ pub enum Reading {
 pub const AUTO_REPEAT_ON: &[u8] = b"\x1b[?8h";
 
 /// What to write to the terminal after the first `at` bytes of the output it has just been shown,
-/// so that the terminal ends in the state the session holds: the reset of both encoding modes and
-/// the set of the encoding in force.
+/// so that the terminal ends in the state the session holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Follow {
-    /// How many bytes of the output come before it.
-    pub at: usize,
-    /// The encoding in force: 1005 or 1006.
-    pub encoding: u32,
+pub enum Follow {
+    /// The reset of both encoding modes and the set of the encoding in force.
+    Encoding {
+        /// How many bytes of the output come before it.
+        at: usize,
+        /// The encoding in force: 1005 or 1006.
+        encoding: u32,
+    },
+    /// The set of auto repeat, after the application reset it on a console that is kept in it.
+    AutoRepeat {
+        /// How many bytes of the output come before it.
+        at: usize,
+    },
 }
 
 impl Follow {
+    /// How many bytes of the output come before it.
+    #[must_use]
+    pub const fn at(&self) -> usize {
+        match self {
+            Self::Encoding { at, .. } | Self::AutoRepeat { at } => *at,
+        }
+    }
+
     /// The bytes to write.
     #[must_use]
     pub fn bytes(&self) -> Vec<u8> {
-        format!("\x1b[?1005;1006l\x1b[?{}h", self.encoding).into_bytes()
+        match self {
+            Self::Encoding { encoding, .. } => {
+                format!("\x1b[?1005;1006l\x1b[?{encoding}h").into_bytes()
+            }
+            Self::AutoRepeat { .. } => AUTO_REPEAT_ON.to_vec(),
+        }
     }
 }
 
@@ -200,6 +220,12 @@ pub struct MouseReporting {
     modes: ModeState,
     /// The encoding a terminal holds that returns the default at a reset of either mode.
     reset_by_either: Option<u32>,
+    /// Whether the terminal is kept in auto repeat: a Windows console, which hands the reader of
+    /// its input only the first character of each sequence of a paste's markers and of a mouse
+    /// report while auto repeat is off. Every other terminal is left as the application asks.
+    keeps_auto_repeat_on: bool,
+    /// Whether the event being read reset auto repeat (DEC mode 8).
+    auto_repeat_reset: bool,
     /// The worker's lexer, which cuts the output into sequences.
     lexer: Lexer,
     /// The events of the stretch being read, kept for the room they grew to.
@@ -211,6 +237,8 @@ impl Default for MouseReporting {
         Self {
             modes: ModeState::new(),
             reset_by_either: None,
+            keeps_auto_repeat_on: false,
+            auto_repeat_reset: false,
             lexer: Lexer::new(),
             events: Vec::new(),
         }
@@ -227,6 +255,14 @@ impl std::fmt::Debug for MouseReporting {
 }
 
 impl MouseReporting {
+    /// A reading of the output of a terminal that is kept in auto repeat (`keeps`), which is
+    /// written the set of it after every reset the application writes.
+    #[must_use]
+    pub const fn keeping_auto_repeat_on(mut self, keeps: bool) -> Self {
+        self.keeps_auto_repeat_on = keeps;
+        self
+    }
+
     /// Reads output as a terminal reads it, and writes nothing after it.
     #[cfg(test)]
     pub fn observe(&mut self, output: &[u8]) {
@@ -255,12 +291,21 @@ impl MouseReporting {
                     if let Some(encoding) = self.encoding_in_force() {
                         // The sequence ended at its final byte, which is in this stretch.
                         let end = event.span.end().saturating_sub(origin);
-                        follows.push(Follow {
+                        follows.push(Follow::Encoding {
                             at: usize::try_from(end)
                                 .map_or(output.len(), |end| end.min(output.len())),
                             encoding,
                         });
                     }
+                }
+                // A terminal that is kept in auto repeat is written the set of it right after the
+                // sequence that reset it, whatever the output is read as: the answer needs no state,
+                // because a terminal that was written the reset is off.
+                if std::mem::take(&mut self.auto_repeat_reset) {
+                    let end = event.span.end().saturating_sub(origin);
+                    follows.push(Follow::AutoRepeat {
+                        at: usize::try_from(end).map_or(output.len(), |end| end.min(output.len())),
+                    });
                 }
             }
             if finished {
@@ -398,6 +443,13 @@ impl MouseReporting {
             // of the terminal: the output is written as it is.
             2004 => {
                 self.modes.set(ModeKind::Dec, mode, set);
+                false
+            }
+            // Auto repeat is kept as the application asked, from the set a session starts with. A
+            // terminal that is kept in it is answered a reset, which `read` follows.
+            8 => {
+                self.modes.set(ModeKind::Dec, mode, set);
+                self.auto_repeat_reset |= !set && self.keeps_auto_repeat_on;
                 false
             }
             _ => false,
@@ -1134,7 +1186,7 @@ mod tests {
     fn live_output_that_resets_the_encoding_not_in_force_is_followed_by_what_restores_it() {
         let follows = |output: &[u8]| MouseReporting::default().read(output, Reading::Live);
         let at_the_end = |output: &[u8], encoding: u32| {
-            vec![Follow {
+            vec![Follow::Encoding {
                 at: output.len(),
                 encoding,
             }]
@@ -1149,7 +1201,7 @@ mod tests {
         }
         // What is written: the reset of both modes, then the set of the one in force.
         assert_eq!(
-            Follow {
+            Follow::Encoding {
                 at: 0,
                 encoding: 1006
             }
@@ -1187,7 +1239,7 @@ mod tests {
             } else {
                 assert_eq!(
                     follows,
-                    vec![Follow {
+                    vec![Follow::Encoding {
                         at: output.len(),
                         encoding: 1006
                     }]
@@ -1214,7 +1266,7 @@ mod tests {
         );
         assert_eq!(
             reporting.read(b"6lcd\x1b[?1000h", Reading::Live),
-            vec![Follow {
+            vec![Follow::Encoding {
                 at: 2,
                 encoding: 1005
             }]
@@ -1225,6 +1277,91 @@ mod tests {
             let _ = reporting.read(b"\x1b[?1006h", reading);
             assert_eq!(reporting.read(b"\x1b[?1005l", reading), Vec::new());
         }
+    }
+
+    /// KR-REQ-08.56: a terminal that is kept in auto repeat, as a Windows console is, is written the
+    /// set of it after every reset the application writes: with auto repeat off, such a console
+    /// hands the reader of its input only the first character of each sequence of a paste's markers
+    /// and of a mouse report. The answer needs no state, so it follows a reset of a mode that was
+    /// already off, whatever the output is read as, and one cut between two writes. A terminal that
+    /// is not kept in it is written what the application wrote.
+    #[test]
+    fn output_that_resets_auto_repeat_is_followed_by_the_set_of_it_on_a_console_kept_in_it() {
+        let kept = |output: &[u8], reading: Reading| {
+            MouseReporting::default()
+                .keeping_auto_repeat_on(true)
+                .read(output, reading)
+        };
+        let set_after = |ends: &[usize]| {
+            ends.iter()
+                .map(|at| Follow::AutoRepeat { at: *at })
+                .collect::<Vec<_>>()
+        };
+        for (output, ends) in [
+            (&b"\x1b[?8l"[..], &[5][..]),
+            (b"ab\x1b[?8l", &[7]),
+            (b"\x1b[?25;8;12l", &[11]),
+            (b"\x1b[?8l\x1b[?8h\x1b[?8l", &[5, 15]),
+            (b"\x1b[?8l\x1b[?8l", &[5, 10]),
+            (b"\x1b[?8h\x1b[?12l", &[]),
+            (b"\x1b[?80l\x1b[?18l\x1b[8l\x1b[?8", &[]),
+        ] {
+            for reading in [Reading::Live, Reading::Restoration, Reading::Painted] {
+                assert_eq!(
+                    kept(output, reading),
+                    set_after(ends),
+                    "{output:?} read as {reading:?}"
+                );
+            }
+        }
+        for reading in [Reading::Live, Reading::Restoration, Reading::Painted] {
+            assert_eq!(
+                MouseReporting::default().read(b"\x1b[?8l", reading),
+                Vec::new(),
+                "a terminal that is not kept in auto repeat is left as the application asks: {reading:?}"
+            );
+        }
+        assert_eq!(Follow::AutoRepeat { at: 0 }.bytes(), b"\x1b[?8h".to_vec());
+
+        // A reset cut between two writes is answered where it ends.
+        let mut reporting = MouseReporting::default().keeping_auto_repeat_on(true);
+        assert_eq!(reporting.read(b"ab\x1b[?", Reading::Live), Vec::new());
+        assert_eq!(
+            reporting.read(b"8lcd", Reading::Live),
+            vec![Follow::AutoRepeat { at: 2 }]
+        );
+
+        // After the encoding's follow-up when the same output holds both, in the order written.
+        assert_eq!(
+            kept(b"\x1b[?1005h\x1b[?1006l\x1b[?8l", Reading::Live),
+            vec![
+                Follow::Encoding {
+                    at: 16,
+                    encoding: 1005
+                },
+                Follow::AutoRepeat { at: 21 }
+            ]
+        );
+    }
+
+    /// The application's auto repeat is kept as it asked, from the set a session starts with, and a
+    /// full reset returns it.
+    #[test]
+    fn the_applications_auto_repeat_starts_set_and_is_kept_as_it_asked() {
+        let mut reporting = MouseReporting::default();
+        assert!(
+            reporting.modes.is_set(kr_term::modes::ModeKind::Dec, 8),
+            "a session starts set"
+        );
+        let _ = reporting.read(b"\x1b[?8l", Reading::Live);
+        assert!(!reporting.modes.is_set(kr_term::modes::ModeKind::Dec, 8));
+        let _ = reporting.read(b"\x1b[?8h", Reading::Live);
+        assert!(reporting.modes.is_set(kr_term::modes::ModeKind::Dec, 8));
+        let _ = reporting.read(b"\x1b[?8l\x1bc", Reading::Live);
+        assert!(
+            reporting.modes.is_set(kr_term::modes::ModeKind::Dec, 8),
+            "a full reset returns it"
+        );
     }
 
     /// A sequence is read where the worker's lexer reads it. Padding keeps a sequence whole, wherever
@@ -1253,7 +1390,7 @@ mod tests {
             let expected = if cleared {
                 Vec::new()
             } else {
-                vec![Follow {
+                vec![Follow::Encoding {
                     at: output.len(),
                     encoding: 1006,
                 }]

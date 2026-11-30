@@ -2064,12 +2064,14 @@ where
     // it started with. The Kitty flags go in only when this terminal reported its own, because
     // nothing else could put those back and a person left in an encoding their shell does not
     // expect is the failure they cannot work around.
-    // A Windows console is the one terminal that is not written the session's auto repeat.
+    // A Windows console is the one terminal that is not written the session's auto repeat: it is
+    // kept in it, whatever the screen or the application says.
+    let windows_console = cfg!(windows);
     let mut display =
         crate::render::ProjectedDisplay::with_keyboard(kr_client::projection::paint::Keyboard {
             level: epoch.is_some(),
             flags: keyboard.kitty.is_some(),
-            skip_auto_repeat: cfg!(windows),
+            skip_auto_repeat: windows_console,
         });
     // What the attachment has to say about its keys, which waits for the terminal to be the
     // person's again like everything else it says.
@@ -2087,6 +2089,7 @@ where
             geometry_epoch: geometry.epoch,
             owns_geometry: geometry.owner.as_ref() == Some(&attachment.attachment_id),
             subscribed_at,
+            keeps_auto_repeat_on: windows_console,
         },
         &mut input,
         &output,
@@ -2166,6 +2169,9 @@ struct Attached {
     /// When the attachment's first subscription was taken, which is the request that the first
     /// request for a new one follows at the retry policy's shortest pause at the soonest.
     subscribed_at: tokio::time::Instant,
+    /// Whether the terminal is kept in auto repeat, which a Windows console is: what the
+    /// application writes to reset it is followed by the set of it.
+    keeps_auto_repeat_on: bool,
 }
 
 /// What an attachment says once its console spells its own keys: the session refused the records.
@@ -2420,6 +2426,15 @@ struct ConsoleMouse {
 }
 
 impl ConsoleMouse {
+    /// What an attachment does about the mouse of a console that is kept in auto repeat or not
+    /// (`keeps`).
+    fn keeping_auto_repeat_on(keeps: bool) -> Self {
+        Self {
+            reporting: crate::mouse::MouseReporting::default().keeping_auto_repeat_on(keeps),
+            ..Self::default()
+        }
+    }
+
     /// Reads output that is about to be shown on the console, and gives the mouse to the
     /// application or back to the console as what it asked for changes. `may_type` says whether
     /// this terminal may send input to the session, which is what the mouse would be.
@@ -2609,7 +2624,7 @@ async fn drive(
     let mut pointer_deadline: Option<tokio::time::Instant> = None;
     // What the application has asked of the mouse, and whether the console has been given it: a
     // console window reports the mouse as records only while it has.
-    let mut console_mouse = ConsoleMouse::default();
+    let mut console_mouse = ConsoleMouse::keeping_auto_repeat_on(attached.keeps_auto_repeat_on);
     // Whether the last screen this terminal was given is above the live page. It is what this
     // terminal is *displaying*, which a reset does not change: between a reset and the last page
     // of the screen that follows it, the rows on the person's terminal are still the old ones.
@@ -2839,10 +2854,10 @@ async fn drive(
                             for follow in &follows {
                                 failed = failed
                                     || handle
-                                        .write_all(&event.bytes.as_slice()[written..follow.at])
+                                        .write_all(&event.bytes.as_slice()[written..follow.at()])
                                         .is_err()
                                     || handle.write_all(&follow.bytes()).is_err();
-                                written = follow.at;
+                                written = follow.at();
                             }
                             if failed
                                 || handle
@@ -4463,6 +4478,28 @@ mod tests {
                     owns_geometry: false,
                     sized: false,
                     subscribed_ago: LONG_AGO,
+                    keeps_auto_repeat_on: false,
+                },
+                case,
+            )
+            .await
+        }
+
+        /// Runs the loop with a lease held, for a terminal that is kept in auto repeat as a Windows
+        /// console is.
+        pub async fn run_kept_in_auto_repeat<F, Fut>(case: F) -> Ran
+        where
+            F: FnOnce(Case) -> Fut,
+            Fut: std::future::Future<Output = ()>,
+        {
+            run_with(
+                Setup {
+                    holds_lease: true,
+                    console_will_spell: true,
+                    owns_geometry: false,
+                    sized: false,
+                    subscribed_ago: LONG_AGO,
+                    keeps_auto_repeat_on: true,
                 },
                 case,
             )
@@ -4484,6 +4521,7 @@ mod tests {
                     owns_geometry: false,
                     sized: false,
                     subscribed_ago: std::time::Duration::ZERO,
+                    keeps_auto_repeat_on: false,
                 },
                 case,
             )
@@ -4504,6 +4542,7 @@ mod tests {
                     owns_geometry,
                     sized: true,
                     subscribed_ago: LONG_AGO,
+                    keeps_auto_repeat_on: false,
                 },
                 case,
             )
@@ -4522,6 +4561,8 @@ mod tests {
             sized: bool,
             /// How long before the run began the attachment's first subscription was taken.
             subscribed_ago: std::time::Duration,
+            /// Whether the terminal is kept in auto repeat, as a Windows console is.
+            keeps_auto_repeat_on: bool,
         }
 
         async fn run_with<F, Fut>(setup: Setup, case: F) -> Ran
@@ -4535,6 +4576,7 @@ mod tests {
                 owns_geometry,
                 sized,
                 subscribed_ago,
+                keeps_auto_repeat_on,
             } = setup;
             let (sent, written) = mpsc::unbounded_channel();
             let (answers, heard) = mpsc::unbounded_channel();
@@ -4598,6 +4640,7 @@ mod tests {
                 geometry_epoch: kr_protocol::ids::GeometryEpoch::new(1),
                 owns_geometry,
                 subscribed_at: tokio::time::Instant::now() - subscribed_ago,
+                keeps_auto_repeat_on,
             };
             let mut owed = UndeliveredTyping::new(0);
             let mut display = crate::render::ProjectedDisplay::new();
@@ -5202,7 +5245,7 @@ mod tests {
     async fn the_first_delivery_of_a_subscription_is_read_as_a_restoration_and_later_output_as_live()
      {
         const SCREEN: &[u8] = b"\x1b[?1000h\x1b[?1006h\x1b[?1005l";
-        let follow = crate::mouse::Follow {
+        let follow = crate::mouse::Follow::Encoding {
             at: 0,
             encoding: 1006,
         }
@@ -5249,6 +5292,38 @@ mod tests {
         );
     }
 
+    /// KR-REQ-08.56: a terminal that is kept in auto repeat, as a Windows console is, is written the
+    /// set of it right after each reset the application writes, in the middle of the event, so that
+    /// nothing else is written to it with auto repeat off. A terminal that is not is written the
+    /// application's bytes as they are.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_application_reset_of_auto_repeat_is_followed_by_the_set_of_it_on_a_console_kept_in_it()
+     {
+        const OUTPUT: &[u8] = b"ab\x1b[?8lcd\x1b[?8l";
+        let ran = wire::run_kept_in_auto_repeat(|case| async move {
+            case.says_output_bytes(0, OUTPUT);
+            case.says_output_bytes(1, b"ef\x1b[?25;8l");
+            case.closes();
+        })
+        .await;
+        assert_eq!(
+            shown(&ran.written),
+            shown(b"ab\x1b[?8l\x1b[?8hcd\x1b[?8l\x1b[?8hef\x1b[?25;8l\x1b[?8h")
+        );
+
+        let ran = wire::run_switched(true, true, |case| async move {
+            case.says_output_bytes(0, OUTPUT);
+            case.says_output_bytes(1, b"ef\x1b[?25;8l");
+            case.closes();
+        })
+        .await;
+        assert_eq!(
+            shown(&ran.written),
+            shown(&[OUTPUT, b"ef\x1b[?25;8l"].concat())
+        );
+    }
+
     /// After a hole in the stream, the state the reader holds is not trusted: a frame the bridge shed
     /// may have carried a reset or a set, so the output of the old subscription that follows the
     /// marker is read as drawn, with nothing written after it, until the first frame of the new
@@ -5258,7 +5333,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn output_of_the_old_subscription_after_a_hole_is_written_no_follow_up() {
-        let follow_1006 = crate::mouse::Follow {
+        let follow_1006 = crate::mouse::Follow::Encoding {
             at: 0,
             encoding: 1006,
         }
@@ -5292,7 +5367,7 @@ mod tests {
         );
 
         // A set of 1006 is shed while 1005 is held, and the output that follows it resets 1006.
-        let follow_1005 = crate::mouse::Follow {
+        let follow_1005 = crate::mouse::Follow::Encoding {
             at: 0,
             encoding: 1005,
         }
@@ -5342,7 +5417,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn a_delivery_that_cannot_be_decoded_asks_for_a_new_screen_and_is_not_the_first() {
-        let follow_1006 = crate::mouse::Follow {
+        let follow_1006 = crate::mouse::Follow::Encoding {
             at: 0,
             encoding: 1006,
         }

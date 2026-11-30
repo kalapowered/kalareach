@@ -5,7 +5,7 @@
 //! forwards has to end in the state the worker holds, so these cases feed the same bytes to a real
 //! engine and to the reader, and compare. KR-REQ-01.11.
 
-use kr_cli::mouse::{MouseReporting, Reading, Tracking};
+use kr_cli::mouse::{Follow, MouseReporting, Reading, Tracking};
 use kr_term::budget::GridSize;
 use kr_term::classify::CsiView;
 use kr_term::engine::{Engine, EngineConfig};
@@ -193,32 +193,38 @@ fn rules(forwarded: &[u8], reading: Reading) -> Rules {
 /// write and then cut in two at every place, which must give the same state and the same follow-ups
 /// at the same places. The follow-ups' bytes are checked against what is written after a sequence.
 fn client_reads(forwarded: &[u8], reading: Reading) -> (Tracking, Option<u32>, Vec<(usize, u32)>) {
+    /// Where the follow-up goes and the encoding it puts back: a reader that is not kept in auto
+    /// repeat writes no other.
+    fn encoding_put_back(follow: &Follow) -> (usize, u32) {
+        match follow {
+            Follow::Encoding { at, encoding } => (*at, *encoding),
+            Follow::AutoRepeat { .. } => {
+                panic!("a terminal not kept in auto repeat is not given it")
+            }
+        }
+    }
+
     let mut whole = MouseReporting::default();
     let follows = whole.read(forwarded, reading);
     for follow in &follows {
         assert_eq!(
             follow.bytes(),
-            format!("\x1b[?1005;1006l\x1b[?{}h", follow.encoding).into_bytes()
+            format!("\x1b[?1005;1006l\x1b[?{}h", encoding_put_back(follow).1).into_bytes()
         );
     }
-    let follows: Vec<(usize, u32)> = follows
-        .iter()
-        .map(|follow| (follow.at, follow.encoding))
-        .collect();
+    let follows: Vec<(usize, u32)> = follows.iter().map(encoding_put_back).collect();
     let state = (whole.tracking(), whole.encoding_in_force(), follows);
     for cut in 0..=forwarded.len() {
         let mut parts = MouseReporting::default();
         let mut cut_follows: Vec<(usize, u32)> = parts
             .read(&forwarded[..cut], reading)
             .iter()
-            .map(|follow| (follow.at, follow.encoding))
+            .map(encoding_put_back)
             .collect();
-        cut_follows.extend(
-            parts
-                .read(&forwarded[cut..], reading)
-                .iter()
-                .map(|follow| (cut + follow.at, follow.encoding)),
-        );
+        cut_follows.extend(parts.read(&forwarded[cut..], reading).iter().map(|follow| {
+            let (at, encoding) = encoding_put_back(follow);
+            (cut + at, encoding)
+        }));
         assert_eq!(
             (parts.tracking(), parts.encoding_in_force(), cut_follows),
             state,
