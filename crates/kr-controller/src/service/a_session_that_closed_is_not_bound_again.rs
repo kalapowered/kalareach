@@ -750,15 +750,15 @@ async fn a_session_is_held_by_its_worker_and_then_by_its_closure() {
 
 /// A worker that a recovery adopts has stated its peer check to the daemon that started it, and
 /// not to this one, so the adopted entry holds none and the doctor reads the worker as not known
-/// (Ok, never a pass and never a warning). The control is the entry that the worker's own report
-/// made, which holds the class the worker stated.
+/// (Ok, never a pass and never a warning). The control is the worker's directory entry with a
+/// passed check written into it, which the doctor reads as a pass.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_adopted_worker_is_not_known_to_have_stated_a_peer_check() {
     use kr_protocol::hostinfo::DoctorStatus;
     use kr_protocol::worker::GatewayPeerCheck;
 
     let world = Served::recorded().await;
-    // The control: the entry a worker's own report made states what it found.
+    // The control: the worker's directory entry, with a passed check written into it.
     let mut stated = world
         .controller
         .directory
@@ -779,7 +779,8 @@ async fn an_adopted_worker_is_not_known_to_have_stated_a_peer_check() {
         "The check a worker makes at its start passed in 1 of the running sessions"
     );
 
-    // The daemon starts again and adopts the worker it finds running.
+    // As a daemon that starts again does, this controller forgets the worker and adopts it
+    // through the recovery.
     let answered = challenged(&world).await;
     world.forget_the_worker().await;
     adopt(&world, answered)

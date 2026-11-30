@@ -228,13 +228,13 @@ mod tests {
         let found = line(&[None, None]);
         assert_eq!(found.status, DoctorStatus::Ok);
         let detail = found.detail();
-        assert!(
-            detail.contains("is not known in 2 of the running sessions"),
-            "{detail}"
-        );
-        assert!(
-            detail.ends_with(NOT_KNOWN_WHY),
-            "both causes of a worker that states nothing are named: {detail}"
+        assert_eq!(
+            detail,
+            format!(
+                "The check a worker makes at its start is not known in 2 of the running \
+                 sessions, {NOT_KNOWN_WHY}"
+            ),
+            "the whole line names the count and both causes of a worker that states nothing"
         );
         assert!(!detail.contains("passed"), "{detail}");
         for (_, words) in REFUSED {
