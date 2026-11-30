@@ -494,12 +494,14 @@ fn resume(process: &ProcessStartIdentity) {
     rustix::process::kill_process(pid, rustix::process::Signal::CONT).expect("resumed");
 }
 
-/// Waits until the kernel says `process` has ended.
-async fn ended(process: &ProcessStartIdentity) {
+/// Waits until the kernel says `process` has ended, and returns the state that the wait itself
+/// read. A case that asserts the end asserts this value: a query made afterwards can answer
+/// unknown while the process is being collected.
+async fn ended(process: &ProcessStartIdentity) -> ProcessState {
     until("the process to end", || async {
-        (kr_ipc::identity::process_state(process) == ProcessState::Ended).then_some(())
+        Some(kr_ipc::identity::process_state(process)).filter(|state| *state == ProcessState::Ended)
     })
-    .await;
+    .await
 }
 
 /// Asks `check` until it answers, or the patience runs out.
@@ -2209,9 +2211,8 @@ async fn a_plugin_runtime_that_ends_with_a_registration_unanswered_takes_no_work
     )
     .await;
     kill(&host);
-    ended(&host).await;
     assert_eq!(
-        kr_ipc::identity::process_state(&host),
+        ended(&host).await,
         ProcessState::Ended,
         "the plugin host that was killed has ended"
     );
