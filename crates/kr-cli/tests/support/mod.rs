@@ -325,7 +325,7 @@ fn take_it_away_when_this_run_ends(root: &Path) {
 ///   left, and so is one whose lock is held, or whose lock cannot be asked about, which is read as
 ///   the run going. The question is not put to the process number in the name. A number answers for
 ///   the process table of the namespace that asks, and a run in another process namespace, which
-///   shares this temporary directory, has a number that this one's table does not hold while it
+///   shares this temporary directory, has a number that is not the run's in this table while it
 ///   goes. The lock is the system's own record of the open file, the same in every namespace.
 ///
 /// Unix only. Both questions are Unix ones, an owner's user number and a file lock, and their Windows

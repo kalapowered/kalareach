@@ -927,8 +927,8 @@ fn a_worker_an_earlier_run_left_is_ended_when_its_directory_is_swept() {
 
 /// A run that is going keeps its directory and what runs from it, whatever the number in its name
 /// says to the run that sweeps. The run may be in another process namespace, where its own number
-/// is not one any process of the sweeping run's namespace holds: the name here carries such a
-/// number.
+/// is not the run's in the sweeping run's table: the name here carries a number that no process
+/// holds, and the same number could as well name an unrelated live process.
 #[test]
 fn the_directory_of_a_run_that_is_going_is_left_alone_whatever_number_its_name_carries() {
     let sandbox = tempfile::tempdir().expect("a directory");
