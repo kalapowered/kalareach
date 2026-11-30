@@ -784,7 +784,7 @@ async fn kr_req_23_30_a_component_that_does_not_answer_costs_its_action_and_noth
     // that the host declined, is a different refusal.
     assert_eq!(refusal.code, ErrorCode::ResourceUnavailable, "{refusal:?}");
     assert!(
-        deadline_given(&refusal).is_some_and(|milliseconds| milliseconds <= 1_500),
+        deadline_given(&refusal).is_some_and(|milliseconds| (501..=1_500).contains(&milliseconds)),
         "the refusal names the call's deadline, taken from the action's: {refusal:?}"
     );
     // The replies have not been let go, and the worker's clock has not moved: the action is
@@ -901,7 +901,10 @@ async fn kr_req_23_30_a_runtime_that_ends_during_the_call_costs_its_action_a_ret
     assert_eq!(refusal.code, ErrorCode::ResourceUnavailable, "{refusal:?}");
     // The runtime's end, and not the caller's deadline: the same code is given for both.
     assert!(
-        refusal.message.contains("is unavailable") && deadline_given(&refusal).is_none(),
+        refusal
+            .message
+            .contains("the plugin runtime service is unavailable")
+            && deadline_given(&refusal).is_none(),
         "the refusal is the plugin service's unavailable error: {refusal:?}"
     );
     assert_eq!(
