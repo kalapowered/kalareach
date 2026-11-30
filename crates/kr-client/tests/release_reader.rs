@@ -1,0 +1,454 @@
+//! The shared reader of the signed release matrix, over a held pace and a folder of its own: what it
+//! reads when it starts, what it keeps, what its gate decides, and how long its task lives.
+//!
+//! KR-REQ-17.46: client, relay and discovery compatibility are explicit in the signed release
+//! matrix, and unsupported skew returns a route error. A host that stays up and a companion that is
+//! opened read the same published document through this reader, so what is held here is its own
+//! part: the first read is made when the reader starts, the newest accepted copy is kept in a file,
+//! the gate closes only for a skew a verified copy found, and the task follows the owner its wall
+//! source stands for. The managed service is the stand-in, signing the matrix with a key the test
+//! makes and the reader is given to pin; every wait the reader asks for is held by the test.
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use kr_client::services::matrix::reader::{MatrixReader, Pace, Parts, Seen, Wall};
+use kr_client::services::matrix::{self, Pins, record};
+use kr_client::services::{ServiceFuture, ServiceHeader, ServiceHttp, ServiceHttpAnswer};
+use kr_crypto::keys::AuthorisationKeyPair;
+use kr_protocol::hello::PackageVersion;
+use kr_protocol::service::GatewayOrigin;
+use kr_service_stand_in::{ServiceWeb, signed_release_matrix};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, watch};
+
+/// The time of day the wall source gives each read.
+const NOW_MS: u64 = 1_700_000_000_000;
+
+fn this_build() -> PackageVersion {
+    PackageVersion::new(0, 79, 0)
+}
+
+/// A matrix whose two tiers both list the clients from 0.70.0 up to `highest`.
+fn listing(revision: &str, highest: &str) -> Value {
+    let tier = |id: &str, compatible: bool| {
+        json!({
+            "id": id,
+            "compatible": compatible,
+            "note": "",
+            "client": { "minimum": "0.70.0", "maximum": highest },
+            "relay": { "minimum": "1.2.0", "maximum": "1.2.99" },
+            "discovery": { "minimum": "1.2.0", "maximum": "1.2.99" },
+        })
+    };
+    json!({
+        "schemaVersion": 1,
+        "revision": revision,
+        "issuedAt": "2026-10-27",
+        "installedClientWindowDays": 90,
+        "alternatives": ["direct", "self-hosted-relay", "self-hosted-discovery"],
+        "tiers": [tier("compatible", true), tier("current", false)],
+    })
+}
+
+/// A matrix that lists this build (0.79.0).
+fn supporting(revision: &str) -> Value {
+    listing(revision, "0.79.99")
+}
+
+/// A matrix that lists nothing at 0.79.
+fn skewing(revision: &str) -> Value {
+    listing(revision, "0.78.99")
+}
+
+/// A pace that holds every wait until the test lets it go, and records each one when it is asked for.
+struct HeldPace {
+    waits: Mutex<Vec<Duration>>,
+    released: watch::Sender<u64>,
+}
+
+impl HeldPace {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            waits: Mutex::new(Vec::new()),
+            released: watch::channel(0).0,
+        })
+    }
+
+    fn waits(&self) -> Vec<Duration> {
+        self.waits.lock().expect("the waits").clone()
+    }
+
+    /// Ends every wait that is held.
+    fn release(&self) {
+        self.released.send_modify(|released| *released += 1);
+    }
+}
+
+impl Pace for HeldPace {
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.waits.lock().expect("the waits").push(duration);
+        let mut released = self.released.subscribe();
+        Box::pin(async move {
+            let _ = released.changed().await;
+        })
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// The stand-in's transport, which holds the read of the matrix after it began until the test lets
+/// it go.
+#[derive(Debug)]
+struct HeldRead {
+    inner: Arc<ServiceWeb>,
+    begun: Notify,
+    release: Notify,
+}
+
+impl ServiceHttp for HeldRead {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        body: &'a [u8],
+        headers: &'a [ServiceHeader<'a>],
+    ) -> ServiceFuture<'a, ServiceHttpAnswer> {
+        self.inner.post_json(url, body, headers)
+    }
+
+    fn get_json<'a>(
+        &'a self,
+        url: &'a str,
+        headers: &'a [ServiceHeader<'a>],
+    ) -> ServiceFuture<'a, ServiceHttpAnswer> {
+        Box::pin(async move {
+            self.begun.notify_one();
+            self.release.notified().await;
+            self.inner.get_json(url, headers).await
+        })
+    }
+}
+
+/// What a wall source did: how often it was asked, and when the task that held it let it go.
+struct Source {
+    asked: Arc<AtomicUsize>,
+    /// Ends when the task drops the source, which is when the task ends, or at once when the reader
+    /// takes no source. Asking again after it ended answers again.
+    gone: watch::Receiver<()>,
+}
+
+/// A wall source that gives the time of day, with nothing to keep alive, for its first `reads` asks
+/// and nothing after.
+fn source_for(reads: usize) -> (impl Fn() -> Option<Wall> + Send + Sync + 'static, Source) {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (gone_sender, gone) = watch::channel(());
+    let counted = Arc::clone(&asked);
+    let source = move || {
+        let _held_until_the_source_goes = &gone_sender;
+        let before = counted.fetch_add(1, Ordering::SeqCst);
+        (before < reads).then(|| Wall::new(NOW_MS, ()))
+    };
+    (source, Source { asked, gone })
+}
+
+/// The stand-in, the signer of its matrix, the reader's folder and its pace.
+struct Rig {
+    web: Arc<ServiceWeb>,
+    key: AuthorisationKeyPair,
+    folder: tempfile::TempDir,
+    pace: Arc<HeldPace>,
+    seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+impl Rig {
+    fn publishing(matrix: &Value) -> Self {
+        let web = Arc::new(ServiceWeb::new());
+        let key = AuthorisationKeyPair::generate().expect("a key pair");
+        web.publish_release_matrix(
+            &serde_json::to_vec(&signed_release_matrix(matrix, &key)).expect("a reply"),
+        );
+        Self {
+            web,
+            key,
+            folder: tempfile::tempdir().expect("a folder"),
+            pace: HeldPace::new(),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn reader(&self, http: Arc<dyn ServiceHttp>) -> MatrixReader {
+        let seen = Arc::clone(&self.seen);
+        MatrixReader::new(
+            Parts {
+                origin: GatewayOrigin::new(self.web.origin()).expect("an origin"),
+                http,
+                pins: Pins::of(vec![*self.key.public()]),
+                build: this_build(),
+                relay_only: false,
+                pace: Arc::clone(&self.pace) as _,
+                seen: Arc::new(move |now| seen.lock().expect("what was seen").push(*now)),
+            },
+            self.folder.path(),
+        )
+    }
+
+    fn kept_file(&self) -> PathBuf {
+        self.folder.path().join(record::FILE_NAME)
+    }
+}
+
+/// KR-REQ-17.46: the reader reads when it starts, keeps what it accepted in the file, and closes its
+/// gate for a skew that the verified copy it read found, and for no other.
+#[tokio::test]
+async fn the_reader_reads_when_it_starts_keeps_the_copy_and_closes_the_gate_for_a_skew_it_found() {
+    for (published, closes) in [(skewing("7"), true), (supporting("7"), false)] {
+        let rig = Rig::publishing(&published);
+        let reader = rig.reader(Arc::clone(&rig.web) as _);
+        let mut passes = reader.passes();
+        let (wall, mut source) = source_for(1);
+        reader.run(wall);
+        // The first read ends and the reader asks to wait, or the reader is gone.
+        tokio::select! {
+            _ = passes.changed() => {}
+            _ = source.gone.changed() => {}
+        }
+        assert_eq!(
+            rig.web.requests_to(matrix::PATH),
+            1,
+            "closes {closes}: the matrix was read once, when the reader started"
+        );
+        assert!(
+            rig.kept_file().is_file(),
+            "closes {closes}: the accepted copy is in the folder"
+        );
+        assert_eq!(
+            reader.gate().closed().is_some(),
+            closes,
+            "the gate follows the copy that was read"
+        );
+        let seen = rig.seen.lock().expect("what was seen").clone();
+        assert_eq!(
+            seen.len(),
+            1,
+            "closes {closes}: the end of the read was reported once"
+        );
+        assert_eq!(
+            seen.first()
+                .and_then(|seen| seen.view)
+                .map(|view| view.gates()),
+            Some(closes),
+            "closes {closes}: the report carries the copy that decides"
+        );
+    }
+}
+
+/// KR-REQ-17.46: the reader lives as long as its wall source gives something. A source that gives
+/// nothing ends the task, and a reader that runs does nothing the second time.
+#[tokio::test]
+async fn the_reader_ends_when_its_wall_source_says_none() {
+    let rig = Rig::publishing(&supporting("7"));
+    let reader = rig.reader(Arc::clone(&rig.web) as _);
+    let mut passes = reader.passes();
+    let (wall, mut source) = source_for(1);
+    reader.run(wall);
+    tokio::select! {
+        _ = passes.changed() => {}
+        _ = source.gone.changed() => {}
+    }
+    assert_eq!(
+        source.asked.load(Ordering::SeqCst),
+        1,
+        "the source is asked once, before the first read"
+    );
+
+    rig.pace.release();
+    // The next turn: the source is asked again and the task ends, or the reader waits again.
+    tokio::select! {
+        _ = passes.changed() => {}
+        _ = source.gone.changed() => {}
+    }
+    assert!(
+        source.gone.has_changed().is_err(),
+        "the task ended at the next turn: it dropped its source"
+    );
+    assert_eq!(
+        source.asked.load(Ordering::SeqCst),
+        2,
+        "the source was asked again at the next turn and said none"
+    );
+    assert_eq!(
+        rig.web.requests_to(matrix::PATH),
+        1,
+        "nothing is read after the source said none"
+    );
+
+    let (second, mut second_source) = source_for(0);
+    reader.run(second);
+    let _ = second_source.gone.changed().await;
+    assert_eq!(
+        second_source.asked.load(Ordering::SeqCst),
+        0,
+        "a second run does not start a task"
+    );
+}
+
+/// What the owner saw of the world when it was dropped.
+#[derive(Debug, PartialEq, Eq)]
+struct Dropped {
+    file_kept: bool,
+    waits_asked: usize,
+}
+
+/// The owner a wall source stands for: the daemon, in the host. It records what was true when the
+/// last reference to it went.
+struct Owner {
+    kept: PathBuf,
+    pace: Arc<HeldPace>,
+    dropped: Arc<Mutex<Option<Dropped>>>,
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        *self.dropped.lock().expect("what was seen") = Some(Dropped {
+            file_kept: self.kept.is_file(),
+            waits_asked: self.pace.waits().len(),
+        });
+    }
+}
+
+/// KR-REQ-17.46: what the wall source gave is held through the read and the write of its copy, so
+/// that an owner that is going away is not gone in the middle of one, and let go before the reader
+/// waits, so that the reader does not keep it alive across a wait. At the next turn the source finds
+/// the owner gone and the task ends.
+#[tokio::test]
+async fn the_reader_holds_its_owner_through_a_read_and_its_write_and_lets_go_before_it_waits() {
+    let rig = Rig::publishing(&supporting("7"));
+    let held = Arc::new(HeldRead {
+        inner: Arc::clone(&rig.web),
+        begun: Notify::new(),
+        release: Notify::new(),
+    });
+    let reader = rig.reader(Arc::clone(&held) as _);
+    let mut passes = reader.passes();
+
+    let dropped = Arc::new(Mutex::new(None));
+    let owner = Arc::new(Owner {
+        kept: rig.kept_file(),
+        pace: Arc::clone(&rig.pace),
+        dropped: Arc::clone(&dropped),
+    });
+    let weak = Arc::downgrade(&owner);
+    let (gone_sender, mut gone) = watch::channel(());
+    reader.run(move || {
+        let _held_until_the_source_goes = &gone_sender;
+        let owner = weak.upgrade()?;
+        Some(Wall::new(NOW_MS, owner))
+    });
+
+    // The task is in the middle of a read, or the reader is gone.
+    tokio::select! {
+        () = held.begun.notified() => {}
+        _ = gone.changed() => {}
+    }
+    let weak = Arc::downgrade(&owner);
+    drop(owner);
+    assert_eq!(
+        weak.strong_count(),
+        1,
+        "the task holds what its source gave while it reads"
+    );
+
+    held.release.notify_one();
+    tokio::select! {
+        _ = passes.changed() => {}
+        _ = gone.changed() => {}
+    }
+    assert_eq!(
+        dropped.lock().expect("what was seen").take(),
+        Some(Dropped {
+            file_kept: true,
+            waits_asked: 0,
+        }),
+        "the last reference goes after the copy is written and before the reader asks to wait"
+    );
+
+    rig.pace.release();
+    // The next turn: the source finds its owner gone and the task ends, or the reader waits again.
+    tokio::select! {
+        _ = passes.changed() => {}
+        _ = gone.changed() => {}
+    }
+    assert!(
+        gone.has_changed().is_err(),
+        "the task ended at the next turn: its source found the owner gone"
+    );
+    assert_eq!(
+        rig.web.requests_to(matrix::PATH),
+        1,
+        "nothing was read at the next turn"
+    );
+}
+
+/// The copy of a matrix that a build read and kept, signed by `key`.
+fn kept_by_this_build(
+    published: &Value,
+    key: &AuthorisationKeyPair,
+    origin: &str,
+) -> matrix::Saved {
+    let body = serde_json::to_vec(&signed_release_matrix(published, key)).expect("a reply");
+    matrix::HeldMatrix::none()
+        .accept(
+            &Pins::of(vec![*key.public()]),
+            origin,
+            this_build(),
+            NOW_MS,
+            &body,
+        )
+        .expect("an accepted reply")
+        .saved
+}
+
+/// KR-REQ-17.46: the kept copy is loaded and verified when the reader is made, so a skew it holds
+/// gates the first request before anything is read, and a copy that does not verify under the pins
+/// is no copy: a damaged or foreign file never stops a call.
+#[test]
+fn the_kept_copy_gates_the_first_request_only_when_it_verifies() {
+    let own = Rig::publishing(&supporting("7"));
+    let origin = own.web.origin().to_owned();
+    let kept = record::File::in_dir(own.folder.path());
+    kept.write(&kept_by_this_build(&skewing("7"), &own.key, &origin))
+        .expect("the copy is kept");
+    let reader = own.reader(Arc::clone(&own.web) as _);
+    assert!(
+        reader.gate().closed().is_some(),
+        "a skew that the kept copy holds and that verifies gates before any read"
+    );
+    assert_eq!(
+        own.web.requests_to(matrix::PATH),
+        0,
+        "nothing was read to know it"
+    );
+
+    let stranger = AuthorisationKeyPair::generate().expect("a key pair");
+    let foreign = Rig::publishing(&supporting("7"));
+    let foreign_origin = foreign.web.origin().to_owned();
+    record::File::in_dir(foreign.folder.path())
+        .write(&kept_by_this_build(
+            &skewing("7"),
+            &stranger,
+            &foreign_origin,
+        ))
+        .expect("the copy is kept");
+    let reader = foreign.reader(Arc::clone(&foreign.web) as _);
+    assert!(
+        reader.gate().closed().is_none(),
+        "a kept copy signed by a key that is not pinned is no copy, and gates nothing"
+    );
+    assert!(reader.view().is_none(), "it is not held as one either");
+}
