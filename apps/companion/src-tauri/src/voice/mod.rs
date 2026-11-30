@@ -24,9 +24,13 @@ mod host_control;
 mod kept;
 mod owner;
 mod provider;
+#[cfg(all(test, feature = "testing"))]
+mod stop_tests;
 mod view;
 #[cfg(any(test, feature = "testing"))]
 mod view_window;
+#[cfg(all(test, feature = "testing"))]
+mod writer_stand_in;
 
 /// Whether a spoken delegation the provider announces on its data channel may be handed to the
 /// host. It is off: this version acts on nothing a person says, and each delegation is answered

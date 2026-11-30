@@ -1,0 +1,199 @@
+//! The stop of a call over connections whose writers are held or cut: where the stop is written,
+//! how often, and what the call is told. Time is paused, so a bound is read from the clock the stop
+//! itself reads, and nothing sleeps.
+
+use std::sync::Arc;
+
+use kr_client::transport::ControlTransport;
+use kr_client::{ClientError, Session};
+use kr_protocol::ids::{ActionId, VoiceSessionId};
+use kr_protocol::method::Method;
+use kr_protocol::scalars::U64;
+use kr_protocol::voice_host::{VoiceControlArm, VoiceControlParams};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use super::Timings;
+use super::host::{CallHost, HostReach};
+use super::host_control::{CloseEvidence, HostLink, SessionLink};
+use super::owner::{Stopped, stop_and_read};
+use super::view::HostEnd;
+use super::writer_stand_in::{Fate, ReachStandIn, WriterStandIn, call_host};
+
+/// The connection a call was started on, and the connections that are opened for it after.
+struct Scene {
+    host: CallHost,
+    held: Arc<WriterStandIn>,
+    /// The connections the reach opens, in the order it hands them out.
+    queued: Vec<(Arc<Session>, Arc<WriterStandIn>)>,
+    reach: Arc<ReachStandIn>,
+}
+
+/// A call's connection, with `queued` more that the reach opens when it is asked for one.
+fn scene(queued: u8) -> Scene {
+    let (session, held) = WriterStandIn::session(1);
+    let host = call_host(session);
+    let queued: Vec<_> = (0..queued)
+        .map(|byte| WriterStandIn::session(10 + byte))
+        .collect();
+    let reach = ReachStandIn::new(
+        host.clone(),
+        queued.iter().map(|(session, _)| Arc::clone(session)),
+    );
+    Scene {
+        host,
+        held,
+        queued,
+        reach,
+    }
+}
+
+/// Stops the call the way the owner does when it ends it.
+async fn stop(scene: &Scene, timings: Timings) -> Stopped {
+    let reach: Arc<dyn HostReach> = scene.reach.clone();
+    stop_and_read(
+        &reach,
+        &scene.host,
+        VoiceSessionId::new(kr_ipc::new_uuid()),
+        timings,
+        false,
+        &CloseEvidence::default(),
+    )
+    .await
+}
+
+/// A heartbeat written to `session` on a task of its own, which a time-out drops in the owner's
+/// control.
+fn beat(scene: &Scene, session: &Arc<Session>) -> JoinHandle<()> {
+    let link = SessionLink::new(Arc::clone(session), scene.host.environment_id);
+    let params = VoiceControlParams {
+        voice_session_id: VoiceSessionId::new(kr_ipc::new_uuid()),
+        arm: VoiceControlArm::Heartbeat {
+            after_seq: U64::new(0),
+        },
+    };
+    tokio::spawn(async move {
+        let _ = link
+            .control(ActionId::new(kr_ipc::new_uuid()), &params)
+            .await;
+    })
+}
+
+/// Whether a connection's book of actions is empty, after the tasks that settle what a cut write
+/// left have run.
+async fn the_book_is_empty(session: &Session) -> bool {
+    for _ in 0..50 {
+        if session.submitted_actions().await.is_empty() {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
+/// A stop that goes to a connection whose writer is held by a heartbeat that is then cut: the
+/// connection ends with the cut frame, so none of the stop went, and it goes once on another
+/// connection.
+#[tokio::test(start_paused = true)]
+async fn a_stop_that_waits_behind_a_frame_that_is_cut_goes_once_on_another_connection() {
+    let scene = scene(2);
+    scene.held.script(Method::VoiceControl, [Fate::Park]);
+    let heartbeat = beat(&scene, &scene.host.session);
+    scene.held.until_started(Method::VoiceControl, 1).await;
+
+    // The stop waits for the writer behind the heartbeat; the heartbeat is dropped inside its frame.
+    let cutting = async {
+        scene.held.until_started(Method::VoiceStop, 1).await;
+        heartbeat.abort();
+        let _ = heartbeat.await;
+    };
+    let (stopped, ()) = tokio::join!(stop(&scene, Timings::default()), cutting);
+
+    assert!(
+        matches!(stopped.end, HostEnd::Revoked { .. }),
+        "{:?}",
+        stopped.end
+    );
+    assert!(stopped.may_have_reached);
+    assert_eq!(scene.held.counts(Method::VoiceControl).cut, 1);
+    assert_eq!(
+        scene.held.counts(Method::VoiceStop).whole,
+        0,
+        "the connection that was cut took no stop"
+    );
+    let (second, second_connection) = &scene.queued[0];
+    assert_eq!(
+        second_connection.counts(Method::VoiceStop).whole,
+        1,
+        "the connection opened for it took the stop once"
+    );
+    assert_eq!(scene.reach.opened(), 1);
+    assert!(the_book_is_empty(&scene.host.session).await);
+    assert!(the_book_is_empty(second).await);
+}
+
+/// A stop whose connection's writer is held by a frame that is never cut waits for its own bound
+/// and then goes once on another connection, opened with the held one avoided: the held connection
+/// stands and can write, so it would be handed back if it were not avoided.
+#[tokio::test(start_paused = true)]
+async fn a_stop_the_writer_does_not_take_in_time_goes_once_on_another_connection() {
+    let scene = scene(2);
+    scene.held.script(Method::VoiceControl, [Fate::Park]);
+    let heartbeat = beat(&scene, &scene.host.session);
+    scene.held.until_started(Method::VoiceControl, 1).await;
+    let timings = Timings::default();
+    let began = Instant::now();
+
+    let stopped = stop(&scene, timings).await;
+
+    assert!(
+        matches!(stopped.end, HostEnd::Revoked { .. }),
+        "{:?}",
+        stopped.end
+    );
+    assert!(stopped.may_have_reached);
+    assert_eq!(
+        began.elapsed(),
+        timings.stop_write_within,
+        "the other connection took the stop when the time for the write ran out"
+    );
+    assert_eq!(scene.held.counts(Method::VoiceStop).whole, 0);
+    assert_eq!(scene.queued[0].1.counts(Method::VoiceStop).whole, 1);
+    assert_eq!(scene.reach.opened(), 1);
+
+    scene.held.release_parked();
+    heartbeat.await.expect("the heartbeat ended");
+}
+
+/// A stop whose own frame is still being written when its bound ends is cut, and the connection
+/// ends with it. What went of it cannot be taken back, so it is not sent again, and the call is
+/// told the stop may have reached the host.
+#[tokio::test(start_paused = true)]
+async fn a_stop_whose_own_frame_is_still_being_written_at_its_bound_is_cut_and_not_sent_again() {
+    let scene = scene(1);
+    scene.held.script(Method::VoiceStop, [Fate::Park]);
+    let timings = Timings::default();
+    let began = Instant::now();
+
+    let stopped = stop(&scene, timings).await;
+
+    assert!(
+        matches!(&stopped.end, HostEnd::NotTold { words }
+            if *words == ClientError::ConnectionEnded.to_string()),
+        "{:?}",
+        stopped.end
+    );
+    assert!(stopped.may_have_reached);
+    assert_eq!(
+        began.elapsed(),
+        timings.stop_write_within,
+        "the frame was cut when the time for the write ran out"
+    );
+    assert_eq!(scene.held.counts(Method::VoiceStop).cut, 1);
+    assert!(
+        scene.held.is_closed(),
+        "the connection ended with the cut frame"
+    );
+    assert_eq!(scene.reach.asked(), 0, "no other connection was asked for");
+    assert_eq!(scene.reach.opened(), 0);
+}
