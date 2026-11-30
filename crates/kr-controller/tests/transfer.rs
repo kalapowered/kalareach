@@ -1403,8 +1403,8 @@ fn published_handle_stub(host: &Host, bytes: &[u8]) -> kr_protocol::transfer::At
 /// refused with a stated error, and nothing is bound: the draft is at the revision it was.
 ///
 /// This environment has no installed integration, so none declares one of these two paths and
-/// every request for one is refused. The daemon keeps the refusal: the same action asked again is answered the same way, and the same
-/// action identifier with another payload is a conflict.
+/// every request for one is refused. The daemon keeps the refusal: the same action asked again is
+/// answered the same way, and the same action identifier with another payload is a conflict.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_insertion_path_no_integration_declared_is_refused_and_binds_nothing() {
     use kr_protocol::transfer::InsertionMethod;

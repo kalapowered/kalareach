@@ -2578,9 +2578,10 @@ impl TransferService {
     ///
     /// One transaction: the draft is open, targets the worker's session and has not been sent by a
     /// prompt (a claim made `at_submission` expects it to have been sent to that session instead,
-    /// and every other test stands); the binding is at the attempt the worker read and is `recorded`; its attachment is
-    /// published, so there is a file to offer; the draft holds no more attachments than the
-    /// operation accepts; the claim's deadline has not passed, read once the store is held; and the
+    /// and every other test stands); the binding is at the attempt the worker read and is
+    /// `recorded`; its attachment is published, so there is a file to offer; the draft holds no
+    /// more attachments than the operation accepts; the claim's deadline has not passed, read once
+    /// the store is held; and the
     /// draft, as the claim leaves it and with the longest report of every offer in flight added,
     /// still fits the reply that carries it. The binding becomes `inserting` for the offer's owner,
     /// the grant is written, and the draft takes one revision. A repeat by the owner of a claim that
