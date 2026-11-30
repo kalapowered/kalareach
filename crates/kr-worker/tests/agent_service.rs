@@ -1361,8 +1361,10 @@ async fn two_prompts(patience: std::time::Duration, keeps_the_boundary: bool) ->
     }
 }
 
-/// KR-REQ-12.04 and KR-REQ-12.06: an admitted operation leaves the session boundary before its
-/// bytes go, so two of them overlap instead of queueing behind one another.
+/// An admitted operation leaves the session boundary before its bytes go, so two of them overlap
+/// instead of queueing behind one another. The case shows the order of two prompts only: it does not
+/// show which instance, session or turn an observation is recorded under, nor which thread a
+/// selection binds.
 ///
 /// What is checked is an order, not a duration. At each transmission the transport takes the
 /// session boundary from another thread, which it can do only if the worker left the boundary
@@ -1373,7 +1375,7 @@ async fn two_prompts(patience: std::time::Duration, keeps_the_boundary: bool) ->
 /// session boundary nor the dispatch barrier is held for the length of a transmission. The waits
 /// are liveness bounds; a host of any speed passes or fails this the same way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn kr_req_12_04_an_admitted_operation_leaves_the_session_boundary_before_it_transmits() {
+async fn an_admitted_operation_leaves_the_session_boundary_before_it_transmits() {
     let seen = two_prompts(LIVENESS_DEADLINE, false).await;
     assert_eq!(
         seen.boundary_free,
