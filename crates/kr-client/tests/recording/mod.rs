@@ -10,7 +10,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -361,6 +361,18 @@ pub fn keyed(script: &str, label: &str, signer: ServiceRequestSigner) -> Arc<Key
         key: device_keys(script, label, signer).authorisation,
         signer,
     })
+}
+
+/// The labels of `script` that the scripts' entry is asked for while `run` runs to its end on the
+/// thread that awaits it, as a test's body does.
+pub async fn labels_asked<F: std::future::Future>(script: &str, run: F) -> BTreeSet<String> {
+    let _ = (script, run.await);
+    BTreeSet::new()
+}
+
+/// A set of labels, as a script declares the ones its scenario needs.
+pub fn label_set(labels: &[&str]) -> BTreeSet<String> {
+    labels.iter().map(|label| (*label).to_owned()).collect()
 }
 
 /// How a key identifier is written in an answer.

@@ -121,6 +121,14 @@ impl Device {
     }
 }
 
+/// The script's two devices, the first of `DEVICES` and then the second.
+fn device_pair(http: &Arc<dyn ServiceHttp>, origin: &GatewayOrigin) -> (Device, Device) {
+    (
+        Device::on(http, origin, DEVICES[0]),
+        Device::on(http, origin, DEVICES[1]),
+    )
+}
+
 /// A device with no host to ask: enough for a collection of one.
 #[derive(Debug)]
 struct NoHosts;
@@ -292,8 +300,7 @@ async fn run_the_script(
     journal: &Journal,
     spent: Spent<'_>,
 ) {
-    let a = Device::on(http, origin, DEVICES[0]);
-    let b = Device::on(http, origin, DEVICES[1]);
+    let (a, b) = device_pair(http, origin);
 
     // A device's own collection: one object, and the namespace of the device that signs.
     let object = identity();
