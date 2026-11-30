@@ -119,7 +119,8 @@ impl PeerCheck {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
 
     use super::*;
 
@@ -154,23 +155,34 @@ mod tests {
     }
 
     /// A probe the bound cuts leaves the member out, and the worker goes on: the wait ends at the
-    /// bound whether or not the probe ever finishes. The probe is held until the case ends, with its
-    /// sender alive, so a closed channel does not end a wait that has no bound, and the case's own
-    /// limit, a second above the bound, fails the case where the wait has none.
+    /// bound whether or not the probe ever finishes. The probe is held until a task releases it at
+    /// twice the bound, and the task sets a flag as it does. A wait that ends at the bound returns
+    /// before the task runs, so the flag is clear; a wait that has no bound ends only when the
+    /// probe does, after the flag is set.
     #[tokio::test(start_paused = true)]
     async fn a_probe_the_bound_cuts_leaves_the_member_out() {
         let (release, held) = mpsc::channel::<()>();
+        let released = Arc::new(AtomicBool::new(false));
         let check = PeerCheck::start_with(PEER_CHECK_BOUND, move || {
             let _ = held.recv();
             GatewayPeerCheck::Passed
         });
-        let reported =
-            tokio::time::timeout(PEER_CHECK_BOUND + Duration::from_secs(1), check.report()).await;
+        let releasing = tokio::spawn({
+            let released = Arc::clone(&released);
+            async move {
+                tokio::time::sleep(PEER_CHECK_BOUND * 2).await;
+                released.store(true, Ordering::SeqCst);
+                let _ = release.send(());
+            }
+        });
+        let reported = check.report().await;
+        let was_released = released.load(Ordering::SeqCst);
+        releasing.abort();
         assert!(
-            matches!(reported, Ok(None)),
-            "the wait ends at the bound with the member left out: {reported:?}"
+            !was_released,
+            "the wait ended only when the probe was released, at twice the bound"
         );
-        drop(release);
+        assert_eq!(reported, None, "the member is left out");
     }
 
     /// A check that finished after its bound is cut even when its answer is already in the channel
@@ -191,7 +203,11 @@ mod tests {
         while answer.is_empty() {
             tokio::task::yield_now().await;
         }
-        assert_eq!(check.report().await, None);
+        let reported = check.report().await;
+        assert_eq!(
+            reported, None,
+            "a check that finished after its bound is not stated"
+        );
     }
 
     /// A check whose thread ended with no answer is cut, and so is one that panicked.
