@@ -3986,8 +3986,11 @@ mod tests {
             async fn finish(self) {}
         }
 
-        /// The header of a projected screen of generation 1 and cursor 0, 4 columns by 2 rows.
-        fn projected_header() -> kr_protocol::projection::ProjectionSnapshot {
+        /// The header of a projected screen of generation 1 and cursor 0, 4 columns by 2 rows, with
+        /// the modes `modes`.
+        fn projected_header(
+            modes: Vec<kr_protocol::projection::ProjectedMode>,
+        ) -> kr_protocol::projection::ProjectionSnapshot {
             use kr_protocol::projection::{
                 CellRendition, CharsetState, KittyKeyboardState, MarginState, PaletteProvenance,
                 PaletteState, ProjectedBuffer, ProjectedCursor, ProjectedKeyboard, ProjectedTitle,
@@ -4034,7 +4037,7 @@ mod tests {
                     g1: "Ascii".to_owned(),
                     shift_out: false,
                 },
-                modes: Vec::new(),
+                modes,
                 keypad_application: false,
                 keyboard: ProjectedKeyboard {
                     modify_other_keys: U64::ZERO,
@@ -4269,10 +4272,19 @@ mod tests {
             /// The session sends the header of the screen of cursor 0, as the `sequence`th thing on
             /// its stream.
             pub fn says_projection_header(&self, sequence: u64) {
+                self.says_projection_header_with(sequence, Vec::new());
+            }
+
+            /// The same, with the modes `modes` set or reset on the screen.
+            pub fn says_projection_header_with(
+                &self,
+                sequence: u64,
+                modes: Vec<kr_protocol::projection::ProjectedMode>,
+            ) {
                 self.says(
                     sequence,
                     kr_protocol::projection::PROJECTION_SNAPSHOT_EVENT,
-                    ParamsValue::from_typed(&projected_header()).expect("a header"),
+                    ParamsValue::from_typed(&projected_header(modes)).expect("a header"),
                 );
             }
 
@@ -4646,7 +4658,14 @@ mod tests {
                 keeps_auto_repeat_on,
             };
             let mut owed = UndeliveredTyping::new(0);
-            let mut display = crate::render::ProjectedDisplay::new();
+            // A console that is kept in auto repeat is painted as a Windows console is: the
+            // session's auto repeat is left out of what is drawn.
+            let mut display = crate::render::ProjectedDisplay::with_keyboard(
+                kr_client::projection::paint::Keyboard {
+                    skip_auto_repeat: keeps_auto_repeat_on,
+                    ..kr_client::projection::paint::Keyboard::EVERYTHING
+                },
+            );
             let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let counted = Arc::clone(&asked);
             let asks = Arc::clone(&asked);
@@ -5343,24 +5362,68 @@ mod tests {
     /// KR-REQ-08.56: a terminal that is kept in auto repeat, as a Windows console is, is written the
     /// set of it at each entry into the spelling of its keys, before the output that asked for
     /// bracketed paste, and right after each reset the application writes, whichever of them comes
-    /// first; and it is never written a reset that no set follows at once. The application asks for
-    /// bracketed paste, resets auto repeat, ends bracketed paste, and asks for it again.
+    /// first; and it is never written a reset that no set follows at once, whether the application
+    /// wrote it or the painter did. The session draws a screen that holds bracketed paste on and
+    /// auto repeat reset, painted as a Windows console is painted, with auto repeat left out; then
+    /// the application resets auto repeat, ends bracketed paste, and asks for it again.
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn a_console_kept_in_auto_repeat_is_written_the_set_at_each_entry_and_after_each_reset() {
+        use kr_protocol::projection::{ProjectedMode, ProjectedModeKind};
+
+        let screen_modes = vec![
+            ProjectedMode {
+                kind: ProjectedModeKind::Dec,
+                mode: U64::new(2004),
+                enabled: true,
+            },
+            ProjectedMode {
+                kind: ProjectedModeKind::Dec,
+                mode: U64::new(8),
+                enabled: false,
+            },
+        ];
         let ran = wire::run_kept_in_auto_repeat(|case| async move {
-            case.says_output_bytes(0, b"\x1b[?2004h");
-            case.says_output_bytes(1, b"ab\x1b[?8lcd");
-            case.says_output_bytes(2, b"\x1b[?2004l");
-            case.says_output_bytes(3, b"\x1b[?2004h");
+            case.says_projection_reset(0);
+            case.says_projection_header_with(1, screen_modes);
+            case.says_projection_rows(2, 1);
+            case.says_output_bytes(3, b"ab\x1b[?8lcd");
+            case.says_output_bytes(4, b"\x1b[?2004l");
+            case.says_output_bytes(5, b"\x1b[?2004h");
             case.closes();
         })
         .await;
+        let holds = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|at| at == what);
+        // The painted frame lies between the entry write that comes before it and the first of
+        // the application's output.
+        let entry: &[u8] = b"\x1b[?8h";
+        assert!(
+            ran.written.starts_with(entry),
+            "the console is written the set before the screen that asked for bracketed paste: {}",
+            shown(&ran.written)
+        );
+        let frame_ends = ran
+            .written
+            .windows(7)
+            .position(|bytes| bytes == b"ab\x1b[?8l")
+            .expect("the application's output was written");
+        let frame = &ran.written[entry.len()..frame_ends];
+        assert!(
+            holds(frame, b"\x1b[?2004h"),
+            "the screen was painted, and it asked for bracketed paste: {}",
+            shown(frame)
+        );
+        assert!(
+            !holds(frame, b"\x1b[?8l") && !holds(frame, b"\x1b[?8h"),
+            "the painter of a console kept in auto repeat leaves auto repeat out of the frame: {}",
+            shown(frame)
+        );
         assert_eq!(
             shown(&ran.written),
             shown(
                 &[
-                    b"\x1b[?8h\x1b[?2004h".as_slice(),
+                    entry,
+                    frame,
                     b"ab\x1b[?8l\x1b[?8hcd",
                     b"\x1b[?2004l",
                     b"\x1b[?8h\x1b[?2004h",
