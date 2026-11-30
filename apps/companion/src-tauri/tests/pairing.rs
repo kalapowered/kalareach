@@ -16,16 +16,17 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use companion_platform::scan::Scan;
+use companion_tauri::acquisition::Rates;
 use companion_tauri::device::{Device, Parts};
 use companion_tauri::error::CommandError;
 use companion_tauri::owner::Owner;
 use companion_tauri::pairing::Source;
 use kr_client::pairing::BoxFuture;
 use kr_client::pairing::candidate::{AttemptState, CandidateRoom};
-use kr_client::pairing::checkpoint::{ReadCause, read_checkpoint};
+use kr_client::pairing::checkpoint::{Acquisition, ReadCause, read_checkpoint};
 use kr_client::pairing::clock::DeviceClock;
 use kr_client::pairing::failure::FailureKind;
 use kr_client::pairing::owner::{Ceremony, CeremonyKind, CeremonyOutcome, ReviewOutcome};
@@ -49,6 +50,7 @@ use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{Nullable, Uuid, to_base64url};
 use net_support::pairing::{self as calls, Signer};
 use net_support::{Host, proposal};
+use support::scripted::{Event, Form, Pending, ScriptedHost, Seen, Step, a_checkpoint};
 use support::{
     Capture, Companion, StubIntake, WATCHDOG, device, loopback, on_relay, owner_device, reached,
 };
@@ -604,9 +606,10 @@ async fn the_watcher_reaches_an_owned_host_while_an_attempt_on_a_shared_relay_ru
     let capture = Arc::new(Capture::default());
     let data = tempfile::tempdir().expect("a directory");
     let device = support::owner_device_with(&owned, &owner_keys, data.path(), &capture);
-    let watcher = Owner::new(
+    let watcher = Owner::with_rates(
         Arc::clone(&device),
         StubCeremony::answering(CeremonyOutcome::Confirmed),
+        Rates::PRODUCT,
         || {},
     );
     watcher.start();
@@ -701,11 +704,12 @@ async fn the_watcher_reaches_both_owned_hosts_while_a_review_is_open() {
     let data = tempfile::tempdir().expect("a directory");
     let device = owner_device(&first, &owner_keys, data.path());
     support::record_owned(&device, &second, "the second host");
-    let watcher = Owner::new(
+    let watcher = Owner::with_rates(
         Arc::clone(&device),
         Arc::new(SlowCeremony {
-            takes: companion_tauri::owner::INTERVAL * 4,
+            takes: Rates::PRODUCT.visit_every * 4,
         }),
+        Rates::PRODUCT,
         || {},
     );
     watcher.start();
@@ -779,7 +783,7 @@ async fn a_second_review_is_refused_while_the_person_is_asked_about_the_first() 
     let data = tempfile::tempdir().expect("a directory");
     let device = owner_device(&host, &owner_keys, data.path());
     let ceremony = GatedCeremony::new();
-    let watcher = Owner::new(Arc::clone(&device), ceremony.clone(), || {});
+    let watcher = Owner::with_rates(Arc::clone(&device), ceremony.clone(), Rates::PRODUCT, || {});
     watcher.start();
 
     let mut client = host.client().await;
@@ -869,9 +873,10 @@ async fn a_silent_host_holds_up_no_other_hosts_confirmations() {
         .hosts
         .record(silent.record.clone())
         .expect("the silent host is recorded");
-    let watcher = Owner::new(
+    let watcher = Owner::with_rates(
         Arc::clone(&device),
         StubCeremony::answering(CeremonyOutcome::Confirmed),
+        Rates::PRODUCT,
         || {},
     );
     watcher.start();
@@ -884,7 +889,7 @@ async fn a_silent_host_holds_up_no_other_hosts_confirmations() {
         .expect("the host asks");
     let started = std::time::Instant::now();
     let request = support::listed(&watcher, |request| request.host_name == "the test host").await;
-    let bound = companion_tauri::owner::VISIT_WITHIN * 2 + companion_tauri::owner::INTERVAL * 2;
+    let bound = companion_tauri::owner::VISIT_WITHIN * 2 + Rates::PRODUCT.visit_every * 2;
     assert!(
         started.elapsed() < bound,
         "listed in {:?}, past {bound:?}",
@@ -3951,4 +3956,625 @@ async fn h8_a_silent_ask_holds_the_later_frames_of_its_connection() {
         "the later frame was never read"
     );
     scripted.host.stop().await;
+}
+
+/// The watcher's rates in these cases. Each is several visits long, so that a row measures its rate
+/// and not the pause between two visits, and `attempt_within` is long enough that no dial on a busy
+/// runner is cut: only the case of a hung read meets it.
+const WATCH_RATES: Rates = Rates {
+    visit_every: Duration::from_millis(50),
+    owed_every: Duration::from_millis(200),
+    owed_backoff_max: Duration::from_millis(800),
+    empty_every: Duration::from_millis(600),
+    recheck_every: Duration::from_millis(600),
+    attempt_within: Duration::from_secs(5),
+};
+
+/// What a gap may be longer than its delay and the visit that starts the next ask: the task's own
+/// time on a busy runner.
+const SLACK: Duration = Duration::from_millis(250);
+
+/// How long a case waits for what the watcher must do, before it counts it as not done.
+const AWAITED: Duration = Duration::from_secs(8);
+
+/// The delays after a failure in `WATCH_RATES`: each one doubles the one before, up to the longest.
+const BACK_OFF: [Duration; 4] = [
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(800),
+    Duration::from_millis(800),
+];
+
+/// This computer as the owner of one scripted host that answers `script`, with a watcher running at
+/// `WATCH_RATES`.
+struct Watched {
+    host: ScriptedHost,
+    device: Arc<Device>,
+    owner_keys: DeviceKeys,
+    _watcher: Arc<Owner>,
+    _data: tempfile::TempDir,
+}
+
+impl Watched {
+    async fn start(script: Step) -> Self {
+        let owner_keys = DeviceKeys::generate().expect("keys");
+        let host = ScriptedHost::start(&owner_keys, "a scripted host").await;
+        host.script(script);
+        let data = tempfile::tempdir().expect("a directory");
+        let device = support::scripted::owner_device(&host, &owner_keys, data.path());
+        let watcher = Owner::with_rates(
+            Arc::clone(&device),
+            StubCeremony::answering(CeremonyOutcome::Confirmed),
+            WATCH_RATES,
+            || {},
+        );
+        watcher.start();
+        Self {
+            host,
+            device,
+            owner_keys,
+            _watcher: watcher,
+            _data: data,
+        }
+    }
+
+    /// The file that the settles write.
+    fn file(&self) -> std::path::PathBuf {
+        self.device
+            .pairing()
+            .hosts
+            .directory()
+            .join("checkpoints.json")
+    }
+}
+
+/// What the file says of the pairing that `record` holds.
+fn state_of(device: &Device, record: &PairedHost) -> Acquisition {
+    device
+        .pairing()
+        .hosts
+        .checkpoints()
+        .acquisition(record)
+        .expect("the checkpoints are looked at")
+}
+
+/// The requests for `method` that the host has logged once there are `count` of them, or once
+/// `AWAITED` has passed.
+async fn asks(host: &ScriptedHost, method: Method, count: usize) -> Vec<Seen> {
+    let limit = Instant::now() + AWAITED;
+    loop {
+        let asked = host.asked(method);
+        if asked.len() >= count || Instant::now() >= limit {
+            return asked;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Whether the file says `wanted` of the pairing that `record` holds, once it does or once
+/// `AWAITED` has passed.
+async fn says(device: &Device, record: &PairedHost, wanted: Acquisition) -> bool {
+    let limit = Instant::now() + AWAITED;
+    loop {
+        if state_of(device, record) == wanted {
+            return true;
+        }
+        if Instant::now() >= limit {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The outcome of the review of `reference`, or none if it is not over within `within`.
+async fn reviewed_within(
+    watcher: &Arc<Owner>,
+    reference: &str,
+    within: Duration,
+) -> Option<ReviewOutcome> {
+    tokio::time::timeout(within, watcher.review(reference))
+        .await
+        .ok()
+        .and_then(Result::ok)
+}
+
+/// The end of connection `connection` as the host logged it, once it is logged or once `AWAITED`
+/// has passed.
+async fn ended_connection(host: &ScriptedHost, connection: u64) -> Option<Seen> {
+    let limit = Instant::now() + AWAITED;
+    loop {
+        let ended = host
+            .log()
+            .into_iter()
+            .find(|seen| seen.connection == connection && seen.event == Event::Ended);
+        if ended.is_some() || Instant::now() >= limit {
+            return ended;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The numbers of the connections that carried a request for `method`.
+fn connections_with(log: &[Seen], method: Method) -> BTreeSet<u64> {
+    log.iter()
+        .filter(|seen| seen.method() == Some(method.entry().name))
+        .map(|seen| seen.connection)
+        .collect()
+}
+
+/// The time between each request and the next.
+fn gaps(asked: &[Seen]) -> Vec<Duration> {
+    asked
+        .windows(2)
+        .map(|pair| pair[1].at.duration_since(pair[0].at))
+        .collect()
+}
+
+/// The asks that a host that answers a failure receives, once there are five of them and once the
+/// first three seconds after the first have passed, and how many of them came within those
+/// seconds.
+async fn asked_while_failing(host: &ScriptedHost) -> (Vec<Seen>, usize) {
+    let asked = asks(host, Method::BackupCheckpoint, 5).await;
+    if let Some(first) = asked.first() {
+        let window = Duration::from_secs(3);
+        tokio::time::sleep(window.saturating_sub(first.at.elapsed())).await;
+    }
+    let asked = host.asked(Method::BackupCheckpoint);
+    let within = asked
+        .iter()
+        .filter(|seen| seen.at.duration_since(asked[0].at) <= Duration::from_secs(3))
+        .count();
+    (asked, within)
+}
+
+/// KR-REQ-20.12: a host that said it had published nothing is asked again after `empty_every`, and
+/// the pairing holds the checkpoint it names then. Every ask is made on a connection of its own,
+/// never on the one that carries the watcher's visits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w1_a_host_that_published_nothing_is_asked_again_on_a_connection_of_its_own() {
+    let watched = Watched::start(Step::NothingPublished).await;
+    let host = &watched.host;
+    let first = asks(host, Method::BackupCheckpoint, 1).await;
+    assert!(
+        !first.is_empty(),
+        "the host is asked for its checkpoint once a visit found it in contact"
+    );
+    assert!(
+        says(&watched.device, &host.record, Acquisition::NothingPublished).await,
+        "what the host said, that it published nothing, is kept"
+    );
+    host.script(Step::Checkpoint(a_checkpoint(1, 1)));
+    let second = asks(host, Method::BackupCheckpoint, 2).await;
+    assert!(
+        second.len() >= 2,
+        "a host that published nothing is asked again"
+    );
+    let told = says(&watched.device, &host.record, Acquisition::Told).await;
+    let seen_told = Instant::now();
+    assert!(
+        told,
+        "the checkpoint the host names the second time is kept"
+    );
+    let gap = second[1].at.duration_since(second[0].at);
+    assert!(
+        gap >= WATCH_RATES.empty_every,
+        "asked again after {gap:?}, sooner than {:?}",
+        WATCH_RATES.empty_every
+    );
+    let took = seen_told.duration_since(first[0].at);
+    let bound = WATCH_RATES.empty_every + WATCH_RATES.visit_every + SLACK;
+    assert!(
+        took <= bound,
+        "the checkpoint was kept {took:?} after the first ask, later than {bound:?}"
+    );
+    let log = host.log();
+    let visits = connections_with(&log, Method::OwnerConfirmationPending);
+    let reads = connections_with(&log, Method::BackupCheckpoint);
+    assert_eq!(
+        visits.len(),
+        1,
+        "one healthy session carries every visit: {visits:?}"
+    );
+    assert!(
+        visits.is_disjoint(&reads),
+        "an ask for the checkpoint came on the connection of the visits: {visits:?}, {reads:?}"
+    );
+    watched.host.stop().await;
+}
+
+/// The most asks that a host which published nothing may receive in three seconds at `empty_every`
+/// of 600 ms: three seconds make five of them, and one more is the ask that opens the three.
+const MOST_EMPTY_ASKS: usize = 6;
+
+/// KR-REQ-20.12: a host that published nothing is asked no oftener than `empty_every`, and what it
+/// said is written once: the file does not change while the host is asked again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w4_a_host_that_published_nothing_is_asked_no_oftener_than_empty_every() {
+    let watched = Watched::start(Step::NothingPublished).await;
+    let host = &watched.host;
+    let first = asks(host, Method::BackupCheckpoint, 1).await;
+    assert!(
+        !first.is_empty(),
+        "the host is asked for its checkpoint once a visit found it in contact"
+    );
+    assert!(
+        says(&watched.device, &host.record, Acquisition::NothingPublished).await,
+        "what the host said, that it published nothing, is kept"
+    );
+    let written = std::fs::read(watched.file()).expect("the file is written once");
+    tokio::time::sleep(Duration::from_secs(3).saturating_sub(first[0].at.elapsed())).await;
+    let asked = host.asked(Method::BackupCheckpoint);
+    assert!(
+        asked.len() >= 3,
+        "a host that published nothing is asked again: {} asks in three seconds",
+        asked.len()
+    );
+    assert!(
+        asked.len() <= MOST_EMPTY_ASKS,
+        "{} asks in three seconds, more than {MOST_EMPTY_ASKS}",
+        asked.len()
+    );
+    let spaced = gaps(&asked);
+    assert!(
+        spaced.iter().all(|gap| *gap >= WATCH_RATES.empty_every),
+        "a gap is shorter than {:?}: {spaced:?}",
+        WATCH_RATES.empty_every
+    );
+    let longest = WATCH_RATES.empty_every + WATCH_RATES.visit_every + SLACK;
+    assert!(
+        spaced.iter().all(|gap| *gap <= longest),
+        "a gap is longer than {longest:?}: {spaced:?}"
+    );
+    assert_eq!(
+        std::fs::read(watched.file()).expect("the file"),
+        written,
+        "the file does not change while the host is asked again"
+    );
+    watched.host.stop().await;
+}
+
+/// KR-REQ-20.12: an owed host that refuses, as a host of an earlier release does, is asked again at
+/// growing gaps up to the longest, and what it said is not kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w5_an_owed_host_that_refuses_is_asked_at_growing_gaps() {
+    let watched = Watched::start(Step::PermissionDenied).await;
+    let host = &watched.host;
+    let (asked, within) = asked_while_failing(host).await;
+    assert!(
+        asked.len() >= 5,
+        "the host is asked again after each refusal: {} asks",
+        asked.len()
+    );
+    let spaced = gaps(&asked);
+    assert!(
+        spaced
+            .iter()
+            .zip(BACK_OFF)
+            .all(|(gap, delay)| *gap >= delay),
+        "a gap is shorter than its delay {BACK_OFF:?}: {spaced:?}"
+    );
+    assert!(
+        spaced
+            .iter()
+            .zip(BACK_OFF)
+            .all(|(gap, delay)| *gap <= delay + WATCH_RATES.visit_every + SLACK),
+        "a gap is longer than its delay and a visit {BACK_OFF:?}: {spaced:?}"
+    );
+    assert!(within <= 7, "{within} asks in three seconds");
+    assert_eq!(
+        state_of(&watched.device, &host.record),
+        Acquisition::Owed,
+        "a refusal leaves the pairing owed"
+    );
+    assert!(
+        !watched.file().exists(),
+        "a refusal writes nothing to the file"
+    );
+    watched.host.stop().await;
+}
+
+/// KR-REQ-20.12: an owed host whose answer does not prove itself for the ask is asked again at the
+/// same growing gaps as a host that refuses, and the answer is not kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w5_an_owed_host_whose_answer_is_not_proven_is_asked_at_growing_gaps() {
+    let watched = Watched::start(Step::Unproven(Form::Challenge, a_checkpoint(1, 1))).await;
+    let host = &watched.host;
+    let (asked, within) = asked_while_failing(host).await;
+    assert!(
+        asked.len() >= 5,
+        "the host is asked again after each answer that is not proven: {} asks",
+        asked.len()
+    );
+    let spaced = gaps(&asked);
+    assert!(
+        spaced
+            .iter()
+            .zip(BACK_OFF)
+            .all(|(gap, delay)| *gap >= delay),
+        "a gap is shorter than its delay {BACK_OFF:?}: {spaced:?}"
+    );
+    assert!(
+        spaced
+            .iter()
+            .zip(BACK_OFF)
+            .all(|(gap, delay)| *gap <= delay + WATCH_RATES.visit_every + SLACK),
+        "a gap is longer than its delay and a visit {BACK_OFF:?}: {spaced:?}"
+    );
+    assert!(within <= 7, "{within} asks in three seconds");
+    assert_eq!(
+        state_of(&watched.device, &host.record),
+        Acquisition::Owed,
+        "an answer that is not proven leaves the pairing owed"
+    );
+    assert!(
+        !watched.file().exists(),
+        "an answer that is not proven writes nothing to the file"
+    );
+    watched.host.stop().await;
+}
+
+/// KR-REQ-20.12: a pairing that holds a checkpoint is looked at again after `recheck_every`, and
+/// asks the host again only if the file no longer holds it; a pairing that holds one makes no
+/// request meanwhile. A file that is removed is written again within `recheck_every` and a visit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w8_a_removed_file_is_asked_for_again_within_a_recheck() {
+    let watched = Watched::start(Step::Checkpoint(a_checkpoint(1, 1))).await;
+    let (host, device) = (&watched.host, &watched.device);
+    support::owned_host_shown(device, true).await;
+    let first = asks(host, Method::BackupCheckpoint, 1).await;
+    assert!(
+        !first.is_empty(),
+        "the host is asked for its checkpoint once a visit found it in contact"
+    );
+    assert!(
+        says(device, &host.record, Acquisition::Told).await,
+        "the checkpoint is kept"
+    );
+    // Removed at once, so that the next ask is the first look's after `recheck_every`.
+    std::fs::remove_file(watched.file()).expect("the file is removed");
+    let second = asks(host, Method::BackupCheckpoint, 2).await;
+    assert!(
+        second.len() >= 2,
+        "a pairing whose file was removed is asked again"
+    );
+    let gap = second[1].at.duration_since(second[0].at);
+    assert!(
+        gap >= WATCH_RATES.recheck_every,
+        "the host was asked again {gap:?} after the ask that was settled, sooner than {:?}",
+        WATCH_RATES.recheck_every
+    );
+    let longest = WATCH_RATES.recheck_every + WATCH_RATES.visit_every + SLACK;
+    assert!(
+        gap <= longest,
+        "the host was asked again {gap:?} after the ask that was settled, later than {longest:?}"
+    );
+    assert!(
+        says(device, &host.record, Acquisition::Told).await,
+        "the file is back"
+    );
+    // A pairing that holds a checkpoint makes no request across three rechecks.
+    tokio::time::sleep(WATCH_RATES.recheck_every * 3).await;
+    assert_eq!(
+        host.asked(Method::BackupCheckpoint).len(),
+        2,
+        "a pairing that holds a checkpoint asked the host again"
+    );
+    std::fs::remove_file(watched.file()).expect("the file is removed again");
+    let removed = Instant::now();
+    let third = asks(host, Method::BackupCheckpoint, 3).await;
+    assert!(
+        third.len() >= 3,
+        "a pairing whose file was removed again is asked again"
+    );
+    let waited = third[2].at.duration_since(removed);
+    assert!(
+        waited <= longest,
+        "the host was asked {waited:?} after the removal, later than {longest:?}"
+    );
+    assert!(
+        says(device, &host.record, Acquisition::Told).await,
+        "the file is back again"
+    );
+    watched.host.stop().await;
+}
+
+/// The first request for `method` that the host logged on a connection authenticated as
+/// `device_id`, once there is one or once `AWAITED` has passed.
+async fn asked_as(host: &ScriptedHost, device_id: DeviceId, method: Method) -> Option<Seen> {
+    let limit = Instant::now() + AWAITED;
+    loop {
+        let found = host
+            .asked(method)
+            .into_iter()
+            .find(|seen| seen.device_id == device_id);
+        if found.is_some() || Instant::now() >= limit {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// KR-REQ-20.12: when this computer pairs with its host again while the watcher keeps a healthy
+/// session to it, the session of the earlier pairing serves no visit of the later one: the host
+/// is asked nothing on it after the replacement, the next visit is made on a new connection as the
+/// later pairing, and the earlier connection ends. The later pairing is asked for its checkpoint as
+/// itself, and the file no longer holds the earlier pairing's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w6_a_session_of_an_earlier_pairing_serves_no_visit_of_the_pairing_that_replaced_it() {
+    let watched = Watched::start(Step::Checkpoint(a_checkpoint(1, 1))).await;
+    let (host, device) = (&watched.host, &watched.device);
+    let earlier = host.record.clone();
+    let first = asks(host, Method::BackupCheckpoint, 1).await;
+    assert!(
+        !first.is_empty(),
+        "the host is asked for its checkpoint once a visit found it in contact"
+    );
+    assert!(
+        says(device, &earlier, Acquisition::Told).await,
+        "the earlier pairing's checkpoint is kept"
+    );
+    let kept = connections_with(&host.log(), Method::OwnerConfirmationPending);
+    assert_eq!(kept.len(), 1, "one session carries the visits: {kept:?}");
+    // The pairing is replaced right after a visit, so that no visit is under way meanwhile.
+    let visits = host.asked(Method::OwnerConfirmationPending).len();
+    host.until("one more visit", |log| {
+        let visited = log
+            .iter()
+            .filter(|seen| seen.method() == Some(Method::OwnerConfirmationPending.entry().name));
+        visited.count() > visits
+    })
+    .await;
+    let later_id = DeviceId::new(kr_ipc::new_uuid());
+    let later = host.pair(&watched.owner_keys, later_id);
+    device
+        .pairing()
+        .hosts
+        .record(later.clone())
+        .expect("the host is recorded under the pairing that replaces the earlier one");
+    let replaced = Instant::now();
+    host.script(Step::Checkpoint(a_checkpoint(1, 2)));
+    let visit = asked_as(host, later_id, Method::OwnerConfirmationPending).await;
+    let log = host.log();
+    let stale = log
+        .iter()
+        .filter(|seen| {
+            seen.device_id == earlier.device_id
+                && matches!(seen.event, Event::Asked(_))
+                && seen.at > replaced
+        })
+        .count();
+    assert_eq!(
+        stale, 0,
+        "the host was asked something on the earlier pairing's connection after the replacement"
+    );
+    assert!(
+        visit
+            .as_ref()
+            .is_some_and(|visit| !kept.contains(&visit.connection)),
+        "the next visit is made on a new connection as the later pairing: {visit:?}"
+    );
+    let ended = ended_connection(host, *kept.first().expect("the earlier connection")).await;
+    assert!(ended.is_some(), "the earlier pairing's connection ends");
+    let read = asked_as(host, later_id, Method::BackupCheckpoint).await;
+    assert!(
+        read.is_some(),
+        "the later pairing is asked for its checkpoint as itself"
+    );
+    assert!(
+        says(device, &later, Acquisition::Told).await,
+        "the later pairing's checkpoint is kept"
+    );
+    let stored = std::fs::read_to_string(watched.file()).expect("the file");
+    let earlier_id = serde_json::to_string(&earlier.device_id).expect("an identity");
+    assert!(
+        !stored.contains(&earlier_id),
+        "the file still holds the earlier pairing's checkpoint"
+    );
+    watched.host.stop().await;
+}
+
+/// KR-REQ-20.12: a read that the host never answers holds up neither a review nor another host's
+/// checkpoint. The watcher asks on a connection of its own, so the review completes on the kept
+/// session while the ask stands; another host's checkpoint is kept while it stands; the ask ends
+/// with its connection at the schedule's bound; and a host that refuses the watcher's visits is
+/// asked nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w3_a_hung_read_holds_up_neither_a_review_nor_another_hosts_checkpoint() {
+    let owner_keys = DeviceKeys::generate().expect("keys");
+    let hung = ScriptedHost::start(&owner_keys, "the hung host").await;
+    let other = ScriptedHost::start(&owner_keys, "the other host").await;
+    let refused = ScriptedHost::start(&owner_keys, "the refused host").await;
+    hung.script(Step::Silent);
+    other.script(Step::Checkpoint(a_checkpoint(2, 1)));
+    refused.script_pending(Pending::PermissionDenied);
+    hung.ask_owner();
+    let data = tempfile::tempdir().expect("a directory");
+    let device = support::scripted::owner_device(&hung, &owner_keys, data.path());
+    for host in [&other, &refused] {
+        device
+            .pairing()
+            .hosts
+            .record(host.record.clone())
+            .expect("the host is recorded");
+    }
+    let watcher = Owner::with_rates(
+        Arc::clone(&device),
+        StubCeremony::answering(CeremonyOutcome::Confirmed),
+        WATCH_RATES,
+        || {},
+    );
+    watcher.start();
+    let request = support::listed(&watcher, |request| request.host_name == "the hung host").await;
+
+    let held = asks(&hung, Method::BackupCheckpoint, 1).await;
+    assert!(
+        !held.is_empty(),
+        "the hung host is asked for its checkpoint once a visit found it in contact"
+    );
+    let attempt = held[0].connection;
+    // The review is done well before the bound that ends the hung ask.
+    let before_the_bound = WATCH_RATES
+        .attempt_within
+        .saturating_sub(Duration::from_secs(1));
+    let outcome = reviewed_within(&watcher, &request.reference, before_the_bound).await;
+    assert_eq!(
+        outcome,
+        Some(ReviewOutcome::Confirmed),
+        "the review completes on the kept session while the ask stands"
+    );
+    assert_eq!(hung.completions().len(), 1, "the host took the completion");
+    assert_eq!(
+        support::in_contact_with(&device, "the hung host"),
+        Some(true),
+        "a host whose ask stands is still in contact"
+    );
+    let other_told = says(&device, &other.record, Acquisition::Told).await;
+    let log = hung.log();
+    assert!(other_told, "the other host's checkpoint is kept");
+    assert!(
+        !log.iter()
+            .any(|seen| seen.connection == attempt && seen.event == Event::Ended),
+        "the other host's checkpoint was kept only after the hung ask ended"
+    );
+    let visits = connections_with(&log, Method::OwnerConfirmationPending);
+    let completions = connections_with(&log, Method::OwnerConfirmationComplete);
+    assert!(
+        !visits.contains(&attempt) && !completions.contains(&attempt),
+        "the ask is on a connection that carried a visit or the completion: {attempt}, {visits:?}, {completions:?}"
+    );
+
+    let ended = ended_connection(&hung, attempt).await;
+    assert!(ended.is_some(), "the hung ask's connection ends");
+    let began = hung
+        .log()
+        .into_iter()
+        .find(|seen| seen.connection == attempt && seen.event == Event::Began)
+        .expect("the connection began");
+    let lived = ended.map_or(Duration::ZERO, |ended| ended.at.duration_since(began.at));
+    assert!(
+        lived + SLACK >= WATCH_RATES.attempt_within,
+        "the hung ask's connection ended after {lived:?}, sooner than {:?}",
+        WATCH_RATES.attempt_within
+    );
+    let longest = WATCH_RATES.attempt_within + WATCH_RATES.visit_every + SLACK;
+    assert!(
+        lived <= longest,
+        "the hung ask's connection ended after {lived:?}, later than {longest:?}"
+    );
+
+    assert!(
+        !refused.asked(Method::OwnerConfirmationPending).is_empty(),
+        "the host that refuses the visits is visited"
+    );
+    assert_ne!(
+        support::in_contact_with(&device, "the refused host"),
+        Some(true)
+    );
+    assert!(
+        refused.asked(Method::BackupCheckpoint).is_empty(),
+        "a host whose visit is refused is asked for no checkpoint"
+    );
+    hung.stop().await;
+    other.stop().await;
+    refused.stop().await;
 }

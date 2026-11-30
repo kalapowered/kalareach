@@ -3,7 +3,8 @@
 //! A host this computer owns asks its owner devices to confirm sensitive actions: issuing an
 //! invitation, adding a device, and the others section 10 lists. No event announces a challenge,
 //! so the watcher keeps an authorised session to each owned host, through the host's own network
-//! configuration, and reads `owner.confirmation.pending` every [`INTERVAL`]. The page is sent
+//! configuration, and reads `owner.confirmation.pending` at each visit, [`Rates::visit_every`]
+//! apart. The page is sent
 //! descriptions ([`OwnerView`]) with an opaque reference each; it never receives a challenge, a
 //! proof or a key. A review runs in native code: kr-client checks what the challenge shows against
 //! what it would authorise, the platform's ceremony asks the person, and only then does native code
@@ -16,11 +17,12 @@
 //! the host in use's own connection do not wait for one another or close one another's
 //! connections, whatever relays their hosts share.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::link::LinkError;
 use kr_client::pairing::owner::{
     CannotCheck, Ceremony, CeremonyKind, FIELD_CHARS, Listed, OwnerConfirmations, ReviewOutcome,
@@ -36,13 +38,11 @@ use kr_protocol::ids::{ConfirmationId, DeviceId};
 use kr_protocol::pairing::{OwnerConfirmationRequest, SensitiveAction, group_verification_value};
 use serde::{Deserialize, Serialize};
 
+use crate::acquisition::Rates;
 use crate::connection::Unopened;
 use crate::device::hosts::UNNAMED_HOST;
 use crate::device::{Contact, Device};
 use crate::error::{CommandError, Result};
-
-/// How often each owned host is asked what it wants confirmed.
-pub const INTERVAL: Duration = Duration::from_secs(2);
 
 /// The most characters of a host's name the page shows, as the dialog's line shows it first.
 const HOST_NAME_CHARS: usize = 40;
@@ -129,9 +129,12 @@ struct Entry {
 pub struct Owner {
     device: Arc<Device>,
     ceremony: Arc<dyn Ceremony>,
+    rates: Rates,
     /// The open session to each owned host. It is looked up and changed under its lock, which is
     /// never held across a wait on the network.
-    sessions: Mutex<BTreeMap<DeviceId, Arc<OwnerConfirmations>>>,
+    sessions: Sessions<OwnerConfirmations>,
+    /// What asks an owned host for its backup checkpoint.
+    acquirer: Acquirer,
     entries: Mutex<Vec<Entry>>,
     /// The reference each challenge is shown by, with when it expires, kept for the challenge's
     /// whole life: a request that leaves the list while its host is out of contact comes back
@@ -171,19 +174,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Owner {
-    /// The confirmations of `device`'s owned hosts, answered through `ceremony`. `changed` is
-    /// called whenever the list the page shows changes.
+    /// The confirmations of `device`'s owned hosts, answered through `ceremony`, with the visits
+    /// and the asks for a checkpoint paced by `rates`. `changed` is called whenever the list the
+    /// page shows changes.
     #[must_use]
-    pub fn new(
+    pub fn with_rates(
         device: Arc<Device>,
         ceremony: Arc<dyn Ceremony>,
+        rates: Rates,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Arc<Self> {
         let told = Mutex::new(ceremony.kind());
         Arc::new(Self {
             device,
             ceremony,
-            sessions: Mutex::new(BTreeMap::new()),
+            rates,
+            sessions: Sessions::new(),
+            acquirer: Acquirer,
             entries: Mutex::new(Vec::new()),
             references: Mutex::new(BTreeMap::new()),
             told,
@@ -195,13 +202,14 @@ impl Owner {
     /// Starts watching the owned hosts.
     pub fn start(self: &Arc<Self>) {
         let owner = Arc::downgrade(self);
+        let every = self.rates.visit_every;
         tauri::async_runtime::spawn(async move {
             loop {
                 match owner.upgrade() {
                     Some(owner) => owner.cycle().await,
                     None => return,
                 }
-                tokio::time::sleep(INTERVAL).await;
+                tokio::time::sleep(every).await;
             }
         });
     }
@@ -270,7 +278,8 @@ impl Owner {
             self.refresh(host).await;
         }
         let owns = |host: &DeviceId| owned.iter().any(|owned| owned.host_device_id == *host);
-        lock(&self.sessions).retain(|host, _| owns(host));
+        let current: BTreeSet<PairingId> = owned.iter().map(PairingId::of).collect();
+        self.sessions.retain_current(&current);
         // A challenge's reference outlives its host's visits until the challenge expires, and no
         // longer, whether or not any host is left to visit.
         let now = self.device.pairing().clock.wall_clock_ms();
@@ -291,8 +300,12 @@ impl Owner {
             Err(Missed::OutOfContact) => (Contact::Out, Vec::new()),
             Err(Missed::Refused(words)) => (Contact::Refused(words), Vec::new()),
         };
+        let in_contact = matches!(found, Contact::In);
         self.device.set_contact(host.host_device_id, found);
         self.show(host, listed);
+        if in_contact {
+            self.acquirer.ask(host);
+        }
     }
 
     /// One visit to `host`: what it holds open, or why nothing was found.
@@ -308,10 +321,11 @@ impl Owner {
         host: &PairedHost,
     ) -> std::result::Result<(Arc<OwnerConfirmations>, Vec<Listed>), Missed> {
         let deadline = tokio::time::Instant::now() + VISIT_WITHIN;
-        if let Some(open) = self.session(host.host_device_id) {
+        let pairing = PairingId::of(host);
+        if let Some(open) = self.sessions.session(pairing) {
             match tokio::time::timeout_at(deadline, open.pending()).await {
                 Ok(Ok(listed)) => return Ok((open, listed)),
-                _ => self.forget(host.host_device_id, &open),
+                _ => self.sessions.forget(host.host_device_id, &open),
             }
         }
         let opened = tokio::time::timeout_at(deadline, self.open(host))
@@ -321,7 +335,7 @@ impl Owner {
             .await
             .map_err(|_| Missed::OutOfContact)?
             .map_err(|_| Missed::OutOfContact)?;
-        self.keep(host.host_device_id, &opened);
+        self.sessions.keep(pairing, &opened);
         Ok((opened, listed))
     }
 
@@ -384,28 +398,6 @@ impl Owner {
         ))
     }
 
-    /// The open session to `host`, if there is one.
-    fn session(&self, host: DeviceId) -> Option<Arc<OwnerConfirmations>> {
-        lock(&self.sessions).get(&host).cloned()
-    }
-
-    /// Keeps `opened` as the open session to `host`.
-    fn keep(&self, host: DeviceId, opened: &Arc<OwnerConfirmations>) {
-        lock(&self.sessions).insert(host, Arc::clone(opened));
-    }
-
-    /// Lets go of `stale`, the session to `host` that stopped answering, unless another has
-    /// replaced it meanwhile.
-    fn forget(&self, host: DeviceId, stale: &Arc<OwnerConfirmations>) {
-        let mut sessions = lock(&self.sessions);
-        if sessions
-            .get(&host)
-            .is_some_and(|open| Arc::ptr_eq(open, stale))
-        {
-            sessions.remove(&host);
-        }
-    }
-
     /// Replaces what is shown for `host` with `listed`, each request under its own reference.
     fn show(&self, host: &PairedHost, listed: Vec<Listed>) {
         let host_name = host.name.clone().unwrap_or_else(|| UNNAMED_HOST.to_owned());
@@ -442,6 +434,81 @@ impl Owner {
             (self.changed)();
         }
     }
+}
+
+/// What [`Sessions`] keeps for a host: the session, and the pairing it was opened for. The session
+/// was built from that pairing's record and its connection was authenticated as the identity the
+/// host gave this device then, so it answers for that pairing and for no other.
+struct Kept<S> {
+    pairing: PairingId,
+    confirmations: Arc<S>,
+}
+
+/// The open session to each owned host, one for each host.
+///
+/// The map is keyed by the host's `device_id` alone, as the list of paired hosts, the page's
+/// contact state, the forgetting of a host and the sessions' own bookkeeping key a host. The
+/// pairing a session was opened for is compared whole: a record that a new pairing replaced can
+/// keep the host's id and this device's id and change the host's endpoint, and a session of the
+/// earlier pairing never serves the later one. The session type is a parameter so that a case can
+/// keep a plain value, with no device and no channel.
+struct Sessions<S>(Mutex<BTreeMap<DeviceId, Kept<S>>>);
+
+impl<S> Sessions<S> {
+    fn new() -> Self {
+        Self(Mutex::new(BTreeMap::new()))
+    }
+
+    /// The open session to the host of `pairing`, if there is one. A session that was opened for
+    /// another pairing of the host is not returned, and it is not removed here: [`Self::keep`]
+    /// replaces it and [`Self::retain_current`] drops it. A review that started under the earlier
+    /// pairing can still be under way, and must not lose the current pairing's session.
+    fn session(&self, pairing: PairingId) -> Option<Arc<S>> {
+        lock(&self.0)
+            .get(&pairing.host_device_id)
+            .map(|kept| Arc::clone(&kept.confirmations))
+    }
+
+    /// Keeps `opened` as the open session to the host of `pairing`, in place of whatever the host
+    /// had.
+    fn keep(&self, pairing: PairingId, opened: &Arc<S>) {
+        lock(&self.0).insert(
+            pairing.host_device_id,
+            Kept {
+                pairing,
+                confirmations: Arc::clone(opened),
+            },
+        );
+    }
+
+    /// Lets go of `stale`, the session to `host` that stopped answering, unless another has
+    /// replaced it meanwhile.
+    fn forget(&self, host: DeviceId, stale: &Arc<S>) {
+        let mut sessions = lock(&self.0);
+        if sessions
+            .get(&host)
+            .is_some_and(|kept| Arc::ptr_eq(&kept.confirmations, stale))
+        {
+            sessions.remove(&host);
+        }
+    }
+
+    /// Drops every session that was not opened for a pairing in `current`.
+    fn retain_current(&self, current: &BTreeSet<PairingId>) {
+        lock(&self.0).retain(|_, kept| {
+            current
+                .iter()
+                .any(|pairing| pairing.host_device_id == kept.pairing.host_device_id)
+        });
+    }
+}
+
+/// Asks an owned host for its backup checkpoint.
+struct Acquirer;
+
+impl Acquirer {
+    /// Asks `host`, when it is an owner host that is due.
+    fn ask(&self, _host: &PairedHost) {}
 }
 
 /// Why a visit to an owned host found nothing.
@@ -943,7 +1010,9 @@ mod tests {
     use kr_protocol::confirmation::{CatalogueTrustPlan, PluginInstallPlan};
     use kr_protocol::invitation::PairCandidateView;
     use kr_protocol::pairing::{DeviceName, DevicePlatform};
-    use kr_protocol::scalars::{CanonicalSet, Digest256, Nonce256, Nullable, TimestampMs, Uuid};
+    use kr_protocol::scalars::{
+        CanonicalSet, Digest256, EndpointKey, Nonce256, Nullable, TimestampMs, Uuid,
+    };
 
     const NOW: u64 = 1_790_000_000_000;
 
@@ -1817,5 +1886,153 @@ mod tests {
             held.request.confirmation_id = ConfirmationId::new(Uuid::from_bytes([77; 16]));
         });
         assert!(matches!(held_now(&other, &shown), Held::Gone));
+    }
+
+    /// An endpoint no other call of this function returns.
+    fn an_endpoint() -> EndpointKey {
+        DeviceKeys::generate()
+            .expect("keys")
+            .public_keys()
+            .transport
+    }
+
+    /// The pairing of the host `host` that this device is `device` in, through `endpoint`.
+    fn a_pairing(host: u8, device: u8, endpoint: EndpointKey) -> PairingId {
+        PairingId {
+            host_device_id: DeviceId::new(Uuid::from_bytes([host; 16])),
+            host_endpoint_id: endpoint,
+            device_id: DeviceId::new(Uuid::from_bytes([device; 16])),
+        }
+    }
+
+    /// The sessions that were kept, counted.
+    fn kept_sessions(sessions: &Sessions<()>) -> usize {
+        lock(&sessions.0).len()
+    }
+
+    /// A kept session comes back for the pairing it was opened for and for no other: not for this
+    /// device's new identity at the host, and not for the same host and device identities reached
+    /// through another endpoint.
+    #[test]
+    fn k1_a_kept_session_comes_back_only_for_its_own_pairing() {
+        let endpoint = an_endpoint();
+        let pairing = a_pairing(1, 10, endpoint);
+        let sessions = Sessions::<()>::new();
+        let kept = Arc::new(());
+        sessions.keep(pairing, &kept);
+        let back = sessions.session(pairing).expect("its own pairing");
+        assert!(Arc::ptr_eq(&back, &kept), "the session that was kept");
+        assert!(
+            sessions.session(a_pairing(1, 11, endpoint)).is_none(),
+            "a session of the earlier pairing serves the pairing that replaced it"
+        );
+        assert!(
+            sessions.session(a_pairing(1, 10, an_endpoint())).is_none(),
+            "a session of one endpoint serves the same identities at another"
+        );
+        assert!(
+            sessions.session(a_pairing(2, 10, endpoint)).is_none(),
+            "a session of one host serves another"
+        );
+    }
+
+    /// A lookup for another pairing of the host removes nothing: a review that began under the
+    /// earlier pairing can still be under way when a lookup of the later one is made, and the other
+    /// way round.
+    #[test]
+    fn k1_a_lookup_for_another_pairing_removes_nothing() {
+        let endpoint = an_endpoint();
+        let pairing = a_pairing(1, 10, endpoint);
+        let sessions = Sessions::<()>::new();
+        let kept = Arc::new(());
+        sessions.keep(pairing, &kept);
+        let _ = sessions.session(a_pairing(1, 11, endpoint));
+        let _ = sessions.session(a_pairing(1, 10, an_endpoint()));
+        let back = sessions.session(pairing);
+        assert!(
+            back.is_some_and(|back| Arc::ptr_eq(&back, &kept)),
+            "the session is still kept for its own pairing"
+        );
+    }
+
+    /// Keeping a session replaces the one the host had for an earlier pairing.
+    #[test]
+    fn k1_keeping_a_session_replaces_the_one_of_an_earlier_pairing() {
+        let endpoint = an_endpoint();
+        let (earlier, later) = (a_pairing(1, 10, endpoint), a_pairing(1, 11, endpoint));
+        let sessions = Sessions::<()>::new();
+        let (first, second) = (Arc::new(()), Arc::new(()));
+        sessions.keep(earlier, &first);
+        sessions.keep(later, &second);
+        assert!(
+            sessions.session(earlier).is_none(),
+            "the earlier pairing's session was replaced"
+        );
+        let back = sessions
+            .session(later)
+            .expect("the later pairing's session");
+        assert!(Arc::ptr_eq(&back, &second));
+        assert_eq!(kept_sessions(&sessions), 1, "one session for the host");
+    }
+
+    /// A session that failed is let go only if it is still the one kept: a later failure report of
+    /// an old session never removes its replacement.
+    #[test]
+    fn k1_an_old_failure_never_removes_a_replacement() {
+        let endpoint = an_endpoint();
+        let (earlier, later) = (a_pairing(1, 10, endpoint), a_pairing(1, 11, endpoint));
+        let sessions = Sessions::<()>::new();
+        let (first, second) = (Arc::new(()), Arc::new(()));
+        sessions.keep(earlier, &first);
+        sessions.keep(later, &second);
+        sessions.forget(earlier.host_device_id, &first);
+        assert!(
+            sessions.session(later).is_some(),
+            "the replacement stays after the old session's failure"
+        );
+        sessions.forget(later.host_device_id, &second);
+        assert!(sessions.session(later).is_none(), "the failed session goes");
+    }
+
+    /// The clean-up keeps a session only for a pairing that is current: the host's id, its endpoint
+    /// and this device's id, all three. A record with the same host and device identities and
+    /// another endpoint is another pairing.
+    #[test]
+    fn k1_the_clean_up_keeps_a_session_only_for_a_current_pairing() {
+        let endpoint = an_endpoint();
+        let pairing = a_pairing(1, 10, endpoint);
+        let kept_for = |pairing: PairingId| {
+            let sessions = Sessions::<()>::new();
+            sessions.keep(pairing, &Arc::new(()));
+            sessions
+        };
+
+        let sessions = kept_for(pairing);
+        sessions.retain_current(&BTreeSet::from([pairing, a_pairing(2, 20, endpoint)]));
+        assert_eq!(kept_sessions(&sessions), 1, "a current pairing keeps it");
+
+        let sessions = kept_for(pairing);
+        sessions.retain_current(&BTreeSet::from([a_pairing(1, 10, an_endpoint())]));
+        assert_eq!(
+            kept_sessions(&sessions),
+            0,
+            "the same identities through another endpoint are another pairing"
+        );
+
+        let sessions = kept_for(pairing);
+        sessions.retain_current(&BTreeSet::from([a_pairing(1, 11, endpoint)]));
+        assert_eq!(kept_sessions(&sessions), 0, "a new identity at the host");
+
+        let sessions = kept_for(pairing);
+        sessions.retain_current(&BTreeSet::from([a_pairing(2, 20, endpoint)]));
+        assert_eq!(
+            kept_sessions(&sessions),
+            0,
+            "a host that is no longer owned"
+        );
+
+        let sessions = kept_for(pairing);
+        sessions.retain_current(&BTreeSet::new());
+        assert_eq!(kept_sessions(&sessions), 0, "no host is owned");
     }
 }

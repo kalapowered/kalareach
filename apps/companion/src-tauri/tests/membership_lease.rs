@@ -83,6 +83,7 @@ use std::time::Duration;
 
 use companion_tauri::account::carrier::{Boxed, Carrier, Ending, Plan, Unavailable};
 use companion_tauri::account::{Account, AccountSlot};
+use companion_tauri::acquisition::Rates;
 use companion_tauri::inbox::testing::HostInboxState;
 use companion_tauri::inbox::{HostInbox, InboxDesk};
 use companion_tauri::lease::LeaseDesk;
@@ -2595,7 +2596,12 @@ async fn an_owner_that_cannot_get_its_lease_is_shown_why_and_is_not_out_of_conta
     let control = LinkControl::new();
     control.fail_presentation(Some(LeaseStop::SignIn));
     let device = support::owner_device_governed(&owned, &keys, data.path(), &control);
-    let watcher = Owner::new(Arc::clone(&device), Arc::new(NoOwner), || {});
+    let watcher = Owner::with_rates(
+        Arc::clone(&device),
+        Arc::new(NoOwner),
+        Rates::PRODUCT,
+        || {},
+    );
     watcher.start();
 
     // The screen shows the host out of contact until the watcher's first visit has found it reached.
