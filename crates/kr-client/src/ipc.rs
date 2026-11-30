@@ -302,8 +302,15 @@ impl IpcTransport {
             // is dropped with the failed write, and from this moment no frame can be written.
             Err(error) if says_the_peer_has_gone(&error) => {
                 self.write_lost.store(true, Ordering::Release);
+                let took_nothing = lent.half.as_ref().is_some_and(|half| !half.has_sent_any());
                 lent.half.take();
-                return Err(error);
+                // A bounded write that the peer refused at its first byte has sent nothing, and
+                // says so; an unbounded one, and one that sent part, fails.
+                return if limit.is_some() && took_nothing {
+                    Ok(SendOutcome::NoneWent)
+                } else {
+                    Err(error)
+                };
             }
             // Any other failure is left to `Lent`, which closes the connection when part of the
             // frame went: nothing else would end a connection that holds the start of a frame.
@@ -825,6 +832,34 @@ mod tests {
             [RequestId::new(7), RequestId::new(0)],
             "every frame the peer sent before it went is read"
         );
+    }
+
+    /// A bounded write to a peer that has gone before the first byte of the frame went sends
+    /// nothing, and says so: the connection stands for its reader, and nothing can be written any
+    /// more. The unbounded write of the same frame fails, as it did.
+    #[tokio::test]
+    async fn a_bounded_write_to_a_peer_that_has_gone_before_a_byte_went_sends_nothing() {
+        let (transport, peer_reader, peer_writer, _tree) = over_a_raw_connection().await;
+        drop((peer_reader, peer_writer));
+        let frame = request(1, 16);
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(8),
+            transport.send_before(&frame, Instant::now() + Duration::from_secs(60), &|| true),
+        )
+        .await
+        .expect("[wait] the write ended");
+        assert!(
+            matches!(outcome, Ok(SendOutcome::NoneWent)),
+            "a write the peer refused at its first byte sent something: {outcome:?}"
+        );
+        assert!(
+            !transport.is_closed(),
+            "the connection stands for its reader"
+        );
+        assert!(!transport.can_send(), "nothing can be written any more");
+        let unbounded = transport.send(&frame).await;
+        assert!(unbounded.is_err(), "{unbounded:?}");
     }
 
     /// The case that needs a socket which takes part of a frame of 900,000 bytes from a peer that
