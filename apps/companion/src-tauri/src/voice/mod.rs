@@ -120,9 +120,10 @@ pub struct Timings {
     /// it.
     pub final_status_beat: Duration,
     /// How long, from its start, the look for the host's final status of a call may take, whatever
-    /// a request is doing then. With the reconnection and the stop, each within `host_within`, the
-    /// longest a call takes to end at the host is about 80 seconds, and about 100 with the
-    /// collection of the host's news that follows, within `host_within` again.
+    /// a request is doing then. With the first write of the stop, the reconnection and the stop,
+    /// each within its own bound, the longest a call takes to end at the host is about 85 seconds,
+    /// and about 105 with the collection of the host's news that follows, within `host_within`
+    /// again.
     pub final_status_within: Duration,
 }
 
@@ -1980,11 +1981,14 @@ impl Calls {
                 if !left_to_host && until_ms <= now_ms() {
                     continue;
                 }
+                // One attempt on the connection that was reached; what cannot be sent stays owed
+                // and is asked at the next reach.
                 let end = host::revoke(
                     &session,
                     environment,
                     voice_session_id,
                     shared.timings.host_within,
+                    shared.timings.stop_write_within,
                 )
                 .await;
                 // Only a revocation done, or a host that holds no such call, settles a revocation:
@@ -2118,13 +2122,10 @@ impl Calls {
             }));
         };
         let host = reach.in_use()?;
-        let end = host::revoke(
-            &host.session,
-            host.environment_id,
-            voice_session_id,
-            shared.timings.host_within,
-        )
-        .await;
+        let end = host::revoke_at_host(reach, &host, voice_session_id, shared.timings)
+            .await
+            .asked
+            .end;
         // A host that revoked the grant, or holds no such call, settles what this device owed it
         // for that call.
         if end.settles() {

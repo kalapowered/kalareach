@@ -728,23 +728,23 @@ async fn a_stop_is_not_told_as_refused_when_the_host_refused_the_connection() {
     use kr_protocol::error::ErrorCode;
 
     let environment = EnvironmentId::new(kr_protocol::scalars::Uuid::from_bytes([7; 16]));
-    let within = Duration::from_secs(5);
+    let (within, write_within) = (Duration::from_secs(5), Duration::from_secs(5));
     for code in [ErrorCode::PermissionDenied, ErrorCode::ResourceUnavailable] {
         let session = refused_session(code).await;
-        let asked = revoke_over(&session, environment, voice_session(), within).await;
+        let asked = revoke_over(&session, environment, voice_session(), within, write_within).await;
         assert!(
             matches!(asked.end, HostEnd::NotTold { .. }),
             "the host refused the connection with {code:?}"
         );
     }
     let session = answering_session(ErrorCode::UnknownSession);
-    let asked = revoke_over(&session, environment, voice_session(), within).await;
+    let asked = revoke_over(&session, environment, voice_session(), within, write_within).await;
     assert!(
         matches!(asked.end, HostEnd::NotHeld { .. }),
         "the host holds no such session"
     );
     let session = answering_session(ErrorCode::PermissionDenied);
-    let asked = revoke_over(&session, environment, voice_session(), within).await;
+    let asked = revoke_over(&session, environment, voice_session(), within, write_within).await;
     assert!(
         matches!(asked.end, HostEnd::Refused { .. }),
         "the host refused the stop"

@@ -23,6 +23,7 @@ use kr_protocol::voice::{VoiceDelegateParams, VoiceDelegateResult};
 use tauri::{AppHandle, Manager as _, Runtime};
 use tokio::time::Instant;
 
+use super::Timings;
 use super::delegation::{Cause, usable};
 use super::host_control::Settling;
 use super::view::HostEnd;
@@ -56,8 +57,9 @@ pub trait HostReach: Send + Sync + 'static {
     /// started against.
     fn in_use(&self) -> Result<CallHost>;
 
-    /// A connection to `host` that is open now: the one in use when it is that host's, and
-    /// another connection otherwise. A connection that is `avoiding` is not returned.
+    /// A connection to `host` that a frame can be written on now: the one in use when it is that
+    /// host's and a frame can be written on it, and another connection otherwise. A connection that
+    /// is `avoiding` is not returned.
     fn session_to<'a>(
         &'a self,
         host: &'a PairedHost,
@@ -105,20 +107,12 @@ impl<R: Runtime> AppReach<R> {
     }
 }
 
-/// Whether a connection has ended.
-pub(super) async fn has_ended(session: &Session) -> bool {
-    tokio::time::timeout(Duration::ZERO, session.closed())
-        .await
-        .is_ok()
-}
-
 /// Whether a call may hand its request to `current`, a connection to its host: it is not the one
 /// that is avoided, and a frame can still be written on it.
 ///
 /// A connection can have lost its writing side before it has ended: the host closed it, or a frame
 /// that was cut short ended it here, and the reader has not read to its end yet. A request given to
 /// such a connection is refused as not sent, so it is not handed back for one.
-#[cfg(test)]
 pub(super) fn reusable(current: &Arc<Session>, avoiding: Option<&Arc<Session>>) -> bool {
     avoiding.is_none_or(|avoided| !Arc::ptr_eq(avoided, current)) && current.can_write()
 }
@@ -150,8 +144,7 @@ impl<R: Runtime> HostReach for AppReach<R> {
                 && current.host_device_id == host.host_device_id
             {
                 let session = connection.session();
-                let other = avoiding.is_none_or(|avoided| !Arc::ptr_eq(avoided, &session));
-                if other && !has_ended(&session).await {
+                if reusable(&session, avoiding) {
                     return Ok(session);
                 }
             }
@@ -209,32 +202,63 @@ impl<R: Runtime> HostReach for AppReach<R> {
 /// to stop is not admitted, when its window has expired or when its grants cannot be read, and the
 /// grant is then still live. So such a refusal leaves the revocation owed, until the moment the
 /// grant ends by itself.
+///
+/// The stop is given `write_within` to be written to `session`, and the host `within`, from the
+/// start, to answer it.
 pub async fn revoke(
     session: &Arc<Session>,
     environment_id: EnvironmentId,
     voice_session_id: VoiceSessionId,
     within: Duration,
+    write_within: Duration,
 ) -> HostEnd {
-    revoke_over(session, environment_id, voice_session_id, within)
-        .await
-        .end
+    revoke_over(
+        session,
+        environment_id,
+        voice_session_id,
+        within,
+        write_within,
+    )
+    .await
+    .end
 }
 
 /// What a stop asked of the host came to.
 pub(super) struct Asked {
     /// What came of it.
     pub end: HostEnd,
-    /// Whether the stop may have reached the host. A request that was not composed did not; one
-    /// that was written, or may have been, did, whatever came back.
+    /// Whether the stop may have reached the host. A request that was not composed, or that none of
+    /// went, did not; one that was written, or may have been, did, whatever came back.
     pub may_have_reached: bool,
 }
 
+/// Whether the client says that no byte of a request left this device. Any other failure leaves
+/// open that the host read it.
+pub(super) const fn sent_nothing(error: &ClientError) -> bool {
+    matches!(
+        error,
+        ClientError::Withheld
+            | ClientError::Misdirected { .. }
+            | ClientError::OtherHost
+            | ClientError::StillAccounting
+            | ClientError::NoActionWindow
+            | ClientError::TooManyOutstandingMutations { .. }
+            | ClientError::TooManyUnresolvedActions { .. }
+    )
+}
+
 /// [`revoke`], and whether the stop may have reached the host.
+///
+/// A stop whose frame the connection's writer does not take within `write_within`, or that the
+/// connection can take no frame of, is taken back, and none of it reached the host. A stop whose
+/// frame was begun when that time ran out is cut, and the connection ends with it: it is not taken
+/// back, and it may have reached the host.
 pub(super) async fn revoke_over(
     session: &Arc<Session>,
     environment_id: EnvironmentId,
     voice_session_id: VoiceSessionId,
     within: Duration,
+    write_within: Duration,
 ) -> Asked {
     let params = kr_protocol::voice::VoiceStopParams { voice_session_id };
     // Each stop is an action of its own, under an identity this function owns: one that is dropped
@@ -265,7 +289,9 @@ pub(super) async fn revoke_over(
     };
     let mut settling = Settling::new(Arc::clone(session), action_id);
     let asking = async {
-        let sent = session.send(&composed).await;
+        let sent = session
+            .send_before(&composed, Instant::now() + write_within, &|| true)
+            .await;
         settling.settle().await;
         sent
     };
@@ -291,6 +317,16 @@ pub(super) async fn revoke_over(
         Ok(Err(error)) if Unopened::of_connection(session, &error).is_some() => HostEnd::NotTold {
             words: error.to_string(),
         },
+        // None of the frame went: the host was not told, and the stop can be sent on another
+        // connection.
+        Ok(Err(error)) if sent_nothing(&error) => {
+            return Asked {
+                end: HostEnd::NotTold {
+                    words: error.to_string(),
+                },
+                may_have_reached: false,
+            };
+        }
         Ok(Err(kr_client::ClientError::Host(error))) => {
             if error.code == kr_protocol::error::ErrorCode::UnknownSession {
                 HostEnd::NotHeld {
@@ -309,6 +345,129 @@ pub(super) async fn revoke_over(
     Asked {
         end,
         may_have_reached: true,
+    }
+}
+
+/// What a stop of a call asked of its host came to, and the connection that carried it.
+pub(super) struct StopOver {
+    /// What came of the stop.
+    pub asked: Asked,
+    /// The connection the stop was last offered to: none when no connection could be had for it.
+    pub session: Option<Arc<Session>>,
+}
+
+impl StopOver {
+    /// A stop for which no connection to the host could be had, so that none of it went.
+    fn not_reached(words: String) -> Self {
+        Self {
+            asked: Asked {
+                end: HostEnd::NotTold { words },
+                may_have_reached: false,
+            },
+            session: None,
+        }
+    }
+}
+
+/// Asks the host of the call `host` to revoke the grant of the voice session `voice_session_id`:
+/// over the connection the call holds while a frame can be written on it, and over another
+/// connection to the host when it cannot.
+///
+/// A stop none of which went on the connection the call holds (its writer took no frame within
+/// `Timings::stop_write_within`, or the connection could take none) is sent once more, on another
+/// connection to the host, and on no more than that one. A stop that may have been written is never
+/// sent again, whatever connection could carry it: the host may have carried it out, and the
+/// revocation that stays owed is asked again at each reach. A stop none of which went on a
+/// connection opened for it, because the one the call holds could write no more, is not sent again
+/// either: it ends not sent, with the revocation owed.
+pub(super) async fn revoke_at_host(
+    reach: &dyn HostReach,
+    host: &CallHost,
+    voice_session_id: VoiceSessionId,
+    timings: Timings,
+) -> StopOver {
+    let asked_on = |session| {
+        revoke_over(
+            session,
+            host.environment_id,
+            voice_session_id,
+            timings.host_within,
+            timings.stop_write_within,
+        )
+    };
+    let held = reusable(&host.session, None);
+    let first = if held {
+        Arc::clone(&host.session)
+    } else {
+        match another_connection(reach, host, timings.host_within).await {
+            Ok(session) => session,
+            Err(words) => return StopOver::not_reached(words),
+        }
+    };
+    let asked = asked_on(&first).await;
+    if asked.may_have_reached || !held {
+        return StopOver {
+            asked,
+            session: Some(first),
+        };
+    }
+    match another_connection(reach, host, timings.host_within).await {
+        Ok(second) => StopOver {
+            asked: asked_on(&second).await,
+            session: Some(second),
+        },
+        Err(words) => StopOver::not_reached(words),
+    }
+}
+
+/// A connection to the host of `host` other than the one the call holds, or the words that say it
+/// was not opened.
+async fn another_connection(
+    reach: &dyn HostReach,
+    host: &CallHost,
+    within: Duration,
+) -> std::result::Result<Arc<Session>, String> {
+    match tokio::time::timeout(within, reach.session_to(&host.paired, Some(&host.session))).await {
+        Ok(Ok(session)) => Ok(session),
+        Ok(Err(unopened)) => Err(not_reached_words(&unopened)),
+        Err(_) => Err("The host could not be reached in time.".to_owned()),
+    }
+}
+
+/// What a person is told when a connection to the host was not opened to stop the call, by the
+/// cause: a host that did not answer is not reached, a host that has no room for this computer's
+/// connection, or a computer that holds as many as it keeps, says so, and a refusal is the host's
+/// own word, naming the request it refused. A refusal of the connection itself asked the host
+/// nothing: this device may have been unable to give it the lease it needs, so the words say that
+/// the connection was not opened and not that the host refused it. The words are a sentence, ending
+/// in a full stop, since a problem adds its own sentence after them.
+pub(super) fn not_reached_words(unopened: &Unopened) -> String {
+    let mut words = told_by_cause(unopened);
+    if !words.ends_with('.') {
+        words.push('.');
+    }
+    words
+}
+
+fn told_by_cause(unopened: &Unopened) -> String {
+    match unopened {
+        Unopened::Unreached(error) => format!("The host could not be reached: {}", error.message),
+        Unopened::HostFull => "The host cannot take another connection from this computer just \
+                               now."
+            .to_owned(),
+        Unopened::BudgetFull => "This computer already holds as many connections to this host as \
+                                 it keeps at once."
+            .to_owned(),
+        Unopened::Refused(asked, error) => match asked.request() {
+            Some(request) => format!("The host refused to {request}: {}", error.message),
+            None => format!(
+                "The connection to the host was not opened: {}",
+                error.message
+            ),
+        },
+        Unopened::NotAdmitted(words) => {
+            format!("The connection to the host was not opened: {words}")
+        }
     }
 }
 

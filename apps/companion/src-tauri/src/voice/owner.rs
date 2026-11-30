@@ -73,8 +73,8 @@ use super::advice::MuteAdvice;
 use super::cause::{Cause, HOST_FOUND_CLOSED, HOST_SILENT_SETTLED, unsettled_words};
 use super::delegation::{Cause as Why, Frozen, Gate, Record, Told};
 use super::host::{
-    CallHost, Delivered, Exchange, Handover, HostReach, Pairing, ask_again, hand_over, has_ended,
-    revoke_over,
+    CallHost, Delivered, Exchange, Handover, HostReach, Pairing, StopOver, ask_again, hand_over,
+    not_reached_words, revoke_at_host, sent_nothing,
 };
 use super::host_control::{
     CloseEvidence, CloseWord, ContextQueued, HostControl, HostEnding, HostLimits, HostNews,
@@ -3497,21 +3497,6 @@ fn is_hold_refusal(error: &ClientError) -> bool {
         if refusal.code == kr_protocol::error::ErrorCode::DraftConflict)
 }
 
-/// Whether the client says that no byte of the start left this device. Any other failure leaves
-/// open that the host read it.
-const fn sent_nothing(error: &ClientError) -> bool {
-    matches!(
-        error,
-        ClientError::Withheld
-            | ClientError::Misdirected { .. }
-            | ClientError::OtherHost
-            | ClientError::StillAccounting
-            | ClientError::NoActionWindow
-            | ClientError::TooManyOutstandingMutations { .. }
-            | ClientError::TooManyUnresolvedActions { .. }
-    )
-}
-
 /// How far from the clock this device's idea of the moment a call closes may be, in milliseconds.
 const MAX_CLOCK_SKEW_MS: u64 = 120_000;
 
@@ -3527,7 +3512,7 @@ pub(super) struct Stopped {
     /// The host's answer, or why there was none.
     pub end: HostEnd,
     /// Whether the stop may have reached the host: it was written, or may have been. A stop whose
-    /// connection was not opened or whose request was not composed never did.
+    /// connection was not opened, whose request was not composed, or none of which went never did.
     pub may_have_reached: bool,
 }
 
@@ -3539,9 +3524,13 @@ pub(super) struct Stopped {
 /// close can stay unknown, and a call the voice service controls is never asked about: the host has
 /// no final status for it.
 ///
-/// The longest this takes is the connection's reconnection, the stop, and the look, each within its
-/// own bound: about 80 seconds with the bounds the device keeps. The collection of the host's news
-/// that follows, within `host_within` again, makes the longest end about 100 seconds.
+/// The stop goes over the connection the call holds and, when none of it went there, once on
+/// another, as [`revoke_at_host`] says.
+///
+/// The longest this takes is the first write of the stop, the connection's reconnection, the stop,
+/// and the look, each within its own bound: about 85 seconds with the bounds the device keeps. The
+/// collection of the host's news that follows, within `host_within` again, makes the longest end
+/// about 105 seconds.
 pub(super) async fn stop_and_read(
     reach: &Arc<dyn HostReach>,
     host: &CallHost,
@@ -3550,31 +3539,8 @@ pub(super) async fn stop_and_read(
     host_controlled: bool,
     evidence: &CloseEvidence,
 ) -> Stopped {
-    let not_sent = |words| Stopped {
-        end: HostEnd::NotTold { words },
-        may_have_reached: false,
-    };
-    let session = if has_ended(&host.session).await {
-        match tokio::time::timeout(
-            timings.host_within,
-            reach.session_to(&host.paired, Some(&host.session)),
-        )
-        .await
-        {
-            Ok(Ok(session)) => session,
-            Ok(Err(unopened)) => return not_sent(not_reached_words(&unopened)),
-            Err(_) => return not_sent("The host could not be reached in time.".to_owned()),
-        }
-    } else {
-        Arc::clone(&host.session)
-    };
-    let asked = revoke_over(
-        &session,
-        host.environment_id,
-        voice_session_id,
-        timings.host_within,
-    )
-    .await;
+    let StopOver { asked, session } =
+        revoke_at_host(reach.as_ref(), host, voice_session_id, timings).await;
     let may_hold_the_word = matches!(
         asked.end,
         HostEnd::NotHeld { .. }
@@ -3583,7 +3549,11 @@ pub(super) async fn stop_and_read(
                 ..
             }
     );
-    if host_controlled && may_hold_the_word && evidence.get().is_none() {
+    if host_controlled
+        && may_hold_the_word
+        && evidence.get().is_none()
+        && let Some(session) = session
+    {
         let link = SessionLink::new(session, host.environment_id);
         final_close_word(
             &link,
@@ -3600,43 +3570,6 @@ pub(super) async fn stop_and_read(
     Stopped {
         end: asked.end,
         may_have_reached: asked.may_have_reached,
-    }
-}
-
-/// What a person is told when a connection to the host was not opened to stop the call, by the
-/// cause: a host that did not answer is not reached, a host that has no room for this computer's
-/// connection, or a computer that holds as many as it keeps, says so, and a refusal is the host's
-/// own word, naming the request it refused. A refusal of the connection itself asked the host
-/// nothing: this device may have been unable to give it the lease it needs, so the words say that
-/// the connection was not opened and not that the host refused it. The words are a sentence, ending
-/// in a full stop, since a problem adds its own sentence after them.
-fn not_reached_words(unopened: &Unopened) -> String {
-    let mut words = told_by_cause(unopened);
-    if !words.ends_with('.') {
-        words.push('.');
-    }
-    words
-}
-
-fn told_by_cause(unopened: &Unopened) -> String {
-    match unopened {
-        Unopened::Unreached(error) => format!("The host could not be reached: {}", error.message),
-        Unopened::HostFull => "The host cannot take another connection from this computer just \
-                               now."
-            .to_owned(),
-        Unopened::BudgetFull => "This computer already holds as many connections to this host as \
-                                 it keeps at once."
-            .to_owned(),
-        Unopened::Refused(asked, error) => match asked.request() {
-            Some(request) => format!("The host refused to {request}: {}", error.message),
-            None => format!(
-                "The connection to the host was not opened: {}",
-                error.message
-            ),
-        },
-        Unopened::NotAdmitted(words) => {
-            format!("The connection to the host was not opened: {words}")
-        }
     }
 }
 
