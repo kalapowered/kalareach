@@ -3245,6 +3245,63 @@ fn the_ios_job_runs_the_session_packages_unit_tests_and_keeps_their_results() {
     );
 }
 
+/// The shell-packages job builds the zsh, bash and fish packages, and then runs the release tool's
+/// cases over them: an ordinary run has no package, so it leaves out the cases that build a tree
+/// of this checkout's packages, sign it and check it. The step runs the manual workflow's own
+/// command, whole, so that the plan's entry for those cases names a line the gate runs. It stands
+/// after every step that builds a package, runs whenever the steps before it passed, and has a
+/// limit of its own.
+#[test]
+fn the_shell_packages_job_runs_the_release_trees_ignored_cases_after_it_builds_the_packages() {
+    const COMMAND: &str =
+        "cargo test --locked -p kr-release --test release_tree -- --include-ignored";
+    let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
+        .expect("the landing workflow");
+    let packages = job(&workflow, "shell-packages");
+    assert!(
+        !is_disabled(&header(&packages)),
+        "the shell-packages job is disabled"
+    );
+    assert_eq!(
+        job_condition(&packages),
+        None,
+        "the shell-packages job has a condition of its own"
+    );
+    let steps = steps_of(&packages);
+    let running: Vec<usize> = (0..steps.len())
+        .filter(|&at| steps[at].lines().any(|line| line.trim() == COMMAND))
+        .collect();
+    assert_eq!(
+        running.len(),
+        1,
+        "the shell-packages job has {} steps with the line `{COMMAND}`, not one",
+        running.len()
+    );
+    let ran = running[0];
+    let step = &steps[ran];
+    assert!(
+        !is_disabled(step),
+        "the step that runs the release tree's cases is disabled"
+    );
+    assert_eq!(
+        step_condition(step),
+        None,
+        "the step that runs the release tree's cases has a condition of its own, and does not run whenever the steps before it passed"
+    );
+    assert!(
+        value_at(step, 8, "timeout-minutes").is_some(),
+        "the step that runs the release tree's cases has no limit"
+    );
+    let built = steps.iter().rposition(|step| {
+        step.lines()
+            .any(|line| starts(line, "scripts/build-shells.sh"))
+    });
+    assert!(
+        built.is_some_and(|built| built < ran),
+        "the step that runs the release tree's cases stands at {ran}, and a step that builds the packages stands at {built:?}: the cases run before the packages are built"
+    );
+}
+
 /// The names of the jobs of a workflow, in the order they are written.
 fn job_names(workflow: &str) -> Vec<String> {
     let mut in_jobs = false;
