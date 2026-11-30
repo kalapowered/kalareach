@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use kr_client::services::matrix::reader::{MatrixReader, Pace, Parts, Seen, Wall};
-use kr_client::services::matrix::{self, Pins, record};
+use kr_client::services::matrix::reader::{MatrixReader, Observed, Pace, Parts, Seen, Wall};
+use kr_client::services::matrix::{self, Pins, Unread, record};
 use kr_client::services::{ServiceFuture, ServiceHeader, ServiceHttp, ServiceHttpAnswer};
 use kr_crypto::keys::AuthorisationKeyPair;
 use kr_protocol::hello::{PACKAGE_VERSION, PackageVersion};
@@ -452,6 +452,45 @@ fn the_kept_copy_gates_the_first_request_only_when_it_verifies() {
         "a kept copy signed by a key that is not pinned is no copy, and gates nothing"
     );
     assert!(reader.view().is_none(), "it is not held as one either");
+}
+
+/// KR-REQ-17.46: the report that `kr doctor` is made from carries the held copy, what the last read
+/// met and the route error of the gate together: a skew that a verified copy holds still gates after
+/// a read that failed, and the report says why that read failed.
+#[tokio::test]
+async fn the_report_carries_the_held_skew_the_gate_and_the_failure_of_the_last_read_together() {
+    let rig = Rig::publishing(&supporting("7"));
+    let origin = rig.web.origin().to_owned();
+    record::File::in_dir(rig.folder.path())
+        .write(&kept_by_this_build(&skewing("7"), &rig.key, &origin))
+        .expect("the copy is kept");
+    rig.web.withdraw_release_matrix();
+    let reader = rig.reader(Arc::clone(&rig.web) as _);
+    let report = reader.report();
+    assert!(
+        report.view.is_some_and(|view| view.gates()) && report.closed.is_some(),
+        "the kept skew decides before any read"
+    );
+    assert_eq!(report.observed, Observed::default(), "nothing was read yet");
+
+    let mut passes = reader.passes();
+    let (wall, mut source) = source_for(1);
+    reader.run(wall);
+    tokio::select! {
+        _ = passes.changed() => {}
+        _ = source.gone.changed() => {}
+    }
+    let report = reader.report();
+    assert!(
+        report.view.is_some_and(|view| view.gates()) && report.closed.is_some(),
+        "a read that failed leaves the held skew deciding"
+    );
+    assert_eq!(
+        report.observed.unread,
+        Some(Unread::NoMatrix),
+        "and the report says what the read met"
+    );
+    assert_eq!(report.observed.refused, None);
 }
 
 /// KR-REQ-17.46: the file never holds a copy the reader then refuses to read. The largest reply the

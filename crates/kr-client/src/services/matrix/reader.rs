@@ -41,7 +41,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::record::File;
-use super::{HeldMatrix, Pins, Refusal, ReleaseGate, Unread, View, fetch};
+use super::{HeldMatrix, Pins, Refusal, ReleaseGate, RouteError, Unread, View, fetch};
 use crate::services::ServiceHttp;
 
 /// How long the matrix is read and kept between two reads when nothing failed.
@@ -97,6 +97,17 @@ pub struct Observed {
     pub refused: Option<Refusal>,
     /// Whether the kept copy could not be written.
     pub save_failed: bool,
+}
+
+/// What a report on the reader is made of, read together: the held copy, what the last reads met,
+/// and the route error the gate gives.
+pub struct Report {
+    /// What the held copy says of this build.
+    pub view: Option<View>,
+    /// What the last reads met.
+    pub observed: Observed,
+    /// The route error, when the gate is closed.
+    pub closed: Option<RouteError>,
 }
 
 /// What the reader holds and has met at the end of a read.
@@ -288,10 +299,23 @@ impl MatrixReader {
             .view(self.shared.origin.as_str(), self.shared.build)
     }
 
-    /// What the last reads met.
+    /// The held copy, what the last reads met and the gate's route error, as one report.
+    ///
+    /// A read clears the failure of the one before it, and then accepts a copy, so the lock on what
+    /// the reads met is held while the gate is read: no read can accept a copy between the failure
+    /// the report carries and the gate beside it.
     #[must_use]
-    pub fn observed(&self) -> Observed {
-        *self.shared.observed()
+    pub fn report(&self) -> Report {
+        let observed = self.shared.observed();
+        let (origin, build) = (self.shared.origin.as_str(), self.shared.build);
+        Report {
+            view: self.shared.held.view(origin, build),
+            closed: self
+                .shared
+                .held
+                .route_error(origin, build, self.shared.relay_only),
+            observed: *observed,
+        }
     }
 
     /// Starts the reader on a task. It does nothing the second time, and the first read begins at

@@ -54,7 +54,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use kr_client::services::matrix::reader::{MatrixReader, Pace, Parts, Seen, Wall};
+use kr_client::services::matrix::reader::{MatrixReader, Pace, Parts, Report, Seen, Wall};
 use kr_client::services::matrix::{
     self, Alternative, Pins, Refusal, ReleaseGate, Unread, Verdict, View,
 };
@@ -268,15 +268,18 @@ impl ReleaseMatrixRuntime {
 
     /// The check, from what is held and what the reads have seen.
     fn compose(&self, now_ms: u64) -> DoctorCheck {
-        let view = self.reader.view();
-        let observed = self.reader.observed();
+        let Report {
+            view,
+            observed,
+            closed,
+        } = self.reader.report();
         let (status, detail, remedy) = compose(
             view,
             observed.unread,
             observed.refused,
             observed.save_failed,
             now_ms,
-            &self.reader.gate().closed(),
+            &closed,
         );
         DoctorCheck::new(
             "release-matrix",
