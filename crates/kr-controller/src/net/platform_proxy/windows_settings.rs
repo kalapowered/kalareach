@@ -80,10 +80,29 @@ struct BlobLayout {
     strings_at: usize,
 }
 
-/// The layouts the build recognises. None until the evidence run's goldens exist: one capture does
-/// not establish a layout, and a blob whose version equals the one that the lab machine happened to
-/// be in is not recognised on any account.
-const LAYOUTS: &[BlobLayout] = &[];
+/// The layouts the build recognises, each only as far as the captured states show it.
+///
+/// Version 70 (`0x46`) is the one that six captured states hold: no proxy or script, a manual
+/// proxy, a script, both, and each of the two switched off after it was on. In every one the blob
+/// is little-endian `u32`s: the version at 0, a counter at 4 that rises with each change, the flags
+/// at 8, then from 12 the proxy server, the bypass list and the script address, each a length and
+/// that many bytes of ASCII text, and 32 bytes of zeros after the script address. The manual flag
+/// is `0x02` and the script flag `0x04`: each is on in exactly the states that set the proxy or the
+/// script. A proxy that is switched off keeps its text in the blob and in `ProxyServer`, and a
+/// script that is switched off keeps its text in the blob, each with its flag off; Windows deletes
+/// the `AutoConfigURL` value, so a script address beside a script flag that is off was not left by
+/// Windows.
+///
+/// No capture shows the bit of automatic discovery, so no layout names one, and no other bit of the
+/// flags is read. A blob of any other version is not recognised, whatever its flags say.
+const LAYOUTS: &[BlobLayout] = &[BlobLayout {
+    version: 0x46,
+    flags_at: 8,
+    manual: 0x02,
+    script: 0x04,
+    detection: None,
+    strings_at: 12,
+}];
 
 /// What a blob of a recognised layout says.
 struct ReadBlob {
@@ -97,7 +116,7 @@ struct ReadBlob {
 impl BlobLayout {
     /// What `bytes` say when they are a blob of this layout: the version equal, the flags and the
     /// strings inside the data. A blob that is short, or whose lengths overrun the data, or whose
-    /// text is not UTF-8, is not this layout.
+    /// text is not ASCII, is not this layout.
     fn read(&self, bytes: &[u8]) -> Option<ReadBlob> {
         if u32_at(bytes, 0)? != self.version {
             return None;
@@ -126,8 +145,10 @@ fn string_at(bytes: &[u8], at: usize) -> Option<(String, usize)> {
     let length = usize::try_from(u32_at(bytes, at)?).ok()?;
     let start = at.checked_add(4)?;
     let end = start.checked_add(length)?;
-    let text = std::str::from_utf8(bytes.get(start..end)?).ok()?;
-    Some((text.to_owned(), end))
+    let text = bytes.get(start..end)?;
+    // The captured states hold nothing but ASCII: a byte outside it has no reading they show.
+    text.is_ascii()
+        .then(|| (text.iter().copied().map(char::from).collect(), end))
 }
 
 /// What the blob of a read is, for the precedence below.
