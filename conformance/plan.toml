@@ -797,7 +797,7 @@ group = 'rust'
 what = 'the command backends'
 platforms = ['windows']
 reading = 'cargo'
-command = ['cargo', 'test', '--locked', '-p', 'kr-worker', '--test', 'command_backends']
+command = ['cargo', 'test', '--locked', '-p', 'kr-worker', '--test', 'command_backends', '--test', 'gateway_peer_check_cache']
 
 [[step]]
 id = 'rust-the-forwarder-s-placeholder'
