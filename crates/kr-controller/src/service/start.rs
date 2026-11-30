@@ -101,9 +101,34 @@ impl Controller {
     pub(crate) async fn start_descriptions(self: &std::sync::Arc<Self>) -> Result<()> {
         let settings = self.description_settings();
         self.descriptions.note_start_settings(&settings);
+        let setup = self.description_host_setup(settings);
+        let started =
+            tokio::task::spawn_blocking(move || crate::describe::host::DescribeHost::start(setup))
+                .await;
+        let host = match started {
+            Ok(Ok(host)) => host,
+            Ok(Err(error)) => {
+                eprintln!("kr-controller: descriptions are not generated on this host: {error}");
+                return Ok(());
+            }
+            Err(_) => return Ok(()),
+        };
+        if self.descriptions.set_host(host).is_err() {
+            return Ok(());
+        }
+        self.describe_open_workers().await
+    }
+
+    /// How the description host is built from the daemon's own paths: the description process the
+    /// installation ships, started with this environment's runtime and state directories, and the
+    /// owner's settings.
+    fn description_host_setup(
+        &self,
+        settings: kr_describe::resource::ResourceSettings,
+    ) -> crate::describe::host::Setup {
         let state_dir = self.paths.state_dir().to_path_buf();
         let placed = self.description_placement(&state_dir);
-        let setup = crate::describe::host::Setup {
+        crate::describe::host::Setup {
             environment_id: self.paths.environment_id(),
             launch: description_launch(
                 placed.program,
@@ -123,22 +148,7 @@ impl Controller {
             abandon: placed.abandon,
             free_space: placed.free_space,
             stall: placed.stall,
-        };
-        let started =
-            tokio::task::spawn_blocking(move || crate::describe::host::DescribeHost::start(setup))
-                .await;
-        let host = match started {
-            Ok(Ok(host)) => host,
-            Ok(Err(error)) => {
-                eprintln!("kr-controller: descriptions are not generated on this host: {error}");
-                return Ok(());
-            }
-            Err(_) => return Ok(()),
-        };
-        if self.descriptions.set_host(host).is_err() {
-            return Ok(());
         }
-        self.describe_open_workers().await
     }
 
     /// Starts tracking every session the directory holds, and reading its facts.
