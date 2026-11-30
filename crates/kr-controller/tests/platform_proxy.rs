@@ -17,7 +17,9 @@ use std::time::Duration;
 use connect_proxy::ConnectProxy;
 use kr_controller::config::Outbound;
 use kr_controller::service::net::NetworkSetup;
-use kr_controller::service::net::platform_proxy::{MacOsSettings, Raw, Reason, Source};
+use kr_controller::service::net::platform_proxy::{
+    MacOsSettings, PlatformSettings, Raw, Reason, Source,
+};
 use kr_controller::service::net::rendezvous::{Bound, Rendezvous};
 use kr_controller::service::net::rendezvous_https::{HttpsRendezvous, RETRY_BUDGET};
 use kr_crypto::secret::SymmetricKey;
@@ -473,11 +475,20 @@ async fn start_following_result(
     host: &TempHost,
     settings: &std::sync::Arc<ScriptedSettings>,
 ) -> kr_controller::Result<std::sync::Arc<kr_controller::service::Controller>> {
+    start_reading(host, std::sync::Arc::clone(settings) as _).await
+}
+
+/// Starts a daemon over the document of `host` on a machine whose proxy settings are read from
+/// `settings`, whatever kind of store they are.
+async fn start_reading(
+    host: &TempHost,
+    settings: std::sync::Arc<dyn PlatformSettings>,
+) -> kr_controller::Result<std::sync::Arc<kr_controller::service::Controller>> {
     let environment = host.environment();
     let environment = &environment;
     let environment_id = host.environment_id();
     kr_controller::testing::with_platform_settings(
-        std::sync::Arc::clone(settings) as _,
+        settings,
         kr_controller::testing::taken_over(|| start_controller_once(environment, environment_id)),
     )
     .await
@@ -2166,4 +2177,316 @@ fn proxy_port(proxy: &ConnectProxy) -> u16 {
         .next()
         .and_then(|port| port.parse().ok())
         .expect("the proxy's port")
+}
+
+/// The chain of the Mac cases `a_daemon_follows_the_proxy_its_machine_names` and
+/// `a_setting_the_host_cannot_follow_closes_the_route_and_nothing_goes_direct` with the real
+/// Windows reader, on a scratch registry key. It runs on Windows only: the key stands in the
+/// registry of the account that runs the suite.
+#[cfg(windows)]
+mod windows_registry_chain {
+    use super::*;
+    use kr_controller::service::net::platform_proxy::{Hive, Locations, Place, Registry};
+    use windows_registry::{CURRENT_USER, Key, Type};
+
+    /// A scratch key under `HKCU\Software\KalaReachTests\<unique id>`, removed with its subkeys
+    /// when the guard is dropped, whatever the case did. It holds the three places the reader is
+    /// given: the user's settings, the policy and the machine's settings.
+    struct Scratch {
+        path: String,
+    }
+
+    impl Scratch {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let path = format!(
+                r"Software\KalaReachTests\chain-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
+            CURRENT_USER.create(&path).expect("a scratch key");
+            Self { path }
+        }
+
+        /// The key `name` below the scratch key, created.
+        fn key(&self, name: &str) -> Key {
+            CURRENT_USER
+                .create(format!(r"{}\{name}", self.path))
+                .expect("a scratch subkey")
+        }
+
+        fn place(&self, name: &str) -> Place {
+            Place {
+                hive: Hive::CurrentUser,
+                path: format!(r"{}\{name}", self.path),
+            }
+        }
+
+        /// The reader of this scratch key, the one a daemon reads its machine's settings with.
+        fn reader(&self) -> std::sync::Arc<dyn PlatformSettings> {
+            std::sync::Arc::new(Registry::at(Locations {
+                user: self.place("user"),
+                policy: self.place("policy"),
+                machine: self.place("machine"),
+            }))
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = CURRENT_USER.remove_tree(&self.path);
+        }
+    }
+
+    /// KR-REQ-10.02: a daemon whose machine names its proxy in the registry follows it, as
+    /// `a_daemon_follows_the_proxy_its_machine_names` shows for a Mac: the route is the registry's
+    /// proxy, a message through the attached transport reaches that proxy and no other address,
+    /// and the catalogue's repositories are asked for through it only.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_daemon_follows_the_proxy_the_windows_registry_names() {
+        let proxy = ConnectProxy::refusing(502).await;
+        let named: kr_transport::config::ProxyUrl = proxy.url.parse().expect("a proxy address");
+        let authority = format!("127.0.0.1:{}", proxy_port(&proxy));
+        let (repository, repository_authority, repository_listener) = unreached();
+
+        let scratch = Scratch::new();
+        let user = scratch.key("user");
+        user.set_u32("ProxyEnable", 1).expect("sets");
+        user.set_string("ProxyServer", &authority).expect("sets");
+        let machine = TempHost::create();
+        write_document(&machine.environment(), &following());
+        let controller = start_reading(&machine, scratch.reader())
+            .await
+            .expect("the daemon starts");
+        assert!(
+            controller.startup().route_closed.is_none(),
+            "a proxy the registry names is followed"
+        );
+        assert_eq!(
+            controller.started_outbound().expect("a route"),
+            Outbound::Through(named),
+            "the route is the registry's proxy"
+        );
+
+        // The transport the daemon attached: the message goes to the proxy and not around it.
+        assert!(controller.attach_managed_delivery().expect("attaches"));
+        let hook = listening();
+        let origin = format!("http://127.0.0.1:{}", port_of(&hook));
+        let transport = controller
+            .delivery_runtime()
+            .transports()
+            .expect("attached")
+            .to(&GatewayOrigin::new(origin.clone()).expect("a loopback origin"))
+            .expect("a transport through the proxy");
+        let address = format!("{origin}/hook");
+        let _ = tokio::time::timeout(WATCHDOG, transport.post_json(&address, b"{}", &[]))
+            .await
+            .expect("the message ends");
+        assert_eq!(proxy.asked(), vec![format!("POST {address} HTTP/1.1")]);
+        assert!(nothing_reached(&hook), "the message went around the proxy");
+
+        // And the catalogue's repositories, through the daemon's own transport.
+        let _ = fetch_error(
+            controller.catalogue().transport(),
+            &format!("{repository}/1.root.json"),
+        )
+        .await;
+        let asked = proxy.asked();
+        let tunnel = format!("CONNECT {repository_authority} HTTP/1.1");
+        assert!(
+            asked.len() >= 2 && asked[1..].iter().all(|line| *line == tunnel),
+            "the repository is asked for only through the proxy: {asked:?}"
+        );
+        assert!(
+            nothing_reached(&repository_listener),
+            "the repository was reached around the proxy"
+        );
+    }
+
+    /// KR-REQ-10.02: a registry that holds a setting the host cannot follow closes the route, and
+    /// nothing goes direct nor to a proxy the registry also holds, as
+    /// `a_setting_the_host_cannot_follow_closes_the_route_and_nothing_goes_direct` shows for a
+    /// Mac. Each row is a state of the key. The row of the policy shows that the machine's key is
+    /// the one read where the policy says so, and says so in its sentences.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_registry_setting_the_host_cannot_follow_closes_the_route_and_nothing_goes_direct() {
+        type Prepare = fn(&Scratch, &str);
+        let rows: Vec<(&str, Prepare, Reason, Source)> = vec![
+            (
+                "a script beside a manual proxy",
+                |scratch, proxy| {
+                    let user = scratch.key("user");
+                    user.set_u32("ProxyEnable", 1).expect("sets");
+                    user.set_string("ProxyServer", proxy).expect("sets");
+                    user.set_string("AutoConfigURL", "http://127.0.0.1:9/proxy.pac")
+                        .expect("sets");
+                },
+                Reason::Pac,
+                Source::WindowsUser,
+            ),
+            (
+                "SOCKS only",
+                |scratch, _| {
+                    let user = scratch.key("user");
+                    user.set_u32("ProxyEnable", 1).expect("sets");
+                    user.set_string("ProxyServer", "socks=127.0.0.1:9")
+                        .expect("sets");
+                },
+                Reason::Socks,
+                Source::WindowsUser,
+            ),
+            (
+                "a connection settings blob with nothing named",
+                |scratch, _| {
+                    scratch.key("user");
+                    scratch
+                        .key(r"user\Connections")
+                        .set_bytes(
+                            "DefaultConnectionSettings",
+                            Type::Bytes,
+                            &[0x46, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0],
+                        )
+                        .expect("sets");
+                },
+                Reason::Unreadable,
+                Source::WindowsUser,
+            ),
+            (
+                "a proxy switch of the wrong type",
+                |scratch, proxy| {
+                    let user = scratch.key("user");
+                    user.set_string("ProxyEnable", "1").expect("sets");
+                    user.set_string("ProxyServer", proxy).expect("sets");
+                },
+                Reason::Unreadable,
+                Source::WindowsUser,
+            ),
+            (
+                "a policy of the wrong type",
+                |scratch, proxy| {
+                    let user = scratch.key("user");
+                    user.set_u32("ProxyEnable", 1).expect("sets");
+                    user.set_string("ProxyServer", proxy).expect("sets");
+                    scratch
+                        .key("policy")
+                        .set_string("ProxySettingsPerUser", "0")
+                        .expect("sets");
+                },
+                Reason::Unreadable,
+                Source::WindowsUser,
+            ),
+            (
+                "the machine's settings by policy, a script in them and a proxy in the user's",
+                |scratch, proxy| {
+                    let user = scratch.key("user");
+                    user.set_u32("ProxyEnable", 1).expect("sets");
+                    user.set_string("ProxyServer", proxy).expect("sets");
+                    scratch
+                        .key("policy")
+                        .set_u32("ProxySettingsPerUser", 0)
+                        .expect("sets");
+                    scratch
+                        .key("machine")
+                        .set_string("AutoConfigURL", "http://127.0.0.1:9/proxy.pac")
+                        .expect("sets");
+                },
+                Reason::Pac,
+                Source::WindowsMachine,
+            ),
+        ];
+        for (what, prepare, reason, source) in rows {
+            let proxy = ConnectProxy::refusing(502).await;
+            // Every address a direct route would reach is listened on, and none is answered.
+            let relay = listening();
+            let publisher = listening();
+            let resolver = listening();
+            let services = [unreached(), unreached(), unreached()];
+            let mut document = following();
+            document.network.enabled = Nullable::some(true);
+            document.network.relay_urls =
+                Nullable::some(vec![format!("https://127.0.0.1:{}", port_of(&relay))]);
+            document.network.pkarr_publisher_url =
+                Nullable::some(format!("https://127.0.0.1:{}", port_of(&publisher)));
+            document.network.pkarr_resolver_url =
+                Nullable::some(format!("https://127.0.0.1:{}", port_of(&resolver)));
+            document.storage.origin = Nullable::some(services[0].0.clone());
+            document.authority.origin = Nullable::some(services[1].0.clone());
+            document.mailbox.origin = Nullable::some(services[2].0.clone());
+
+            let scratch = Scratch::new();
+            prepare(&scratch, &format!("127.0.0.1:{}", proxy_port(&proxy)));
+            let machine = TempHost::create();
+            write_document(&machine.environment(), &document);
+            let controller = start_reading(&machine, scratch.reader())
+                .await
+                .unwrap_or_else(|error| panic!("{what}: the daemon starts: {error:?}"));
+            let started = controller.startup();
+            assert_eq!(
+                started
+                    .route_closed
+                    .map(|closed| (closed.reason, closed.from)),
+                Some((reason, source)),
+                "{what}: the route is closed for its reason, read from its place"
+            );
+            assert!(started.unusable.is_none(), "{what}: the document is usable");
+            let Outbound::Closed(refusal) = controller.started_outbound().expect("a route") else {
+                panic!("{what}: a setting that is not followed leaves a route");
+            };
+            assert!(
+                refusal.contains("route to services closed") && refusal.contains(source.label()),
+                "{what}: the refusal says so, and where it read: {refusal}"
+            );
+            assert!(
+                controller.network_guard().is_none(),
+                "{what}: no network endpoint is built"
+            );
+
+            assert!(
+                controller.attach_managed_delivery().expect("attaches"),
+                "{what}: one transport is attached"
+            );
+            let attached = controller
+                .delivery_runtime()
+                .transports()
+                .expect("the daemon attached a transport");
+            let reached = format!("http://127.0.0.1:{}", port_of(&listening()));
+            let Err(refused) =
+                attached.to(&GatewayOrigin::new(reached).expect("a loopback origin"))
+            else {
+                panic!("{what}: a transport reaches the address");
+            };
+            assert!(
+                refused.contains("route to services closed"),
+                "{what}: {refused}"
+            );
+            let (repository, _, repository_listener) = unreached();
+            let refused = fetch_error(
+                controller.catalogue().transport(),
+                &format!("{repository}/1.root.json"),
+            )
+            .await
+            .expect_err("the closed route fetches nothing");
+            assert!(
+                refused.contains("route to services closed"),
+                "{what}: {refused}"
+            );
+            assert_unreached(&repository_listener, "repository", what);
+            for (name, listener) in [
+                ("relay", &relay),
+                ("publisher", &publisher),
+                ("resolver", &resolver),
+            ] {
+                assert_unreached(listener, name, what);
+            }
+            for (_, _, listener) in &services {
+                assert_unreached(listener, "service", what);
+            }
+            assert!(
+                proxy.asked().is_empty(),
+                "{what}: a proxy the registry also names heard something: {:?}",
+                proxy.asked()
+            );
+            drop(controller);
+        }
+    }
 }
