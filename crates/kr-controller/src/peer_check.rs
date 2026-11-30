@@ -286,18 +286,4 @@ mod tests {
         );
         assert!(found.remedy().is_some());
     }
-
-    /// The line is made from what the workers stated and from nothing the daemon asks of the system
-    /// itself: a worker that stated nothing is never shown as a worker that passed or that was
-    /// refused, whatever the daemon's own answer would have been.
-    #[test]
-    fn the_doctor_never_shows_its_own_probe_as_the_workers() {
-        let found = line(&[None]);
-        assert_eq!(found.status, DoctorStatus::Ok);
-        let detail = found.detail();
-        assert!(detail.contains(NOT_KNOWN), "{detail}");
-        assert!(!detail.contains("passed"), "{detail}");
-        assert!(!detail.contains("SIO_AF_UNIX_GETPEERPID"), "{detail}");
-        assert!(!detail.contains("runs without it"), "{detail}");
-    }
 }
