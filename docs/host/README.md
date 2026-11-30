@@ -6333,11 +6333,11 @@ it (starting, running, unreachable, awaiting approval, awaiting input, completed
 is the host's own lifecycle record. Neither is text a model produced, and no model can set either.
 
 A host may also run a small CPU-only model locally to say what a session is *doing*. One shared
-inference process and one mapped model per execution environment, never one per session. A WSL
-distribution reaches a native-host broker only after somebody explicitly chooses to let local data
-cross; without that choice it shows deterministic titles. Mobile runs no model to label a host
-session. Grouping machines together for display grants nothing: two environments have their own
-mapping and their own context.
+inference process and one mapped model per execution environment, never one per session. Each WSL2
+distribution runs its own inference process, as a Linux host does. No native-host broker exists, and
+nothing goes to the Windows host for inference. Mobile runs no model to label a host session.
+Grouping machines together for display grants nothing: two environments have their own mapping and
+their own context.
 
 Nothing about this is on the shell's input, query or resize path. The only way a description job is
 created is a meaningful context change (the working directory, the foreground application, the

@@ -37,8 +37,10 @@ per session.
   pressure, a timeout and bad output never cause a switch to a larger model. The fallback is always
   deterministic metadata. The gates are checked again where a profile is mapped, so a candidate
   obtained some other way still cannot run without them.
-- **WSL** reaches a native-host broker only after somebody explicitly chooses to let local data
-  cross. Without that choice a distribution runs no model, and shows deterministic titles.
+- **Each WSL2 distribution** runs its own inference process, as a Linux host does. No native-host
+  broker exists, and nothing goes to the Windows host for inference. A native-host broker may
+  operate only after an explicit local data-access choice for that distribution and its Linux user,
+  and a grouping of machines grants no access.
 - **Mobile** never runs a model to label a host session.
 - Grouping machines together so you can see them in one list grants nothing: two environments in
   one group have their own mapping, their own context and their own transcripts.
