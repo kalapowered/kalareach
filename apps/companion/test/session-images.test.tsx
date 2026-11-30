@@ -141,6 +141,12 @@ describe("the page's own check of a listed thumbnail", () => {
     expect(named.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
     const sized = beside({ preview: { bytes: png(8, 8, { headerLength: 12 }) } })
     expect(sized.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+    // Each is a file that is not a PNG, not one that is cut or changed.
+    expect([short, named, sized].map((listing) => listing.entries[1]?.reason)).toEqual([
+      'not-a-png',
+      'not-a-png',
+      'not-a-png'
+    ])
   })
 
   it('shows a thumbnail whose header says a width or a height of nought as a chip', () => {
@@ -664,6 +670,8 @@ describe("the phone's list of a session's pictures", () => {
     await waitFor(() => {
       expect(held()).toBe('0')
     })
+    // With no connection nothing asks the host: the list waits, and has no refusal to show.
+    expect(screen.getByTestId('session-images')).toHaveAttribute('data-status', 'idle')
   })
 
   it('clears the pictures when the session ends', async () => {
