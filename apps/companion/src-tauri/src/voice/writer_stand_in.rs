@@ -9,8 +9,8 @@
 //! its time ending while the frame is written ends the send first.
 //!
 //! A case says what becomes of each frame it sends by the method's name: it goes whole and is
-//! answered, it stops half written until the case lets it go, it is cut, it goes whole and the
-//! connection ends before an answer, or it goes whole and nothing answers.
+//! answered, it stops half written until the case lets it go or a time has passed, it is cut, it
+//! goes whole and the connection ends before an answer, or it goes whole and nothing answers.
 //!
 //! The host answers a heartbeat with the news it holds. A case gives the host news, and a heartbeat
 //! that acknowledges an item makes the host forget it, so an item that was not acknowledged comes
@@ -19,6 +19,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use kr_client::pairing::paired::PairedHost;
 use kr_client::transport::{ControlTransport, SendOutcome, TransportFuture};
@@ -50,6 +51,10 @@ pub(super) enum Fate {
     /// Part of it goes and the writer stops there, until the case lets the parked frames go; then
     /// the frame completes and is answered. A frame whose send is dropped meanwhile is cut.
     Park,
+    /// Part of it goes and the writer stops there for this long on the clock, counted from the
+    /// moment the writer took the frame; then the frame completes and is answered, with nothing
+    /// for the case to do. A frame whose send is dropped meanwhile is cut.
+    ParkFor(Duration),
     /// Part of it goes, and the connection ends with it.
     Cut,
     /// It goes whole, and the connection ends before an answer.
@@ -82,6 +87,8 @@ struct Book {
     news: Vec<VoiceNews>,
     /// What each heartbeat that was answered acknowledged, in the order the host read them.
     acknowledged: Vec<u64>,
+    /// Where the clock stood when the writer took the last frame of a fate that waits for a time.
+    parked_at: Option<Instant>,
 }
 
 /// A connection to a host whose writer the case governs.
@@ -174,6 +181,12 @@ impl WriterStandIn {
     /// What each heartbeat the host answered acknowledged, in the order the host read them.
     pub(super) fn acknowledged(&self) -> Vec<u64> {
         self.book.lock().expect("the book").acknowledged.clone()
+    }
+
+    /// Where the clock stood when the writer took the last frame that waits for a time
+    /// ([`Fate::ParkFor`]).
+    pub(super) fn parked_at(&self) -> Option<Instant> {
+        self.book.lock().expect("the book").parked_at
     }
 
     /// What became of the frames of `method` so far.
@@ -290,6 +303,15 @@ impl WriterStandIn {
                     .subscribe()
                     .wait_for(|released| *released)
                     .await;
+                writing.wire.mid_frame = false;
+                self.went_whole(&writing.method);
+                self.answer_to(frame);
+                Written::Whole
+            }
+            Fate::ParkFor(wait) => {
+                writing.wire.mid_frame = true;
+                self.book.lock().expect("the book").parked_at = Some(Instant::now());
+                tokio::time::sleep(wait).await;
                 writing.wire.mid_frame = false;
                 self.went_whole(&writing.method);
                 self.answer_to(frame);

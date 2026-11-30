@@ -1083,3 +1083,103 @@ async fn a_write_still_held_when_the_control_ends_is_ended_with_it() {
         "the clone put a frame on the writer"
     );
 }
+
+/// A frame that is ready to go whole at the very instant its write's deadline comes is not let
+/// through: the clock is asked before the writer, so a frame cannot finish after its time. The
+/// writer takes the frame at the instant the control opens and holds it for as long as the deadline
+/// lasts, so both times are one instant of the paused clock and wake together.
+#[tokio::test(start_paused = true)]
+async fn a_frame_that_is_ready_when_its_deadline_comes_is_cut_at_the_deadline() {
+    let deadline = Duration::from_secs(30);
+    let held = Held::open(deadline, 1, [Fate::ParkFor(deadline)]);
+    assert!(held.until_offered(1).await, "no heartbeat was written");
+    let taken = until_it_holds(|| held.connection.parked_at().is_some()).await;
+    assert!(taken, "the writer took no frame");
+
+    // The two times count from the same instant, the control's start: the clock has not moved
+    // between the write's task and the writer taking the frame.
+    assert_eq!(
+        held.connection.parked_at(),
+        Some(held.began),
+        "the clock moved before the writer took the frame, so the two times are not one instant"
+    );
+
+    held.at(deadline + Duration::from_secs(1)).await;
+    let cut_at_the_deadline = until_it_holds(|| held.beats().cut == 1).await;
+    assert!(
+        cut_at_the_deadline,
+        "the frame that was ready when its deadline came was not cut: {:?}",
+        held.beats()
+    );
+    assert_eq!(
+        held.beats().whole,
+        0,
+        "the frame went whole after its deadline came"
+    );
+    assert!(
+        held.connection.is_closed(),
+        "the connection stands after the cut"
+    );
+    let book_is_empty = the_book_is_empty(&held.session).await;
+    assert!(book_is_empty, "the write left an action on the book");
+    let places_are_back = places_are_free(&held.session, 1).await;
+    assert!(places_are_back, "the write kept its place");
+    held.control.stop().await;
+}
+
+/// Only a heartbeat is held to the heartbeat gate: a mute written while a heartbeat's frame is
+/// being written is not turned away at once. It reaches the writer, waits behind the heartbeat and
+/// is given up at its own bound, as no answer.
+#[tokio::test(start_paused = true)]
+async fn a_mute_beside_a_heartbeat_that_is_being_written_is_not_turned_away_by_the_gate() {
+    let held = Held::open(SILENT, 8, [Fate::Park]);
+    assert!(held.until_offered(1).await, "no heartbeat was written");
+
+    let muted = tokio::time::timeout(BOUND, held.control.mute(true)).await;
+    assert_eq!(
+        muted,
+        Ok(Err(HostSendError::Unanswered)),
+        "the mute was not given up at its own bound: {muted:?}"
+    );
+    assert_eq!(
+        held.beats().started,
+        2,
+        "the mute did not reach the writer behind the heartbeat"
+    );
+    held.control.stop().await;
+    let book_is_empty = the_book_is_empty(&held.session).await;
+    assert!(book_is_empty, "the writes left an action on the book");
+}
+
+/// A link that was shut down takes no write, though its connection stands: nothing is half written
+/// and the connection is open, so only the link's own refusal keeps a frame from the writer.
+#[tokio::test(start_paused = true)]
+async fn a_link_that_was_shut_down_takes_no_write_though_its_connection_stands() {
+    let (session, connection) = WriterStandIn::session_with_places(1, 8);
+    let link = SessionLink::new(session, host_environment(), SILENT);
+    link.shutdown().await;
+    assert!(
+        !connection.is_closed(),
+        "the case needs a connection that stands"
+    );
+
+    let params = VoiceControlParams {
+        voice_session_id: voice_session(),
+        arm: VoiceControlArm::Mute { muted: true },
+    };
+    let written = tokio::time::timeout(
+        BOUND,
+        link.control(ActionId::new(kr_ipc::new_uuid()), &params),
+    )
+    .await;
+    assert!(
+        matches!(written, Ok(Err(WriteError::NotSent))),
+        "a link that was shut down took a write: {:?}",
+        written.as_ref().map(|inner| inner.as_ref().err())
+    );
+    assert_eq!(
+        connection.counts(Method::VoiceControl).started,
+        0,
+        "a frame reached the writer of a link that was shut down"
+    );
+}

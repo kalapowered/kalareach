@@ -10172,6 +10172,92 @@ async fn a_write_the_phone_gave_up_on_is_settled_in_the_connections_book() {
     scene.stop_host().await;
 }
 
+/// A call whose owner fails while a heartbeat is held at the writer ends that write in the
+/// cleanup the supervisor makes: the cleanup does not wait for the writer, which is never let go
+/// here, and the write's action leaves the connection's book within the bound the cleanup gives a
+/// local step, not later when the heartbeat loop gives up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_that_fails_ends_the_heartbeat_write_it_held_within_the_cleanups_bound() {
+    let timings = Timings {
+        host_beat: Some(Duration::from_secs(5)),
+        host_miss: Duration::from_millis(200),
+        host_silent: Duration::from_secs(60),
+        local_within: Duration::from_secs(2),
+        ..own_timings()
+    };
+    let bound = timings.local_within;
+    let mut scene = own_scene(timings).await;
+    let prepared = scene.prepared().await;
+    let reach = failing_reach(&scene, FailsAt::Pairing, 0);
+    let calls = scene.phone.companion.app.state::<Calls>();
+    let started = calls
+        .start(
+            own_request_of(&scene, &prepared),
+            Arc::clone(&reach) as Arc<dyn companion_tauri::voice::HostReach>,
+            Arc::clone(&scene.tokens),
+        )
+        .await;
+    assert!(
+        matches!(started, Ok(companion_tauri::voice::Started::Result(_))),
+        "an own-key call starts"
+    );
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+    let session = scene
+        .phone
+        .companion
+        .app
+        .state::<companion_tauri::AppState>()
+        .connection()
+        .expect("the phone is connected")
+        .session();
+    // The next heartbeat is held at the writer, before any of it is written, and stays held.
+    scene.link.hold_next_request(HostMethod::VoiceControl);
+    scene.link.until_request_held().await;
+    let held: Vec<_> = session
+        .submitted_actions()
+        .await
+        .iter()
+        .map(|action| action.action_id)
+        .collect();
+    assert!(
+        !held.is_empty(),
+        "the held write is on the connection's book"
+    );
+
+    // The owner fails. Its cleanup ends while the writer is still held.
+    reach.told.store(1, Ordering::SeqCst);
+    scene
+        .state_where("the owner's failure", |state| {
+            state["ended"]["cause"] == "owner_failed" && state["setting_up"] == false
+        })
+        .await;
+    let book_is_clear = tokio::time::timeout(bound, async {
+        loop {
+            let book: Vec<_> = session
+                .submitted_actions()
+                .await
+                .iter()
+                .map(|action| action.action_id)
+                .collect();
+            if held.iter().all(|action| !book.contains(action)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        book_is_clear.is_ok(),
+        "the write that was held was not ended with the failed owner's cleanup, within {bound:?}"
+    );
+    scene.link.release_request();
+    scene.stop_host().await;
+}
+
 /// A start the person asked as managed that the host answers with a call on its owner's own key is
 /// ended, whatever the host's answer to the stop: the call is cleaned up as the host-controlled call
 /// it is, so nothing is asked of the voice service or the account, and the words say the host ran
