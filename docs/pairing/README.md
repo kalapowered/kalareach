@@ -41,6 +41,24 @@ The confirmation tags are not decoration: receiving a key from `finish` does not
 peer entered the same password. That is why `finish` succeeds for two different passwords and the
 tags do not.
 
+When the host commits a new owner device, the device asks that host, over the connection it has
+just made, for the newest backup generation the host's storage service accepted. It keeps the answer
+in `checkpoints.json`, beside `hosts.json`, when the host proves that it made the answer, as
+[the section on whose checkpoint counts](#whose-checkpoint-a-paired-hosts-backup-counts-for)
+describes. A checkpoint the device already holds is never lowered. A read that fails, or an answer
+that cannot be saved, changes nothing: the pairing still completes. While the host is in contact,
+the companion then asks again on a connection of its own, about once a minute at first and backing
+off to every ten minutes. A host that has accepted no generation is asked again every fifteen
+minutes. The companion does not ask a host again once it holds a checkpoint from it, so the
+checkpoint is the one the host had when it answered; if `checkpoints.json` is removed, the
+companion asks again within about fifteen minutes while the host is in contact. The companion's
+archive list and its offline export are held to the checkpoint, so a service's older backup of the
+archive is not offered. The offline copy carries no local pairing checkpoint; it holds the sealed
+bundle and the bundle's own checkpoints. `kr backup restore` reads no pairing checkpoint, even on a
+computer where the companion keeps one, and `--accept-older` passes only the recovery bundle's own
+checkpoint: where the bundle records none for that archive, the command refuses, saying that there
+is nothing to accept past.
+
 ### Budgets
 
 **The host** permits five failed client-confirmation tags per invitation, counted in one serial
@@ -464,8 +482,9 @@ What this does not stop:
 - **A host that is wrong about its own archive.** A host that names a generation it never published,
   or one that the service dropped, holds that archive back for ever, because no product path lowers
   a checkpoint. `kr backup restore` on a host computer restores under the recovery bundle's own
-  record only and does not use what a host reported; with `--accept-older N` it restores that one
-  older generation.
+  record only and does not use what a host reported. With `--accept-older N` it restores that one
+  older generation when the recovery bundle records a checkpoint for the archive, and refuses,
+  saying that there is nothing to accept past, when it records none.
 - **A host that works with the service and holds a writer the kit trusts.** It can serve its own
   signed publication for another host's archive, naming no producer, so no entry counts for it. The
   floor stops a replay, not authorship.
@@ -474,8 +493,11 @@ What this does not stop:
   no fall-back.
 - **A host whose stored-envelope secret left it**, such as a copied store or a hostile
   administrator: two endpoints can prove one secret only then. Nothing is built for it.
-- **A full file.** At 1,024 entries, or 16 for one host, a new answer is not kept and only a log
-  line says so; a host that no longer exists keeps its 16 entries for ever, which take room only.
+- **A full file.** At 1,024 entries, or 16 for one host, a new answer is not kept. The pairing
+  stays owed, so the companion asks that host again, backing off to every ten minutes, while the
+  host is in contact, and its archive list and offline copy say that no host has given a checkpoint
+  yet. A
+  host that no longer exists keeps its 16 entries for ever, which take room only.
 - **Freshness.** The entries say what this device learned, not that the service holds nothing newer.
 - **One producer for the life of an archive.** Each setup draws a new archive identifier and keys
   never change in this level; a later change that continues an archive under another producer must
