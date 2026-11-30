@@ -1135,10 +1135,12 @@ async fn a_mute_beside_a_heartbeat_that_is_being_written_is_not_turned_away_by_t
     let held = Held::open(SILENT, 8, [Fate::Park]);
     assert!(held.until_offered(1).await, "no heartbeat was written");
 
-    let muted = tokio::time::timeout(BOUND, held.control.mute(true)).await;
+    let muted = tokio::time::timeout(BOUND, held.control.mute(true))
+        .await
+        .expect("the mute ended within the case's bound");
     assert_eq!(
         muted,
-        Ok(Err(HostSendError::Unanswered)),
+        Err(HostSendError::Unanswered),
         "the mute was not given up at its own bound: {muted:?}"
     );
     assert_eq!(
@@ -1171,11 +1173,12 @@ async fn a_link_that_was_shut_down_takes_no_write_though_its_connection_stands()
         BOUND,
         link.control(ActionId::new(kr_ipc::new_uuid()), &params),
     )
-    .await;
+    .await
+    .expect("the write ended within the case's bound");
     assert!(
-        matches!(written, Ok(Err(WriteError::NotSent))),
+        matches!(written, Err(WriteError::NotSent)),
         "a link that was shut down took a write: {:?}",
-        written.as_ref().map(|inner| inner.as_ref().err())
+        written.as_ref().map(|_| "an answer")
     );
     assert_eq!(
         connection.counts(Method::VoiceControl).started,

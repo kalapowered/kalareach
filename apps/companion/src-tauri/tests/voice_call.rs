@@ -10235,7 +10235,7 @@ async fn an_owner_that_fails_ends_the_heartbeat_write_it_held_within_the_cleanup
             state["ended"]["cause"] == "owner_failed" && state["setting_up"] == false
         })
         .await;
-    let book_is_clear = tokio::time::timeout(bound, async {
+    let _ = tokio::time::timeout(bound, async {
         loop {
             let book: Vec<_> = session
                 .submitted_actions()
@@ -10250,9 +10250,15 @@ async fn an_owner_that_fails_ends_the_heartbeat_write_it_held_within_the_cleanup
         }
     })
     .await;
+    let book: Vec<_> = session
+        .submitted_actions()
+        .await
+        .iter()
+        .map(|action| action.action_id)
+        .collect();
     assert!(
-        book_is_clear.is_ok(),
-        "the write that was held was not ended with the failed owner's cleanup, within {bound:?}"
+        held.iter().all(|action| !book.contains(action)),
+        "the write that was held was not ended with the failed owner's cleanup, within {bound:?}: {held:?} in {book:?}"
     );
     scene.link.release_request();
     scene.stop_host().await;
