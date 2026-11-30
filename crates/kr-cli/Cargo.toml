@@ -72,9 +72,6 @@ kr-protocol.workspace = true
 kr-release.workspace = true
 kr-shell-integration.workspace = true
 kr-term.workspace = true
-# What a proxy's refusal of a login looks like on the chain of a request's error, which the update
-# channel's read says in words of its own; no feature of the crate is named, as in `kr-client`.
-kr-transport.workspace = true
 # The sign-in address, opened in the default browser.
 open.workspace = true
 qrcodegen.workspace = true
@@ -161,6 +158,7 @@ toml.workspace = true
 # The upgrade suite's device pairs with an installed host's daemon over the network on the loopback
 # interface, and connects to it, as a phone does.
 iroh.workspace = true
+kr-transport.workspace = true
 # And it installs a plugin package into the host's catalogue, and asks the plugin runtime what it
 # holds.
 kr-plugin-service.workspace = true

@@ -259,7 +259,7 @@ impl Transport for Reader {
         let answer = self.client.get(url.clone()).send().await.map_err(|error| {
             // A proxy that asks for a login refuses the tunnel an `https` channel needs, and
             // that reaches here as the request's error, before there is a status to read.
-            if kr_transport::proxy::proxy_login_kind(&error).is_some() {
+            if kr_client::proxy_login_kind(&error).is_some() {
                 self.proxy_asked.store(true, Ordering::SeqCst);
             }
             failed(TransportErrorKind::Other, Cause::NoAnswer)
