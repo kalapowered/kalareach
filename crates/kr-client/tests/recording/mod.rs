@@ -10,6 +10,7 @@
 
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -352,6 +353,11 @@ pub fn try_device_keys(
 /// The device keys of a script's label; a label the table does not hold for that script and
 /// signer kind stops the script.
 pub fn device_keys(script: &str, label: &str, signer: ServiceRequestSigner) -> DeviceKeys {
+    ASKED.with(|asked| {
+        if let Some(log) = asked.borrow_mut().as_mut() {
+            log.push((script.to_owned(), label.to_owned()));
+        }
+    });
     try_device_keys(script, label, signer).unwrap_or_else(|why| panic!("{why}"))
 }
 
@@ -363,11 +369,25 @@ pub fn keyed(script: &str, label: &str, signer: ServiceRequestSigner) -> Arc<Key
     })
 }
 
-/// The labels of `script` that the scripts' entry is asked for while `run` runs to its end on the
-/// thread that awaits it, as a test's body does.
+thread_local! {
+    /// The (script, label) pairs that `device_keys` was asked for on this thread since
+    /// `labels_asked` began, while it runs.
+    static ASKED: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
+}
+
+/// The labels of `script` that `device_keys` is asked for while `run` runs to its end on the thread
+/// that awaits it, as a test's body does.
 pub async fn labels_asked<F: std::future::Future>(script: &str, run: F) -> BTreeSet<String> {
-    let _ = (script, run.await);
-    BTreeSet::new()
+    ASKED.with(|asked| *asked.borrow_mut() = Some(Vec::new()));
+    let _ = run.await;
+    let asked = ASKED
+        .with(|asked| asked.borrow_mut().take())
+        .expect("the log is kept while the script runs");
+    asked
+        .into_iter()
+        .filter(|(asked_script, _)| asked_script == script)
+        .map(|(_, label)| label)
+        .collect()
 }
 
 /// A set of labels, as a script declares the ones its scenario needs.
