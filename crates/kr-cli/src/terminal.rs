@@ -65,7 +65,9 @@ pub use unix::{ControllingTerminal, SavedModes};
 ///
 /// It sets auto repeat (DEC mode 8), which an application may have reset: a Windows console left
 /// without it hands the reader of its input only the first character of each sequence of the next
-/// paste's markers and mouse reports, so the next program to read from it loses them.
+/// paste's markers and mouse reports, so the next program to read from it loses them. No probe asks
+/// a terminal for its state of this mode, on any platform, so a terminal that had auto repeat off
+/// before the attachment is left with it on.
 ///
 /// It ends with the colours, for the same reason. A projection installs the session's own
 /// foreground, background, cursor, pointer and selection colours and any indexed colour an

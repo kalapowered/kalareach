@@ -4628,6 +4628,9 @@ mod tests {
             // What the loop writes to the terminal is kept for the case to read.
             let written_to = tempfile::tempfile().expect("a file for what the loop writes");
             let output = Arc::new(written_to.try_clone().expect("a duplicate"));
+            // What a console is written at each entry into the spelling of its keys goes to the
+            // same file, in its place among the frames.
+            let entry_output = written_to.try_clone().expect("a duplicate");
             let attaching = Attaching {
                 session_id: SessionId::new(Uuid::from_bytes([1; 16])),
                 environment_id: EnvironmentId::new(Uuid::from_bytes([2; 16])),
@@ -4664,7 +4667,20 @@ mod tests {
                     given.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Ok(())
                 },
-                || Ok(()),
+                // A console that is kept in auto repeat is written the set of it at each entry, as
+                // a Windows console is.
+                move || {
+                    use std::io::Write as _;
+
+                    if keeps_auto_repeat_on {
+                        (&entry_output)
+                            .write_all(crate::mouse::AUTO_REPEAT_ON)
+                            .map_err(|error| {
+                                CliError::Terminal(kr_client::shown::Shown::io(&error))
+                            })?;
+                    }
+                    Ok(())
+                },
             );
             let mut fallback = super::super::Fallback::default();
             // Held until the loop has ended: a wire the case let go of reads as a connection lost,
@@ -5322,6 +5338,58 @@ mod tests {
             shown(&ran.written),
             shown(&[OUTPUT, b"ef\x1b[?25;8l"].concat())
         );
+    }
+
+    /// KR-REQ-08.56: a terminal that is kept in auto repeat, as a Windows console is, is written the
+    /// set of it at each entry into the spelling of its keys, before the output that asked for
+    /// bracketed paste, and right after each reset the application writes, whichever of them comes
+    /// first; and it is never written a reset that no set follows at once. The application asks for
+    /// bracketed paste, resets auto repeat, ends bracketed paste, and asks for it again.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_console_kept_in_auto_repeat_is_written_the_set_at_each_entry_and_after_each_reset() {
+        let ran = wire::run_kept_in_auto_repeat(|case| async move {
+            case.says_output_bytes(0, b"\x1b[?2004h");
+            case.says_output_bytes(1, b"ab\x1b[?8lcd");
+            case.says_output_bytes(2, b"\x1b[?2004l");
+            case.says_output_bytes(3, b"\x1b[?2004h");
+            case.closes();
+        })
+        .await;
+        assert_eq!(
+            shown(&ran.written),
+            shown(
+                &[
+                    b"\x1b[?8h\x1b[?2004h".as_slice(),
+                    b"ab\x1b[?8l\x1b[?8hcd",
+                    b"\x1b[?2004l",
+                    b"\x1b[?8h\x1b[?2004h",
+                ]
+                .concat()
+            ),
+            "the console is written the set before each asking for bracketed paste, and after the \
+             reset"
+        );
+        assert_eq!(
+            (ran.asked, ran.given_back),
+            (2, 1),
+            "two entries and one give-back"
+        );
+        let resets = ran
+            .written
+            .windows(5)
+            .enumerate()
+            .filter(|(_, bytes)| *bytes == b"\x1b[?8l")
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>();
+        assert!(!resets.is_empty(), "the application's reset was written");
+        for at in resets {
+            assert_eq!(
+                ran.written.get(at + 5..at + 10),
+                Some(b"\x1b[?8h".as_slice()),
+                "a reset is followed at once by the set"
+            );
+        }
     }
 
     /// After a hole in the stream, the state the reader holds is not trusted: a frame the bridge shed
