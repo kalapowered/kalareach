@@ -1490,6 +1490,7 @@ jobs:
 
       - name: Test the proxy settings of the platform
         if: ${{ !cancelled() && matrix.part == 'first' }}
+        timeout-minutes: 30
         run: "cargo test --locked -p kr-controller --lib net::platform_proxy::"
 
       # The daemon's attention inbox, its dispatch barrier, the configuration it applies, the
@@ -1498,6 +1499,7 @@ jobs:
       # for Windows installs).
       - name: Test the daemon's attention, barrier, configuration and diagnostics
         if: ${{ !cancelled() && matrix.part == 'first' }}
+        timeout-minutes: 60
         run: cargo test --locked -p kr-controller --test attention --test barrier --test configuration --test network_host --test platform_proxy
 
       # The Windows boundary's cases that need no guest, which the compile and lint above only
