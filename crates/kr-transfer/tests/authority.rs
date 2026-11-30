@@ -2848,16 +2848,8 @@ fn a_removal_does_not_wait_on_a_mount_put_on_the_name_it_was_asked_to_take() {
     std::fs::write(root.path().join("tree/branch/staged"), b"staged\n").expect("a file");
     std::fs::create_dir_all(root.path().join("control/branch")).expect("the control tree");
     std::fs::create_dir(root.path().join("probe")).expect("a place to try a mount");
-    match HungMount::attach(&root.path().join("probe")) {
-        Ok(probe) => drop(probe),
-        Err(why) => {
-            assert!(
-                std::env::var_os("KR_REQUIRE_FUSE").is_none(),
-                "this host cannot place the mount this check needs: {why}"
-            );
-            eprintln!("skipped: {why}");
-            return;
-        }
+    if HungMount::attach_where_possible(&root.path().join("probe")).is_none() {
+        return;
     }
     let authority =
         AuthorisedDirectory::open_root(environment(), root.path()).expect("the authority opens");

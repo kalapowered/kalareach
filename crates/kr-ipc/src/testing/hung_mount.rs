@@ -104,7 +104,7 @@ impl HungMount {
                     std::env::var_os("KR_REQUIRE_FUSE").is_none(),
                     "this host cannot place the mount this check needs: {why}"
                 );
-                eprintln!("skipped: {why}");
+                super::stand_down(&why);
                 None
             }
         }
