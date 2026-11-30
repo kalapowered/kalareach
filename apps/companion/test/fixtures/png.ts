@@ -22,17 +22,30 @@ function be(value: number): number[] {
   return [(value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255]
 }
 
-function chunk(type: string, data: Uint8Array, name: string = type): Uint8Array {
+function chunk(
+  type: string,
+  data: Uint8Array,
+  name: string = type,
+  length: number = data.length
+): Uint8Array {
   const typed = Uint8Array.from([...[...name].map((c) => c.charCodeAt(0)), ...data])
   void type
-  return Uint8Array.from([...be(data.length), ...typed, ...be(crc32(typed))])
+  return Uint8Array.from([...be(length), ...typed, ...be(crc32(typed))])
 }
 
-/** The bytes of a PNG whose header says `width` by `height`, grown to `size` bytes when asked. */
+/**
+ * The bytes of a PNG whose header says `width` by `height`, grown to `size` bytes when asked, with
+ * the header chunk named `chunkName` or saying it is `headerLength` bytes long when a case needs
+ * one that is wrong.
+ */
 export function png(
   width: number,
   height: number,
-  options: { readonly size?: number; readonly chunkName?: string } = {}
+  options: {
+    readonly size?: number
+    readonly chunkName?: string
+    readonly headerLength?: number
+  } = {}
 ): Uint8Array {
   const header = Uint8Array.from([...be(width), ...be(height), 8, 2, 0, 0, 0])
   // One scanline of black: enough for a decoder, and small.
@@ -40,7 +53,7 @@ export function png(
   const stored = Uint8Array.from([0x78, 0x01, 1, 4, 0, 0xfb, 0xff, ...raw, ...be(5)])
   const head = [
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-    ...chunk('IHDR', header, options.chunkName ?? 'IHDR'),
+    ...chunk('IHDR', header, options.chunkName ?? 'IHDR', options.headerLength),
     ...chunk('IDAT', stored),
     ...chunk('IEND', new Uint8Array())
   ]

@@ -93,11 +93,22 @@ describe("the page's own check of a listed thumbnail", () => {
     const jpeg = Uint8Array.from({ length: 64 }, (_, i) => (i < 3 ? [0xff, 0xd8, 0xff][i] ?? 0 : 7))
     const listing = beside({ preview: { bytes: jpeg } })
     expect(listing.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+    // Everything else about it is a PNG's: only the first byte of its signature is not.
+    const unsigned = png(8, 8)
+    unsigned[0] = 0x88
+    const marked = beside({ preview: { bytes: unsigned } })
+    expect(marked.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
   })
 
-  it('shows a thumbnail whose header is wider than 512 as a chip when the preview claims 64', () => {
-    const listing = beside({ preview: { bytes: png(513, 64), width: '64', height: '64' } })
-    expect(listing.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+  it('shows a thumbnail whose header is wider or taller than 512 as a chip, and a 512 one as a picture', () => {
+    const claimed = beside({ preview: { bytes: png(513, 64), width: '64', height: '64' } })
+    expect(claimed.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+    const wide = beside({ preview: { bytes: png(513, 64), width: '513', height: '64' } })
+    expect(wide.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+    const tall = beside({ preview: { bytes: png(64, 513), width: '64', height: '513' } })
+    expect(tall.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+    const edge = beside({ preview: { bytes: png(512, 512), width: '512', height: '512' } })
+    expect(edge.entries.map((entry) => entry.picture !== null)).toEqual([true, true])
   })
 
   it('shows a thumbnail over 48 KiB as a chip, and one of exactly 48 KiB as a picture', () => {
@@ -110,13 +121,21 @@ describe("the page's own check of a listed thumbnail", () => {
   it('shows a thumbnail whose header says another size than the preview claims as a chip', () => {
     const listing = beside({ preview: { bytes: png(8, 8), width: '16', height: '16' } })
     expect(listing.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+    const wider = beside({ preview: { bytes: png(8, 8), width: '16', height: '8' } })
+    expect(wider.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+    const taller = beside({ preview: { bytes: png(8, 8), width: '8', height: '16' } })
+    expect(taller.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
   })
 
   it('shows a thumbnail with a short header, or a header chunk of another name, as a chip', () => {
+    // A header cut short is read as far as it goes and not past it.
+    expect(() => beside({ preview: { bytes: png(8, 8).subarray(0, 20) } })).not.toThrow()
     const short = beside({ preview: { bytes: png(8, 8).subarray(0, 20) } })
     expect(short.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
     const named = beside({ preview: { bytes: png(8, 8, { chunkName: 'IHDX' }) } })
     expect(named.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+    const sized = beside({ preview: { bytes: png(8, 8, { headerLength: 12 }) } })
+    expect(sized.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
   })
 
   it('shows a thumbnail whose header says a width or a height of nought as a chip', () => {
@@ -169,6 +188,17 @@ describe('what the phone holds of a list', () => {
     const started = begin(before)
     const after = settle(started, askFor(started, 'g', null), { generation: 'g' }, served([2]), FROM)
     expect(names(after)).toEqual(['shot-2.png'])
+    expect(after.bytes).toBe(png(8, 8).length)
+  })
+
+  it('asks for no page when a page fills the set exactly, and holds the 64 it was given', () => {
+    const exact = Array.from({ length: HELD_MAX_ENTRIES }, (_, i) => i + 1)
+    const listing = read(exact, CURSOR)
+    expect(listing.entries).toHaveLength(HELD_MAX_ENTRIES)
+    expect(listing.next).toBeNull()
+    expect(listing.capped).toBe(true)
+    const whole = read(exact)
+    expect(whole.capped).toBe(false)
   })
 
   it('drops a reply asked under another connection or opening, whatever its attempt', () => {
