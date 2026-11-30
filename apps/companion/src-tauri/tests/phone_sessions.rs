@@ -2677,6 +2677,16 @@ async fn kr_req_19_08_every_command_that_reaches_a_session_goes_by_the_route_the
         .expect("the launch surface is read on the link of the share's opening");
     assert_eq!(surface["state"], "served", "{surface}");
 
+    // The pictures the host lists for the session are read on the share's own link: the share holds
+    // the files right, and the session has been sent none since the share was issued.
+    let pictures = about(
+        "session_images",
+        json!({ "session_id": session, "after": null }),
+    )
+    .expect("the list of pictures is read on the link of the share's opening");
+    assert_eq!(pictures["state"], "served", "{pictures}");
+    assert_eq!(pictures["list"]["images"], json!([]), "{pictures}");
+
     // The draft and upload commands are served to a device over a paired host: each is reached
     // here with a body that is refused for its own reason, and none is refused as not offered.
     for (command, body) in [

@@ -5536,6 +5536,7 @@ mod tests {
             attachment_upload_bytes,
             attachment_upload_status,
             history_page,
+            session_images,
             action_read,
             action_cancel,
             question_read,
