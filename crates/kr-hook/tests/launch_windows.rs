@@ -2273,7 +2273,10 @@ exit /b 0\r\n";
 /// KR-REQ-11.23 and KR-REQ-12.14: over the endpoint a launch is bound to the program the launcher
 /// created, and the launch's credential stays with the launcher and the broker and is in none of
 /// the program. The part of KR-REQ-12.14 about process arguments is the program's command line,
-/// which the case reads and finds without the credential.
+/// which the case reads and finds without the credential. The part about what a launch publishes is
+/// the registration the launch wrote and the launch record the backend keeps, which the case reads
+/// for the credential as it does the program's environment and command line. Not read on Windows:
+/// a URL (no gateway socket runs here) and what a client is told of a launch.
 ///
 /// The launcher presents the credential it reads from the owner-only file beside the registration,
 /// over the backend's named pipe, and the broker registers the program with the digest of the file
@@ -2356,15 +2359,14 @@ fn kr_req_11_23_a_launch_is_bound_to_the_program_it_created_and_the_credential_i
     );
 
     // The credential: 64 hexadecimal characters in the owner-only file the launcher read.
-    let credential = std::fs::read_to_string(
-        Shell::registration(&answer)
-            .parent()
-            .expect("the registration's directory")
-            .join("credential"),
-    )
-    .expect("the credential file")
-    .trim()
-    .to_owned();
+    let directory = Shell::registration(&answer)
+        .parent()
+        .expect("the registration's directory")
+        .to_path_buf();
+    let credential = std::fs::read_to_string(directory.join("credential"))
+        .expect("the credential file")
+        .trim()
+        .to_owned();
     assert_eq!(credential.len(), 64, "the credential is 32 bytes in hex");
     // What the batch file wrote is in the console's code page, which need not be UTF-8, so it is
     // read as bytes. The credential is ASCII, which a code page keeps.
@@ -2387,14 +2389,28 @@ fn kr_req_11_23_a_launch_is_bound_to_the_program_it_created_and_the_credential_i
         "the variable with a value that is not ASCII reached the program's environment: {:?}",
         String::from_utf8_lossy(&environment)
     );
+    // What the launch published: the registration as the program finds it, and the launch record
+    // the backend keeps in its directory. Each is shown to be read by what it names: the
+    // registration the launch's process, the record the endpoint.
+    let registration = std::fs::read(Shell::registration(&answer)).expect("the registration");
+    let record = std::fs::read(directory.join("launch")).expect("the launch record");
+    assert!(
+        holds(&registration, "pid="),
+        "the registration was read: {:?}",
+        String::from_utf8_lossy(&registration)
+    );
+    assert!(
+        holds(&record, "\"endpoint\""),
+        "the launch record was read: {:?}",
+        String::from_utf8_lossy(&record)
+    );
     for (what, written) in [
-        ("environment", &environment),
-        ("command line", &command_line),
+        ("the program's environment", &environment),
+        ("the program's command line", &command_line),
+        ("the registration the launch published", &registration),
+        ("the launch record the backend keeps", &record),
     ] {
-        assert!(
-            !holds(written, &credential),
-            "the credential is in the program's {what}"
-        );
+        assert!(!holds(written, &credential), "the credential is in {what}");
     }
     let wide = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
     // The program's own environment block is in its memory as UTF-16 text, and `REPORT` is in it
