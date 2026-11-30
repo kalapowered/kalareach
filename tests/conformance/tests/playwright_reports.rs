@@ -96,6 +96,265 @@ fn absolute_paths(value: &Value, found: &mut Vec<String>) {
     }
 }
 
+/// The stored report `name`, edited by `change`, as the reader reads it.
+fn parsed(name: &str, change: impl FnOnce(&mut Value)) -> Result<Report, String> {
+    let directory = tempfile::tempdir().expect("a root");
+    let root = std::fs::canonicalize(directory.path()).expect("its canonical path");
+    let mut value = stored(name, &root);
+    change(&mut value);
+    playwright::parse(&value, &root)
+}
+
+/// Every test object of `suite` and the suites in it.
+fn tests_of<'v>(suite: &'v mut Value, found: &mut Vec<&'v mut Value>) {
+    let Some(members) = suite.as_object_mut() else {
+        return;
+    };
+    for (name, member) in members.iter_mut() {
+        let Some(items) = member.as_array_mut() else {
+            continue;
+        };
+        match name.as_str() {
+            "suites" => items.iter_mut().for_each(|child| tests_of(child, found)),
+            "specs" => {
+                for spec in items {
+                    if let Some(tests) = spec.get_mut("tests").and_then(Value::as_array_mut) {
+                        found.extend(tests.iter_mut());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The stored report `name` with the first test for which `pick` holds edited by `change`, as the
+/// reader reads it.
+fn edited(
+    name: &str,
+    pick: impl Fn(&Value) -> bool,
+    change: impl FnOnce(&mut Value),
+) -> Result<Report, String> {
+    parsed(name, |report| {
+        let mut tests = Vec::new();
+        for suite in report["suites"].as_array_mut().expect("suites") {
+            tests_of(suite, &mut tests);
+        }
+        let test = tests
+            .into_iter()
+            .find(|test| pick(test))
+            .expect("a test of that kind");
+        change(test);
+    })
+}
+
+/// A test with one attempt that came to what it expected, which passed.
+fn passed_at_once(test: &Value) -> bool {
+    test["status"] == "expected"
+        && test["expectedStatus"] == "passed"
+        && test["results"]
+            .as_array()
+            .is_some_and(|attempts| attempts.len() == 1)
+}
+
+/// A test that passed on a retry.
+fn passed_on_a_retry(test: &Value) -> bool {
+    test["status"] == "flaky"
+        && test["expectedStatus"] == "passed"
+        && test["results"][1]["status"] == "passed"
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// whose attempts do not give the status it reports is refused, whatever the status, so that a
+/// damaged report is never read as a pass: an attempt that was interrupted, failed, timed out or was
+/// skipped under a status of `expected`, a word the reporter does not write, a test with no attempt
+/// where its status needs one, and an `expectedStatus` the reporter does not write.
+#[test]
+fn a_test_whose_attempts_do_not_give_its_reported_status_is_refused() {
+    for attempt in ["interrupted", "failed", "timedOut", "skipped", "weird"] {
+        let why = edited("outcomes-merged", passed_at_once, |test| {
+            test["results"][0]["status"] = json!(attempt);
+        })
+        .expect_err("an attempt that is not the test's status is refused");
+        assert!(why.contains("attempt"), "{attempt}: {why}");
+    }
+    let damage: [(fn(&Value) -> bool, fn(&mut Value), &str); 4] = [
+        (
+            passed_at_once,
+            |test| test["results"] = json!([]),
+            "attempt",
+        ),
+        (
+            passed_at_once,
+            |test| test["status"] = json!("unexpected"),
+            "attempt",
+        ),
+        (
+            passed_on_a_retry,
+            |test| test["results"] = json!([{"retry": 0, "status": "failed"}]),
+            "attempt",
+        ),
+        (
+            passed_on_a_retry,
+            |test| test["expectedStatus"] = json!("weird"),
+            "expectedStatus",
+        ),
+    ];
+    for (pick, change, words) in damage {
+        let why = edited("outcomes-merged", pick, change)
+            .expect_err("a status that its attempts do not give is refused");
+        assert!(why.contains(words), "{words}: {why}");
+    }
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a suite
+/// whose `specs` is missing or is not a list, a suite whose `suites` is not a list, and a spec whose
+/// `tests` is missing, is not a list or holds no test are refused, so that a damaged report never
+/// loses a test without a word; a suite with no `suites` member reads.
+#[test]
+fn a_suite_or_spec_of_the_wrong_type_or_a_spec_with_no_test_is_refused() {
+    let damage: [(fn(&mut Value), &str); 6] = [
+        (
+            |report| report["suites"][0]["specs"] = json!("damaged"),
+            "specs",
+        ),
+        (
+            |report| {
+                let suite = report["suites"][0]["suites"][0]
+                    .as_object_mut()
+                    .expect("a suite");
+                suite.remove("specs");
+            },
+            "specs",
+        ),
+        (
+            |report| report["suites"][0]["suites"][0]["suites"] = json!(3),
+            "suites",
+        ),
+        (
+            |report| {
+                let suites = report["suites"].as_array_mut().expect("suites");
+                suites.push(json!({"title": "failed suite", "specs": "damaged"}));
+            },
+            "specs",
+        ),
+        (
+            |report| report["suites"][0]["specs"][0]["tests"] = json!([]),
+            "tests",
+        ),
+        (
+            |report| report["suites"][0]["specs"][0]["tests"] = json!("damaged"),
+            "tests",
+        ),
+    ];
+    for (change, words) in damage {
+        let why =
+            parsed("outcomes-merged", change).expect_err("a damaged suite or spec is refused");
+        assert!(why.contains(words), "{words}: {why}");
+    }
+    assert!(
+        parsed("outcomes-merged", |report| {
+            let suite = report["suites"][0]["suites"][0]
+                .as_object_mut()
+                .expect("a suite");
+            suite.remove("suites");
+        })
+        .is_ok(),
+        "a suite with no `suites` member reads"
+    );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a report
+/// whose `stats` are missing or are not counts, or count other tests than the report holds, is
+/// refused: Playwright counts every test it ran or did not run, so a report that lost a test, or a
+/// whole file, is told by its counts.
+#[test]
+fn a_report_whose_counts_do_not_match_its_tests_is_refused() {
+    let damage: [fn(&mut Value); 6] = [
+        |report| {
+            report.as_object_mut().expect("a report").remove("stats");
+        },
+        |report| report["stats"] = json!("none"),
+        |report| report["stats"]["unexpected"] = json!("seven"),
+        |report| {
+            let expected = report["stats"]["expected"].as_u64().expect("a count");
+            report["stats"]["expected"] = json!(expected + 1);
+        },
+        |report| {
+            let specs = report["suites"][0]["specs"].as_array_mut().expect("specs");
+            specs.pop();
+        },
+        |report| {
+            let suites = report["suites"].as_array_mut().expect("suites");
+            suites.clear();
+        },
+    ];
+    for (index, change) in damage.into_iter().enumerate() {
+        let why = parsed("outcomes-merged", change)
+            .expect_err("a report whose counts do not match its tests is refused");
+        assert!(why.contains("stats"), "damage {index}: {why}");
+    }
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a report
+/// whose `config.version` is missing, is not text, or is not of the minor line that the reader's
+/// captures were made with is refused with the version it holds, and any patch release of that line
+/// reads.
+#[test]
+fn a_report_of_another_version_or_of_none_is_refused_naming_the_version_found() {
+    for version in ["1.62.0", "1.64.0", "2.0.0", "1.6.3", "latest"] {
+        let why = parsed("outcomes-merged", |report| {
+            report["config"]["version"] = json!(version);
+        })
+        .expect_err("another version is refused");
+        assert!(why.contains(version), "{version}: {why}");
+    }
+    let damage: [fn(&mut Value); 2] = [
+        |report| {
+            report["config"]
+                .as_object_mut()
+                .expect("a config")
+                .remove("version");
+        },
+        |report| report["config"]["version"] = json!(1.63),
+    ];
+    for change in damage {
+        let why = parsed("outcomes-merged", change).expect_err("no version in text is refused");
+        assert!(why.contains("config.version"), "{why}");
+    }
+    for version in ["1.63.0", "1.63.7"] {
+        let result = parsed("outcomes-merged", |report| {
+            report["config"]["version"] = json!(version);
+        });
+        assert!(result.is_ok(), "{version}: {result:?}");
+    }
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a retry
+/// number that cannot be counted from 1 is an error of the reader, whatever the build, and never a
+/// panic or a wrapped number.
+#[test]
+fn a_retry_number_that_cannot_be_counted_is_a_reader_error() {
+    for (failed, passed) in [(u64::MAX, 1), (0, u64::MAX)] {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            edited("outcomes-merged", passed_on_a_retry, |test| {
+                test["results"] = json!([
+                    {"retry": failed, "status": "failed"},
+                    {"retry": passed, "status": "passed"}
+                ]);
+            })
+        }));
+        assert!(
+            result.is_ok(),
+            "the reader panicked at the retry numbers {failed} and {passed}"
+        );
+        let why = result
+            .expect("the reader did not panic")
+            .expect_err("a retry number that cannot be counted is refused");
+        assert!(why.contains("retry"), "{why}");
+    }
+}
+
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: each
 /// captured report names the tool, its version and the command that wrote it, the version is the
 /// one the report itself records, and a report keeps no path of the machine that captured it.
