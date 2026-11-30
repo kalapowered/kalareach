@@ -38,6 +38,15 @@ export interface HeldLimits {
 
 const HELD: HeldLimits = { entries: HELD_MAX_ENTRIES, bytes: HELD_MAX_BYTES }
 
+/** The first eight bytes of every PNG file. */
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+/**
+ * The most characters of thumbnail text the page decodes at all, which bounds the work of a host
+ * that sends more. The size a picture may have is judged on the bytes.
+ */
+const THUMBNAIL_MAX_TEXT = THUMBNAIL_MAX_BYTES * 2
+
 /** A thumbnail the page has read and may draw. */
 export interface Picture {
   /** The `data:` address the picture is drawn from. */
@@ -66,16 +75,71 @@ export interface ListedImage {
   readonly picture: Picture | null
 }
 
-/** The picture a preview's bytes make, or null when they are not one the page draws. */
+/** Unpadded base64url as the padded base64 an address and `atob` take. */
+function padded(text: string): string {
+  const standard = text.replaceAll('-', '+').replaceAll('_', '/')
+  return standard + '='.repeat((4 - (standard.length % 4)) % 4)
+}
+
+/** The bytes of unpadded base64url text, or null when the text is not that. */
+function bytesOf(text: string): Uint8Array | null {
+  if (text.length === 0 || text.length > THUMBNAIL_MAX_TEXT || !/^[A-Za-z0-9_-]+$/.test(text)) {
+    return null
+  }
+  if (text.length % 4 === 1) return null
+  try {
+    return Uint8Array.from(atob(padded(text)), (character) => character.charCodeAt(0))
+  } catch {
+    return null
+  }
+}
+
+/** The unsigned 32-bit number written big-endian at `at`. */
+function word(bytes: Uint8Array, at: number): number {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(at)
+}
+
+/**
+ * The picture a preview's bytes make, or null when they are not one the page draws.
+ *
+ * The preview's own fields are the host's claims. The width and height the page draws by are read
+ * from the PNG's header, must be between 1 and the longest edge, and must be the numbers the
+ * preview says.
+ */
 export function pictureOf(preview: SessionImage['handle']['preview']): Picture | null {
-  void preview
-  return null
+  if (preview === null) return null
+  const bytes = bytesOf(preview.thumbnail)
+  if (bytes === null) return null
+  if (bytes.length > THUMBNAIL_MAX_BYTES) return null
+  // Eight bytes of signature, the header chunk's length and name, its 13 bytes and its checksum.
+  if (bytes.length < 33) return null
+  if (!PNG_SIGNATURE.every((expected, index) => bytes[index] === expected)) return null
+  if (word(bytes, 8) !== 13) return null
+  if (String.fromCharCode(...bytes.subarray(12, 16)) !== 'IHDR') return null
+  const width = word(bytes, 16)
+  const height = word(bytes, 20)
+  if (width < 1 || height < 1) return null
+  if (width > THUMBNAIL_MAX_EDGE || height > THUMBNAIL_MAX_EDGE) return null
+  if (preview.width !== String(width) || preview.height !== String(height)) return null
+  return {
+    address: `data:image/png;base64,${padded(preview.thumbnail)}`,
+    bytes: bytes.length,
+    width,
+    height
+  }
 }
 
 /** One listed file as the phone holds it: a picture where every check holds, else a chip. */
 export function entryOf(image: SessionImage, from: ListedFrom): ListedImage {
-  void from
-  return { key: image.handle.transfer_id, name: image.handle.original_file_name, picture: null }
+  const handle = image.handle
+  const key = handle.transfer_id
+  const name = handle.original_file_name
+  if (from.environmentId === null || handle.environment_id !== from.environmentId) {
+    return { key, name, picture: null }
+  }
+  if (handle.session_id !== from.sessionId) return { key, name, picture: null }
+  if (!handle.presented_as_image) return { key, name, picture: null }
+  return { key, name, picture: pictureOf(handle.preview) }
 }
 
 /** Where the list stands. */
@@ -139,22 +203,68 @@ export interface Standing {
   readonly generation: string
 }
 
-/** Starts an attempt: the first page of a new listing is asked for. */
+/**
+ * Starts an attempt: the first page of a new listing is asked for. The set held stays until that
+ * page replaces it or a refusal clears it, and every request of an earlier attempt is stale from
+ * here on.
+ */
 export function begin(listing: Listing): Listing {
-  return listing
+  return {
+    ...listing,
+    attempt: listing.attempt + 1,
+    status: 'reading',
+    next: null,
+    capped: false,
+    words: null
+  }
 }
 
 /** The request for the page after `after` in the current attempt. */
-export function askFor(listing: Listing, generation: string, after: SessionImagesCursor | null): PageAsk {
+export function askFor(
+  listing: Listing,
+  generation: string,
+  after: SessionImagesCursor | null
+): PageAsk {
   return { generation, attempt: listing.attempt, after }
 }
 
 /** Takes everything away: the session closed, the connection ended, or the host refused. */
 export function clear(listing: Listing): Listing {
-  return listing
+  return { ...NO_LISTING, attempt: listing.attempt + 1 }
 }
 
-/** What the list is once `reply` to `ask` has come. */
+/** Puts a refusal in the place of the set. */
+function refuse(listing: Listing, words: string): Listing {
+  return { ...clear(listing), status: 'refused', words }
+}
+
+/** Adds `images` to the held set up to the limits, and says whether a limit stopped it. */
+function add(
+  held: readonly ListedImage[],
+  bytes: number,
+  images: readonly SessionImage[],
+  from: ListedFrom,
+  limits: HeldLimits
+): { entries: ListedImage[]; bytes: number; stopped: boolean } {
+  const entries = [...held]
+  let total = bytes
+  for (const image of images) {
+    const entry = entryOf(image, from)
+    const size = entry.picture?.bytes ?? 0
+    if (entries.length >= limits.entries || total + size > limits.bytes) {
+      return { entries, bytes: total, stopped: true }
+    }
+    entries.push(entry)
+    total += size
+  }
+  return { entries, bytes: total, stopped: false }
+}
+
+/**
+ * What the list is once `reply` to `ask` has come, or the list as it was when the reply is not the
+ * current one: asked under another connection or opening, or of an attempt that has ended. A
+ * failure is held to the same test as a page, before it clears anything or moves the attempt.
+ */
 export function settle(
   listing: Listing,
   ask: PageAsk,
@@ -163,6 +273,30 @@ export function settle(
   from: ListedFrom,
   limits: HeldLimits = HELD
 ): Listing {
-  void [ask, now, reply, from, limits]
-  return listing
+  if (ask.generation !== now.generation) return listing
+  if (ask.attempt !== listing.attempt) return listing
+  if (reply.state === 'failed') return refuse(listing, reply.words)
+  if (reply.state === 'not_served') return { ...clear(listing), status: 'not_served' }
+  const first = ask.after === null
+  const added = add(
+    first ? [] : listing.entries,
+    first ? 0 : listing.bytes,
+    reply.list.images,
+    from,
+    limits
+  )
+  const full = added.entries.length >= limits.entries
+  const more = reply.list.next
+  const stopped = added.stopped || (full && more !== null)
+  return {
+    // The first page replaces the set and so ends the attempt it was asked in: the next page is
+    // asked under the one after it.
+    attempt: first ? listing.attempt + 1 : listing.attempt,
+    status: 'listed',
+    entries: added.entries,
+    bytes: added.bytes,
+    next: stopped ? null : more,
+    capped: stopped,
+    words: null
+  }
 }
