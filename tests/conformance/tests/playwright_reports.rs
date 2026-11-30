@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use kr_conformance::js::{Case, Outcome, Report};
+use kr_conformance::js::{self, Case, Outcome, Report};
+use kr_conformance::plan::{Reading, Step};
 use kr_conformance::playwright;
 use serde_json::{Value, json};
 
@@ -540,4 +541,82 @@ fn a_report_that_is_missing_not_json_or_of_the_wrong_shape_is_refused() {
     let mut odd = stored("outcomes-merged", &root);
     odd["suites"][0]["specs"][0]["tests"][0]["expectedStatus"] = json!(3);
     refused(playwright::parse(&odd, &root), "expectedStatus");
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a step
+/// with the `playwright` reading is run, and what it wrote to its output is read as Playwright's
+/// report: the cases of a report that ran, an error of a run that stopped (the step has failed and the
+/// cases still count), and a report that holds no test (no cases, and the step has failed).
+#[test]
+fn a_playwright_step_that_ran_is_read_from_the_file_it_wrote() {
+    let run = |name: &str| {
+        let root = tempfile::tempdir().expect("a root");
+        let canonical = std::fs::canonicalize(root.path()).expect("its path");
+        let evidence = tempfile::tempdir().expect("an evidence directory");
+        let output = evidence.path().join("report.json");
+        let source = canonical.join("source.json");
+        std::fs::write(&source, stored(name, &canonical).to_string()).expect("a report to copy");
+        let step = Step {
+            id: "e2e".to_owned(),
+            group: "typescript".to_owned(),
+            what: "the end-to-end tests".to_owned(),
+            command: vec![
+                "cp".to_owned(),
+                source.to_string_lossy().into_owned(),
+                output.to_string_lossy().into_owned(),
+            ],
+            needs: Vec::new(),
+            reading: Reading::Playwright {
+                directory: ".".to_owned(),
+                covers: vec!["**".to_owned()],
+            },
+            filter: None,
+            skips: Vec::new(),
+            directory: String::new(),
+            env: Vec::new(),
+            output: Some(output.to_string_lossy().into_owned()),
+            setup: false,
+            after: Vec::new(),
+            timeout: None,
+            budget: None,
+            weight: None,
+            placeholder_env: Vec::new(),
+            placeholder_words: Vec::new(),
+        };
+        let lister = PathBuf::from("/nonexistent/lister");
+        let place = kr_conformance::run::Place {
+            root: &canonical,
+            directory: &canonical,
+            evidence: evidence.path(),
+            environment: &[],
+            lister: &lister,
+            deadline: None,
+        };
+        kr_conformance::run::execute(&step, 1, &place, &[])
+    };
+    let outcomes = run("outcomes-merged");
+    assert_eq!((outcomes.exit, outcomes.error.as_ref()), (Some(0), None));
+    let report = outcomes.js.expect("the step's report");
+    assert_eq!(of(&report, OUTCOMES).len(), 28, "the cases of the run");
+    let stopped = run("stopped");
+    assert!(
+        stopped
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("the report holds errors")
+                && error.contains("Testing stopped early")),
+        "{:?}",
+        stopped.error
+    );
+    assert_eq!(stopped.js.expect("the cases still count").cases.len(), 3);
+    let empty = run("empty");
+    assert!(
+        empty
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains(js::HOLDS_NO_TEST)),
+        "{:?}",
+        empty.error
+    );
+    assert!(empty.js.is_none());
 }
