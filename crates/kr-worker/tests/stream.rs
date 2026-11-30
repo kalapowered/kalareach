@@ -4239,3 +4239,42 @@ async fn kr_req_12_06_equal_prompt_text_and_timestamps_never_make_two_threads_on
     assert_eq!(world.thread().as_deref(), Some("thread-a"));
     assert_eq!(world.revision(), first_revision + 3);
 }
+
+/// KR-REQ-12.04, the part about saved history: through `Duplex::from_client` and
+/// `Duplex::from_upstream`, a `thread/resume` reply whose thread carries saved turns, one of them
+/// marked in progress, selects that thread and leaves the instance with no running turn. A turn
+/// runs only once the live server says it started, and a notice that ends a saved turn ends
+/// nothing.
+///
+/// The saved turns are what a conversation kept on disk looks like to the reader. The case does
+/// not claim that the history reaches a reader, nor who owns the live execution: the claims of
+/// the launch and of the stream decide that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kr_req_12_04_saved_turns_in_a_resume_reply_are_history_and_leave_no_live_turn() {
+    const RESUME_SAVED: &str =
+        r#"{"id":2,"method":"thread/resume","params":{"threadId":"thread-saved"}}"#;
+    const SAVED: &str = r#""result":{"thread":{"id":"thread-saved","turns":[{"id":"turn-1","status":"completed"},{"id":"turn-2","status":"inProgress"}]}}"#;
+    let world = World::new(1 << 20);
+    let first_revision = world.revision();
+
+    let resuming = world.terminal_asks(RESUME_SAVED).await;
+    world.server_answers(&resuming, SAVED).await;
+    assert_eq!(world.thread().as_deref(), Some("thread-saved"));
+    assert_eq!(world.revision(), first_revision + 1);
+    assert_eq!(
+        world.turn(),
+        None,
+        "a turn that a saved conversation marks in progress is not running"
+    );
+    assert_eq!(world.waiting(), None);
+
+    // The live server starts a turn: that one runs, and the end of a saved turn does not end it.
+    world
+        .server_says(&turn_event("turn/started", "thread-saved", "turn-3"))
+        .await;
+    assert_eq!(world.turn().as_deref(), Some("turn-3"));
+    world
+        .server_says(&turn_event("turn/completed", "thread-saved", "turn-2"))
+        .await;
+    assert_eq!(world.turn().as_deref(), Some("turn-3"));
+}
