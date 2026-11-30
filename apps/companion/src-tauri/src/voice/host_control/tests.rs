@@ -1186,3 +1186,92 @@ async fn a_link_that_was_shut_down_takes_no_write_though_its_connection_stands()
         "a frame reached the writer of a link that was shut down"
     );
 }
+
+/// A heartbeat write that passed the link's first check and waits for the session, when the link
+/// is shut down, is refused under the link's lock: no frame reaches the writer. A thread of its own
+/// holds the session's lock so that the write waits there while the shutdown is awaited. This case
+/// runs on a real clock and several threads, so each of its waits has a bound of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_waiting_for_the_session_when_its_link_is_shut_down_is_refused_under_the_lock() {
+    let bound = Duration::from_secs(30);
+    let (session, connection) = WriterStandIn::session_with_places(1, 8);
+    let link = Arc::new(SessionLink::new(session, host_environment(), SILENT));
+
+    let (holding, holds) = tokio::sync::oneshot::channel();
+    let (let_go, letting_go) = std::sync::mpsc::channel::<()>();
+    let holder = {
+        let link = Arc::clone(&link);
+        std::thread::spawn(move || {
+            let guard = link
+                .session
+                .lock()
+                .expect("the session lock is not poisoned");
+            let _ = holding.send(());
+            // Ends at the case's signal, or when the case ends and drops the sender.
+            let _ = letting_go.recv();
+            drop(guard);
+        })
+    };
+    tokio::time::timeout(bound, holds)
+        .await
+        .expect("the thread took the session's lock within the bound")
+        .expect("the thread told that it holds the lock");
+
+    let params = VoiceControlParams {
+        voice_session_id: voice_session(),
+        arm: VoiceControlArm::Heartbeat {
+            after_seq: U64::new(0),
+        },
+    };
+    let writing = {
+        let link = Arc::clone(&link);
+        tokio::spawn(async move {
+            link.control(ActionId::new(kr_ipc::new_uuid()), &params)
+                .await
+        })
+    };
+    // The gate's one place is taken before the session is asked for: the write is past the first
+    // check, and waits for the lock.
+    let mut past_the_first_check = false;
+    let _ = tokio::time::timeout(bound, async {
+        while !past_the_first_check {
+            past_the_first_check = link.beat.available_permits() == 0;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(
+        past_the_first_check,
+        "the heartbeat write did not take the gate's place within the bound"
+    );
+
+    let shut_down = tokio::time::timeout(bound, link.shutdown()).await;
+    assert!(
+        shut_down.is_ok(),
+        "the shutdown did not end within the bound"
+    );
+    let_go
+        .send(())
+        .expect("the thread still waits for the signal");
+    holder.join().expect("the thread ended");
+
+    let written = tokio::time::timeout(bound, writing)
+        .await
+        .expect("the write ended within the bound")
+        .expect("the write's task ended");
+    assert!(
+        matches!(written, Err(WriteError::NotSent)),
+        "a write that waited for the session was taken by a link shut down meanwhile: {:?}",
+        written.as_ref().map(|_| "an answer")
+    );
+    assert_eq!(
+        connection.counts(Method::VoiceControl).started,
+        0,
+        "a frame reached the writer of a link that was shut down while its write waited"
+    );
+    assert_eq!(
+        link.beat.available_permits(),
+        1,
+        "the refused write kept the gate's place"
+    );
+}
