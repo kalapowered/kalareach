@@ -126,6 +126,26 @@ fn the_download_methods_are_refused_to_a_paired_device_with_their_reason() {
     }
 }
 
+/// KR-REQ-23.41: `terminal.palette.set` is refused to a paired device by name, with the reason: a
+/// session's palette is chosen when the session is created, and no request changes it afterwards.
+#[test]
+fn the_palette_method_is_refused_to_a_paired_device_with_its_reason() {
+    let method = Method::TerminalPaletteSet;
+    let Some(DeviceWrite::Refused(unserved)) = DeviceWrite::of(method) else {
+        panic!("{method:?} is placed and refused by name");
+    };
+    let refusal = unserved.refusal(method.entry());
+    assert_eq!(refusal.code, ErrorCode::UnsupportedCapability);
+    assert_eq!(
+        refusal.message,
+        format!(
+            "{} is not served to a paired device: a session's palette is chosen by the palette \
+             member of session.create, and no request changes it afterwards",
+            method.as_str()
+        )
+    );
+}
+
 /// KR-REQ-23.21 and KR-REQ-09.09: a chunk another attempt recorded, which the service finds after
 /// the door's own look for a record, is told as the copy it is and is not given back while this
 /// host owes a fence it could not raise: the end check the serial path makes decides, and the

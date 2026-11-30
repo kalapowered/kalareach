@@ -205,7 +205,9 @@ pub(super) enum Unserved {
     /// `upload.chunk` on the control stream. A chunk is as large as a control frame may not be, and
     /// travels on an attachment-chunk stream.
     Chunk,
-    /// `terminal.palette.set`, which no part of this host performs for a paired device.
+    /// `terminal.palette.set`, which this host does not serve to a paired device: a session's
+    /// palette is chosen by the palette member of `session.create`, and no request changes it
+    /// afterwards.
     Palette,
     /// `input.write` sent as a mutation. Raw input is an ordered stream with no action identity,
     /// so it travels as a request.
@@ -233,7 +235,10 @@ impl Unserved {
             ),
             Self::Palette => ProtocolError::new(
                 ErrorCode::UnsupportedCapability,
-                format!("{name} is not served to a paired device by this host yet"),
+                format!(
+                    "{name} is not served to a paired device: a session's palette is chosen by \
+                     the palette member of session.create, and no request changes it afterwards"
+                ),
             ),
             Self::RawInput => ProtocolError::new(
                 ErrorCode::InvalidArgument,
