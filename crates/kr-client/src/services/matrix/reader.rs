@@ -1,8 +1,8 @@
 //! The reader of the signed release matrix: the task that fetches the published matrix, keeps the
 //! newest accepted copy in a file, and gives the managed relay lease service its gate.
 //!
-//! A host and a companion read the same published document against the same pinned keys, so the
-//! reader is shared and what differs between them is passed in: the clock the reader waits by
+//! The reader is made so that a host and a companion can read the same published document against
+//! the same pinned keys, and what differs between them is passed in: the clock the reader waits by
 //! ([`Pace`]), the wall clock it stamps a copy with and the owner whose life it follows
 //! ([`Wall`]), and what is done with what a read found ([`Seen`]).
 //!
@@ -72,7 +72,7 @@ pub trait Pace: Send + Sync {
 pub struct Wall {
     /// The time of day in milliseconds since the Unix epoch, which a copy that is accepted is
     /// stamped with.
-    pub now_ms: u64,
+    now_ms: u64,
     /// Held until the read and the write of its copy end, then dropped.
     _held: Box<dyn Send>,
 }
@@ -110,7 +110,7 @@ pub struct Seen {
 
 /// What a read did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
+enum Outcome {
     /// A reply was accepted.
     Accepted,
     /// The service did not answer, or the reply was not accepted.
@@ -299,6 +299,10 @@ impl MatrixReader {
     ///
     /// `wall` is asked before each read. A source that gives nothing ends the task; what it gives is
     /// held through the read and its write and dropped before the task waits.
+    ///
+    /// The source must hold the owner it follows weakly, and upgrade it for each read. A source
+    /// that holds the owner strongly makes a cycle when the owner holds this reader: the owner never
+    /// goes, so the source never gives nothing, and the owner, the reader and the task never end.
     pub fn run(&self, wall: impl Fn() -> Option<Wall> + Send + Sync + 'static) {
         let mut task = self.task.lock().unwrap_or_else(PoisonError::into_inner);
         if task.is_some() {
@@ -314,8 +318,8 @@ impl MatrixReader {
 
     /// Reads the matrix once, as the task does, unless a read began within the last minute, and
     /// waits for it. It does not move the schedule of the reads the task makes.
-    pub async fn read(&self, now_ms: u64) -> Outcome {
-        self.shared.read(now_ms).await
+    pub async fn read(&self, now_ms: u64) {
+        self.shared.read(now_ms).await;
     }
 
     /// A count that changes each time the task begins to wait between two reads.

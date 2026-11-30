@@ -10,8 +10,15 @@
 //! revocation, no update.
 //!
 //! The reading itself is the client library's reader ([`kr_client::services::matrix::reader`]),
-//! which a companion shares. This module gives it the daemon's timer, ties its task to the life of
-//! the daemon, writes what it finds to standard error and answers `kr doctor`.
+//! which a companion can use as well. This module gives it the daemon's timer, ties its task to the
+//! life of the daemon, writes what it finds to standard error and answers `kr doctor`.
+//!
+//! # The kept copy
+//!
+//! The newest accepted copy is kept in `release-matrix.json` in the state directory
+//! ([`kr_client::services::matrix::record`]). The file has no version and no manifest lists it, so
+//! it is a leaf that the update check never reads: a damaged file can never refuse an update or a
+//! rollback.
 //!
 //! # Where the host reads
 //!

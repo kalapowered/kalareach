@@ -2,10 +2,10 @@
 //! reads when it starts, what it keeps, what its gate decides, and how long its task lives.
 //!
 //! KR-REQ-17.46: client, relay and discovery compatibility are explicit in the signed release
-//! matrix, and unsupported skew returns a route error. A host that stays up and a companion that is
-//! opened read the same published document through this reader, so what is held here is its own
-//! part: the first read is made when the reader starts, the newest accepted copy is kept in a file,
-//! the gate closes only for a skew a verified copy found, and the task follows the owner its wall
+//! matrix, and unsupported skew returns a route error. A host that stays up reads the published
+//! document through this reader, and a companion that is opened can read it the same way, so what is
+//! held here is its own part: the first read is made when the reader starts, the newest accepted
+//! copy is kept in a file, the gate closes only for a skew a verified copy found, and the task follows the owner its wall
 //! source stands for. The managed service is the stand-in, signing the matrix with a key the test
 //! makes and the reader is given to pin; every wait the reader asks for is held by the test.
 
@@ -13,7 +13,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kr_client::services::matrix::reader::{MatrixReader, Pace, Parts, Seen, Wall};
@@ -315,7 +315,8 @@ struct Owner {
 
 impl Drop for Owner {
     fn drop(&mut self) {
-        *self.dropped.lock().expect("what was seen") = Some(Dropped {
+        // A failed assertion elsewhere in the case poisons this lock; dropping must not panic again.
+        *self.dropped.lock().unwrap_or_else(PoisonError::into_inner) = Some(Dropped {
             file_kept: self.kept.is_file(),
             waits_asked: self.pace.waits().len(),
         });
