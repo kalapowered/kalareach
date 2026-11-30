@@ -3544,17 +3544,9 @@ fn a_document_a_replacement_would_give_another_group_is_refused() {
     use std::os::unix::fs::MetadataExt as _;
     let site = Site::new();
     let document = site.application().join("settings.json");
-    let current = std::fs::metadata(&document).expect("reads").gid();
-    let groups = std::process::Command::new("id")
-        .arg("-G")
-        .output()
-        .expect("the account's groups");
-    let other = String::from_utf8_lossy(&groups.stdout)
-        .split_whitespace()
-        .filter_map(|group| group.parse::<u32>().ok())
-        .find(|group| *group != current);
-    let Some(other) = other else {
-        eprintln!("skipped: this account belongs to no second group to give the document");
+    let Some(other) =
+        kr_ipc::testing::second_group::another_group_where_possible(&site.application())
+    else {
         return;
     };
     std::os::unix::fs::chown(&document, None, Some(other)).expect("another group");
@@ -3582,17 +3574,9 @@ fn a_document_given_another_group_meanwhile_is_not_replaced() {
     use std::os::unix::fs::MetadataExt as _;
     let site = Site::new();
     let document = site.application().join("settings.json");
-    let current = std::fs::metadata(&document).expect("reads").gid();
-    let groups = std::process::Command::new("id")
-        .arg("-G")
-        .output()
-        .expect("the account's groups");
-    let other = String::from_utf8_lossy(&groups.stdout)
-        .split_whitespace()
-        .filter_map(|group| group.parse::<u32>().ok())
-        .find(|group| *group != current);
-    let Some(other) = other else {
-        eprintln!("skipped: this account belongs to no second group to give the document");
+    let Some(other) =
+        kr_ipc::testing::second_group::another_group_where_possible(&site.application())
+    else {
         return;
     };
     let bridges = site.bridges();

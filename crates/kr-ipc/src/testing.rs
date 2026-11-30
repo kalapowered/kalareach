@@ -19,6 +19,8 @@ pub mod created;
 pub mod hung_mount;
 #[cfg(unix)]
 pub mod manager_stand_in;
+#[cfg(unix)]
+pub mod second_group;
 pub mod started_environment;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod volumes;
