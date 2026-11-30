@@ -611,6 +611,9 @@ pub mod seams {
         Receive,
         /// After the thread has told the call its answer and before it ends the process.
         Cleanup,
+        /// After the cleanup bound has passed with the process not collected, before the thread
+        /// waits for it.
+        Collect,
     }
 
     static DELAYS: Mutex<Vec<(Point, PathBuf, Duration)>> = Mutex::new(Vec::new());
@@ -774,6 +777,9 @@ pub mod seams {
 struct Process {
     child: std::process::Child,
     output: std::process::ChildStdout,
+    /// The directory the probe runs in, which names it to the cases' seams.
+    #[cfg(feature = "testing")]
+    directory: PathBuf,
     /// Until when a case holds the child's collection back.
     #[cfg(feature = "testing")]
     held_until: Option<Instant>,
@@ -807,6 +813,8 @@ impl Process {
         Ok(Self {
             child,
             output,
+            #[cfg(feature = "testing")]
+            directory: directory.to_path_buf(),
             #[cfg(feature = "testing")]
             held_until: seams::collection_held_until(directory),
         })
@@ -871,6 +879,8 @@ impl Process {
     /// Waits, for as long as the kernel takes, for the probe, which has been ended, so that it is
     /// not left uncollected.
     fn collect(&mut self) {
+        #[cfg(feature = "testing")]
+        seams::pause_at(seams::Point::Collect, &self.directory);
         #[cfg(feature = "testing")]
         if let Some(held) = self.held_until {
             std::thread::sleep(held.saturating_duration_since(Instant::now()));

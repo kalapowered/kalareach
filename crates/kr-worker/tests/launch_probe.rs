@@ -10,7 +10,7 @@
 //!
 //! | Row | What is checked here |
 //! | --- | --- |
-//! | KR-REQ-07.64 | The mode is read from what the program prints, and a nonzero exit status does not change that; the program runs in the launch's directory with no input; one that prints too much or never finishes records no mode and is ended with everything it started; one that cannot start says so; a program is held to the deadline it is given, and an answer after it is not taken; the probe runs in the environment it is given and in no other; one that is created after the deadline is ended by the thread that created it, and the call returns at the deadline; one that prints and keeps running, or whose descendant holds the output, is ended within the cleanup bound; the whole call, a wait for a thread included, takes no longer than the deadline and the cleanup bound; a call that returns at the probe's answer leaves the ending of the process to the probe's thread, which keeps what the call was given until the process is ended, and the call that waits for the cleanup still does; a call that starts no thread says that no process was made; a job that is not empty when the cleanup ends is told apart from an empty one and from one that cannot be read |
+//! | KR-REQ-07.64 | The mode is read from what the program prints, and a nonzero exit status does not change that; the program runs in the launch's directory with no input; one that prints too much or never finishes records no mode and is ended with everything it started; one that cannot start says so; a program is held to the deadline it is given, and an answer after it is not taken; the probe runs in the environment it is given and in no other; one that is created after the deadline is ended by the thread that created it, and the call returns at the deadline; one that prints and keeps running, or whose descendant holds the output, is ended within the cleanup bound; the whole call, a wait for a thread included, takes no longer than the deadline and the cleanup bound; a call that returns at the probe's answer leaves the ending of the process to the probe's thread, which keeps what the call was given until the process is ended, and the call that waits for the cleanup still does; a call that starts no thread says that no process was made; a job that is not empty when the cleanup ends is told apart from an empty one and from one that cannot be read; on Windows a probe that the system has not let go of within the cleanup bound is waited for by its thread, which keeps the process's handle and what the call kept until the process has ended |
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1607,5 +1607,111 @@ fn kr_req_07_64_a_job_that_keeps_a_process_is_told_apart_from_an_empty_one_and_a
         end.left_in_job,
         LeftInJob::Unreadable,
         "a job that will not say what it holds is not an empty one: {end:?}"
+    );
+}
+
+/// KR-REQ-07.64: on Windows a probe that the system has not let go of within the cleanup bound is
+/// waited for by its thread, which keeps the process's handle and what the call kept until the
+/// process has ended.
+///
+/// The job is made to refuse its ending, so the stand-in is really still running after the bound,
+/// and its collection is held past the bound. The case reads the states at the point where the
+/// thread comes to wait for the process: the process is running, what the call kept is not yet
+/// dropped and the thread has not ended. Then it lets the thread end: closing the job ended the
+/// process, and what the call kept was dropped after the process was gone and before the end was
+/// noted. A probe that was let go of at that point, with what the call kept, would fail the first
+/// reading.
+#[cfg(windows)]
+#[test]
+fn kr_req_07_64_a_windows_probe_the_system_has_not_let_go_of_keeps_its_handle_and_what_the_call_kept()
+ {
+    let standin = Standin::running(
+        "",
+        "[IO.File]::WriteAllText('main.pid', [string]$PID); Start-Sleep 600",
+    );
+    let watches = std::cell::RefCell::new(Vec::new());
+    let Attempt {
+        here,
+        probed,
+        deadline,
+        started,
+    } = until_started(
+        "a probe the system has not let go of",
+        start_allowance(),
+        &["main.pid"],
+        |directory, deadline, environment| {
+            probe::seams::leave_in_job(directory, true);
+            probe::seams::hold_collection(directory, Some(COLLECTION_HELD));
+            let run = ProbeRun::within(deadline);
+            let (kept, watch) = kept_in(directory, &run);
+            watches.borrow_mut().push(watch);
+            probe::answer_within(
+                &standin.program,
+                &standin.probe(&[]),
+                &[],
+                directory,
+                environment,
+                &run,
+                probe::MAX_OUTPUT_BYTES,
+                kept,
+            )
+        },
+    );
+    assert!(
+        started,
+        "premise: the stand-in wrote main.pid within the longest deadline tried, {deadline:?}: {probed:?}"
+    );
+    let watch = watches.borrow_mut().pop().expect("the last run's watch");
+    let pid = written_pid(here.path(), "main.pid").expect("main.pid was written");
+    let waited = Instant::now();
+    while !probe::seams::point_reached(probe::seams::Point::Collect, here.path()) {
+        assert!(
+            waited.elapsed() < THREAD_PATIENCE,
+            "premise: the thread never came to wait for a process the system had not let go of"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        kr_ipc::identity::process_start_identity(pid).is_ok(),
+        "the process was still running when the thread came to wait for it"
+    );
+    assert!(
+        !watch.dropped.load(Ordering::SeqCst),
+        "what the call kept was dropped while the process was still running"
+    );
+    assert!(
+        probed.thread.get().is_none(),
+        "the thread had ended while the process was still running: {probed:?}"
+    );
+    let end = thread_end(&probed);
+    probe::seams::hold_collection(here.path(), None);
+    probe::seams::leave_in_job(here.path(), false);
+    assert!(
+        !end.collected_in_bound,
+        "the job was refused its ending, so the process was not collected in the bound: {end:?}"
+    );
+    let LeftInJob::Count(held) = end.left_in_job else {
+        panic!("the job was read: {end:?}");
+    };
+    assert!(
+        held >= 1,
+        "the job still held the process when the bound passed: {end:?}"
+    );
+    assert!(
+        watch.dropped.load(Ordering::SeqCst),
+        "the thread dropped what it kept before it noted its end"
+    );
+    assert!(
+        watch.process_gone.load(Ordering::SeqCst),
+        "the process was gone when what the call kept was dropped"
+    );
+    assert!(
+        !watch.noted_before.load(Ordering::SeqCst),
+        "the end was noted before what the call kept was dropped"
+    );
+    let left = survivors(here.path(), &["main.pid"]);
+    assert!(
+        left.is_empty(),
+        "closing the job ended what it kept: {left:?}"
     );
 }
