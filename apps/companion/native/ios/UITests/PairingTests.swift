@@ -1425,31 +1425,43 @@ final class PairingTests: DeviceTestCase {
 
     // MARK: The images leg
 
-    /// The file the host lists that the page draws, and the three it can only name: a thumbnail that is
-    /// not a picture, one whose header names another size than the host claims, and one over the byte
-    /// limit of a thumbnail.
+    /// The file the host lists that the page draws, and the four it can only name, each with the reason
+    /// its chip gives: a thumbnail that is not a picture, one whose header names another size than the
+    /// host claims, one over the byte limit of a thumbnail, and a picture of the right size that is cut
+    /// short, which the page's own check finds and a decoder would draw as far as it goes.
     private let drawnFile = "sunrise.png"
-    private let namedFiles = ["notpng.png", "wrongsize.png", "toolarge.png"]
+    private let chipReasons = [
+        "notpng.png": "not a PNG",
+        "wrongsize.png": "size differs from its claim",
+        "toolarge.png": "too large",
+        "cut.png": "could not be shown",
+    ]
 
     /// A picture the page drew, named by its file: an image of the page's accessibility tree.
     private func drawn(_ name: String) -> XCUIElement {
         app.images.matching(NSPredicate(format: "label == %@", name)).firstMatch
     }
 
-    /// A file the page only names: a chip is text, and no image of that name is on the page.
+    /// A text of the page with exactly this label.
+    private func text(_ label: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    /// A file the page only names: a chip is text of the file's name and the reason, and no image of
+    /// that name is on the page.
     private func chip(_ name: String) -> XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
+        text("\(name), \(chipReasons[name] ?? "no reason")")
     }
 
     /// The system's browser, which a link of a message opens when it is tapped.
     private var browser: XCUIApplication { XCUIApplication(bundleIdentifier: "com.apple.mobilesafari") }
 
-    /// The phone is paired with a host whose first session was sent four files and whose agent said a
+    /// The phone is paired with a host whose first session was sent five files and whose agent said a
     /// message with a link. It opens that session: the link is there and has opened nothing, the list of
     /// the session's pictures shows the one picture the page could verify as a picture named by its file,
-    /// and each of the other three as a chip of its file's name; and the link opens the browser only once
-    /// it is tapped. Run only when the script asks for the images leg (`KR_PAIRING_LEG=images`), which has
-    /// the host hold what this needs.
+    /// and each of the other four as a chip of its file's name and the reason it is not drawn; and the
+    /// link opens the browser only once it is tapped. Run only when the script asks for the images leg
+    /// (`KR_PAIRING_LEG=images`), which has the host hold what this needs.
     func testZImagesList() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["KR_PAIRING_LEG"] == "images", "the images leg is not asked for")
         pairWith("direct", valueFile: "host-value.txt", approve: "approve", shot: "first")
@@ -1458,11 +1470,11 @@ final class PairingTests: DeviceTestCase {
         // The host is given the files and the message, and says what it lists for the session.
         askAbout("pictures", "seed")
         XCTAssertNotNil(
-            read("pictures-seed.txt").range(of: "^good=sunrise\\.png chips=notpng\\.png,wrongsize\\.png,toolarge\\.png link=https://127\\.0\\.0\\.1:[0-9]+/guide$", options: .regularExpression),
+            read("pictures-seed.txt").range(of: "^good=sunrise\\.png chips=notpng\\.png,wrongsize\\.png,toolarge\\.png,cut\\.png link=https://127\\.0\\.0\\.1:[0-9]+/guide$", options: .regularExpression),
             "the host did not say it was given the files: \(read("pictures-seed.txt"))")
         askAbout("pictures", "listed")
         XCTAssertEqual(
-            read("pictures-listed.txt"), "names=notpng.png,sunrise.png,toolarge.png,wrongsize.png presented=4 previews=4 next=none",
+            read("pictures-listed.txt"), "names=cut.png,notpng.png,sunrise.png,toolarge.png,wrongsize.png presented=5 previews=5 next=none",
             "the host lists other files than it was given")
 
         // The session, and the message of its agent, whose link has opened nothing.
@@ -1482,17 +1494,26 @@ final class PairingTests: DeviceTestCase {
         // The pictures of the session: one drawn and named by its file, and three chips.
         press("Pictures in this session")
         eventually("the list to show the picture \(drawnFile)", timeout: 90) { drawn(drawnFile).exists }
-        eventually("the list to show a chip for each other file", timeout: 30) { namedFiles.allSatisfy { chip($0).exists } }
+        eventually("the list to show a chip with its reason for each other file", timeout: 30) { chipReasons.keys.allSatisfy { chip($0).exists } }
         screenshot("images-list")
         XCTAssertTrue(drawn(drawnFile).exists, "the verified thumbnail is not drawn as a picture named by its file")
-        XCTAssertFalse(chip(drawnFile).exists, "the drawn picture's caption is read as text of its own as well as the picture's name")
-        for name in namedFiles {
+        XCTAssertFalse(text(drawnFile).exists, "the drawn picture's caption is read as text of its own as well as the picture's name")
+        for name in chipReasons.keys {
             XCTAssertFalse(drawn(name).exists, "\(name) is drawn as a picture, though its thumbnail is not one the page may draw")
         }
-        let images = app.images.matching(NSPredicate(format: "label IN %@", [drawnFile] + namedFiles)).count
-        XCTAssertEqual(images, 1, "the list shows \(images) pictures of the four files, not one")
+        let images = app.images.matching(NSPredicate(format: "label IN %@", [drawnFile] + Array(chipReasons.keys))).count
+        XCTAssertEqual(images, 1, "the list shows \(images) pictures of the five files, not one")
         say("PAIRING the list of the session's pictures draws the thumbnail it could verify, named by its file and read once")
-        say("PAIRING each thumbnail the page could not verify as a picture is a chip of its file's name and is not drawn")
+        say("PAIRING each thumbnail the page could not verify as a picture is a chip of its file's name and the reason, and is not drawn")
+
+        // The link is still untapped, with the pictures listed: the count is read again here, since the
+        // first reading was made before the list opened.
+        askAbout("pictures", "link")
+        keep("pictures-link.txt", as: "pictures-link-before-tap.txt")
+        XCTAssertEqual(read("pictures-link-before-tap.txt"), "connections=0", "the link's service was reached while the pictures were listed, before the link was tapped")
+        XCTAssertEqual(app.state, .runningForeground, "the application was not in front just before the link was tapped")
+        XCTAssertNotEqual(browser.state, .runningForeground, "the browser was in front just before the link was tapped")
+        say("PAIRING with the pictures listed and the link still untapped, the application is in front and the browser is not, and the link's service has taken no connection")
 
         // The link opens only once it is tapped.
         link.tap()

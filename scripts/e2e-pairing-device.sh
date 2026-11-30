@@ -97,12 +97,13 @@
 # mode the leg switches are put back in this script's exit trap, whatever the result.
 # KR_PAIRING_FAULT=path-stays-down (emulator) or host-stays-down (simulator) leaves the path or the host away at
 # the return step, to show the leg stopping on a phone that never gets its host back.
-# KR_PAIRING_LEG=images (the iOS Simulator only) runs the images leg: the host holds the first session's four
+# KR_PAIRING_LEG=images (the iOS Simulator only) runs the images leg: the host holds the first session's five
 # files and its agent says a message with a link, and the phone, paired with that host as an owner device, lists
-# the session's pictures. The host's journal gives one file a thumbnail the phone can verify and three others a
-# thumbnail it cannot (not a picture, a header that names another size than the host claims, and a picture over a
-# thumbnail's byte limit): the phone draws the first as a picture named by its file and shows each of the others
-# as a chip of its file's name. The link opens nothing until it is tapped; tapped, it opens the browser, which
+# the session's pictures. The host's journal gives one file a thumbnail the phone can verify and four others a
+# thumbnail it cannot (not a picture, a header that names another size than the host claims, a picture over a
+# thumbnail's byte limit, and a picture whose last half is missing): the phone draws the first as a picture named
+# by its file and shows each of the others as a chip of its file's name and the reason it is not drawn. The link
+# opens nothing until it is tapped; tapped, it opens the browser, which
 # reaches the host's other service on the loopback interface. What the host lists for the session and how many
 # connections that service has taken are read beside what the phone shows.
 # KR_PAIRING_SHOTS is where the screenshots go (default screenshots/pairing-phone in the artefact directory); KR_PAIRING_GRPC_PORT is the
@@ -683,7 +684,8 @@ judge_images() { # <driver output>
         "the phone is paired with the host as an owner device" \
         "the agent's message shows its link, and nothing opened it: the application stays in front and the link's service has taken no connection" \
         "the list of the session's pictures draws the thumbnail it could verify, named by its file and read once" \
-        "each thumbnail the page could not verify as a picture is a chip of its file's name and is not drawn" \
+        "each thumbnail the page could not verify as a picture is a chip of its file's name and the reason, and is not drawn" \
+        "with the pictures listed and the link still untapped, the application is in front and the browser is not, and the link's service has taken no connection" \
         "the link opened the browser once it was tapped, and reached the link's service"; do
         if grep -q -F "PAIRING $check" "$1"; then
             say "check=$check ok=1"
@@ -698,11 +700,12 @@ judge_images() { # <driver output>
         say "check=the host showed its value and approved the phone as an owner device ok=0 detail=no record"
         bad=1
     fi
-    host_matches "the host was given the good file and the three whose thumbnails the phone must not draw, and its agent said the message with the link" pictures-seed.txt \
-        '^good=sunrise\.png chips=notpng\.png,wrongsize\.png,toolarge\.png link=https://127\.0\.0\.1:[0-9]+/guide$'
-    host_equals "the host lists all four files for the session to its owner, each presented as an image with a thumbnail, so each chip is the phone's decision" pictures-listed.txt \
-        "names=notpng.png,sunrise.png,toolarge.png,wrongsize.png presented=4 previews=4 next=none"
+    host_matches "the host was given the good file and the four whose thumbnails the phone must not draw, and its agent said the message with the link" pictures-seed.txt \
+        '^good=sunrise\.png chips=notpng\.png,wrongsize\.png,toolarge\.png,cut\.png link=https://127\.0\.0\.1:[0-9]+/guide$'
+    host_equals "the host lists all five files for the session to its owner, each presented as an image with a thumbnail, so each chip is the phone's decision" pictures-listed.txt \
+        "names=cut.png,notpng.png,sunrise.png,toolarge.png,wrongsize.png presented=5 previews=5 next=none"
     host_equals "the link's service had taken no connection before the link was tapped" pictures-link-before.txt "connections=0"
+    host_equals "the link's service had taken no connection just before the link was tapped, with the pictures listed" pictures-link-before-tap.txt "connections=0"
     host_matches "the link's service took a connection once the link was tapped" pictures-link.txt '^connections=[1-9][0-9]*$'
     if [ "$logs_searched" -ge 1 ] && [ "$logs_found" = 0 ] && [ -z "$log_problem" ]; then
         say "check=no log holds an invitation's text or secret ok=1 detail=$logs_searched log read whole"

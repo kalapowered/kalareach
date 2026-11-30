@@ -51,9 +51,10 @@
 //!
 //! With `KR_PAIRING_LEG=images` the host is the sessions leg's, and one more phase answers that leg's steps
 //! (`scripts/e2e-pairing-device.sh`). The phone lists the pictures sent in the first host's first session,
-//! so the host holds four files there, each sent in a prompt that carried it: one good picture, and three
+//! so the host holds five files there, each sent in a prompt that carried it: one good picture, and four
 //! whose thumbnails the host's journal holds in a form the phone must not draw (not a picture, a picture
-//! whose header names another size than the host claims, and a picture over the byte limit of a thumbnail).
+//! whose header names another size than the host claims, a picture over the byte limit of a thumbnail,
+//! and a picture whose last half is missing).
 //! The bad thumbnails are written into this suite's own journal, which no phone or daemon reaches but
 //! through its reads. The agent of that session also says one message that holds a link. The phase is
 //! asked for by `want-pictures.txt` and then `go-pictures`, and can be asked again.
@@ -462,12 +463,13 @@ async fn lines_holding(worker: &Worker, text: &str) -> usize {
     })
 }
 
-/// The file names of the images leg: the good picture, and the three files whose thumbnails the
+/// The file names of the images leg: the good picture, and the four files whose thumbnails the
 /// phone must not draw. Each is sent to the first host's first session in a prompt of its own.
 const PICTURE_GOOD: &str = "sunrise.png";
 const PICTURE_NOT_A_PICTURE: &str = "notpng.png";
 const PICTURE_OTHER_SIZE: &str = "wrongsize.png";
 const PICTURE_OVER_THE_LIMIT: &str = "toolarge.png";
+const PICTURE_CUT_SHORT: &str = "cut.png";
 
 /// The words of the link in the message the agent of the images leg says.
 const LINK_WORDS: &str = "the release guide";
@@ -1164,14 +1166,15 @@ impl Run {
         }
     }
 
-    /// The first host's first session is sent four files, each in a prompt of its own, and its agent
+    /// The first host's first session is sent five files, each in a prompt of its own, and its agent
     /// says a message that holds a link to the other service of this suite.
     ///
-    /// The host makes each file's preview itself, as it does for a person's upload. The three files
+    /// The host makes each file's preview itself, as it does for a person's upload. The four files
     /// the phone must not draw then have their previews replaced in this suite's own copy of the
     /// transfer journal, which is where the host reads them from: a thumbnail that is not a picture,
-    /// one whose header names another size than the file claims, and one over the byte limit of a
-    /// thumbnail, which is a picture in every other respect. No daemon code is involved in the change.
+    /// one whose header names another size than the file claims, one over the byte limit of a
+    /// thumbnail, which is a picture in every other respect, and one that is a picture of the size
+    /// the file claims whose last half is missing. No daemon code is involved in the change.
     async fn seed_pictures(&self, port: u16) {
         let host = self.host().await;
         let service = host.controller().transfer().service();
@@ -1317,6 +1320,12 @@ impl Run {
             sent(PICTURE_OVER_THE_LIMIT, gradient_png(40, 40)),
             preview_of(noise_png(200), 200, 200),
         );
+        let whole = gradient_png(48, 30);
+        let first_half = whole[..whole.len() / 2].to_vec();
+        replace_preview(
+            sent(PICTURE_CUT_SHORT, gradient_png(48, 30)),
+            preview_of(first_half, 48, 30),
+        );
 
         let link = format!("https://{}:{port}/guide", self.service_peer);
         self.workers[0]
@@ -1332,7 +1341,7 @@ impl Run {
         self.say(
             "pictures-seed.txt",
             &format!(
-                "good={PICTURE_GOOD} chips={PICTURE_NOT_A_PICTURE},{PICTURE_OTHER_SIZE},{PICTURE_OVER_THE_LIMIT} link={link}\n"
+                "good={PICTURE_GOOD} chips={PICTURE_NOT_A_PICTURE},{PICTURE_OTHER_SIZE},{PICTURE_OVER_THE_LIMIT},{PICTURE_CUT_SHORT} link={link}\n"
             ),
         );
     }
