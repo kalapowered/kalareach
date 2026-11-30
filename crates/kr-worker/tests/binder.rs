@@ -3084,3 +3084,75 @@ fn kr_req_23_30_the_repeat_refuses_an_action_whose_binding_is_gone() {
     assert!(refused.proven_unsent(), "{refused:?}");
     assert_eq!(acting.sent(), 0);
 }
+
+/// KR-REQ-12.04, the part about a transcript: a binding whose installation granted the transcript
+/// tail and nothing else is made by `Broker::bind` with the observation grant, no stream and no
+/// right to act upstream, and the admission `Broker::issue_token` makes for an action that needs
+/// that right refuses it as a `Grant` refusal. A binding granted a live source and the right to
+/// act upstream beside the transcript tail is admitted for the same action. A transcript gives
+/// history, and it gives no ownership of the live execution.
+///
+/// The binder takes the transcript tail from the installation's capability table and reads no
+/// transcript file here, so the case does not claim what a file's content is worth. It does not
+/// claim how another process's claim on a saved conversation is refused: the launch cases show that.
+#[test]
+fn kr_req_12_04_a_binding_that_rests_on_a_transcript_tail_alone_observes_and_owns_nothing_live() {
+    let worker = Worker::open();
+    let mut transcript = declarative(worker.packages.path());
+    transcript.granted.clear();
+    transcript.granted.insert(PluginCapability::TranscriptTail);
+    let mut with_live_source = worker.package(&fixture::Shape::gemini_cli(&["--flag"]));
+    for capability in [
+        PluginCapability::TranscriptTail,
+        PluginCapability::BrokerSemanticEvents,
+        PluginCapability::UpstreamAction,
+    ] {
+        with_live_source.granted.insert(capability);
+    }
+    let frame = worker.admit(
+        1,
+        [&transcript, &with_live_source]
+            .into_iter()
+            .map(testing::admitted)
+            .collect(),
+    );
+    for (number, source) in [(1, &transcript), (2, &with_live_source)] {
+        worker.register(number);
+        worker
+            .bind(number, number, source.package_digest, frame)
+            .expect("binds");
+    }
+    let streams = |number: u8| {
+        worker
+            .broker
+            .binding_record(binding(number))
+            .expect("the binding is live")
+            .streams
+    };
+
+    // The transcript tail gives observation, and neither stream and no right to act upstream.
+    assert_eq!(
+        worker.grants(1),
+        BrokerGrants::granted([BrokerGrant::Observation]),
+        "history is observation and nothing more"
+    );
+    assert!(
+        streams(1).is_none(),
+        "no live frames and no terminal output"
+    );
+    let refused = worker
+        .rich_admission(1, 1)
+        .expect_err("an action that needs the live execution is refused");
+    assert!(matches!(refused, BrokerError::Grant(_)), "{refused}");
+
+    // The control: a live source and the right to act upstream beside the transcript tail.
+    assert!(worker.grants(2).holds(BrokerGrant::Observation));
+    assert!(worker.grants(2).holds(BrokerGrant::UpstreamAction));
+    assert!(
+        streams(2).semantic,
+        "the live source is the connector's own frames"
+    );
+    worker
+        .rich_admission(2, 2)
+        .expect("the same action is admitted through a binding that holds the live right");
+}
