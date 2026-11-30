@@ -198,10 +198,6 @@ pub(crate) fn hash_held(
     use std::io::Seek as _;
     for _ in 0..IDENTITY_ATTEMPTS {
         // A hash reads from the file's cursor, which a duplicate of the handle shares.
-        let mut cursor = file;
-        cursor
-            .seek(std::io::SeekFrom::Start(0))
-            .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
         if let Some(hashed) = read_through(file, path, cache, stop)? {
             return Ok(hashed);
         }
