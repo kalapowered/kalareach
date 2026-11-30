@@ -303,12 +303,14 @@ fn a_last_line_without_a_newline_on_one_stream_does_not_hide_a_refusal_on_the_ot
 
 /// A runtime that prints more than any refusal takes is a failure of the probe, whichever stream it
 /// prints on and whatever it ends with: the refusal's line at the end of three million bytes does
-/// not stand a case down.
+/// not stand a case down. The probe itself says the output is too long: a probe that went on past
+/// the limit would drop the end of the stream and still find no refusal, so the verdict alone would
+/// not tell.
 #[test]
 fn output_past_the_limit_fails_the_case_even_when_it_ends_in_the_refusal() {
     let directory = kr_ipc::testing::PrivateTempDir::create();
     for (name, stream) in [("wordy-out", 1), ("wordy-err", 2)] {
-        let verdict = verdict_of(
+        let program = stand_in(
             directory.path(),
             name,
             &format!(
@@ -316,6 +318,9 @@ fn output_past_the_limit_fails_the_case_even_when_it_ends_in_the_refusal() {
                  echo '{NAMESPACE_REFUSAL}' >&{stream}; exit 1"
             ),
         );
+        let ran = run_unshare(program.as_os_str(), Duration::from_secs(30));
+        assert!(matches!(ran, Ran::OutputTooLong), "{name}: {ran:?}");
+        let verdict = judge(&ran);
         assert!(matches!(verdict, Verdict::Broken(_)), "{name}: {verdict:?}");
     }
 }
@@ -372,7 +377,11 @@ fn what_a_descendant_prints_after_the_probe_has_returned_is_not_read() {
         elapsed >= bound && elapsed < bound.max(OUTPUT_GRACE) + SLACK,
         "the probe returned after {elapsed:?}, for a bound of {bound:?}"
     );
-    let word = word.expect("the descendant said nothing within ten seconds of the probe's return");
+    assert!(
+        word.is_some(),
+        "the descendant said nothing within ten seconds of the probe's return"
+    );
+    let word = word.unwrap_or_default();
     // A shell that failed to write keeps the unwritten byte and puts it in front of the next thing
     // it writes, so the word may follow it.
     assert!(
