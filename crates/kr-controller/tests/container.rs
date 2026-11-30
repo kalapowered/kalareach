@@ -1,8 +1,10 @@
 //! The container half of the local process bridge, against a real container runtime.
 //!
 //! Everything here but the reading of what a start prints needs a container runtime on the machine.
-//! Where there is none the suite says so by name and stops: a machine without one has not disproved
-//! anything, and reporting these as passed would be a claim nothing made.
+//! Where there is none, or the sandbox the suite runs in refuses the runtime its user namespace, a
+//! case stands down with a line that names it and says why: a machine without one has not disproved
+//! anything, and reporting these as passed would be a claim nothing made. A run that sets
+//! `KR_REQUIRE_CONTAINER_RUNTIME` fails those cases instead.
 //!
 //! What they establish is the part of section 3 that only a real runtime can show: an enrolled
 //! container is reached by the identifier the runtime issued, a human name that is reused is not
@@ -20,6 +22,7 @@ use std::time::{Duration, Instant};
 use kr_controller::bridge::launch;
 use kr_controller::bridge::platform::{CallFailure, PLATFORM_LIMIT, PlatformObserver, run_bounded};
 use kr_controller::bridge::store::Observer;
+use kr_ipc::testing::container_runtime;
 use kr_protocol::envelope::ActionTarget;
 use kr_protocol::identity::{
     CONTAINER_IDENTIFIER_LEN, EnvironmentAccess, EnvironmentEnrolParams, EnvironmentEnrolResult,
@@ -70,12 +73,16 @@ impl Runtime {
     }
 
     /// Why a case that needs this runtime cannot run on this machine, or nothing where it can.
-    /// Only a program that is not there is a reason: one that is there and fails its `--version`
-    /// is a broken install, and one that does not answer it is a stall. Both fail the case, with
-    /// the call named, where a skip would pass every case that needs the runtime.
+    /// A program that is not there is a reason, and so is a sandbox that refuses the runtime its
+    /// user namespace (the step `kr_ipc::testing::container_runtime` makes on its own). A program
+    /// that is there and fails its `--version` is a broken install, and one that does not answer it
+    /// is a stall. Both fail the case, with the call named, where a skip would pass every case that
+    /// needs the runtime.
     fn why_unavailable(&self) -> Option<String> {
         match self.run(&["--version"], self.quick) {
-            Ok(output) if output.status.success() => None,
+            Ok(output) if output.status.success() => {
+                container_runtime::namespace_refusal(std::ffi::OsStr::new(&self.program))
+            }
             Ok(output) => panic!(
                 "{} is installed and `--version` ended with {}",
                 self.program, output.status
@@ -90,18 +97,19 @@ impl Runtime {
     }
 }
 
-/// Returns false and says why when this machine has no container runtime.
-fn runtime_available(suite: &str) -> bool {
-    available_through(&Runtime::podman(), suite)
+/// Returns false and stands the case down, saying why, when this machine cannot run containers for
+/// it, and fails the case instead where the run requires a runtime.
+fn runtime_available() -> bool {
+    available_through(&Runtime::podman())
 }
 
 /// [`runtime_available`], for `runtime`. A machine without one has not disproved anything, and
 /// reporting these as passed would be a claim nothing made.
-fn available_through(runtime: &Runtime, suite: &str) -> bool {
+fn available_through(runtime: &Runtime) -> bool {
     match runtime.why_unavailable() {
         None => true,
         Some(why) => {
-            eprintln!("{suite}: skipped, because {why}");
+            container_runtime::unavailable(&why);
             false
         }
     }
@@ -354,7 +362,7 @@ fn a_started_container_is_named_only_by_a_whole_identifier_on_standard_output() 
 
 #[test]
 fn a_running_container_is_observed_as_running_and_a_stopped_one_as_stopped() {
-    if !runtime_available("a_running_container_is_observed") {
+    if !runtime_available() {
         return;
     }
     let container = Container::start(&unique("kr-bridge-state"));
@@ -382,7 +390,7 @@ fn a_running_container_is_observed_as_running_and_a_stopped_one_as_stopped() {
 
 #[test]
 fn a_reused_container_name_is_not_the_identity_that_was_enrolled() {
-    if !runtime_available("a_reused_container_name") {
+    if !runtime_available() {
         return;
     }
     let name = unique("kr-bridge-name");
@@ -417,7 +425,7 @@ fn a_reused_container_name_is_not_the_identity_that_was_enrolled() {
 
 #[test]
 fn the_argument_vector_reaches_the_container_exactly_as_it_was_built() {
-    if !runtime_available("the_argument_vector_reaches_the_container") {
+    if !runtime_available() {
         return;
     }
     let container = Container::start(&unique("kr-bridge-exec"));
@@ -434,7 +442,7 @@ fn the_argument_vector_reaches_the_container_exactly_as_it_was_built() {
 
 #[test]
 fn a_helper_path_with_a_space_in_it_is_one_argument_inside_the_container() {
-    if !runtime_available("a_helper_path_with_a_space") {
+    if !runtime_available() {
         return;
     }
     let container = Container::start(&unique("kr-bridge-space"));
@@ -470,7 +478,7 @@ async fn a_refresh_that_reached_a_running_environment_without_a_helper_scopes_no
     //
     // What that has to leave behind is one thing said in one place: the readiness in the answer is
     // the record's own, so it cannot report a channel while saying none is scoped.
-    if !runtime_available("a_refresh_that_reached_a_running_environment") {
+    if !runtime_available() {
         return;
     }
     let container = Container::start(&unique("kr-bridge-refresh"));
@@ -756,8 +764,9 @@ fn a_case_that_passes_fails_when_its_container_could_not_be_removed() {
     );
 }
 
-/// Only a runtime that is not there is a reason to leave out the cases that need one. One that is
-/// there and fails its `--version` is a broken install, and fails the case that asks.
+/// Only a runtime that is not there, or one that the sandbox refuses its user namespace, is a reason
+/// to leave out the cases that need one. One that is there and fails its `--version` or its
+/// namespace step in any other way is a broken install, and fails the case that asks.
 #[test]
 fn only_a_runtime_that_is_not_there_is_a_reason_to_skip() {
     let missing = Runtime {
@@ -769,10 +778,6 @@ fn only_a_runtime_that_is_not_there_is_a_reason_to_skip() {
             .why_unavailable()
             .is_some_and(|why| why.contains("is not installed")),
     );
-    assert!(!available_through(
-        &missing,
-        "the_cases_of_a_machine_with_none"
-    ));
 
     let working_directory = tempfile::tempdir().expect("a directory");
     let working = a_runtime_that(
@@ -793,4 +798,68 @@ fn only_a_runtime_that_is_not_there_is_a_reason_to_skip() {
         said.contains("is installed and `--version` ended with"),
         "{said}"
     );
+
+    let unshare_directory = tempfile::tempdir().expect("a directory");
+    let unshares_badly = a_runtime_that(
+        unshare_directory.path(),
+        "case \"$1\" in --version) echo 'podman version 5.0.0' ;; unshare) echo 'Error: the stand-in cannot' >&2; exit 125 ;; esac",
+    );
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        unshares_badly.why_unavailable()
+    }));
+    let said =
+        panic_message(failed.expect_err("a namespace step that fails otherwise fails the case"));
+    assert!(said.contains("the stand-in cannot"), "{said}");
+}
+
+/// What a child of the case below runs: a case on a machine with no container runtime, which
+/// stands down where the run does not require one and fails where it does.
+#[test]
+#[ignore = "run by a child of the case that reads what it writes"]
+fn the_fixture_of_a_machine_with_no_runtime() {
+    let missing = Runtime {
+        program: "/nonexistent-runtime/podman".to_owned(),
+        ..Runtime::podman()
+    };
+    assert!(!available_through(&missing));
+}
+
+/// A case that finds no runtime says so in one line with its whole name, which a plain run shows,
+/// and a run that requires a runtime fails the case instead, naming the variable.
+#[test]
+fn a_run_that_requires_a_runtime_fails_where_a_case_would_stand_down() {
+    use kr_ipc::testing::account_launchd::run_fixture_as;
+
+    let program = std::env::current_exe().expect("this test program's path");
+    let fixture = concat!(module_path!(), "::the_fixture_of_a_machine_with_no_runtime");
+    let optional = run_fixture_as(
+        &program,
+        fixture,
+        &[(container_runtime::REQUIRE_VARIABLE, None)],
+    );
+    assert!(optional.passed, "{}", optional.log);
+    assert_eq!(
+        optional
+            .log
+            .matches("stood down the_fixture_of_a_machine_with_no_runtime: ")
+            .count(),
+        1,
+        "{}",
+        optional.log
+    );
+    let required = run_fixture_as(
+        &program,
+        fixture,
+        &[(
+            container_runtime::REQUIRE_VARIABLE,
+            Some(std::ffi::OsStr::new("1")),
+        )],
+    );
+    assert!(!required.passed, "{}", required.log);
+    assert!(
+        required.log.contains(container_runtime::REQUIRE_VARIABLE),
+        "{}",
+        required.log
+    );
+    assert!(!required.log.contains("stood down "), "{}", required.log);
 }
