@@ -4235,6 +4235,12 @@ impl Runtime {
     /// fails `--version` is a broken install, and one that does not answer it is a stall, and both
     /// fail the case that asks, where a skip would pass every case that needs the runtime.
     fn why_unavailable(&self) -> Option<String> {
+        self.why_unavailable_in(kr_ipc::testing::container_runtime::own_uid_map().as_deref())
+    }
+
+    /// [`Runtime::why_unavailable`] for a process whose user-id map is `uid_map`: the namespace
+    /// step is made only where that is not the initial user namespace's.
+    fn why_unavailable_in(&self, uid_map: Option<&str>) -> Option<String> {
         if !self.installed() {
             return Some(format!(
                 "{} is not installed on this machine",
@@ -4248,7 +4254,7 @@ impl Runtime {
             self.program.display(),
             answered.status
         );
-        kr_ipc::testing::container_runtime::namespace_refusal(self.program.as_os_str())
+        kr_ipc::testing::container_runtime::namespace_refusal_in(self.program.as_os_str(), uid_map)
     }
 
     /// Whether this machine has the runtime: [`Runtime::why_unavailable`] has nothing to say.
@@ -4732,17 +4738,20 @@ fn as_a_process_of_a_case() -> bool {
 /// For a case that needs what a process writes to its own standard error, or what it does with a
 /// `PATH` of its own, which a thread of this one cannot give it.
 fn this_binary_with(arguments: &[&str], path: Option<&Path>) -> std::process::Output {
+    to_its_end(
+        this_binary_command(arguments, path),
+        Duration::from_secs(120),
+    )
+}
+
+/// The command [`this_binary_with`] runs, which a case may change before it runs it.
+fn this_binary_command(arguments: &[&str], path: Option<&Path>) -> std::process::Command {
     let mut command = std::process::Command::new(std::env::current_exe().expect("this binary"));
-    // A run that requires a container runtime fails a case that has none; the case this process
-    // is asked about decides what a machine without one does, whatever this run requires.
-    command
-        .args(arguments)
-        .env(AS_A_PROCESS_OF_A_CASE, "1")
-        .env_remove(kr_ipc::testing::container_runtime::REQUIRE_VARIABLE);
+    command.args(arguments).env(AS_A_PROCESS_OF_A_CASE, "1");
     if let Some(path) = path {
         command.env("PATH", path);
     }
-    to_its_end(command, Duration::from_secs(120))
+    command
 }
 
 /// A removal that stalls is an error the harness reports, and one that stalls while a failed
@@ -5084,7 +5093,9 @@ fn a_runtime_is_found_on_the_path_it_is_looked_for_on_and_nowhere_else() {
 #[test]
 fn a_machine_without_the_runtime_says_so_in_the_form_the_conformance_report_reads() {
     let empty = tempfile::tempdir().expect("a directory");
-    let ran = this_binary_with(
+    // A run that requires a container runtime fails a case that has none; the two cases this
+    // process is asked about decide what a machine without one does, whatever this run requires.
+    let mut command = this_binary_command(
         &[
             "--nocapture",
             "--exact",
@@ -5093,6 +5104,8 @@ fn a_machine_without_the_runtime_says_so_in_the_form_the_conformance_report_read
         ],
         Some(empty.path()),
     );
+    command.env_remove(kr_ipc::testing::container_runtime::REQUIRE_VARIABLE);
+    let ran = to_its_end(command, Duration::from_secs(120));
     assert!(ran.status.success(), "{}", ran.status);
     let said = String::from_utf8_lossy(&ran.stderr);
     for case in [
@@ -5105,6 +5118,44 @@ fn a_machine_without_the_runtime_says_so_in_the_form_the_conformance_report_read
             .count();
         assert_eq!(lines, 1, "one line for {case}: {said}");
     }
+}
+
+/// The runtime's user namespace is asked for inside another user namespace (a sandbox that maps one
+/// id) and not in the initial one: a runtime that fails it there fails the case that asks, with
+/// what it said, where a skip would pass every case that needs the runtime.
+#[test]
+fn a_runtime_that_fails_its_user_namespace_fails_the_case_where_a_sandbox_would_ask() {
+    let sandbox = Some("      1000          0          1\n");
+    let initial = Some("         0          0 4294967295\n");
+    let unshares = |directory: &Path, refuses: &[&str]| Runtime {
+        // It answers, so it is given the time a call that answers is given.
+        quick: QUICK_CALL_BOUND,
+        ..stand_in_runtime(directory, &[], refuses)
+    };
+    let steps = |directory: &Path| {
+        recorded_calls(directory)
+            .iter()
+            .filter(|call| call.starts_with("unshare "))
+            .count()
+    };
+
+    let working_directory = tempfile::tempdir().expect("a directory");
+    let working = unshares(working_directory.path(), &[]);
+    assert_eq!(working.why_unavailable_in(sandbox), None);
+    assert_eq!(steps(working_directory.path()), 1, "the step was made");
+
+    let failing_directory = tempfile::tempdir().expect("a directory");
+    let failing = unshares(failing_directory.path(), &["unshare"]);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        failing.why_unavailable_in(sandbox)
+    }));
+    let said = panic_message(failed.expect_err("a namespace step that fails fails the case"));
+    assert!(said.contains(STAND_IN_REFUSAL), "{said}");
+
+    let initial_directory = tempfile::tempdir().expect("a directory");
+    let unasked = unshares(initial_directory.path(), &["unshare"]);
+    assert_eq!(unasked.why_unavailable_in(initial), None);
+    assert_eq!(steps(initial_directory.path()), 0, "the step was not made");
 }
 
 /// A runtime image check that stalls fails every case that asks, each with the call named: the
