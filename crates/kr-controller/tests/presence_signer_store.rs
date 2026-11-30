@@ -17,9 +17,11 @@ use kr_controller::service::net::invitations::{
     ActionSubject, InvitationRows, PairingAction, prepare,
 };
 use kr_controller::service::net::lifetimes::GrantLifetimes;
+use kr_controller::service::net::owner::Caller;
 use kr_controller::service::net::signers::{Enrolled, NewSigner, Removal, SignerRows};
 use kr_ipc::clock::ManualSharedClock;
 use kr_pairing::platform::{InvitationStore as _, PairingCommitment};
+use kr_protocol::confirmation::ConfirmationDisplay;
 use kr_protocol::grant::Grant;
 use kr_protocol::ids::{
     ActionId, ActorId, AttemptId, ConfirmationId, DeviceId, EnvironmentId, InvitationId,
@@ -334,7 +336,11 @@ fn a_registry_written_at_the_base_reads_back_unchanged() {
     {
         let (_directory, invitations, _signers) = open_rows(&path);
         invitations
-            .record_requested(&action, &|| Ok(()))
+            .record_requested(
+                &action,
+                &Caller::local(actor.clone()).landed_for_ever(),
+                &ConfirmationDisplay::EstablishClock,
+            )
             .expect("the answer kept for the request");
     }
     leave_at_the_base(&path);
