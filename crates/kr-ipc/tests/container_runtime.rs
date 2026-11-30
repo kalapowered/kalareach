@@ -182,6 +182,126 @@ fn the_step_reads_what_the_runtime_did() {
     ));
 }
 
+/// What the namespace step of a stand-in runtime whose program is `body` comes to, as the probe
+/// judges it.
+fn verdict_of(directory: &std::path::Path, name: &str, body: &str) -> Verdict {
+    let program = stand_in(directory, name, body);
+    judge(&run_unshare(program.as_os_str(), Duration::from_secs(30)))
+}
+
+/// The refusal is a whole line of one stream: the two streams are never read as one text, so words
+/// that begin on one stream and end on the other are not the refusal.
+#[test]
+fn a_refusal_split_across_the_two_streams_is_not_a_refusal() {
+    let directory = kr_ipc::testing::PrivateTempDir::create();
+    let (first, rest) = NAMESPACE_REFUSAL.split_at("cannot clone: ".len());
+
+    let on_stderr_after = verdict_of(
+        directory.path(),
+        "split-out-then-err",
+        &format!("printf '{first}'; echo '{rest}' >&2; exit 1"),
+    );
+    assert!(
+        matches!(on_stderr_after, Verdict::Broken(_)),
+        "{on_stderr_after:?}"
+    );
+
+    let on_stdout_after = verdict_of(
+        directory.path(),
+        "split-err-then-out",
+        &format!("printf '{first}' >&2; echo '{rest}'; exit 1"),
+    );
+    assert!(
+        matches!(on_stdout_after, Verdict::Broken(_)),
+        "{on_stdout_after:?}"
+    );
+}
+
+/// A last line with no newline on one stream does not join the first line of the other: a refusal
+/// on either stream still stands a case down.
+#[test]
+fn a_last_line_without_a_newline_on_one_stream_does_not_hide_a_refusal_on_the_other() {
+    let directory = kr_ipc::testing::PrivateTempDir::create();
+
+    let refusal_on_stderr = verdict_of(
+        directory.path(),
+        "refusal-err",
+        &format!("printf warning; echo '{NAMESPACE_REFUSAL}' >&2; exit 1"),
+    );
+    assert!(
+        matches!(refusal_on_stderr, Verdict::StandDown(_)),
+        "{refusal_on_stderr:?}"
+    );
+
+    let refusal_on_stdout = verdict_of(
+        directory.path(),
+        "refusal-out",
+        &format!("printf warning >&2; echo '{NAMESPACE_REFUSAL}'; exit 1"),
+    );
+    assert!(
+        matches!(refusal_on_stdout, Verdict::StandDown(_)),
+        "{refusal_on_stdout:?}"
+    );
+}
+
+/// A runtime that prints more than any refusal takes is a failure of the probe, whichever stream it
+/// prints on and whatever it ends with: the refusal's line at the end of three million bytes does
+/// not stand a case down.
+#[test]
+fn output_past_the_limit_fails_the_case_even_when_it_ends_in_the_refusal() {
+    let directory = kr_ipc::testing::PrivateTempDir::create();
+    for (name, stream) in [("wordy-out", 1), ("wordy-err", 2)] {
+        let verdict = verdict_of(
+            directory.path(),
+            name,
+            &format!(
+                "head -c 3000000 /dev/zero | tr '\\0' x >&{stream}; echo >&{stream}; \
+                 echo '{NAMESPACE_REFUSAL}' >&{stream}; exit 1"
+            ),
+        );
+        assert!(matches!(verdict, Verdict::Broken(_)), "{name}: {verdict:?}");
+    }
+}
+
+/// The probe stops reading at its deadline: what a descendant prints after the probe has returned
+/// finds the pipe closed. The descendant writes a few bytes every tenth of a second, tells a named
+/// pipe what its write came to, and ends by itself after a minute at the latest.
+#[test]
+fn what_a_descendant_prints_after_the_probe_has_returned_is_not_read() {
+    let directory = kr_ipc::testing::PrivateTempDir::create();
+    let told = directory.path().join("told");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&told)
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success(), "mkfifo: {made}");
+    let program = stand_in(
+        directory.path(),
+        "printing-descendant",
+        &format!(
+            "( trap '' PIPE; i=0\n\
+             while [ $i -lt 600 ]; do\n\
+             printf x || {{ echo closed > '{told}'; exit 0; }}\n\
+             i=$((i+1)); sleep 0.1\n\
+             done\n\
+             echo open > '{told}' ) &\n\
+             exit 1",
+            told = told.display()
+        ),
+    );
+    assert!(matches!(
+        run_unshare(program.as_os_str(), Duration::from_secs(1)),
+        Ran::OutputHeld
+    ));
+    // A read of a named pipe waits for the descendant's word.
+    let word = std::fs::read_to_string(&told).expect("the descendant's word");
+    assert_eq!(
+        word.trim(),
+        "closed",
+        "the probe went on reading after it returned"
+    );
+}
+
 /// The step is asked of a runtime inside another user namespace and not outside one: a runtime that
 /// refuses its namespace is a reason to stand down there, one that fails it otherwise fails the
 /// case there, and neither is asked in the initial namespace, where the cases run for themselves.
