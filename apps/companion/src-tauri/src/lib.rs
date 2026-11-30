@@ -66,6 +66,7 @@ mod scene;
 #[cfg(any(target_os = "ios", test))]
 mod scene_role;
 pub mod services;
+pub mod session_images;
 pub mod settings;
 pub mod setup;
 pub mod sharing;

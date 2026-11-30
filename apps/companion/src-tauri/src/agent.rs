@@ -531,6 +531,27 @@ impl WorkerLinks {
         self.settle(state, session_id, link.link(), answer)
     }
 
+    /// Reads one page of the pictures the host lists for `session_id`, on the link of the opening
+    /// the call names, so that the list is read under the grant that opening acts under.
+    ///
+    /// The host's daemon serves the list and not the session's worker, so no worker is asked. A host
+    /// of a release that does not list the pictures answers that the read is not served.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the host could not be reached, or the host's own refusal.
+    pub async fn session_images(
+        &self,
+        state: &AppState,
+        session_id: SessionId,
+        opening: Option<&str>,
+        params: &kr_protocol::transfer::SessionImagesParams,
+    ) -> Result<kr_client::SessionImagesRead> {
+        let link = self.link(state, session_id, opening).await?;
+        let answer = link.session.read_session_images(params).await;
+        self.settle(state, session_id, link.link(), answer)
+    }
+
     /// Whether `session_id`'s worker on this machine is the one that serves it: whether it has
     /// published a descriptor here, rather than having ended, when the host's archive serves it.
     ///

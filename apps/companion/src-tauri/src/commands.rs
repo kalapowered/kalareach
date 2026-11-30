@@ -137,6 +137,9 @@ pub const NAMED_COMMANDS: &[(&str, Option<Method>)] = &[
     // History and receipts. A live session's are read from its own worker, and a closed one's from
     // the host's archive.
     ("history_page", Some(Method::HistoryPage)),
+    // The pictures a host lists for a session, read on a host this device is paired with, on the
+    // link of the screen's opening: the page names the session and where its page begins.
+    ("session_images", Some(Method::SessionImages)),
     ("action_read", Some(Method::ActionRead)),
     ("action_cancel", Some(Method::ActionCancel)),
     // Questions. Each goes to the session's own worker, and the answers kept while it cannot be
@@ -358,6 +361,7 @@ pub const SESSION_BOUND_COMMANDS: &[&str] = &[
     "action_read",
     "action_cancel",
     "history_page",
+    "session_images",
     "launch_surface",
     "draft_create",
     "draft_add_attachment",
@@ -724,6 +728,7 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static
         uploads_open,
         upload_cancel,
         history_page,
+        session_images,
         action_read,
         action_cancel,
         question_read,
@@ -2054,6 +2059,30 @@ pub async fn history_page(
             state.session()?.read(Method::HistoryPage, &typed).await?
         };
     encode(&page)
+}
+/// Reads one page of the pictures a host lists for a session.
+///
+/// Only a host this device is paired with lists them, to a paired device: the page names the session
+/// and the cursor of the page it wants, and the read goes over the link of the opening the screen
+/// names, so the list is the one the screen's grant reaches. A host of a release that does not list
+/// them is answered as `not_served`; any other refusal is the host's own.
+#[tauri::command]
+pub async fn session_images(
+    state: State<'_, AppState>,
+    links: State<'_, crate::agent::WorkerLinks>,
+    params: Value,
+    opening: Option<String>,
+) -> Result<Value> {
+    let typed: kr_protocol::transfer::SessionImagesParams = decode(params)?;
+    if state.paired_context().is_none() {
+        return Err(CommandError::invalid(
+            "the pictures of a session are listed by a host this device is paired with",
+        ));
+    }
+    let read = links
+        .session_images(&state, typed.session_id, opening.as_deref(), &typed)
+        .await?;
+    encode(&crate::session_images::SessionImagesAnswer::from(read))
 }
 /// Reads how much of an upload the host already holds. On a host this device is paired with the
 /// host knows the device and not the account, so the account is checked here: the mark is the

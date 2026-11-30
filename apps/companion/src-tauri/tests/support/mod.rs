@@ -931,6 +931,7 @@ impl Companion {
                 companion_tauri::commands::action_read,
                 companion_tauri::commands::action_cancel,
                 companion_tauri::commands::history_page,
+                companion_tauri::commands::session_images,
                 companion_tauri::commands::question_settle,
                 companion_tauri::commands::question_send_kept,
                 companion_tauri::commands::launch_surface,
