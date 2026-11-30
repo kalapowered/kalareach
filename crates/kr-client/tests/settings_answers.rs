@@ -950,6 +950,21 @@ async fn run_the_script(
 /* The runs                                                                    */
 /* -------------------------------------------------------------------------- */
 
+/// The script's two devices sign with two different keys, in each of the four purposes.
+#[tokio::test]
+async fn the_scripts_two_devices_hold_two_different_keys() {
+    let web = Arc::new(ServiceWeb::new());
+    let origin = GatewayOrigin::new(web.origin()).expect("an origin");
+    let http: Arc<dyn ServiceHttp> = Arc::clone(&web) as _;
+    let first = Device::on(&http, &origin, DEVICES[0]);
+    let second = Device::on(&http, &origin, DEVICES[1]);
+    assert_ne!(
+        first.keys.public_keys(),
+        second.keys.public_keys(),
+        "the script's two devices share a key"
+    );
+}
+
 /// The stand-in answers the script as the Worker did.
 #[tokio::test]
 async fn the_stand_in_answers_as_the_worker_did() {
