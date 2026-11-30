@@ -98,6 +98,11 @@ pub enum Reading {
     Painted,
 }
 
+/// Sets auto repeat (DEC mode 8), which is how every terminal starts and what a Windows console is
+/// kept in: with its keys spelled, a console whose auto repeat is off hands the reader of its input
+/// only the first character of each sequence of a paste's markers and of a mouse report.
+pub const AUTO_REPEAT_ON: &[u8] = b"\x1b[?8h";
+
 /// What to write to the terminal after the first `at` bytes of the output it has just been shown,
 /// so that the terminal ends in the state the session holds: the reset of both encoding modes and
 /// the set of the encoding in force.

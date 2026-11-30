@@ -664,7 +664,7 @@ pub async fn subscribe(
 /// already on its way as the record it is, none is read or turned into bytes after, and the bytes
 /// are read only once the console has been asked.
 pub struct InputSwitch {
-    /// Asks the console to spell its keys.
+    /// Asks the console to spell its keys, and writes it what that input needs.
     ask: std::sync::Arc<dyn Fn() -> Result<()> + Send + Sync>,
     /// Asks the console to report its keys as records again.
     give_back: std::sync::Arc<dyn Fn() -> Result<()> + Send + Sync>,
@@ -690,14 +690,33 @@ enum Spelled {
 impl InputSwitch {
     /// A switch that asks the console to spell its keys with `ask`, and to report them as records
     /// again with `give_back`.
+    ///
+    /// `entered` is what the console is written once it spells its keys, at every entry into that
+    /// input, whichever of the two reasons asked for it. It runs in the same step as `ask`, before
+    /// anything else is written to the console, and a console it fails on is given its records back:
+    /// the switch never reports a spelling whose write did not go through.
     #[must_use]
     pub fn new(
         ask: impl Fn() -> Result<()> + Send + Sync + 'static,
         give_back: impl Fn() -> Result<()> + Send + Sync + 'static,
+        entered: impl Fn() -> Result<()> + Send + Sync + 'static,
     ) -> Self {
+        let give_back: std::sync::Arc<dyn Fn() -> Result<()> + Send + Sync> =
+            std::sync::Arc::new(give_back);
+        let spell_and_write = {
+            let give_back = std::sync::Arc::clone(&give_back);
+            move || {
+                ask()?;
+                if let Err(error) = entered() {
+                    let _ = give_back();
+                    return Err(error);
+                }
+                Ok(())
+            }
+        };
         Self {
-            ask: std::sync::Arc::new(ask),
-            give_back: std::sync::Arc::new(give_back),
+            ask: std::sync::Arc::new(spell_and_write),
+            give_back,
             why: std::sync::Mutex::new(Spelled::Not),
             #[cfg(any(not(unix), test))]
             reader: std::sync::Mutex::new(None),
@@ -2016,6 +2035,8 @@ mod reader {
         keeps_its_mode: std::sync::atomic::AtomicBool,
         /// Whether the console does not answer when its mode is read.
         unreadable: std::sync::atomic::AtomicBool,
+        /// Whether the write that follows the console's spelling fails.
+        refuses_the_write: std::sync::atomic::AtomicBool,
     }
 
     impl Mode {
@@ -2221,9 +2242,11 @@ mod reader {
             let bounds: Bounds = Arc::default();
             let asked = Arc::clone(&steps);
             let given_back = Arc::clone(&steps);
+            let written = Arc::clone(&steps);
             let mode: Arc<Mode> = Arc::default();
             let spells = Arc::clone(&mode);
             let reports = Arc::clone(&mode);
+            let writes = Arc::clone(&mode);
             let switch = InputSwitch::new(
                 move || {
                     asked.lock().expect("steps").push("ask");
@@ -2238,6 +2261,19 @@ mod reader {
                     given_back.lock().expect("steps").push("give back");
                     reports.takes(false);
                     Ok(())
+                },
+                move || {
+                    written.lock().expect("steps").push("write");
+                    if writes
+                        .refuses_the_write
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        Err(CliError::Terminal(Shown::said(
+                            "the console refused the write",
+                        )))
+                    } else {
+                        Ok(())
+                    }
                 },
             );
             let console = Scripted {
@@ -2453,8 +2489,13 @@ mod reader {
             ["records", "records"],
             "the records the console held are read before it is asked"
         );
+        assert_eq!(
+            steps[asked + 1],
+            "write",
+            "the console is written right after it is asked: {steps:?}"
+        );
         assert!(
-            steps[asked + 1..].iter().all(|step| *step == "bytes"),
+            steps[asked + 2..].iter().all(|step| *step == "bytes"),
             "nothing but bytes is read after it, and it is asked once: {steps:?}"
         );
     }
@@ -2655,8 +2696,13 @@ mod reader {
             .position(|step| *step == "give back")
             .expect("given back");
         assert!(steps[..asked].iter().all(|step| *step == "records"));
+        assert_eq!(
+            steps[asked + 1],
+            "write",
+            "the console is written right after it is asked: {steps:?}"
+        );
         assert!(
-            steps[asked + 1..given].iter().all(|step| *step == "bytes"),
+            steps[asked + 2..given].iter().all(|step| *step == "bytes"),
             "only text is read while the console spells: {steps:?}"
         );
         assert!(
@@ -2681,9 +2727,100 @@ mod reader {
         let changes: Vec<_> = run
             .ends()
             .into_iter()
-            .filter(|step| *step != "bytes")
+            .filter(|step| !matches!(*step, "bytes" | "write"))
             .collect();
         assert_eq!(changes, ["ask", "give back", "ask"]);
+    }
+
+    /// KR-REQ-08.56: a console that spells its keys is written what that input needs at each entry
+    /// into it, and at no other time. The entry is the same whichever asked for it, the application's
+    /// bracketed paste or the session's refusal of the records, so a console that is given its
+    /// records back and spells again is written again, and one that already spells is not.
+    #[test]
+    fn a_console_is_written_what_its_spelling_needs_at_each_entry_and_at_no_other_time() {
+        let run = Run::start(true, Vec::new());
+        run.switch
+            .follow_paste(false)
+            .expect("nothing to give back");
+        run.switch.follow_paste(true).expect("spelled");
+        run.switch.follow_paste(true).expect("already spelled");
+        run.switch.follow_paste(false).expect("given back");
+        run.switch.follow_paste(false).expect("already given back");
+        run.switch.follow_paste(true).expect("spelled again");
+        let steps: Vec<_> = run
+            .ends()
+            .into_iter()
+            .filter(|step| *step != "bytes")
+            .collect();
+        assert_eq!(steps, ["ask", "write", "give back", "ask", "write"]);
+
+        // The refusal of the records is an entry too, once, and a console that already spells for
+        // the paste is not written again for it, nor the other way round.
+        for paste_first in [false, true] {
+            let run = Run::start(true, Vec::new());
+            if paste_first {
+                run.switch.follow_paste(true).expect("spelled for a paste");
+            } else {
+                run.switch.engage().expect("spelled for the refusal");
+            }
+            if paste_first {
+                run.switch.engage().expect("already spelled");
+            } else {
+                run.switch
+                    .follow_paste(true)
+                    .expect("a paste's start asks nothing more");
+            }
+            let steps: Vec<_> = run
+                .ends()
+                .into_iter()
+                .filter(|step| *step != "bytes")
+                .collect();
+            assert_eq!(steps, ["ask", "write"], "paste first: {paste_first}");
+        }
+    }
+
+    /// A console that spells its keys and cannot be written what that input needs is not reported
+    /// as spelling: it is given its records back, the answer is the write's failure, and the next
+    /// change asks again.
+    #[test]
+    fn a_console_that_cannot_be_written_is_given_its_records_back_and_asked_again() {
+        let down = key(u16::from(b'A'), u16::from(b'a'), true);
+        let mut run = Run::start(true, vec![vec![vec![down]]]);
+        run.mode
+            .refuses_the_write
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(run.switch.follow_paste(true).is_err());
+        assert!(run.switch.engage().is_err(), "the refusal asks again too");
+        run.has_input();
+        assert_eq!(
+            run.next(),
+            TerminalInput::Keys(vec![down]),
+            "the reader goes on reading records"
+        );
+        run.mode
+            .refuses_the_write
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        run.switch
+            .follow_paste(true)
+            .expect("the console takes the write now");
+        let steps: Vec<_> = run
+            .ends()
+            .into_iter()
+            .filter(|step| !matches!(*step, "bytes" | "records"))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                "ask",
+                "write",
+                "give back",
+                "ask",
+                "write",
+                "give back",
+                "ask",
+                "write"
+            ]
+        );
     }
 
     /// A console the session refused the records of is asked to spell its keys for good: the end of
@@ -3346,7 +3483,7 @@ mod unix_stop {
         let terminal = std::fs::File::from(terminal);
         let mut next_reader = terminal.try_clone().expect("a duplicate");
         let mut typed = std::fs::File::from(typed);
-        let switch = super::InputSwitch::new(|| Ok(()), || Ok(()));
+        let switch = super::InputSwitch::new(|| Ok(()), || Ok(()), || Ok(()));
         let (mut input, stop) = super::spawn_input_reader(terminal, &switch).expect("a reader");
 
         // It is reading: a key typed before the stop is handed on.
@@ -3584,7 +3721,7 @@ mod unix_stop {
         };
         let controlling = ControllingTerminal::over(terminal.try_clone().expect("a duplicate"));
         let saved = controlling.enter_raw_mode().expect("raw mode");
-        let switch = super::InputSwitch::new(|| Ok(()), || Ok(()));
+        let switch = super::InputSwitch::new(|| Ok(()), || Ok(()), || Ok(()));
         let typed = std::path::PathBuf::from(
             std::env::var_os(STOP_PROBE_TYPED).expect("the case names the file"),
         );

@@ -351,15 +351,25 @@ mod console {
         /// taken off again with those two when the keys go back to being records, and put back with
         /// the rest when the attachment ends.
         ///
+        /// The console is also written auto repeat on (DEC mode 8) each time it is asked to spell its
+        /// keys, before anything else is written to it: with virtual-terminal input on, a console
+        /// whose auto repeat is off hands the reader of its input only the first character of each
+        /// sequence of a paste's markers and of a mouse report. A console that cannot be written is
+        /// given its records back.
+        ///
         /// # Errors
         ///
-        /// Returns an error when the console's input handle cannot be duplicated.
+        /// Returns an error when the console's input or output handle cannot be duplicated.
         pub fn input_switch(&self) -> Result<crate::attach::InputSwitch> {
             let input = self
                 .input
                 .try_clone()
                 .map_err(|error| CliError::Terminal(Shown::io(&error)))?;
             let spelled = input
+                .try_clone()
+                .map_err(|error| CliError::Terminal(Shown::io(&error)))?;
+            let output = self
+                .output
                 .try_clone()
                 .map_err(|error| CliError::Terminal(Shown::io(&error)))?;
             // The mode the console had when the attachment began is known by now: the console is
@@ -385,6 +395,15 @@ mod console {
                         &spelled,
                         crate::mouse::keys_spelled_mode(mode, attached, asked, false),
                     )
+                },
+                move || {
+                    use std::io::Write as _;
+
+                    let mut handle = &output;
+                    handle
+                        .write_all(crate::mouse::AUTO_REPEAT_ON)
+                        .and_then(|()| handle.flush())
+                        .map_err(|error| CliError::Terminal(Shown::io(&error)))
                 },
             ))
         }
