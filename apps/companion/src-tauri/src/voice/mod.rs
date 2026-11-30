@@ -79,6 +79,10 @@ pub struct Timings {
     pub local_within: Duration,
     /// How long the host is given to answer a stop or a question.
     pub host_within: Duration,
+    /// How long the frame of a stop is given to be written to a connection, from the moment it is
+    /// offered. A stop that has not begun to go when the time ends is taken back and not sent; one
+    /// that has begun is cut, and the connection ends with it.
+    pub stop_write_within: Duration,
     /// How long the host is given to answer a start before the answer is taken as lost.
     pub start_within: Duration,
     /// How long the account is given to produce its voice token.
@@ -125,6 +129,7 @@ impl Default for Timings {
             silent_signs: 3,
             local_within: Duration::from_secs(20),
             host_within: Duration::from_secs(20),
+            stop_write_within: Duration::from_secs(5),
             start_within: Duration::from_secs(90),
             token_within: Duration::from_secs(20),
             close_within: Duration::from_secs(15),
