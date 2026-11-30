@@ -1829,6 +1829,26 @@ mod windows_files {
     }
 
     #[test]
+    fn a_held_file_whose_cursor_is_at_its_end_is_hashed_from_its_start() {
+        let scratch = Scratch::new();
+        let program = scratch.program("read.exe");
+        let (expected, _) = held(&program);
+        let file = hold(&program).expect("the file is held");
+        // A duplicate of the handle shares the file's cursor, and reading through it moves it.
+        let mut duplicate = file.try_clone().expect("a duplicate of the handle");
+        std::io::copy(&mut duplicate, &mut std::io::sink()).expect("the file is read to its end");
+        let hashed = hash_held(
+            &file,
+            &program,
+            &HashedFiles::default(),
+            &AtomicBool::new(false),
+        )
+        .expect("the held file is hashed");
+        assert_eq!(hashed.digest, expected.hashed.digest);
+        assert_eq!(hashed.file, expected.hashed.file);
+    }
+
+    #[test]
     fn a_volume_that_gives_an_id_gives_the_same_identity_to_the_same_file() {
         let scratch = Scratch::new();
         let program = scratch.program("same.exe");
