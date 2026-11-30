@@ -1,0 +1,70 @@
+{
+  "State": "manual+pac",
+  "Options": {
+    "Bypass": "<local>",
+    "Flags": 6,
+    "Url": "http://127.0.0.1:9/proxy.pac",
+    "Server": "127.0.0.1:9"
+  },
+  "Sent": [
+    "Flags",
+    "Server",
+    "Bypass",
+    "Url"
+  ],
+  "Active": {
+    "Bypass": "<local>",
+    "Flags": 6,
+    "Server": "127.0.0.1:9",
+    "Url": "http://127.0.0.1:9/proxy.pac",
+    "FlagsUi": 6
+  },
+  "Focus": [
+    {
+      "Path": "",
+      "Name": "ProxyEnable",
+      "Present": true,
+      "Kind": "4",
+      "Hex": "01000000"
+    },
+    {
+      "Path": "",
+      "Name": "ProxyServer",
+      "Present": true,
+      "Kind": "1",
+      "Hex": "3100320037002E0030002E0030002E0031003A0039000000"
+    },
+    {
+      "Path": "",
+      "Name": "ProxyOverride",
+      "Present": true,
+      "Kind": "1",
+      "Hex": "3C006C006F00630061006C003E000000"
+    },
+    {
+      "Path": "",
+      "Name": "AutoConfigURL",
+      "Present": true,
+      "Kind": "1",
+      "Hex": "68007400740070003A002F002F003100320037002E0030002E0030002E0031003A0039002F00700072006F00780079002E007000610063000000"
+    },
+    {
+      "Path": "Connections",
+      "Name": "DefaultConnectionSettings",
+      "Present": true,
+      "Kind": "3",
+      "Hex": "4600000007000000060000000B0000003132372E302E302E313A39070000003C6C6F63616C3E1C000000687474703A2F2F3132372E302E302E313A392F70726F78792E7061630000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "Path": "Connections",
+      "Name": "SavedLegacySettings",
+      "Present": true,
+      "Kind": "3",
+      "Hex": "4600000007000000060000000B0000003132372E302E302E313A39070000003C6C6F63616C3E1C000000687474703A2F2F3132372E302E302E313A392F70726F78792E7061630000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "Foreign": {
+    "Count": 0,
+    "Focus": []
+  }
+}
