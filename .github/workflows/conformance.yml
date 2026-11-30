@@ -333,6 +333,12 @@ jobs:
       # printed reason in a run that does not ask for it. This runner's account is for the run
       # alone, so here they run.
       KR_ALLOW_ACCOUNT_LAUNCHD: "1"
+      # The cases that give a document to a second group of the account stand down with a printed
+      # reason where the runner has none, and the report reads that line as Skipped, never as a
+      # pass. The risk is a run that passes these cases without their assertions having run. This
+      # runner's account has several groups, so here a runner without one fails those cases. The
+      # cases that start containers are not asked for: this runner has no container runtime.
+      KR_REQUIRE_SECOND_GROUP: "1"
       KR_TEST_ARTIFACTS_DIR: /tmp/kr-conformance-evidence
     steps:
       - name: Check out

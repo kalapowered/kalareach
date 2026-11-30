@@ -1761,6 +1761,32 @@ fn the_macos_runs_of_the_workspace_tests_require_a_second_group_and_no_container
     );
 }
 
+/// The cases that give a document to a second group of the account stand down, and are reported as
+/// skipped, on a machine whose account has none that the host lets a file be given to. The
+/// conformance report's macOS job runs on the same hosted runner as the landing workflow's macOS
+/// job, whose account has several, so the job sets `KR_REQUIRE_SECOND_GROUP` in its own environment
+/// for every step, and a runner that loses them does not report the run green without those cases
+/// having made their assertions. It leaves `KR_REQUIRE_CONTAINER_RUNTIME` unset: that runner has no
+/// container runtime.
+#[test]
+fn the_macos_run_of_the_conformance_report_requires_a_second_group_and_no_container_runtime() {
+    let variable = "KR_REQUIRE_SECOND_GROUP: \"1\"";
+    let report = fs::read_to_string(repository().join(".github/workflows/conformance.yml"))
+        .expect("the conformance workflow");
+    let environment = job_environment(&job(&report, "macos"));
+    assert!(
+        environment.iter().any(|line| line == variable),
+        "the macOS job of the conformance workflow does not set {variable} in its own environment"
+    );
+    assert!(
+        !environment
+            .iter()
+            .any(|line| line.starts_with("KR_REQUIRE_CONTAINER_RUNTIME")),
+        "the macOS job of the conformance workflow requires a container runtime, which that runner \
+         does not have"
+    );
+}
+
 /// KR-REQ-21.01, the cases that run against a real squid proxy. Ten keyed cases of four targets are
 /// left out of an ordinary run, because they name a proxy in the environment, and the landing
 /// workflow runs them in a job of its own on a hosted Linux machine. The job installs squid and
