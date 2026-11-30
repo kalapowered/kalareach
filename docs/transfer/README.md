@@ -977,11 +977,11 @@ A `typed_submission` reaches the agent through an installed integration, so the 
 ### Offering an attachment to an agent
 
 A session's worker offers an attachment to its agent in three steps, and the daemon answers one
-more question, the submission, for a draft that a prompt has sent to the worker's session. At each step the worker asks
-the daemon a question on the daemon's rendezvous endpoint. The daemon answers the question only for
-the process recorded as the worker for the session. The worker includes the name of the actor for
-which the action is to be performed. The transfer service looks for the draft among that actor's
-drafts.
+more question, the submission, for a draft that a prompt has sent to the worker's session. At each
+step the worker asks the daemon a question on the daemon's rendezvous endpoint. The daemon answers
+the question only for the process recorded as the worker for the session. The worker includes the
+name of the actor for which the action is to be performed. The transfer service looks for the draft
+among that actor's drafts.
 
 The worker first asks what a draft holds. The daemon answers with the revision, state, session,
 application instance and a list of each binding's attempt, state, media type, size, digest and
@@ -991,11 +991,12 @@ session, the daemon answers that the draft is unknown. If the draft targets no s
 draft has been sent to a session by a prompt, the daemon reports a conflict.
 
 The submission is asked in place of the facts. The daemon answers it for the same process and
-the same actor, and only for a draft that a prompt has sent to the worker's own session: a draft that no prompt has sent, and a draft that targets no session, are
-a conflict, and a draft of another session or actor is unknown. The answer holds the draft's text
-and the same facts as the offer's, read in one step of the store, so the text, the revision and the
-list of bindings belong to one revision of the draft. The text is sent as stored, within the bound
-that holds for every reply that carries a draft.
+the same actor, and only for a draft that a prompt has sent to the worker's own session: a draft
+that no prompt has sent, and a draft that targets no session, are a conflict, and a draft of
+another session or actor is unknown. The answer holds the draft's text and the same facts as the
+offer's, read in one step of the store, so the text, the revision and the list of bindings belong
+to one revision of the draft. The text is sent as stored, within the bound that holds for every
+reply that carries a draft.
 
 The second question is the claim. The worker names the binding, the attempt it read, the most
 attachments the operation accepts, and the deadline of its action on the boot clock. In one

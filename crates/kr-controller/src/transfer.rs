@@ -2373,13 +2373,21 @@ fn undeclared_path(method: kr_protocol::transfer::InsertionMethod) -> ProtocolEr
 /// image type. `snapshot` is the admissions in force, which are `None` when they could not be
 /// computed.
 ///
+/// A package that the reading left out because another admitted package integrates the same
+/// command counts as a package that does not declare, not as one that could not be read. For a
+/// typed submission the answer is then:
+///
+/// - `Ok(true)` when any package declares the path, whatever the state of the other packages;
+/// - `Ok(false)` when no package declares it and each other package was read or left out for a
+///   conflict, so that the caller refuses the path as undeclared;
+/// - `RESOURCE_UNAVAILABLE` when no package declares it and a package that was not left out for a
+///   conflict could not be read.
+///
 /// # Errors
 ///
 /// Returns `RESOURCE_UNAVAILABLE` when the admissions could not be computed, or when no package
 /// declares the path and one the admissions name could not be read: whether it is declared is not
-/// known, and the refusal says nothing of the path. A package left out of the reading because
-/// another admitted package integrates the same command is not one that could not be read: it is
-/// known not to declare, so the path is refused as undeclared.
+/// known, and the refusal says nothing of the path.
 fn declaration_stands(
     contribution: &kr_protocol::transfer::AttachmentContribution,
     snapshot: Option<&crate::catalogue::admissions::Snapshot>,
