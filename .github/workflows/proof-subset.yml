@@ -1,0 +1,316 @@
+name: proof-subset
+
+# Proof workflow made from core-ci.yml at a05d472ac4b7d8d1cdec55f1f095b45ccc1e4246.
+# Jobs: windows (each as core-ci defines it), run on a push to this branch alone.
+# Edited: windows: legs kept windows-second; the steps after the builds are the proof cases of broker 3d head, cases after the filters.
+on:
+  push:
+    branches: ["proof/broker-3d-head-2"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The plugin runtime's tests run real components. A run that has not built them would skip those
+  # cases with a printed reason, which is right on a developer's machine and wrong here: the build
+  # step below is part of this job, so an absent component is a failure.
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  # Section 27 puts every test artefact in one platform-resolved directory and asks for a release
+  # run's evidence to be retained. Each performance measurement writes its host, its figure and its
+  # verdict here before it asserts anything, so a run the target failed on keeps the number.
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  # The deployment the checkpoint step reports on. It is an address and not a credential, so it is
+  # named here in the open rather than kept as a secret: the legs sign with keys they make for the
+  # run and spend nothing, so an address is the whole of what that step needs. They take back what
+  # they published, but not what each key's principal made in the service's directory: mailboxes,
+  # ledgers, sync collections and authority feeds stay, with their billing rows, and nothing
+  # removes them. So the legs run only at a push to main and at a manual run that sets
+  # `deployment_legs`. It is deliberately not KR_DEPLOYED_ORIGIN, which would turn the offline
+  # legs in every other job's test run into calls on this deployment as well.
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  # This workspace's test build is large: a debug build of every crate's test targets, and for the
+  # timed measurements an optimised one, in one directory. Debug information is the greater part of
+  # that and nothing a job here reads - a panic still names its file and its line - so the
+  # profiles the jobs build in carry none. It is set for every job rather than for some, because
+  # the settings are part of what a built crate is: jobs that differ in them cannot use one
+  # another's build output, and the caches below are made of it.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # No job has a reason to keep incremental artefacts between steps, and the cache would hold them.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      # Two runners, one definition. They set up the same way and the daemon,
+      # the worker and the forwarder are built on both, which the suites find beside them; then
+      # each step's `if` names its leg. `first` compiles the whole workspace and its tests, runs
+      # the steps down to the forwarder's tests and builds the desktop application; `second` runs
+      # the steps after the forwarder's tests, the ARM64 compile and the documentation. A step that
+      # names neither is both's.
+      matrix:
+        include:
+          - name: windows-second
+            part: second
+    # What this job does *not* set is RUSTFLAGS. Every Windows program links the static C runtime,
+    # which the `crt-static` target feature asks for, and the link needs two arguments about the
+    # vendored C library. They are all in `.cargo/config.toml` so that every Windows build gets
+    # them; RUSTFLAGS in the environment replaces that file's flags rather than adding to them,
+    # so setting it here would quietly undo them, and `kr-crypto`'s build script would refuse the
+    # build.
+    steps:
+      # Section 27 puts every test artefact in one platform-resolved directory, and on Windows that
+      # is the account's temporary folder (the one the evidence check accepts). A job's `env` takes
+      # no value from the runner, so the directory is named here, for every later step and for the
+      # upload of what the tests kept in it.
+      - name: Choose where the tests keep their artefacts
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV
+
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      # On Windows, libsodium-sys-stable's build script downloads libsodium's prebuilt libraries
+      # from a host of libsodium's own, in the middle of the compile, unless it is handed them. A
+      # lookup of that host that failed has stopped this job before any test ran. The archives are
+      # placed here instead, from the cache or once from that host, and the build reads them from
+      # disk. The script holds their digests and refuses other bytes, whatever the cache held. The
+      # action then closes the route to the host for the rest of the job. It comes before the cargo
+      # caches below because their key reads the directory's name, which holds the digests: a cache
+      # built with other archive bytes is not restored. The step runs after an earlier failure too:
+      # the steps below that name `!cancelled()` still run cargo, and the action closes the route
+      # to the host for them.
+      - name: Place libsodium's archives
+        id: libsodium
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/libsodium-archive
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows
+
+      # The ARM64 compile's output apart from the x86-64 build's, which the other leg saves: the leg
+      # that compiles for ARM64 saves this one, so the x86-64 output is not saved twice.
+      - name: Restore the ARM64 build output
+        id: arm64-cache
+        if: ${{ matrix.part == 'second' }}
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows-arm64
+          paths: target/aarch64-pc-windows-msvc
+
+      # What this runner is, printed before anything asserts on it: a pass or a failure below then
+      # names the Windows build, the console host, the shells it happened on and the privileges its
+      # account holds, which decide whether an access-control list binds that account at all.
+      - name: What this runner is
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          $PSVersionTable.PSVersion.ToString()
+          (Get-Command pwsh).Source
+          (Get-Command git).Source
+          & "$env:ProgramFiles\Git\usr\bin\sh.exe" -c 'echo the POSIX shell the test scripts use is here'
+          whoami /priv
+
+      # A cargo cache that hits brings libsodium's build output with it, and then the build script,
+      # which checks the archives against libsodium's public key, does not run again. The archives
+      # are saved only by a run on the default branch that did not restore them, so that run takes
+      # the output out and the compile below checks the archives it is about to save.
+      - name: Make the compile check the archives it saves
+        if: ${{ matrix.part == 'first' && github.ref == 'refs/heads/main' && steps.libsodium.outputs.cache-hit != 'true' }}
+        run: cargo clean --locked --package libsodium-sys-stable
+
+      # Everything the workspace compiles for this target, including the test targets: a test that
+      # only builds on Unix is a Windows failure, and this is where it is caught. `kr-cli`'s upgrade
+      # suite builds only with its feature, so the lint asks for it here too.
+      - name: Compile the workspace and its tests
+        if: ${{ matrix.part == 'first' }}
+        run: cargo clippy --locked --workspace --all-targets --features kr-cli/upgrade-suite -- -D warnings
+
+      # The build script has just checked both archives, so what a later run restores is what was
+      # signed, whatever the tests below find. Only the default branch saves them, as with the
+      # cargo caches.
+      - name: Save libsodium's archives
+        if: ${{ success() && matrix.part == 'first' && github.ref == 'refs/heads/main' && steps.libsodium.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.libsodium.outputs.path }}
+          key: ${{ steps.libsodium.outputs.key }}
+
+      # What has been qualified on this platform, and only that: the suites below, which the steps
+      # that follow run in the order they are written. Both legs build the control daemon, the
+      # worker, the forwarder and the plugin host the suites start, and the release tool whose
+      # header a case reads. The first leg also compiles and lints the whole workspace with its
+      # tests, since a test that only builds on Unix is a Windows failure, and runs:
+      #   - the terminal engine, the repository boundary, the attach client and the first-owner
+      #     pairing against a real control daemon on loopback, and the main-thread stack that `kr`,
+      #     the control daemon, the worker, the plugin host and the release tool each reserve in
+      #     their executable's header: all of `kr-term`, `kr-project` and `kr-cli`;
+      #   - the worker's library and the protocol's library;
+      #   - the platform time adapter's reading of this machine's time service, and the recorded
+      #     readings every platform's classifier is held to, and that retrust needs the host's time
+      #     authority or its owner and never a paired peer: the three `receipts` cases of the
+      #     worker that name them, the first of which prints the reading it took;
+      #   - the worker's `binder`, `channels`, `connectors` and `attention_source` suites;
+      #   - the control daemon's library filters `config::`, `bridge::store::`,
+      #     `a_create_that_launches_nothing::`, `attention::`, `a_share_that_names_a_current_decision::`,
+      #     `service::a_read_that_meets_a_worker_on_its_way_out::` and `service::net::dispatch::tests::`,
+      #     and its `attention`, `barrier`, `configuration` and `network_host` suites;
+      #   - the Windows boundary's cases that need no guest: all of `kr-boundary-windows` as it
+      #     builds here, without its `testing` feature;
+      #   - the forwarder: all of `kr-hook`.
+      # The second leg runs:
+      #   - the worker over its own pipe and the launch endpoint: `windows_endpoint`, `listener`,
+      #     `transport`, `broker`, `gateway`, `agent_service`, `windows_inheritance`,
+      #     `windows_environment`, `windows_pipes`, `connectors`, `launch_probe`, `command_backends`, `gateway_peer_check_cache`, `windows` (a real pseudo-console, a real PowerShell
+      #     and a real job object), `question_bindings`, `questions_answer`, `authority`,
+      #     `persistence`, `snapshot`, `terminal`, `session`, `local_owner`, `input_lease`, `fence`,
+      #     `desktop`, `performance` and `host`, whose daemons start each worker as the shipping
+      #     daemon does, through the environment's scheduled task;
+      #   - the local endpoint, descriptors and process identity the host rests on: `kr-ipc`'s
+      #     `windows`, `stop`, `peer_gone` and `install` (the store of releases) suites and its
+      #     library, and all of `kr-flush`, the directory flush of every local store;
+      #   - the daemon's side of the description process over a stub process's real pipes,
+      #     `kr-describe`'s `supervise` suite, among it the cases that need a process created held
+      #     behind a job's memory limit;
+      #   - the control daemon over the environment's scheduled task and the starter it runs:
+      #     `supervision::windows`, the `task_supervisor` suite (with a daemon refused in a login
+      #     session other than the one its work runs in), the `plugin_runtime_service` suite over
+      #     the plugin test components built for it, and `kr-cli`'s `startup_windows`;
+      #   - the plugin host's launcher: `kr-plugin-service`'s library filter `launcher::`, which
+      #     holds the endpoint name a host of another release derives for its protocol, in its
+      #     Windows form (a pipe's name);
+      #   - the plugin runtime itself: `kr-plugin-runtime`'s library, its `execution` suite, which
+      #     runs real components under the bounds the host holds them to, and its `service` suite,
+      #     which serves workers over this platform's pipe, with the compile budget's reading of a
+      #     thread's processor time, a case of the `execution` suite, as a step of its own;
+      #   - the daemon's other Windows suites: the library filters `catalogue::integrations`,
+      #     `catalogue::launch_probes`, `agent_tools`, `machine`, `registry` and `singleton`, and
+      #     the `agent_tools`, `contact_skill`, `catalogue`, `voice_broker` (the sign-in cases),
+      #     `archive`, `project`, `network_project`, `shell`, `privacy` and `descriptions` suites;
+      #   - the refusal of a native bridge recipe, `kr-controller`'s `native_bridge`: of its cases
+      #     two are compiled for Windows, and one shows that no recipe is applied, the settings in
+      #     an application's directory keep their bytes and the refusal is recorded at every
+      #     reconciliation, while the other names the application directories a host uses;
+      #   - the stores' open, and what they read, while the holder that is letting go of them still
+      #     maps their index, across `kr-controller`, `kr-changeset`, `kr-delivery`, `kr-describe`
+      #     and `kr-automation`;
+      #   - the automation engine: `kr-automation`'s refusal of a command node and of a review node
+      #     where no program can be run (`definitions`), its `authority` and `causal_budget` cases
+      #     for a review node, and its `causal_budget` cases, that a descendant keeps its causal
+      #     root, depth and parent and that a workflow does not retrigger on its own descendants by
+      #     default;
+      #   - the client and the shell integration: `kr-client`'s `sync`, `shown_rule` and library
+      #     suites and the collection key kept in the runner's credential store, `kr-plugin-sdk`'s
+      #     forwarder placeholder, and `kr-shell-integration`'s `host::command`, `pwsh_windows` and
+      #     `host::scripted::`;
+      #   - the terminal input encoder, all of `kr-keys`: its library and the hand-written vectors
+      #     it is held to;
+      #   - the terminal a session opens in: `kr-shell-integration`'s
+      #     `host::terminal::tests::native_windows::`, what is detected and what the console
+      #     launcher runs;
+      #   - the plugin catalogue's package store, `kr-plugin-catalogue`, with the daemon's catalogue
+      #     and plugin groups over it;
+      #   - the directory secret store and the libsodium boundary (`kr-crypto`), the attention
+      #     store (`kr-attention`) and the loopback listener of a sign-in (`kr-loopback`);
+      #   - the repository boundary on its own, the change set's apply (`kr-changeset`'s `apply`)
+      #     and the filesystem authority and the staged transfers over it (`kr-transfer`'s library
+      #     and its `authority`, `uploads` and `downloads` suites);
+      #   - how a session's closure reaches its attachments, `kr-worker`'s `closure`: a shell that
+      #     exits, one ended from outside, and a close that is ignored until the five seconds are
+      #     over;
+      #   - the control daemon ended while a session is producing output, `kr-worker`'s
+      #     `controller_kill`;
+      #   - the membership lease: `kr-controller`'s `grants` and `organisation` suites and five
+      #     cases of its `network` suite, which hold an expired membership to a refusal on a
+      #     connection that stays up, with a real worker;
+      #   - the recovery bundle's write record, `kr-client`'s `recovery`;
+      #   - the host's events reaching a page in a real window, `companion-tauri`'s
+      #     `host_events`;
+      #   - the ARM64 compile of `kr-ipc`, `kr-worker`, `kr-controller`, `kr-cli`, `kr-term` and
+      #     `kr-project`, which runs nothing, and the documentation of this platform's own code.
+      # "The attach client" means the part of it that runs here - `crates/kr-cli/tests/attach.rs`
+      # is a Unix file, so what passes is that crate's library and its path tests rather than a real
+      # attachment. The contact tools run in `crates/kr-cli/tests/contact_windows.rs`, beside the
+      # Unix suite, with the tool server started by a root shell inside the session's job.
+      #
+      # The persistence suite runs with PowerShell 7 as each session's root shell rather than the
+      # `/bin/sh` this platform has not got. The host tests that start a real worker run under
+      # `cargo test`, whose own job kills its members on close and forbids breakaway: their daemon
+      # starts each worker through the environment's scheduled task, as the shipping daemon does,
+      # whose starter creates it, so the worker is never in that job. Four of those tests are held
+      # back on this platform: three need the worker's rendezvous to complete here, which it does
+      # not yet, and one uses a POSIX shell binary this platform has not got. Each gives its reason
+      # in its ignore attribute in `crates/kr-worker/tests/host.rs`.
+      #
+      # What this runner cannot do at all is qualify a console interactively. The pseudo-console
+      # tests open a console of their own and drive it, which works here; what needs a real machine
+      # is the release matrix - Windows Terminal, an IME, a physical keyboard and a GUI logon - and
+      # `docs/host/README.md` has that procedure for the Windows test machine.
+      # One command per step. Three in one script would run under a shell that carries on after a
+      # native command fails, and the step would then report whatever the last one returned: a
+      # failure in the first two could pass.
+      # The pairing tests below run `kr` against a real control daemon they find built beside them,
+      # and a test that starts a worker through the environment's scheduled task registers the
+      # daemon's binary as that task's starter, so the daemon and the worker are built before the
+      # suites that use them run.
+      #
+      # The forwarder is built with them: the worker's transport suite launches the forwarder as a
+      # launched agent's relay and as its bridge, and finds it beside the test executable.
+      #
+      # The release tool is built with them as well: `kr-cli`'s `stack_windows` case reads the
+      # header of `kr`, the control daemon, the worker, the plugin host and that tool.
+      - name: Build the control daemon, the worker and the forwarder the suites run
+        run: cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
+
+      # The Codex stand-in is built on its own, in the part that runs the gateway harness's cases in
+      # `kr-hook`, which find `codex-stand-in.exe` beside the test executables and fail when it is
+      # not there. A build that held it with the programs above would give them a feature of
+      # `serde_json` that only the stand-in's schema checker asks for.
+      - name: Build the Codex stand-in the forwarder's suite finds
+        if: ${{ matrix.part == 'first' }}
+        run: cargo build --locked -p kr-codex-stand-in
+
+      # The daemon as the suites start it, built with the `testing` feature, which the build above
+      # leaves off: `kr-cli`'s `stack_windows` case reads its header as well.
+      - name: Build the control daemon the suites start
+        run: cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+
+      # The update suite assembles releases from the programs built beside it, the description
+      # process among them, and fails and says so when one is missing.
+      - name: Build the description process the update suite assembles into releases
+        if: ${{ matrix.part == 'first' }}
+        run: cargo build --locked -p kr-describe-model --bin kr-describe-inference
+
+      # The proof of part 3d of the Windows broker: only the cases below run, after the job's own setup and builds.
+
+      - name: Proof case 1
+        run: cargo test --locked -p kr-worker --lib -- a_windows_worker_states_the_class_its_probe_found_at_each_site a_probe_that_cannot_be_set_up_is_probe_not_made
+
+      - name: Proof case 2
+        run: cargo test --locked -p kr-worker --test command_backends -- kr_req_07_45_an_establish_reads_the_answer_the_workers_check_kept
+
+      - name: Proof case 3
+        run: cargo test --locked -p kr-worker --test gateway_peer_check_cache
+
+      - name: Proof case 4
+        run: cargo test --locked -p kr-worker --test host -- a_refusal_never_stops_a_start a_daemon_that_starts_again_reads_an_adopted_worker_as_unknown
+
+      - name: Proof case 5
+        run: cargo test --locked -p kr-controller --lib -- the_doctor_reads_the_checks_the_reports_stated
