@@ -4,7 +4,8 @@
 //! The writer is over a real stream on a loopback connection, and the peer reads nothing until a
 //! case says so. A stream takes 1,250,000 bytes from such a peer, so a frame of 1,000,000 bytes goes
 //! whole and the next one goes in part and then waits: no timing is involved, the write stops where
-//! the stream has no more room.
+//! the stream has no more room. A frame of the exact size that is left after that takes the last of
+//! the room, and the next one then finds the stream with no room at all, before any byte of it.
 
 mod support;
 
@@ -81,7 +82,26 @@ impl Streams {
             .await
             .expect("a frame the stream has room for");
     }
+
+    /// Writes the frame that takes the last of the room that [`Streams::fill`] leaves: the stream
+    /// then has no room at all, so a frame offered next waits before the stream takes a byte of it.
+    /// A case that offers one says so in its own words when the stream took a byte of it, which is
+    /// what a room that [`ROOM_AFTER_FILL`] no longer names leaves.
+    async fn exhaust(&mut self) {
+        self.writer
+            .write_payload(&vec![1_u8; ROOM_AFTER_FILL])
+            .await
+            .expect("a frame the stream has room for");
+    }
 }
+
+/// The payload of the largest frame that goes whole after [`Streams::fill`], which is the room the
+/// stream has then, less the frame's length prefix. It follows from the stream's window, and the
+/// premise of [`Streams::exhaust`] says so when the window changes.
+const ROOM_AFTER_FILL: usize = 249_973;
+
+/// How long a case waits for the peer's stop to reach the writer, which only a fault outlasts.
+const WAIT_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A check that refuses every attempt.
 fn refuse(_attempt: &mut dyn FnMut()) -> bool {
@@ -189,5 +209,80 @@ async fn a_write_dropped_after_part_of_a_frame_went_leaves_the_writer_in_the_mid
     assert!(
         matches!(refused, Poll::Ready(Err(TransportError::Stream(_)))),
         "the writer went on writing after a frame was dropped in the middle: {refused:?}"
+    );
+}
+
+/// A write that its caller drops before the stream took a byte of the frame leaves the writer whole:
+/// the stream holds nothing of the frame, and once the peer reads and the stream has room again the
+/// next frame goes whole and is the next one the peer reads.
+#[tokio::test]
+async fn a_write_dropped_before_a_byte_of_its_frame_went_leaves_the_writer_whole() {
+    let mut streams = Streams::open().await;
+    streams.fill().await;
+    streams.exhaust().await;
+
+    let mut writing = Box::pin(streams.writer.write_payload(b"a frame with no room"));
+    assert!(
+        poll_once(writing.as_mut()).is_pending(),
+        "the frame went whole to a stream with no room, so the premise of the case is not made"
+    );
+    drop(writing);
+    assert!(
+        !streams.writer.is_mid_frame(),
+        "a write dropped before the stream took a byte left the writer in the middle of a frame (or \
+         the stream had room for part of it, and ROOM_AFTER_FILL is out of date)"
+    );
+
+    // The peer reads what it was sent, which gives the stream its room again.
+    for _ in 0..2 {
+        streams.peer.read_payload().await.expect("a frame");
+    }
+    tokio::time::timeout(WAIT_BOUND, streams.writer.write_payload(b"the next frame"))
+        .await
+        .expect("[wait] the stream gave no room after the peer read")
+        .expect("the stream is whole for the next frame");
+    let read = streams.peer.read_payload().await.expect("a frame");
+    assert_eq!(
+        read.as_deref(),
+        Some(&b"the next frame"[..]),
+        "the peer read something of the frame that was dropped"
+    );
+}
+
+/// A frame whose write fails before the stream took a byte of it, because the peer stopped reading
+/// while the frame waited for room, leaves the writer whole: nothing of the frame went, which is what
+/// a caller reads to tell this failure from one that cut a frame in two.
+#[tokio::test]
+async fn a_frame_whose_write_fails_before_a_byte_of_it_went_leaves_the_writer_whole() {
+    let mut streams = Streams::open().await;
+    streams.fill().await;
+    streams.exhaust().await;
+
+    let always = |attempt: &mut dyn FnMut()| {
+        attempt();
+        true
+    };
+    let mut offering = Box::pin(
+        streams
+            .writer
+            .offer_message_while(&"a frame with no room", &always),
+    );
+    assert!(
+        poll_once(offering.as_mut()).is_pending(),
+        "the frame went whole to a stream with no room, so the premise of the case is not made"
+    );
+    // The peer stops reading: the stream is stopped, and the write that waits for room fails.
+    drop(streams.peer);
+    let failed = tokio::time::timeout(WAIT_BOUND, offering)
+        .await
+        .expect("[wait] the write did not fail after the peer stopped reading");
+    assert!(
+        matches!(failed, Err(TransportError::Stream(_))),
+        "a write to a stream its peer stopped did not fail: {failed:?}"
+    );
+    assert!(
+        !streams.writer.is_mid_frame(),
+        "a write that failed before the stream took a byte left the writer in the middle of a frame (or \
+         the stream had room for part of it, and ROOM_AFTER_FILL is out of date)"
     );
 }
