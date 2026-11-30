@@ -16,6 +16,7 @@
 
 pub mod acting;
 mod ended;
+pub mod installed;
 pub mod observing;
 #[path = "../teardown/mod.rs"]
 mod teardown;
@@ -922,7 +923,17 @@ pub async fn hosted_running(
     clock: Option<Arc<dyn kr_transport::clock::ContinuousClock>>,
     shell: &str,
 ) -> Hosted {
-    let tree = kr_ipc::testing::TempHost::create();
+    hosted_in(kr_ipc::testing::TempHost::create(), epoch, clock, shell).await
+}
+
+/// [`hosted_running`] on a tree the caller made, so that the caller can put what the daemon reads
+/// at start, such as an installed package, on it first.
+pub async fn hosted_in(
+    tree: kr_ipc::testing::TempHost,
+    epoch: Epoch,
+    clock: Option<Arc<dyn kr_transport::clock::ContinuousClock>>,
+    shell: &str,
+) -> Hosted {
     let environment = tree.environment();
     let environment_id = tree.environment_id();
 

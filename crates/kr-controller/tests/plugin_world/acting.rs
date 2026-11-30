@@ -60,7 +60,8 @@ use kr_worker::broker::{
 };
 
 use super::{
-    Epoch, Hosted, PATIENCE, Wire, build, client_goes, component, hosted_on, install, wire,
+    Epoch, Hosted, PATIENCE, Wire, build, client_goes, component, hosted_in, hosted_on, install,
+    until, wire,
 };
 
 pub fn instance() -> ApplicationInstanceId {
@@ -171,6 +172,10 @@ pub struct Acting {
     pub native: Option<tokio::sync::Mutex<NativeTerminal>>,
     /// The binding revision the world's invocations are prepared at.
     pub revision: AgentBindingRevision,
+    /// The plugin the world's invocations name.
+    pub package: PluginId,
+    /// What the world installed from its own repository, where it did.
+    pub published: Option<super::installed::Published>,
     // Declared last: the directory is removed after every field above has let go of its files.
     pub hosted: Hosted,
 }
@@ -213,6 +218,110 @@ enum Registration {
     /// The worker's own link asks the daemon for the runtime, registers the component and hands
     /// the connection to the broker, as it does for a package a person installed.
     ByLink,
+}
+
+/// The instance the world's actions act on, registered as a gateway instance with the process and
+/// credential its transport is authenticated by.
+fn register_the_instance(broker: &kr_worker::broker::Broker, process: &ProcessStartIdentity) {
+    broker
+        .register_instance(
+            instance(),
+            IntegrationMode::Gateway,
+            None,
+            Some(ManagedProcess::new(
+                instance(),
+                process.clone(),
+                TransportHandle {
+                    transport: BrokerTransport::PrivateSocket,
+                    application_instance_id: instance(),
+                    executable_digest: Digest256::from_bytes([3; 32]),
+                    process: process.clone(),
+                },
+                Credential::from_bytes([9; 32]),
+                TimestampMs::new(1),
+            )),
+        )
+        .expect("the instance is registered");
+}
+
+/// The capabilities the instance's actions need, recorded as a probe of the application leaves
+/// them.
+fn record_the_capabilities(broker: &kr_worker::broker::Broker) {
+    for name in ["agent.prompt", "agent.cancel"] {
+        broker
+            .record_capability(InstanceCapabilityRecord {
+                capability_id: capability(name),
+                capability_version: "1".to_owned(),
+                application_instance_id: instance(),
+                identity: InstanceCapabilityIdentity::default(),
+                revision: CapabilityRevision::new(1),
+                state: InstanceCapabilityState::QualifiedAvailable,
+                source: InstanceEvidenceSource::HostProbe,
+                invalidated_by: [InstanceInvalidation::BindingChanged].into_iter().collect(),
+                disabled_reason: Nullable::null(),
+                observed_at: TimestampMs::new(1),
+            })
+            .expect("the capability is recorded");
+    }
+}
+
+/// The production transport over a socket pair, bound to the instance as its dispatch, and the
+/// scripted peer that records what it is written and answers every request.
+struct Transport {
+    owner: Arc<kr_worker::broker::Duplex>,
+    written: Written,
+    upstream: Arc<Mutex<Upstream>>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// The native terminal's end of the transport.
+    client_reads: tokio::io::ReadHalf<Wire>,
+    client_there: Wire,
+}
+
+fn serve_the_scripted_upstream(
+    broker: &Arc<kr_worker::broker::Broker>,
+    hosted: &Hosted,
+) -> Transport {
+    let (here, there) = wire();
+    let (upstream_reads, upstream_writes) = tokio::io::split(here);
+    let (client_here, client_there) = wire();
+    let (client_reads, client_writes) = tokio::io::split(client_here);
+    let (owner, writes) = kr_worker::broker::Duplex::new(
+        Arc::clone(broker),
+        kr_protocol::ids::GatewayConnectionId::new(1),
+        kr_worker::broker::Framing::new(kr_protocol::gateway::NativeFraming::JsonLines),
+        upstream_writes,
+        client_writes,
+        hosted.environment_id,
+        "agent-user",
+    );
+    broker
+        .bind_dispatch(
+            instance(),
+            owner.dispatch().expect("it carries operations") as Arc<dyn UpstreamDispatch>,
+        )
+        .expect("the transport is bound");
+    let written = Written::default();
+    let upstream = Arc::new(Mutex::new(Upstream::Answers));
+    let peer = tokio::spawn(scripted_upstream(
+        there,
+        Arc::clone(&written),
+        Arc::clone(&upstream),
+        hosted.environment_id.to_string(),
+    ));
+    let driving = tokio::spawn(writes);
+    // The owner reads the upstream's answers, which is what a mutation's receipt waits for.
+    let reading = tokio::spawn({
+        let owner = Arc::clone(&owner);
+        async move { owner.serve(upstream_reads, true).await }
+    });
+    Transport {
+        owner,
+        written,
+        upstream,
+        tasks: vec![peer, driving, reading],
+        client_reads,
+        client_there,
+    }
 }
 
 impl Acting {
@@ -299,6 +408,111 @@ impl Acting {
         .await
     }
 
+    /// Starts the world with the package installed from a repository of its own, which is how a
+    /// person's package comes to a worker: the daemon makes the admissions from the installation,
+    /// the worker's broker binds the instance from the admissions it holds and makes the binding's
+    /// identity, grants, actions and component from them, and the worker's own link registers that
+    /// component with the plugin runtime. Beside the package the world is the harness's: the
+    /// instance and its transport to the scripted upstream, the connector's tables and the
+    /// instance's capability records.
+    ///
+    /// Returns `None` when the test components are not built.
+    pub async fn start_installed() -> Option<Self> {
+        let wasm = component("preparing")?;
+        let tree = kr_ipc::testing::TempHost::create();
+        let published = super::installed::install_before_the_daemon(&tree, &wasm).await;
+        let hosted = hosted_in(tree, Epoch::Held, None, "exec cat").await;
+        let plugin = super::installed::plugin();
+        let package_digest = Digest256::from_bytes(*published.package_digest.as_bytes());
+        let service = &hosted._service;
+        let broker = service.broker();
+        let controller = hosted.controller.as_ref().expect("a daemon");
+        // The daemon's round hands the worker its admissions, as it does every worker.
+        let frame = until(
+            "the worker to hold the admissions the daemon made",
+            || async {
+                controller.refresh_admissions().await;
+                let held = service.plugin_admissions();
+                held.admitted(package_digest)?;
+                held.frame()
+            },
+        )
+        .await;
+        let process = ProcessStartIdentity::new(41, ProcessStartSource::MacosProcBsdInfo, 900);
+        register_the_instance(broker, &process);
+        let refused = broker
+            .bind(
+                binding(),
+                instance(),
+                package_digest,
+                frame,
+                kr_worker::broker::binder::MatchedExecutable {
+                    path: "/bin/sh".to_owned(),
+                    digest: Digest256::from_bytes([3; 32]),
+                },
+                TimestampMs::new(1),
+            )
+            .expect("the admitted package binds");
+        assert!(
+            refused.is_empty(),
+            "every action the package declares registers: {refused:?}"
+        );
+        record_the_capabilities(broker);
+        let mut declarative = table();
+        declarative.plugin_id = plugin.clone();
+        declarative.digest = declarative.canonical_digest().expect("encodable");
+        broker
+            .pin_table(
+                instance(),
+                kr_worker::broker::PackageIdentity {
+                    plugin_id: plugin.clone(),
+                    publisher_id: PublisherId::new("kalareach").expect("a publisher"),
+                    package_digest,
+                },
+                declarative,
+                rich(),
+            )
+            .expect("the installed tables are pinned");
+        broker
+            .pin_reading(
+                instance(),
+                &plugin,
+                kr_worker::broker::reading::Reading::spelling(&rich()),
+            )
+            .expect("what the connector spells is pinned");
+        broker
+            .open_native_connection(instance(), &[9; 32], &process, &plugin, "1")
+            .expect("the native connection is authenticated");
+        let transport = serve_the_scripted_upstream(broker, &hosted);
+        let mut tasks = transport.tasks;
+        tasks.push(tokio::spawn(kr_worker::plugin_runtime::link(
+            kr_worker::plugin_runtime::RuntimeRequest {
+                session_id: hosted.session_id,
+                rendezvous: hosted
+                    .environment()
+                    .rendezvous_endpoint()
+                    .expect("an endpoint")
+                    .as_path()
+                    .to_path_buf(),
+                environment: hosted.environment(),
+            },
+            Arc::downgrade(broker),
+        )));
+        Some(Self {
+            hosted,
+            runtime: None,
+            gate: None,
+            written: transport.written,
+            upstream: transport.upstream,
+            _owner: transport.owner,
+            _tasks: tasks,
+            native: None,
+            revision: AgentBindingRevision::new(1),
+            package: plugin,
+            published: Some(published),
+        })
+    }
+
     async fn assemble(
         registration: Registration,
         clock: Option<Arc<dyn kr_transport::clock::ContinuousClock>>,
@@ -319,25 +533,7 @@ impl Acting {
         let process = ProcessStartIdentity::new(41, ProcessStartSource::MacosProcBsdInfo, 900);
 
         // The instance the actions act on, with the capabilities they need.
-        broker
-            .register_instance(
-                instance(),
-                IntegrationMode::Gateway,
-                None,
-                Some(ManagedProcess::new(
-                    instance(),
-                    process.clone(),
-                    TransportHandle {
-                        transport: BrokerTransport::PrivateSocket,
-                        application_instance_id: instance(),
-                        executable_digest: Digest256::from_bytes([3; 32]),
-                        process: process.clone(),
-                    },
-                    Credential::from_bytes([9; 32]),
-                    TimestampMs::new(1),
-                )),
-            )
-            .expect("the instance is registered");
+        register_the_instance(broker, &process);
         broker
             .bind_descriptor(
                 binding(),
@@ -366,22 +562,7 @@ impl Acting {
                 )
                 .expect("a turn is running");
         }
-        for name in ["agent.prompt", "agent.cancel"] {
-            broker
-                .record_capability(InstanceCapabilityRecord {
-                    capability_id: capability(name),
-                    capability_version: "1".to_owned(),
-                    application_instance_id: instance(),
-                    identity: InstanceCapabilityIdentity::default(),
-                    revision: CapabilityRevision::new(1),
-                    state: InstanceCapabilityState::QualifiedAvailable,
-                    source: InstanceEvidenceSource::HostProbe,
-                    invalidated_by: [InstanceInvalidation::BindingChanged].into_iter().collect(),
-                    disabled_reason: Nullable::null(),
-                    observed_at: TimestampMs::new(1),
-                })
-                .expect("the capability is recorded");
-        }
+        record_the_capabilities(broker);
         broker
             .register_actions(
                 binding(),
@@ -436,39 +617,14 @@ impl Acting {
         broker
             .open_native_connection(instance(), &[9; 32], &process, &package(), "1")
             .expect("the native connection is authenticated");
-        let (here, there) = wire();
-        let (upstream_reads, upstream_writes) = tokio::io::split(here);
-        let (client_here, client_there) = wire();
-        let (client_reads, client_writes) = tokio::io::split(client_here);
-        let (owner, writes) = kr_worker::broker::Duplex::new(
-            Arc::clone(broker),
-            kr_protocol::ids::GatewayConnectionId::new(1),
-            kr_worker::broker::Framing::new(kr_protocol::gateway::NativeFraming::JsonLines),
-            upstream_writes,
-            client_writes,
-            hosted.environment_id,
-            "agent-user",
-        );
-        broker
-            .bind_dispatch(
-                instance(),
-                owner.dispatch().expect("it carries operations") as Arc<dyn UpstreamDispatch>,
-            )
-            .expect("the transport is bound");
-        let written = Written::default();
-        let upstream = Arc::new(Mutex::new(Upstream::Answers));
-        let peer = tokio::spawn(scripted_upstream(
-            there,
-            Arc::clone(&written),
-            Arc::clone(&upstream),
-            hosted.environment_id.to_string(),
-        ));
-        let driving = tokio::spawn(writes);
-        // The owner reads the upstream's answers, which is what a mutation's receipt waits for.
-        let reading = tokio::spawn({
-            let owner = Arc::clone(&owner);
-            async move { owner.serve(upstream_reads, true).await }
-        });
+        let Transport {
+            owner,
+            written,
+            upstream,
+            tasks: tasks_of_the_transport,
+            client_reads,
+            client_there,
+        } = serve_the_scripted_upstream(broker, &hosted);
 
         // The package contributes attachments by an upload to its upstream, and the worker asks the
         // daemon for the drafts they are offered from.
@@ -486,7 +642,7 @@ impl Acting {
                     .as_path()
                     .to_path_buf(),
             ));
-        let mut tasks = vec![peer, driving, reading];
+        let mut tasks = tasks_of_the_transport;
         let native = options.native_terminal.then(|| {
             // The owner reads the native terminal's frames, which is what carries them upstream.
             tasks.push(tokio::spawn({
@@ -589,6 +745,8 @@ impl Acting {
             } else {
                 AgentBindingRevision::new(1)
             },
+            package: package(),
+            published: None,
         })
     }
 
@@ -625,7 +783,7 @@ impl Acting {
                     subject: subject(self.hosted.session_id, instance()),
                     binding_revision: self.revision,
                 },
-                plugin_id: package(),
+                plugin_id: self.package.clone(),
                 action: ActionName::new(action).expect("an action name"),
                 draft_id: Nullable::null(),
                 resource_id: Nullable::null(),

@@ -48,6 +48,13 @@ use kr_protocol::scalars::{DurationMs, Nullable};
 
 mod plugin_world;
 
+#[cfg(unix)]
+use kr_plugin_service::client::PluginClient;
+#[cfg(unix)]
+use kr_protocol::scalars::Digest256;
+#[cfg(unix)]
+use plugin_world::installed;
+
 use plugin_world::acting::{
     ACTIONS, Acting, Change, a_lease, a_paired_device, announce, answer, binding, read_receipt,
     send, until_receipt, until_settled, until_the_devices_receipt_is,
@@ -1336,5 +1343,109 @@ async fn kr_req_24_27_the_words_a_component_declines_an_action_with_are_withheld
         !other.message.contains("turn.cancel"),
         "a name the component chose reached a person after privacy mode: {}",
         other.message
+    );
+}
+
+/// KR-ACC-016, the part about a package from a repository of its own: a package that its owner
+/// enrolled as a repository of its own, synchronised and installed is bound, by the broker's own
+/// bind from the admissions the daemon made and the worker holds, to the identity the installation
+/// has, and its component, run by the plugin runtime the daemon started, prepares a cancellation
+/// that reaches the upstream.
+///
+/// KR-REQ-06.06: the binding names the plugin, the bytes and the generation of the repository the
+/// package was installed from, and that generation is not the revision of the admissions it was
+/// bound at.
+///
+/// KR-REQ-11.01, the part about a control: the cancellation the installed package's component
+/// prepares is written to the upstream once, as the method its action goes out as, and its receipt
+/// says the upstream acknowledged it.
+///
+/// Not shown here, and not claimed: that the worker detects a program and decides to bind it (the
+/// harness registers the instance and calls the broker's bind, and the instance's transport to the
+/// scripted upstream, its capability records and the connector's tables are the harness's too), an
+/// event reaching the component, the identity the worker's link hands the plugin runtime (the
+/// runtime answers with no identity), and any platform but Unix.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_package_installed_from_its_own_repository_binds_under_that_repositorys_generation_and_its_component_cancels()
+ {
+    let Some(acting) = Acting::start_installed().await else {
+        return;
+    };
+    let published = acting.published.as_ref().expect("an installation");
+    let service = &acting.hosted._service;
+    let controller = acting.hosted.controller.as_ref().expect("a daemon");
+
+    // The binding the worker made from the daemon's admissions is the installation's.
+    let wants = service.broker().component_wants();
+    assert_eq!(wants.len(), 1, "one binding wants a component: {wants:?}");
+    let want = &wants[0];
+    assert_eq!(want.binding_id, binding());
+    assert_eq!(want.plugin_id, installed::plugin(), "the plugin installed");
+    assert_eq!(want.version, published.version, "the release installed");
+    assert_eq!(
+        want.package_digest,
+        Digest256::from_bytes(*published.package_digest.as_bytes()),
+        "the package hash the repository's index names"
+    );
+    assert_eq!(
+        want.repository_generation.get(),
+        installed::REPOSITORY_GENERATION,
+        "the generation of the repository the package came from"
+    );
+    let frame = service
+        .plugin_admissions()
+        .frame()
+        .expect("the worker holds admissions");
+    assert_ne!(
+        frame.revision.get(),
+        installed::REPOSITORY_GENERATION,
+        "the revision of the admissions is another number than the repository's generation"
+    );
+
+    // The plugin runtime the daemon started holds the binding with its component registered.
+    until(
+        "the daemon's view to show the component registered",
+        || async {
+            controller.refresh_admissions().await;
+            controller
+                .reported_components()
+                .into_iter()
+                .any(|(_, bound, report)| {
+                    bound == binding() && report.state == ComponentState::Registered
+                })
+                .then_some(())
+        },
+    )
+    .await;
+    let health = PluginClient::connect(&acting.hosted.environment())
+        .await
+        .expect("the runtime answers")
+        .health()
+        .await
+        .expect("the runtime reports its health");
+    assert_eq!(health.live_bindings, 1, "{health:?}");
+
+    // The component prepares the cancellation, and the worker writes it to the upstream.
+    let mut client = acting.client().await;
+    let mutation = acting.invocation(&client, "turn.cancel", b"{}");
+    let action_id = mutation.action_id;
+    let outcome = send(&mut client, mutation).await;
+    assert!(
+        matches!(outcome, Outcome::Ok(_)),
+        "the prepared cancellation is carried out: {outcome:?}"
+    );
+    let frames = acting.frames();
+    assert_eq!(frames.len(), 1, "the upstream was written once: {frames:?}");
+    let frame: serde_json::Value = serde_json::from_str(&frames[0]).expect("a JSON frame");
+    assert_eq!(frame["method"], "turn.cancel");
+    assert_eq!(frame["params"]["action"], "turn.cancel");
+    assert_eq!(frame["params"]["operation"], "upstream_cancel");
+    assert_eq!(
+        read_receipt(&mut client, action_id)
+            .await
+            .expect("a receipt")
+            .state,
+        ReceiptState::Applied
     );
 }
