@@ -172,7 +172,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "NAMED_COMMANDS",
-                            now: "16d6956228dc3d902dd13aca1542ce4ca39458c42d9253ff2551076d5a0c7771",
+                            now: "3a522df7a24317b93a9683c4a01fd25d055532694b7bed950cafcf0abc6bafb0",
                             across: &[
                                 (
                                     "absent",
@@ -303,7 +303,7 @@ pub const NARROWER: &[Narrower] = &[
                                     "Names the host's commands and the method each sends; all six are among them. It builds no request, and each of those commands takes its target from its parameters.",
                                 ),
                                 (
-                                    "16d6956228dc3d902dd13aca1542ce4ca39458c42d9253ff2551076d5a0c7771",
+                                    "3a522df7a24317b93a9683c4a01fd25d055532694b7bed950cafcf0abc6bafb0",
                                     "Names the host's commands and the method each sends; all six are among them. It builds no request, and each of those commands takes its target from its parameters.",
                                 ),
                             ],
@@ -1222,7 +1222,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "revoke",
                 kinds: &[SightKind::Target],
-                now: "6c84478ba428dda52a8720c31d4a0de1a8d645a46856ffbf46f20b4c1f6715d1",
+                now: "c7f499b71ffcfbe927c9f5cf7957fd8e6205e7708e428371d5287148c5460169",
                 why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
             },
             Account {
@@ -1467,7 +1467,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "revoke_over",
                 kinds: &[SightKind::Target],
-                now: "5b5b791240d5945fe485b70118fb3a91087730366789b0c0b73d9060ffc29dc2",
+                now: "c48f573b0023b411649fcc4647322829c12829d12be659990dd2b93e051a25ca",
                 why: "Builds the target of a voice stop at the environment, and sets no application instance and no binding revision; its text names none of the six.",
             },
         ],
