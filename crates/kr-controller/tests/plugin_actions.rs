@@ -30,11 +30,8 @@ use kr_protocol::scalars::{DurationMs, Nullable};
 
 mod plugin_world;
 
-#[cfg(unix)]
 use kr_plugin_service::client::PluginClient;
-#[cfg(unix)]
 use kr_protocol::scalars::Digest256;
-#[cfg(unix)]
 use plugin_world::installed;
 
 use plugin_world::acting::{
@@ -1272,26 +1269,30 @@ async fn kr_req_24_27_the_words_a_component_declines_an_action_with_are_withheld
     );
 }
 
-/// KR-ACC-016, the part about a package from a repository of its own: a package that its owner
-/// enrolled as a repository of its own, synchronised and installed is bound, by the broker's own
-/// bind from the admissions the daemon made and the worker holds, to the identity the installation
-/// has, and its component, run by the plugin runtime the daemon started, prepares a cancellation
-/// that reaches the upstream.
+/// KR-ACC-016, the part about a package from a repository of its own: a package whose repository
+/// the host's owner enrolled, synchronised and installed from is bound, by the broker's own bind
+/// from the admissions the daemon made and the worker holds, to the identity the installation has
+/// and to the repository it came from, and its component, run by the plugin runtime the daemon
+/// started, prepares a cancellation that reaches the upstream.
 ///
 /// KR-REQ-06.06: the binding names the plugin, the bytes and the generation of the repository the
-/// package was installed from, and that generation is not the revision of the admissions it was
-/// bound at.
+/// package was installed from, and that generation is neither the revision of the admissions it
+/// was bound at nor the version the repository's signed metadata carries.
 ///
 /// KR-REQ-11.01, the part about a control: the cancellation the installed package's component
 /// prepares is written to the upstream once, as the method its action goes out as, and its receipt
 /// says the upstream acknowledged it.
 ///
 /// Not shown here, and not claimed: that the worker detects a program and decides to bind it (the
-/// harness registers the instance and calls the broker's bind, and the instance's transport to the
-/// scripted upstream, its capability records and the connector's tables are the harness's too), an
-/// event reaching the component, the identity the worker's link hands the plugin runtime (the
-/// runtime answers with no identity), and any platform but Unix.
-#[cfg(unix)]
+/// harness registers the instance and calls the broker's bind), the worker taking the first
+/// admissions that follow its launch (the package reaches it in a later round, which the
+/// testing-only `refresh_admissions` asks for), an event reaching the component, the identity the
+/// worker's link hands the plugin runtime (the runtime answers with no identity), the instance's
+/// transport (an in-process pipe, opened with the testing-only `open_native_connection`), its
+/// capability records and the connector's tables (the package ships none; the harness pins them
+/// with `pin_table` and the testing-only `pin_reading`), any deadline of a call into the component
+/// (the plugin host's epoch is held), and any platform where the evidence has not run: it ran on
+/// Linux.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_package_installed_from_its_own_repository_binds_under_that_repositorys_generation_and_its_component_cancels()
  {
@@ -1302,31 +1303,53 @@ async fn a_package_installed_from_its_own_repository_binds_under_that_repository
     let service = &acting.hosted._service;
     let controller = acting.hosted.controller.as_ref().expect("a daemon");
 
-    // The binding the worker made from the daemon's admissions is the installation's.
+    // The binding the broker made from the daemon's admissions is the installation's. The package
+    // hash it holds is the one the held admissions gave for the plugin, and it is the hash the
+    // repository's index names.
+    let bindings = service.broker().live_bindings();
+    assert_eq!(bindings.len(), 1, "one binding is live: {bindings:?}");
+    assert_eq!(bindings[0].binding_id, binding());
+    let release = &bindings[0].release;
+    assert_eq!(
+        release.plugin_id,
+        installed::plugin(),
+        "the plugin installed"
+    );
+    assert_eq!(
+        release.publisher_id.as_str(),
+        installed::PUBLISHER,
+        "the vendor that publishes it"
+    );
+    assert_eq!(release.version, published.version, "the release installed");
+    assert_eq!(
+        release.package_digest,
+        Digest256::from_bytes(*published.package_digest.as_bytes()),
+        "the package hash the repository's index names"
+    );
+    assert_eq!(
+        release.origin.repository_id,
+        installed::REPOSITORY,
+        "the repository the package was installed from"
+    );
     let wants = service.broker().component_wants();
     assert_eq!(wants.len(), 1, "one binding wants a component: {wants:?}");
     let want = &wants[0];
     assert_eq!(want.binding_id, binding());
-    assert_eq!(want.plugin_id, installed::plugin(), "the plugin installed");
-    assert_eq!(want.version, published.version, "the release installed");
-    assert_eq!(
-        want.package_digest,
-        Digest256::from_bytes(*published.package_digest.as_bytes()),
-        "the package hash the repository's index names"
-    );
     assert_eq!(
         want.repository_generation.get(),
         installed::REPOSITORY_GENERATION,
         "the generation of the repository the package came from"
     );
-    let frame = service
-        .plugin_admissions()
-        .frame()
-        .expect("the worker holds admissions");
+    let bound_at = acting.bound_at.expect("the broker bound from admissions");
     assert_ne!(
-        frame.revision.get(),
+        bound_at.revision.get(),
         installed::REPOSITORY_GENERATION,
-        "the revision of the admissions is another number than the repository's generation"
+        "the revision of the admissions the binding was made at is not the repository's generation"
+    );
+    assert_ne!(
+        bound_at.revision.get(),
+        installed::METADATA_VERSION,
+        "nor the version of the repository's signed metadata"
     );
 
     // The plugin runtime the daemon started holds the binding with its component registered.

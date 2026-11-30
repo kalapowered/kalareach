@@ -158,6 +158,9 @@ pub struct Acting {
     pub package: PluginId,
     /// What the world installed from its own repository, where it did.
     pub published: Option<super::installed::Published>,
+    /// The frame of admissions the world's binding was made at, where the broker made it from
+    /// admissions.
+    pub bound_at: Option<kr_protocol::admission::FrameId>,
     // Declared last: the directory is removed after every field above has let go of its files.
     pub hosted: Hosted,
 }
@@ -247,8 +250,8 @@ fn record_the_capabilities(broker: &kr_worker::broker::Broker) {
     }
 }
 
-/// The production transport over a socket pair, bound to the instance as its dispatch, and the
-/// scripted peer that records what it is written and answers every request.
+/// The production transport over an in-process pipe that the test makes, bound to the instance as
+/// its dispatch, and the scripted peer that records what it is written and answers every request.
 struct Transport {
     owner: Arc<kr_worker::broker::Duplex>,
     written: Written,
@@ -391,12 +394,25 @@ impl Acting {
     }
 
     /// Starts the world with the package installed from a repository of its own, which is how a
-    /// person's package comes to a worker: the daemon makes the admissions from the installation,
-    /// the worker's broker binds the instance from the admissions it holds and makes the binding's
-    /// identity, grants, actions and component from them, and the worker's own link registers that
-    /// component with the plugin runtime. Beside the package the world is the harness's: the
-    /// instance and its transport to the scripted upstream, the connector's tables and the
-    /// instance's capability records.
+    /// person's package comes to a worker. Unlike [`Self::start`] and the worlds made by
+    /// `assemble`, which set the binding, its grants, its declared actions and its component by
+    /// hand, here the binding's identity, grants, actions and component are the broker's own: the
+    /// daemon makes the admissions from the installation, a round of the daemon hands them to this
+    /// worker, the broker's `bind` makes the binding from the admissions the worker holds, and the
+    /// worker's `link` registers the component with the plugin runtime.
+    ///
+    /// Beside the package the world is the harness's: the instance, which is registered by hand
+    /// and bound by a call of `bind` that the harness makes where the worker's detection of a
+    /// program would, the instance's transport to the scripted upstream and its capability
+    /// records, and the connector's tables (the package ships none). Of the calls that make it,
+    /// `register_instance`, `record_capability` and `pin_table` are production methods;
+    /// `pin_reading` and `open_native_connection` exist only behind a `testing` gate, and so do
+    /// the controller's `refresh_admissions` and `reported_components` that a case reads the
+    /// round and the reports through. The plugin host's epoch is held, as a `testing` build of it
+    /// has it, so no deadline of a call into the component runs; the worker's own clock is the
+    /// system's. This worker is the test process, which never reads the first admissions that
+    /// follow its launch specification: the package reaches it in a later round, where a worker
+    /// launched after an installation has it at launch.
     ///
     /// Returns `None` when the test components are not built.
     pub async fn start_installed() -> Option<Self> {
@@ -405,18 +421,22 @@ impl Acting {
         let published = super::installed::install_before_the_daemon(&tree, &wasm).await;
         let hosted = hosted_in(tree, Epoch::Held, None, "exec cat").await;
         let plugin = super::installed::plugin();
-        let package_digest = Digest256::from_bytes(*published.package_digest.as_bytes());
         let service = &hosted._service;
         let broker = service.broker();
         let controller = hosted.controller.as_ref().expect("a daemon");
-        // The daemon's round hands the worker its admissions, as it does every worker.
-        let frame = until(
+        // The daemon's round hands the worker its admissions, and the hash to bind is the one the
+        // held admissions give for the package's plugin, as adoption takes it.
+        let (package_digest, frame) = until(
             "the worker to hold the admissions the daemon made",
             || async {
                 controller.refresh_admissions().await;
                 let held = service.plugin_admissions();
-                held.admitted(package_digest)?;
-                held.frame()
+                let release = held
+                    .releases()
+                    .into_iter()
+                    .find(|release| release.plugin_id == plugin)?;
+                held.admitted(release.package_digest)?;
+                Some((release.package_digest, held.frame()?))
             },
         )
         .await;
@@ -442,13 +462,16 @@ impl Acting {
         record_the_capabilities(broker);
         let mut declarative = table();
         declarative.plugin_id = plugin.clone();
+        declarative.publisher_id =
+            PublisherId::new(super::installed::PUBLISHER).expect("a publisher");
         declarative.digest = declarative.canonical_digest().expect("encodable");
         broker
             .pin_table(
                 instance(),
                 kr_worker::broker::PackageIdentity {
                     plugin_id: plugin.clone(),
-                    publisher_id: PublisherId::new("kalareach").expect("a publisher"),
+                    publisher_id: PublisherId::new(super::installed::PUBLISHER)
+                        .expect("a publisher"),
                     package_digest,
                 },
                 declarative,
@@ -492,6 +515,7 @@ impl Acting {
             revision: AgentBindingRevision::new(1),
             package: plugin,
             published: Some(published),
+            bound_at: Some(frame),
         })
     }
 
@@ -729,6 +753,7 @@ impl Acting {
             },
             package: package(),
             published: None,
+            bound_at: None,
         })
     }
 
