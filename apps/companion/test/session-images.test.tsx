@@ -606,7 +606,7 @@ describe("the phone's list of a session's pictures", () => {
     expect(screen.getAllByTestId('session-image-chip')[0]).toHaveTextContent('cut.png, could not be shown')
   })
 
-  it('turns a picture the platform cannot decode into its name and reason, and draws it again when it is read again', async () => {
+  it('turns a picture the platform cannot decode into its name and reason, and keeps it a name when it is read again', async () => {
     const w = await world()
     await opened(w, (env) => [listed(env, S, 1, { name: 'first.png' }), listed(env, S, 2, { name: 'second.png' })])
     expect(pictures()).toHaveLength(2)
@@ -619,21 +619,34 @@ describe("the phone's list of a session's pictures", () => {
     ])
     expect(pictures()[0]).toHaveAccessibleName('second.png')
     expect(held()).toBe('2')
+    // The host lists the same file with the same thumbnail: it is the same picture, so the person
+    // is not given a second try at it.
+    const gate = w.controls.hold('sessionImages')
     await userEvent.click(screen.getByTestId('session-images-again'))
     await waitFor(() => {
-      expect(pictures()).toHaveLength(2)
+      expect(gate.count).toBe(1)
     })
-    expect(screen.queryAllByTestId('session-image-chip')).toHaveLength(0)
+    await act(async () => {
+      gate.answer(0)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(screen.getByTestId('session-images')).toHaveAttribute('data-status', 'listed')
+    expect(pictures()).toHaveLength(1)
+    expect(pictures()[0]).toHaveAccessibleName('second.png')
+    expect(screen.getAllByTestId('session-image-chip').map((chip) => chip.textContent)).toEqual([
+      'first.png, could not be shown'
+    ])
+    expect(held()).toBe('2')
   })
 
-  it('leaves a drawn picture as it is when the platform fails to decode it after the list was asked for again', async () => {
+  it('shows a picture the platform fails to decode after the list was asked for again as a name, once the new page is given', async () => {
     const w = await world()
     await opened(w, (env) => [listed(env, S, 1, { name: 'first.png' }), listed(env, S, 2, { name: 'second.png' })])
     expect(pictures()).toHaveLength(2)
     const gate = w.controls.hold('sessionImages')
     const failing = pictures()[0]
-    // Both come before the screen is drawn again: the list is asked for from its first page, which
-    // ends the attempt the picture was drawn under, and the platform then reports the old picture.
+    // Both come before the screen is drawn again: the list is asked for from its first page, and the
+    // platform then reports the picture drawn before it was asked.
     act(() => {
       fireEvent.click(screen.getByTestId('session-images-again'))
       fireEvent.error(failing)
@@ -641,14 +654,96 @@ describe("the phone's list of a session's pictures", () => {
     await waitFor(() => {
       expect(gate.count).toBe(1)
     })
-    expect(pictures()).toHaveLength(2)
-    expect(screen.queryAllByTestId('session-image-chip')).toHaveLength(0)
-    expect(held()).toBe('2')
     await act(async () => {
       gate.answer(0)
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
+    expect(screen.getByTestId('session-images')).toHaveAttribute('data-status', 'listed')
+    expect(pictures()).toHaveLength(1)
+    expect(pictures()[0]).toHaveAccessibleName('second.png')
+    expect(screen.getAllByTestId('session-image-chip').map((chip) => chip.textContent)).toEqual([
+      'first.png, could not be shown'
+    ])
+    expect(held()).toBe('2')
+  })
+
+  it('draws a file again when a later page gives its key another thumbnail', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1, { name: 'first.png' }), listed(env, S, 2, { name: 'second.png' })])
+    const before = pictures()[0]?.getAttribute('src')
+    fireEvent.error(pictures()[0])
+    await waitFor(() => {
+      expect(pictures()).toHaveLength(1)
+    })
+    w.controls.images.set(S, [
+      listed(w.environment, S, 1, { name: 'first.png', preview: { bytes: png(8, 8, { size: 256 }) } }),
+      listed(w.environment, S, 2, { name: 'second.png' })
+    ])
+    await userEvent.click(screen.getByTestId('session-images-again'))
+    await waitFor(() => {
+      expect(pictures()).toHaveLength(2)
+    })
+    expect(screen.queryAllByTestId('session-image-chip')).toHaveLength(0)
+    expect(pictures()[0]).toHaveAccessibleName('first.png')
+    expect(pictures()[0]?.getAttribute('src')).not.toBe(before)
+  })
+
+  it('changes nothing when the platform fails to decode a thumbnail that the list no longer holds for its key', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1, { name: 'first.png' }), listed(env, S, 2, { name: 'second.png' })])
+    const before = pictures()[0]?.getAttribute('src')
+    const gate = w.controls.hold('sessionImages')
+    w.controls.images.set(S, [
+      listed(w.environment, S, 1, { name: 'first.png', preview: { bytes: png(8, 8, { size: 256 }) } }),
+      listed(w.environment, S, 2, { name: 'second.png' })
+    ])
+    const failing = pictures()[0]
+    await userEvent.click(screen.getByTestId('session-images-again'))
+    await waitFor(() => {
+      expect(gate.count).toBe(1)
+    })
+    await act(async () => {
+      // The page is applied, and the screen has not been drawn from it when the platform reports the
+      // thumbnail it was given before: that is the old render's report of the old thumbnail.
+      gate.answer(0)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      fireEvent.error(failing)
+    })
+    expect(screen.getByTestId('session-images')).toHaveAttribute('data-status', 'listed')
     expect(pictures()).toHaveLength(2)
+    expect(pictures()[0]?.getAttribute('src')).not.toBe(before)
+    expect(screen.queryAllByTestId('session-image-chip')).toHaveLength(0)
+  })
+
+  it('draws a file again after the connection ended and returned', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1, { name: 'first.png' }), listed(env, S, 2, { name: 'second.png' })])
+    fireEvent.error(pictures()[0])
+    await waitFor(() => {
+      expect(pictures()).toHaveLength(1)
+    })
+    act(() => {
+      w.controls.setConnected(false)
+      w.controls.setConnected(true)
+    })
+    await waitFor(() => {
+      expect(pictures()).toHaveLength(2)
+    })
+    expect(screen.queryAllByTestId('session-image-chip')).toHaveLength(0)
+  })
+
+  it('draws a file again after the opening was replaced', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1, { name: 'first.png' }), listed(env, S, 2, { name: 'second.png' })])
+    fireEvent.error(pictures()[0])
+    await waitFor(() => {
+      expect(pictures()).toHaveLength(1)
+    })
+    await userEvent.click(screen.getByText('replace opening'))
+    await waitFor(() => {
+      expect(pictures()).toHaveLength(2)
+    })
+    expect(screen.queryAllByTestId('session-image-chip')).toHaveLength(0)
   })
 
   it('names each drawn picture by its file, and the caption beside it is not read a second time', async () => {
