@@ -654,9 +654,11 @@ async fn kr_req_11_43_a_bridge_the_launch_started_is_admitted_and_named_by_the_k
     drop(admitted);
 }
 
-/// KR-REQ-11.43 and KR-REQ-05.09: each of these is refused, and a refusal closes the connection
-/// without a word: the private exchange of another launch, an environment session identifier alone,
-/// a presented identity the kernel did not name, and what a browser adds.
+/// KR-REQ-11.43, KR-REQ-12.14 and KR-REQ-05.09: each of these is refused, and a refusal closes the
+/// connection without a word: the private exchange of another launch, an environment session
+/// identifier alone, a presented identity the kernel did not name, and what a browser adds. The
+/// part of KR-REQ-12.14 about a browser's origin is the last of them, which is refused for the
+/// header it carries.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn kr_req_11_43_a_wrong_credential_a_session_identifier_alone_a_presented_identity_the_kernel_did_not_name_and_a_browser_are_each_refused()
  {
