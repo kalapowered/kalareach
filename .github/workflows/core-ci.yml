@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       macos:
-        description: "Run the macOS jobs (macos-tests-1, macos-tests-2, macos-demonstrations, macos-shipped-hold, macos-powershell, macos-shell-packages, macos-reference, and the companion's macos-15 leg). Turned off, a manual run checks Linux and Windows only. A push or a pull request always runs them."
+        description: "Run the macOS jobs (macos-tests-1, macos-tests-2, macos-tests-3, macos-demonstrations, macos-shipped-hold, macos-powershell, macos-shell-packages, macos-reference, and the companion's macos-15 leg). Turned off, a manual run checks Linux and Windows only. A push or a pull request always runs them."
         type: boolean
         default: true
       ios:
@@ -3330,7 +3330,7 @@ jobs:
   # architecture, the application built for the simulator with its Swift plugin, read back, and
   # then started in an iPhone simulator, with the native library's own cases run there beside it.
   # Nothing here holds a certificate, a profile or a secret. It runs in parallel with the other
-  # macOS jobs, so a run holds nine hosted macOS runners at once: three of the macos job's legs, the
+  # macOS jobs, so a run holds ten hosted macOS runners at once: four of the macos job's legs, the
   # shipped-programs, PowerShell, shell-package and reference jobs, the companion's and this one.
   # After the simulator is shut down it also runs the unit tests of the Swift package that holds the
   # application's session, call link and QR reading code, on the runner's own macOS.
@@ -3827,9 +3827,9 @@ jobs:
 
   # The whole workspace on macOS: the lint, the workspace's tests, the end-to-end demonstrations and
   # the performance measurements, on the platform whose service manager, process table, disk images
-  # and pseudo-terminals the host's macOS paths are written against. It runs on three runners beside
-  # the companion's macOS leg, so that none of them waits for another: the tests on two, the lint
-  # with the second of them, and the demonstrations and the measurements on the third.
+  # and pseudo-terminals the host's macOS paths are written against. It runs on four runners beside
+  # the companion's macOS leg, so that none of them waits for another: the tests on three, the lint
+  # with the third of them, and the demonstrations and the measurements on the fourth.
   #
   # What it leaves to the other jobs, because they run it natively and nothing in it differs on
   # macOS: formatting and the generated-file checks (rust), the TypeScript packages (typescript),
@@ -3846,67 +3846,95 @@ jobs:
     runs-on: macos-15
     strategy:
       fail-fast: false
-      # Three runners, one definition. They set up the same way and then divide the work, so that the
-      # two halves of the workspace's tests and the demonstrations do not wait for one another:
-      # `tests-1` and `tests-2` each run the tests of the packages their entry names, and
+      # Four runners, one definition. They set up the same way and then divide the work, so that the
+      # three parts of the workspace's tests and the demonstrations do not wait for one another:
+      # `tests-1`, `tests-2` and `tests-3` each run the tests of the packages their entry names, and
       # `demonstrations` runs the end-to-end demonstrations and the performance measurements. The
-      # lint and the documentation are `tests-2`'s, and the cases that need another filesystem are
-      # `tests-1`'s. A step that names no part is every leg's. `cache` names the entry of the
-      # third-party build output a leg restores; the two test legs save theirs, and the
-      # demonstrations restore `tests-2`'s, which holds the packages they build. `minutes` is the
-      # limit of a test leg's Test step.
+      # cases that need another filesystem are `tests-1`'s, `kr-cli` and the step that fetches the
+      # crates of every target are `tests-2`'s, and the lint and the documentation are `tests-3`'s.
+      # A step that names no part is every leg's. `cache` names the entry of the third-party build
+      # output a leg restores, and `fallback` the entry it starts from until its own has been saved;
+      # the three test legs save their own, and the demonstrations restore `tests-2`'s, which holds
+      # three of the four packages they run (kr-worker, kr-cli and kr-faults; the fourth,
+      # kr-controller, is `tests-1`'s). `minutes` is the limit of a test leg's Test step.
       #
-      # The packages of the two test legs are the workspace's, less kr-sync-integration, every test
-      # of which is a leg against a live deployment, which the rust job runs. A package in both lists
-      # runs its tests twice and one in neither runs them in no leg, so
+      # The packages of the three test legs are the workspace's, less kr-sync-integration, every test
+      # of which is a leg against a live deployment, which the rust job runs. A package in two lists
+      # runs its tests twice and one in no list runs them in no leg, so
       # `scripts/check-macos-test-division.py` fails each leg before its tests when the lists have
       # either fault, name a package the workspace does not have, are empty, or when the matrix has
-      # a test leg twice or one more, and a new crate has to be put in a list before the job
-      # passes. The same script's `features` command fails on a feature that a leg builds a
-      # package without and the whole workspace's one step built it with, unless the script names
-      # that package, leg and feature with its reason.
+      # a test leg twice, lacks one of the three or has a fourth, and a new crate has to be put in a
+      # list before the job passes. The same script's `features` command fails on a feature that a
+      # leg builds a package without and the whole workspace's one step built it with, unless the
+      # script names that package, leg and feature with its reason.
       #
-      # The division is by the minutes the test programs of each package took in the run of 20
-      # November, which ran the whole workspace in one step: 668 programs in 157 minutes, after 32
-      # minutes of build with the cache restored. kr-controller alone took 68 of them, kr-cli 25,
-      # companion-tauri 20 and kr-worker 18, and the other 43 packages 28 between them. `tests-1`
-      # has kr-controller, the four packages that hold the cases that need another filesystem
-      # (kr-changeset, kr-ipc, kr-project and kr-transfer) and five more, 85 minutes of those
-      # programs; `tests-2` has 39 packages: the other 37 of that run, 72 minutes, and
-      # kr-boundary-windows and kr-manager-stand-in, which that run did not have. The 455 cases of
-      # kr-boundary-windows ran in 29 seconds on a Mac, half a minute more for `tests-2`. Move a
-      # package between the lists by its minutes, and keep those four packages in `tests-1`.
+      # The division is by the minutes of each package's test programs in the hosted run of 30
+      # November, whose two test legs held the packages of the division before this one. `tests-1`
+      # took 138 minutes: 32.6 to build and 105.4 for its programs, of which kr-controller took
+      # 76.3, kr-conformance 10.2 and kr-changeset 6.8. `tests-2` was ended by its limit of 158
+      # minutes with kr-worker's last programs still to run: 29.5 to build and 128.8 for the
+      # programs it reached, of which kr-cli took 60.5, companion-tauri 36.5 and kr-worker 19.6, and
+      # the rest 12.3 between them. The last green run on main, on 29 November, took 133.6 minutes:
+      # 23.7 to build and 109.9 for the programs. A package's figure is the longer of its
+      # measurements, and kr-worker's is taken as 24 minutes, the 19.6 it had run and about five
+      # left. The build is taken as 32.6 minutes for every leg, the longest that either leg took to
+      # build, although each leg now builds fewer test programs than that one did. So a leg's Test
+      # step is expected to take 118.5 minutes for `tests-1` (85.9 of them for its programs), 123.7
+      # for `tests-2` (91.1) and 94.5 for `tests-3` (61.9), and each limit is that figure and half
+      # as much again, rounded up to 5 minutes: 180, 190 and 145, so that on a runner as slow as that
+      # run's the estimate is two thirds of the limit and the tests can grow by half before it is
+      # reached. They are estimates: no run has measured a leg of this division.
+      #
+      # kr-controller and kr-cli, the two largest packages, are in different legs. `tests-1` has
+      # kr-controller and the four packages that hold the cases that need another filesystem
+      # (kr-changeset, kr-ipc, kr-project and kr-transfer). `tests-2` has kr-cli, kr-worker and, with
+      # them, the stand-in programs' packages and the end-to-end, fault and performance suites, 11
+      # in all. `tests-3` has the other 33:
+      # companion-tauri, kr-conformance and the small ones, and it takes the lint and the
+      # documentation, which took 12.4 and 5.2 minutes in that run, as the leg with the fewest
+      # minutes of tests. Move a package between the lists by its minutes, keep those four packages
+      # in `tests-1` and `kr-cli` in `tests-2`, and keep a package that provides a stand-in program
+      # with the packages whose suites start it, or name the program in the other leg's program build.
       matrix:
         include:
           - name: macos-tests-1
             part: tests-1
             cache: macos-tests-1
-            minutes: 174
+            fallback: macos
+            minutes: 180
             packages: >-
-              -p kr-changeset -p kr-client -p kr-conformance -p kr-controller -p kr-hook
-              -p kr-ipc -p kr-project -p kr-term -p kr-transfer -p kr-transport
+              -p kr-changeset -p kr-controller -p kr-ipc -p kr-project -p kr-transfer
           - name: macos-tests-2
             part: tests-2
             cache: macos-tests-2
-            minutes: 158
+            fallback: macos
+            minutes: 190
+            packages: >-
+              -p kr-cli -p kr-codex-stand-in -p kr-e2e-agents -p kr-e2e-m1b -p kr-faults
+              -p kr-manager-stand-in -p kr-perf -p kr-service-stand-in -p kr-term-probe
+              -p kr-test-artifacts -p kr-worker
+          - name: macos-tests-3
+            part: tests-3
+            cache: macos-tests-3
+            fallback: macos-tests-2
+            minutes: 145
             packages: >-
               -p companion-platform -p companion-preview -p companion-tauri -p kr-attention
-              -p kr-automation -p kr-backup-integration -p kr-boundary-windows -p kr-cbor -p kr-cli -p kr-codex-stand-in
-              -p kr-crypto -p kr-delivery -p kr-describe -p kr-describe-model -p kr-e2e-agents
-              -p kr-e2e-m1b -p kr-faults -p kr-flush -p kr-keys -p kr-loopback -p kr-manager-stand-in
-              -p kr-pairing
-              -p kr-perf -p kr-plugin-catalogue -p kr-plugin-host -p kr-plugin-runtime
+              -p kr-automation -p kr-backup-integration -p kr-boundary-windows -p kr-cbor
+              -p kr-client -p kr-conformance -p kr-crypto -p kr-delivery -p kr-describe
+              -p kr-describe-model -p kr-flush -p kr-hook -p kr-keys -p kr-loopback
+              -p kr-pairing -p kr-plugin-catalogue -p kr-plugin-host -p kr-plugin-runtime
               -p kr-plugin-sdk -p kr-plugin-service -p kr-privacy-integration -p kr-protocol
-              -p kr-release -p kr-release-matrix-check -p kr-service-stand-in
-              -p kr-shell-integration -p kr-term-probe -p kr-test-artifacts -p kr-voice
-              -p kr-width -p kr-worker
+              -p kr-release -p kr-release-matrix-check -p kr-shell-integration -p kr-term
+              -p kr-transport -p kr-voice -p kr-width
           - name: macos-demonstrations
             part: demonstrations
             cache: macos-tests-2
+            fallback: macos
     # Every step has a limit of its own, and the limits of the steps a leg runs add up to at least 3
     # minutes less than this one, for the set-up and clean-up that no step limit counts, so a step
     # that hangs is ended and the steps after it still report. A step that builds or runs tests, other
-    # than the measurement step and the Test step of the two test legs, has a limit of at least
+    # than the measurement step and the Test step of the three test legs, has a limit of at least
     # twice the longest it has taken, so that its work can grow before the limit is reached. The
     # measurement step's limit is set by its own waits, and the Test step's by the budget its own
     # comment gives. The job's own limit is under GitHub's six hours.
@@ -4058,11 +4086,13 @@ jobs:
         with:
           name: ${{ matrix.cache }}
           # Only a run on main saves a cache, so until main's first run after the split saves
-          # `macos-tests-1` and `macos-tests-2`, a run on any other ref finds neither and would build
-          # every program from nothing. The one job these legs replaced saved its debug build output
-          # as `macos`, of the same settings, so a run that finds no entry of its own starts from that
-          # one. Remove this line, and the input in the action, once that run has saved both entries.
-          fallback-name: macos
+          # `macos-tests-1`, `macos-tests-2` and `macos-tests-3`, a run on any other ref finds none
+          # of them and would build every program from nothing. The one job these legs replaced
+          # saved its debug build output as `macos`, of the same settings, so a run that finds no
+          # entry of its own starts from that one, and `tests-3`, whose packages come from the other
+          # two legs, 28 of its 33 from `tests-2`, starts from `macos-tests-2`. Remove this line, the
+          # `fallback` keys and the input in the action, once that run has saved all three entries.
+          fallback-name: ${{ matrix.fallback }}
 
       # The narrower reading in `kr-cli`'s retained_surface suite resolves every target's packages
       # offline, and this job builds for macOS alone, so the registry is filled for every target.
@@ -4072,7 +4102,7 @@ jobs:
         timeout-minutes: 10
         run: cargo fetch --locked
 
-      # The release profile's third-party output apart from the debug profile's, which the two test
+      # The release profile's third-party output apart from the debug profile's, which the three test
       # legs save: this leg is the one that builds in release, and an entry of its own keeps the
       # debug profile's output from being saved twice.
       - name: Restore the release build output
@@ -4094,11 +4124,11 @@ jobs:
         timeout-minutes: 10
         run: bash scripts/build-plugin-fixtures.sh
 
-      # The two test legs' package lists against the workspace, before either leg's tests: the check
+      # The three test legs' package lists against the workspace, before any leg's tests: the check
       # is put through its own cases first, so that a pass says it can tell a package left out or
       # named twice, then run against the workspace, and then compares the features each leg builds
       # with against those of the whole workspace, which the one step before the split built with.
-      - name: The two test legs hold every package once
+      - name: The three test legs hold every package once
         if: ${{ !cancelled() && startsWith(matrix.part, 'tests') }}
         timeout-minutes: 5
         run: |
@@ -4163,21 +4193,21 @@ jobs:
       # From here each step runs whatever the one before it did, unless the job itself was
       # cancelled, so each reports its own result, and any one of them failing fails the job.
       - name: Clippy
-        if: ${{ !cancelled() && matrix.part == 'tests-2' }}
+        if: ${{ !cancelled() && matrix.part == 'tests-3' }}
         timeout-minutes: 30
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: What the disk holds after the lint
-        if: ${{ !cancelled() && matrix.part == 'tests-2' }}
+        if: ${{ !cancelled() && matrix.part == 'tests-3' }}
         continue-on-error: true
         timeout-minutes: 2
         run: bash scripts/disk-report.sh step "the lint"
 
       # The rust job's documentation step for this platform's own code: a doc comment on an item
       # only macOS compiles is read by this build and no other. The crates are that step's. The
-      # lint and this step are `tests-2`'s, whose test programs take the fewer minutes of the two.
+      # lint and this step are `tests-3`'s, whose test programs take the fewest minutes of the three.
       - name: Documentation without warnings
-        if: ${{ !cancelled() && matrix.part == 'tests-2' }}
+        if: ${{ !cancelled() && matrix.part == 'tests-3' }}
         timeout-minutes: 9
         env:
           RUSTDOCFLAGS: "-D warnings"
@@ -4193,7 +4223,7 @@ jobs:
             -p kr-transport -p kr-voice -p kr-worker
 
       - name: What the disk holds after the documentation
-        if: ${{ !cancelled() && matrix.part == 'tests-2' }}
+        if: ${{ !cancelled() && matrix.part == 'tests-3' }}
         continue-on-error: true
         timeout-minutes: 2
         run: bash scripts/disk-report.sh step "the documentation"
@@ -4216,10 +4246,11 @@ jobs:
       # its gateway suites start. `tests-2` builds the control daemon, its held build and its
       # stub inference process, which `kr-cli`'s suites start, and the forwarder that the
       # end-to-end suites start, and the stand-in service manager that its service-start cases
-      # start. The limit of 20 minutes is more than twice the longest the step took in the 21
-      # hosted runs that measured it, before the stand-in service manager joined the `tests-2`
-      # build: 7.7 minutes in `tests-1` and 5.2 in `tests-2`. A run with no cache to restore builds
-      # every package here, as run 45081081831 did in 5.2 minutes, and the step ends it at the limit.
+      # start. `tests-3`'s packages come from both of those legs, so its build is theirs together.
+      # The limit of 20 minutes is more than twice the longest the step took in the 21 hosted runs
+      # that measured it, before the stand-in service manager joined the `tests-2` build: 7.7
+      # minutes in `tests-1` and 5.2 in `tests-2`. A run with no cache to restore builds every
+      # package here, as run 45081081831 did in 5.2 minutes, and the step ends it at the limit.
       - name: Build the programs the suites of this leg start
         if: ${{ !cancelled() && matrix.part == 'tests-1' }}
         timeout-minutes: 20
@@ -4236,6 +4267,16 @@ jobs:
           --bin kr-controller --bin kr-controller-held
           --bin kr-stub-inference --bin kr-hook --bin kr-manager-stand-in
 
+      - name: Build the programs the suites of this leg start
+        if: ${{ !cancelled() && matrix.part == 'tests-3' }}
+        timeout-minutes: 20
+        run: >-
+          cargo build --locked --workspace --exclude kr-sync-integration --examples
+          --bin kr-worker --bin kr-plugin-host
+          --bin codex-stand-in --bin codex-stand-in-newer
+          --bin kr-controller --bin kr-controller-held
+          --bin kr-stub-inference --bin kr-hook --bin kr-manager-stand-in
+
       # The workspace's tests, less what this runner cannot run, each left out by name here:
       #
       # - kr-sync-integration, every test of which is a leg against a live deployment and does
@@ -4246,17 +4287,21 @@ jobs:
       # - The cases that need another filesystem, which the step after this one runs.
       #
       # Each leg runs the packages its matrix entry names. The step builds their tests and then runs
-      # them, and it grows with the tests. Before the split one step did both for the whole
+      # them, and it grows with the tests. Before the first split one step did both for the whole
       # workspace: it took 172 minutes in a run on main and 190 in the run of 20 November (32 to
       # build, with the cache restored, and 157 to run 668 test programs and 45 sets of
       # documentation tests, from the times of that run's log), and on 21 November it ran into its
-      # limit of 197 minutes. A leg's figure is its share of those 157 minutes (85 for `tests-1`, 72
-      # for `tests-2`) and the 32 minutes that the whole workspace took to build with the cache
-      # restored: 117 minutes for `tests-1` and 104 for `tests-2`. They are estimates, not bounds: a
-      # leg builds with other features than the whole workspace did, its programs are built in a
-      # step of their own, and no run has measured a leg or a build with no cache. The limits are
-      # 174 and 158 minutes, about half as much again, and each leg's limits, with the 20 minutes
-      # of its program build and its other steps, add up to 310 and 351 of the job's 355 minutes.
+      # limit of 197 minutes. The two legs that replaced it grew with the tests too: in the run of
+      # 30 November one took 138 minutes and the other was ended by its limit of 158. The three legs
+      # of this division are estimated from that run's figures, which the comment on the matrix
+      # gives: 118.5, 123.7 and 94.5 minutes, each with the build counted as 32.6 minutes. Each limit
+      # is its leg's estimate and half as much again, rounded up to 5 minutes (180, 190 and 145), so
+      # that the estimate is two thirds of the limit. They are estimates, not bounds: a leg builds
+      # with other features than the whole workspace did, its programs are built in a step of their
+      # own, no run has measured a leg of this division or a build with no cache, and kr-worker's
+      # share is the 19.6 minutes it had run when its leg was ended and about five more. Each leg's
+      # limits, with the 20 minutes of its program build and its other steps, add up to 316, 340 and
+      # 307 of the job's 355 minutes, which leaves at least 15 for the set-up and clean-up.
       - name: Test
         if: ${{ !cancelled() && startsWith(matrix.part, 'tests') }}
         timeout-minutes: ${{ matrix.minutes }}
@@ -4308,7 +4353,7 @@ jobs:
       # Test step have built, and the stub starts nothing and asks no launchd. The step builds
       # `kr-cli` with the features of that package alone, so it compiles more than the leg's Test
       # step did, as the rust job's teardown step does after its workspace build: that step took
-      # 2.4 minutes and this leg's documentation step 3.5. The limit of 11 minutes is twice the
+      # 2.4 minutes and the documentation step 3.5. The limit of 11 minutes is twice the
       # longest the step took in the 7 hosted runs that have run it (22 to 24 November), 5.5
       # minutes (run 45081081831, which found no cache to restore).
       - name: A standalone start says why a stub daemon ended
