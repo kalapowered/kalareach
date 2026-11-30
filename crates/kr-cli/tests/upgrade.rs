@@ -2961,6 +2961,37 @@ fn insert_host_events(journal: &Path, rows: &[(String, String)]) {
     }
 }
 
+/// The columns of a table of a session's journal that say where in the order of a boot a row was
+/// decided, each as its name and declared type, read through a connection that writes nothing.
+fn evidence_columns(journal: &Path, table: &str) -> Vec<String> {
+    let connection =
+        rusqlite::Connection::open_with_flags(journal, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("opens the session's journal");
+    let mut statement = connection
+        .prepare(
+            "SELECT name || ' ' || type FROM pragma_table_info(?1)
+             WHERE name LIKE 'produced_%' ORDER BY cid",
+        )
+        .expect("prepares");
+    statement
+        .query_map([table], |row| row.get::<_, String>(0))
+        .expect("reads")
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .expect("the columns")
+}
+
+/// Gives every host event of a session's journal the two columns that a worker which stamps its
+/// rows fills, through a connection of the test's own.
+fn stamp_host_events(journal: &Path) {
+    let connection = rusqlite::Connection::open(journal).expect("opens the session's journal");
+    connection
+        .execute(
+            "UPDATE host_events SET produced_boot_epoch = ?1, produced_boot_ms = 1",
+            [7_u64.to_be_bytes().to_vec()],
+        )
+        .expect("the rows take their columns");
+}
+
 /// The attention inbox of one session as a paired device reads it, when it can be read.
 async fn read_inbox_through(
     session: &kr_client::session::Session,
@@ -5379,7 +5410,9 @@ async fn a_share_with_the_live_screen_of_the_session_of_the_release_before_is_is
 /// own. The host events this release records for an agent turn that ended and a command that
 /// failed are in the same journal: this release raised an item for each while the session was
 /// live, and after the rollback the release before lists them, with no gap, and serves the words
-/// of each.
+/// of each. The journal holds the two columns that say where in the order of a boot a row was
+/// decided, on its host events and on its question feed, and the host events carry them filled:
+/// the release before names the columns it reads, so it reads the same rows.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_release_before_reads_the_journal_of_a_command_session_this_release_wrote() {
     let updated = Updated::new().await;
@@ -5408,6 +5441,21 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
         .then_some(())
     })
     .await;
+
+    // The journal this release's worker made holds the two evidence columns, as nullable columns
+    // of the tables the release before reads by name, and the rows then carry them filled.
+    let columns = ["produced_boot_epoch BLOB", "produced_boot_ms INTEGER"];
+    assert_eq!(
+        evidence_columns(&path, "host_events"),
+        columns,
+        "the host events of the journal have both columns"
+    );
+    assert_eq!(
+        evidence_columns(&path, "question_events"),
+        columns,
+        "and so does the question feed"
+    );
+    stamp_host_events(&path);
 
     // The session closes, and its journal is then written as a command session's is: by this
     // release's own writer, from the summary the worker recorded with the marker set.
