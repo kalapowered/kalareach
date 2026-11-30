@@ -1,0 +1,139 @@
+# Runs the plugin action suite on a hosted Windows runner and nothing else. A
+# push to a `proof/**` branch starts only the `windows` job below, which is that workflow's job
+# with the matrix's second leg and the steps that set the runner up, build the plugin components
+# and the plugin host with its epoch held, and run the one suite; each step is copied line for
+# line, so that the suite runs as it does there.
+name: proof-windows-installed-package
+
+on:
+  push:
+    branches: ["proof/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-windows-installed-package-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The plugin runtime's tests run real components. A run that has not built them would skip those
+  # cases with a printed reason, which is right on a developer's machine and wrong here: the build
+  # step below is part of this job, so an absent component is a failure.
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  # Section 27 puts every test artefact in one platform-resolved directory and asks for a release
+  # run's evidence to be retained. Each performance measurement writes its host, its figure and its
+  # verdict here before it asserts anything, so a run the target failed on keeps the number.
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  # The deployment the checkpoint step reports on. It is an address and not a credential, so it is
+  # named here in the open rather than kept as a secret: the legs sign with keys they make for the
+  # run and spend nothing, so an address is the whole of what that step needs. They take back what
+  # they published, but not what each key's principal made in the service's directory: mailboxes,
+  # ledgers, sync collections and authority feeds stay, with their billing rows, and nothing
+  # removes them. So the legs run only at a push to main and at a manual run that sets
+  # `deployment_legs`. It is deliberately not KR_DEPLOYED_ORIGIN, which would turn the offline
+  # legs in every other job's test run into calls on this deployment as well.
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  # This workspace's test build is large: a debug build of every crate's test targets, and for the
+  # timed measurements an optimised one, in one directory. Debug information is the greater part of
+  # that and nothing a job here reads - a panic still names its file and its line - so the
+  # profiles the jobs build in carry none. It is set for every job rather than for some, because
+  # the settings are part of what a built crate is: jobs that differ in them cannot use one
+  # another's build output, and the caches below are made of it.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # No job has a reason to keep incremental artefacts between steps, and the cache would hold them.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      # Two runners, one definition. They set up the same way and the daemon,
+      # the worker and the forwarder are built on both, which the suites find beside them; then
+      # each step's `if` names its leg. `first` compiles the whole workspace and its tests, runs
+      # the steps down to the forwarder's tests and builds the desktop application; `second` runs
+      # the steps after the forwarder's tests, the ARM64 compile and the documentation. A step that
+      # names neither is both's.
+      matrix:
+        include:
+          - name: windows-second
+            part: second
+    # What this job does *not* set is RUSTFLAGS. Every Windows program links the static C runtime,
+    # which the `crt-static` target feature asks for, and the link needs two arguments about the
+    # vendored C library. They are all in `.cargo/config.toml` so that every Windows build gets
+    # them; RUSTFLAGS in the environment replaces that file's flags rather than adding to them,
+    # so setting it here would quietly undo them, and `kr-crypto`'s build script would refuse the
+    # build.
+    steps:
+
+      # Section 27 puts every test artefact in one platform-resolved directory, and on Windows that
+      # is the account's temporary folder (the one the evidence check accepts). A job's `env` takes
+      # no value from the runner, so the directory is named here, for every later step and for the
+      # upload of what the tests kept in it.
+      - name: Choose where the tests keep their artefacts
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV
+
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      # On Windows, libsodium-sys-stable's build script downloads libsodium's prebuilt libraries
+      # from a host of libsodium's own, in the middle of the compile, unless it is handed them. A
+      # lookup of that host that failed has stopped this job before any test ran. The archives are
+      # placed here instead, from the cache or once from that host, and the build reads them from
+      # disk. The script holds their digests and refuses other bytes, whatever the cache held. The
+      # action then closes the route to the host for the rest of the job. It comes before the cargo
+      # caches below because their key reads the directory's name, which holds the digests: a cache
+      # built with other archive bytes is not restored. The step runs after an earlier failure too:
+      # the steps below that name `!cancelled()` still run cargo, and the action closes the route
+      # to the host for them.
+      - name: Place libsodium's archives
+        id: libsodium
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/libsodium-archive
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows
+
+      # The plugin host, started by the daemon through that task when a worker asks for it, killed
+      # and replaced, and found again by a daemon that starts after it: the daemon's half of the
+      # plugin runtime on this platform, with a real component run in the host. The components are
+      # compiled to wasm32-wasip2 and not committed, and KR_REQUIRE_PLUGIN_FIXTURES makes a missing
+      # one a failure and not a skip. The host itself is built with the daemon and the worker.
+      - name: Install the component target
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: rustup target add wasm32-wasip2
+
+      - name: Build the test components
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        shell: bash
+        run: bash scripts/build-plugin-fixtures.sh
+
+      # The daemon's plugin world on this platform: a real daemon, this process for its worker, a real
+      # plugin host with the components built above, and the broker's production transport over an
+      # in-process wire. The cases hold the host's epoch still, which only a host built with the
+      # `testing` feature does, so it is built that way first. The cases that need a socket's half
+      # close or a signal are Unix's and are not built here.
+      - name: Build the plugin host with its epoch held
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo build --locked -p kr-plugin-host --features testing --bins
+
+      - name: Test the plugin actions, their decoding, their attachments and the observation of terminals
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        timeout-minutes: 40
+        run: cargo test --locked -p kr-controller --test plugin_actions
