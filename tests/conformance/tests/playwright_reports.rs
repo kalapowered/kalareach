@@ -331,3 +331,38 @@ fn an_expected_failure_reads_passed_and_an_unexpected_pass_reads_failed() {
         }
     }
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// that passed on a retry reads passed with the flag set and a reason that names each failed attempt;
+/// no other case carries the flag.
+#[test]
+fn a_test_that_passed_on_a_retry_reads_passed_flaky_and_names_its_failed_attempts() {
+    for name in ["outcomes-merged", "outcomes-split"] {
+        let report = read(name);
+        for project in ["one", "two"] {
+            let retries = group(&report, "retries", project);
+            assert_eq!(
+                came_to(&retries).into_iter().take(2).collect::<Vec<_>>(),
+                [
+                    ("passes on the second attempt", Outcome::Passed),
+                    ("passes on the third attempt", Outcome::Passed)
+                ],
+                "{name} {project}"
+            );
+            assert!(retries[0].flaky && retries[1].flaky, "{name} {project}");
+            assert!(
+                text_of(retries[0]).contains("1 (failed)"),
+                "{name} {project}: {:?}",
+                retries[0].reason
+            );
+            assert!(
+                text_of(retries[1]).contains("1 (failed)")
+                    && text_of(retries[1]).contains("2 (failed)"),
+                "{name} {project}: {:?}",
+                retries[1].reason
+            );
+        }
+        let flaky = report.cases.iter().filter(|case| case.flaky).count();
+        assert_eq!(flaky, 4, "{name}: two tests in each of two projects");
+    }
+}
