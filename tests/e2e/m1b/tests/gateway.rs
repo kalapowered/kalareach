@@ -1922,6 +1922,157 @@ fn kr_req_07_61_a_worker_killed_leaves_a_server_the_daemon_ends_with_what_it_sta
     ctx.close(&host);
 }
 
+/// What the host says of a session: its root shell, its geometry and its attachments.
+fn snapshot_of(ctx: &Context, remote: &Remote, session_id: SessionId) -> EventsSnapshotResult {
+    ctx.runtime
+        .block_on(remote.read(
+            Method::EventsSnapshot,
+            &EventsSnapshotParams {
+                session_id,
+                agent_resources_from: Nullable::null(),
+            },
+        ))
+        .unwrap_or_else(|why| panic!("events.snapshot: {why}"))
+}
+
+/// KR-REQ-07.67, the terminal half: a program that runs in the worker's own pseudo-terminal is
+/// not ended by the detach of the last attachment, and ends at the interrupt a person types. The
+/// program is the stand-in typed in a managed root shell and served by a gateway. The session's
+/// only attachment, the local terminal that watches it, is detached by `kr detach`. The root
+/// shell, the program and the server each still run, read by the identity recorded for it before
+/// the detach. An attachment made after that, another one than the one detached, takes the input
+/// lease and draws a line the program writes after the detach. The interrupt is typed through that
+/// lease: the program ends, the server and the instance end with it, and the root shell still runs
+/// and answers a command typed after.
+///
+/// Not claimed: the detach of an attachment that is not the last, a device's own detach, and
+/// Windows, where no gateway runs. Claimed on Linux only.
+#[test]
+fn kr_req_07_67_a_program_in_the_workers_terminal_outlives_the_last_detach_and_ends_at_the_typed_interrupt()
+ {
+    let Some(ctx) = Context::start("gateway-detach") else {
+        return;
+    };
+    let host = ctx.host();
+    let (_device, _paired, remote) = ctx.pair(&host);
+    let mut person = Person::enters(&ctx, &host);
+    person.exports(&ctx, "tick,stay");
+    let _ = person.types_until_it_shows(
+        "codex",
+        "TUI: turn/completed",
+        "the program is served by the gateway and completes its turn",
+    );
+    let terminal = process_running(&ctx.run, "the program", &["--remote", "gw.sock"]);
+    let server = process_running(&ctx.run, "the server", &["app-server"]);
+    let before = snapshot_of(&ctx, &remote, person.session_id);
+    let root = before
+        .session
+        .root_process
+        .0
+        .clone()
+        .expect("the session names its root shell");
+    let attached: Vec<String> = before
+        .attachments
+        .iter()
+        .map(|attachment| attachment.attachment_id.to_string())
+        .collect();
+    assert_eq!(
+        attached.len(),
+        1,
+        "the local terminal is the session's only attachment: {attached:?}"
+    );
+    let local = &attached[0];
+
+    // The last attachment is detached from another command. The root shell, the program and the
+    // server go on.
+    let detached = host.kr_json(&["detach", &person.display, "--attachment", local]);
+    assert_eq!(detached["detached"], *local);
+    for (what, identity) in [
+        ("the root shell", &root),
+        ("the program", &terminal),
+        ("the server", &server),
+    ] {
+        assert!(
+            running(identity),
+            "{what} still runs after the last attachment was detached"
+        );
+    }
+    assert_eq!(
+        person.window.exit_code(LIVENESS),
+        0,
+        "kr new ends when its terminal is detached"
+    );
+
+    // An attachment made now is another one, the only one the session has, and it takes the input
+    // lease. The program writes a line the detach did not wait for, and the attachment draws it.
+    let mut view = ctx
+        .runtime
+        .block_on(View::attach(
+            &remote,
+            person.session_id,
+            before.geometry.dimensions,
+            &StreamCursors::new(),
+        ))
+        .unwrap_or_else(|why| panic!("an attachment is made after the detach: {why}"));
+    let fresh = view.attachment_id().to_string();
+    assert_ne!(&fresh, local, "the attachment made after the detach is new");
+    let listed: Vec<String> = snapshot_of(&ctx, &remote, person.session_id)
+        .attachments
+        .iter()
+        .map(|attachment| attachment.attachment_id.to_string())
+        .collect();
+    assert_eq!(
+        listed,
+        [fresh],
+        "the detached attachment is gone and the new one is the session's only attachment"
+    );
+    let _ = ctx
+        .runtime
+        .block_on(view.acquire(&remote))
+        .unwrap_or_else(|why| {
+            panic!("the attachment made after the detach takes the lease: {why}")
+        });
+    tick(&ctx, 1);
+    let drawn = ctx
+        .runtime
+        .block_on(view.wait_for(&remote, "TUI: tick 1", LIVENESS));
+    assert!(
+        drawn.is_ok(),
+        "the program writes after the detach and the new attachment draws it: {drawn:?}"
+    );
+
+    // The interrupt is typed through the new lease, and ends the program and, with it, the server
+    // and the instance.
+    let _ = ctx
+        .runtime
+        .block_on(view.type_text(&remote, "\x03"))
+        .unwrap_or_else(|why| panic!("the interrupt is typed through the new lease: {why}"));
+    assert!(ended_within(&terminal, LIVENESS), "the program ends");
+    assert!(ended_within(&server, LIVENESS), "the server ends with it");
+    let _ = ctx.instances_until(&remote, person.session_id, "the instance ends", |read| {
+        read.agent_instances.instances.is_empty()
+    });
+
+    // The root shell is what is left, and answers a command typed after. What it prints is not
+    // what was typed: the line typed holds `%s`, and the answer holds what it was given.
+    assert!(
+        running(&root),
+        "the root shell still runs after the program ended"
+    );
+    let _ = ctx
+        .runtime
+        .block_on(view.type_text(&remote, "printf 'kala%s-ran\\n' reach\r"))
+        .unwrap_or_else(|why| panic!("a command is typed after the program ended: {why}"));
+    let answered = ctx
+        .runtime
+        .block_on(view.wait_for(&remote, "kalareach-ran", LIVENESS));
+    assert!(
+        answered.is_ok(),
+        "the root shell answers a command typed after the program ended: {answered:?}"
+    );
+    ctx.close(&host);
+}
+
 /// What an approval pending on the stand-in's server is, once a decoder has read it.
 fn interpreted_approval(
     ctx: &Context,
