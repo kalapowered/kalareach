@@ -1837,6 +1837,83 @@ async fn an_image_type_is_declared_only_with_a_model_media_capability() {
     );
 }
 
+/// KR-REQ-12.29, KR-REQ-23.41: a binding that was made is answered from its record after its
+/// declaration no longer stands. The package that declared the path is disabled through the
+/// catalogue's method; the same action asked again is answered as it was, and a new action for
+/// another file is refused as an undeclared path.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_completed_typed_binding_is_answered_from_its_record_after_the_declaration_ends() {
+    use kr_protocol::transfer::InsertionMethod;
+
+    let (host, _installed) =
+        host_declaring(&kr_worker::broker::connectors::fixture::Shape::codex_backend_attaching())
+            .await;
+    let mut control = client(&host).await;
+    let mut chunks = channel(&host).await;
+    let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let another =
+        published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(65)).await;
+    let draft = a_draft_through_the_daemon(&host, &mut control).await;
+    let action = ActionId::new(kr_ipc::new_uuid());
+
+    let first = bound_with(
+        &mut control,
+        &host,
+        action,
+        &draft,
+        &handle,
+        declared_contribution(&handle, InsertionMethod::TypedSubmission),
+    )
+    .await;
+    let disabled = control
+        .mutate(
+            Method::PluginDisable,
+            ActionId::new(kr_ipc::new_uuid()),
+            ActionTarget::environment(host.environment_id),
+            &kr_protocol::catalogue::PluginEnableParams {
+                environment_id: host.environment_id,
+                plugin_id: declared_package::plugin(),
+            },
+        )
+        .await
+        .expect("the call reaches the daemon");
+    let repeat = bound_with(
+        &mut control,
+        &host,
+        action,
+        &draft,
+        &handle,
+        declared_contribution(&handle, InsertionMethod::TypedSubmission),
+    )
+    .await;
+    let bound = first.as_ref().expect("the declared contribution binds");
+    let next = bound_with(
+        &mut control,
+        &host,
+        ActionId::new(kr_ipc::new_uuid()),
+        &bound.draft,
+        &another,
+        declared_contribution(&another, InsertionMethod::TypedSubmission),
+    )
+    .await;
+
+    assert_eq!(
+        (
+            disabled.as_ref().err().map(|error| error.code),
+            repeat.as_ref().err().map(|error| error.code),
+            next.as_ref().err().map(|error| error.code),
+        ),
+        (None, None, Some(ErrorCode::UnsupportedCapability)),
+        "{disabled:?} {repeat:?} {next:?}"
+    );
+    assert_eq!(
+        repeat.expect("answered from its record").draft,
+        bound.draft,
+        "the repeat is the answer the action was given"
+    );
+}
+
 /// KR-REQ-24.09: the daemon's own expiry sweep runs against the archive's view of its sessions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_daemon_sweeps_under_the_archives_view_of_its_sessions() {
