@@ -1,0 +1,93 @@
+# T-PROXY-PLATFORM-1 commit D: the proof run of the Windows cases of the proxy settings reader on a hosted Windows runner. It lives on a local proof branch only and never on a task branch.
+name: proof-proxy-platform-d-w1
+
+on:
+  push:
+    branches: ["proof/proxy-platform-d-w1"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: windows
+    runs-on: windows-2025
+    timeout-minutes: 150
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Place libsodium's archives
+        uses: ./.github/actions/libsodium-archive
+
+      - name: What this runner is
+        shell: pwsh
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          $PSVersionTable.PSVersion.ToString()
+          git rev-parse HEAD
+
+      - name: Build the control daemon, the worker and the forwarder the suites run
+        run: cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
+
+      # The control: the case as committed. It reads a scratch key of this machine's registry, which holds each captured
+      # state in turn, and must pass.
+      - name: The case as committed
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path proof-logs | Out-Null
+          cargo test --locked -p kr-controller --lib a_key_holding_a_captured_state_gives_the_route_the_state_names -- --nocapture 2>&1 |
+            Tee-Object -FilePath proof-logs/control.log
+          $code = $LASTEXITCODE
+          "== invocation exit $code" | Tee-Object -FilePath proof-logs/control.log -Append
+          exit $code
+
+      # The row w1: the connection settings blob is read under another value name. One exact edit of the reader, put back from the text read before. The case must fail, by its own name.
+      - name: The case with the reader changed
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $file = Join-Path (Get-Location) 'crates/kr-controller/src/net/platform_proxy/windows.rs'
+          $original = [System.IO.File]::ReadAllText($file)
+          $find = @'
+          connections_blob: bytes(connections.as_ref(), "DefaultConnectionSettings")?,
+          '@
+          $replace = @'
+          connections_blob: bytes(connections.as_ref(), "DefaultConnectionSetting")?,
+          '@
+          $find = $find.Trim()
+          $found = [regex]::Matches($original, [regex]::Escape($find)).Count
+          if ($found -ne 1) { throw "the text to edit stands $found times in the reader, not once" }
+          [System.IO.File]::WriteAllText($file, $original.Replace($find, $replace.Trim()))
+          try {
+            cargo test --locked -p kr-controller --lib a_key_holding_a_captured_state_gives_the_route_the_state_names -- --nocapture 2>&1 |
+              Tee-Object -FilePath proof-logs/mutant.log
+            $code = $LASTEXITCODE
+            "== invocation exit $code" | Tee-Object -FilePath proof-logs/mutant.log -Append
+          } finally {
+            [System.IO.File]::WriteAllText($file, $original)
+          }
+          git diff --stat -- crates
+          if ($code -eq 0) { throw "the row w1 survived: the case passed with the reader changed" }
+          if (-not (Select-String -Path proof-logs/mutant.log -Pattern 'a_key_holding_a_captured_state_gives_the_route_the_state_names \.\.\. FAILED' -Quiet)) { throw "the row w1: the case did not fail by its own name" }
+          "== row w1: KILLED by a_key_holding_a_captured_state_gives_the_route_the_state_names"
+
+      - name: Keep the logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: proof-proxy-platform-d-w1-logs
+          path: proof-logs
+          if-no-files-found: warn
