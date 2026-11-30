@@ -7637,6 +7637,26 @@ mod tests {
         );
     }
 
+    /// The real tree has a file whose first test module is followed by production items, and the
+    /// scans have to read those: the cut leaves out the test modules and nothing after them.
+    #[test]
+    fn the_production_part_of_a_real_file_holds_the_items_that_follow_its_first_test_module() {
+        let sources = this_crates_sources();
+        let (_, text) = sources
+            .iter()
+            .find(|(path, _)| path.ends_with("src/input_domain.rs"))
+            .expect("the input domain's source");
+        let production = production_part(text);
+        assert!(
+            production.contains("pub struct InputGuard"),
+            "a production item that follows the file's first test module is in the production part"
+        );
+        assert!(
+            !production.contains("type Probe = Box<dyn Fn"),
+            "while the first test module's own text is not"
+        );
+    }
+
     /// Each column of a table of a journal file as its position, name, declared type, whether it
     /// must hold a value, its default and whether it is part of the key, in order.
     fn shape_of(path: &std::path::Path, table: &str) -> Vec<String> {
