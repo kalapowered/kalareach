@@ -28,8 +28,10 @@ format it does not read (tar.xz, apk, ipa, nupkg are read as raw bytes), and a s
 key. A file it cannot inspect is reported as such and is never counted as clean.
 
 The keys of kr-client's recorded scripts are public test keys: each seed is the SHA-256 of a string
-in `crates/kr-client/tests/recording/mod.rs`, so anyone can derive it. They may stand in the tree
-because they sign only for accounts that each run makes afresh on a local deployment. That the tree
+in `crates/kr-client/tests/recording/mod.rs`, so anyone can derive it. They are for disposable local
+test deployments only, and may stand in the tree because they protect nothing. A recording needs a
+deployment whose state is fresh, which the helper does not ensure; the authority and settings
+requests need no account, and the other recorders read the tokens they are given. That the tree
 holds no seed bytes is not the reason, and a seed written into source, rather than held as a whole
 file, is not found here.
 

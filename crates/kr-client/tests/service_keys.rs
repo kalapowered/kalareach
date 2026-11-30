@@ -23,7 +23,9 @@ const SCRIPTS: [&str; 5] = ["authority", "bundle", "bundle-write", "settings", "
 ///
 /// It is the public key of the Ed25519 seed that is the SHA-256 of
 /// `kr-service-script/bundle/owner/authorisation`, worked out with Python's `hashlib` and Node's
-/// PKCS#8 import of that seed, neither of which is this crate's code.
+/// PKCS#8 import of that seed, neither of which is this crate's code. It checks the signing form of
+/// one key only: the stored-envelope and notification-preview pairs are X25519 pairs that libsodium
+/// makes from the SHA-512 of their seeds, which an import of the raw seed does not give.
 const OWNER_OF_BUNDLE: &str = "a66d659b09e788bf1ecb5576c7cd5517d4343a248bf32c2c50e76a12dd76ae8e";
 
 fn hex(bytes: &[u8]) -> String {

@@ -2,11 +2,13 @@
 //! stand-in to one: the transport that keeps every answer, the one that gives them back, the
 //! journal of what the clients decoded, and the shapes the stand-in is compared by.
 //!
-//! The keys the scripts sign with are public test keys. `keyed` makes each from the SHA-256 of a
+//! The keys the scripts sign with are public test keys. The helper makes each from the SHA-256 of a
 //! string that is written out below, `kr-service-script/<script>/<label>/<purpose>`, so anyone can
 //! derive every seed; the purpose in the string keeps the four purposes apart and gives no secrecy.
-//! They may stand in the tree because they sign only for accounts that each run makes afresh on a
-//! local deployment. That the tree holds no seed bytes is not the reason.
+//! They are for disposable local test deployments only, and may stand in the tree because they
+//! protect nothing. A recording needs a deployment whose state is fresh, which nothing here
+//! ensures. The authority and settings requests need no account; the other recorders read the
+//! tokens they are given and make none. That the tree holds no seed bytes is not the reason.
 
 #![allow(dead_code)]
 
@@ -140,9 +142,9 @@ impl ServiceHttp for Recording {
 /// A transport that answers each request with the next answer the recording holds, whatever the
 /// request said, once it has checked that the request is to the path the recording expects.
 ///
-/// A key and an encrypted manifest are made afresh for each run, so an answer that names what the
-/// recording made is given back naming what this run made in its place, and nothing else of it is
-/// changed.
+/// A recording names what its own run made, such as a locator, a manifest or a key identifier, and
+/// this run need not make the same, so an answer that names what the recording made is given back
+/// naming what this run made in its place, and nothing else of it is changed.
 #[derive(Debug)]
 pub struct Replaying {
     pub answers: Mutex<VecDeque<Exchange>>,
@@ -250,8 +252,8 @@ const fn key(script: &'static str, label: &'static str, signer: ServiceRequestSi
 
 /// Every key the five scripts sign with, by script and label. A label stands for one actor of its
 /// script, so each call that names it gets that actor's key, and it signs as one signer kind only.
-/// A label is lower-case letters, digits, `.`, `-` and `_`: a secret name allows no more, and no
-/// `/`.
+/// A label is one segment of a secret name: lower-case letters, digits, `.`, `-` and `_`, not empty
+/// and not starting with `.`. A name joins its segments with `/`, so a label holds none.
 ///
 /// The scripts are `authority` (`authority_answers.rs`), `bundle` (`bundle_answers.rs`),
 /// `bundle-write` (`bundle_writes.rs`), `settings` (`settings_answers.rs`) and `storage`
