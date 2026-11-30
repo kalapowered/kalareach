@@ -20,7 +20,7 @@ use kr_client::services::matrix::reader::{MatrixReader, Pace, Parts, Seen, Wall}
 use kr_client::services::matrix::{self, Pins, record};
 use kr_client::services::{ServiceFuture, ServiceHeader, ServiceHttp, ServiceHttpAnswer};
 use kr_crypto::keys::AuthorisationKeyPair;
-use kr_protocol::hello::PackageVersion;
+use kr_protocol::hello::{PACKAGE_VERSION, PackageVersion};
 use kr_protocol::service::GatewayOrigin;
 use kr_service_stand_in::{ServiceWeb, signed_release_matrix};
 use serde_json::{Value, json};
@@ -451,4 +451,21 @@ fn the_kept_copy_gates_the_first_request_only_when_it_verifies() {
         "a kept copy signed by a key that is not pinned is no copy, and gates nothing"
     );
     assert!(reader.view().is_none(), "it is not held as one either");
+}
+
+/// KR-REQ-17.46: the file never holds a copy the reader then refuses to read. The largest reply the
+/// transport reads, made of the bytes JSON writes longest, is written and read back, so an accepted
+/// revision is not lost at the next start.
+#[test]
+fn the_largest_reply_the_transport_reads_is_kept_and_read_back() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let file = record::File::in_dir(directory.path());
+    let saved = matrix::Saved {
+        origin: "https://reach.kala.to".to_owned(),
+        read_by: PACKAGE_VERSION.to_string(),
+        fetched_at_ms: 7,
+        body: "\u{1}".repeat(usize::try_from(matrix::MAX_ANSWER_BYTES).expect("a size")),
+    };
+    file.write(&saved).expect("the copy is written");
+    assert!(file.load().is_some_and(|loaded| loaded == saved));
 }

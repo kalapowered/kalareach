@@ -962,25 +962,6 @@ async fn a_kept_copy_that_cannot_be_trusted_is_no_copy_and_is_written_again() {
     }
 }
 
-/// KR-REQ-17.46: the file never holds a copy the daemon then refuses to read. The largest reply the
-/// transport reads, made of the bytes JSON writes longest, is written and read back, so an accepted
-/// revision is not lost at the next start.
-#[test]
-fn the_largest_reply_the_transport_reads_is_kept_and_read_back() {
-    let directory = tempfile::tempdir().expect("a directory");
-    let file = record::File::in_dir(directory.path());
-    let saved = Saved {
-        origin: "https://reach.kala.to".to_owned(),
-        read_by: PACKAGE_VERSION.to_string(),
-        fetched_at_ms: 7,
-        body: "\u{1}".repeat(
-            usize::try_from(kr_client::services::matrix::MAX_ANSWER_BYTES).expect("a size"),
-        ),
-    };
-    file.write(&saved).expect("the copy is written");
-    assert!(file.load().is_some_and(|loaded| loaded == saved));
-}
-
 /// KR-REQ-17.46: a reply that is not accepted leaves the file as it was, and a copy that cannot be
 /// written still decides in memory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
