@@ -1584,6 +1584,11 @@ impl Controller {
         &self.transfer
     }
 
+    /// Returns the reader of admitted packages, which checks each package once.
+    pub(crate) const fn integrations(&self) -> &Arc<crate::catalogue::integrations::Integrations> {
+        &self.integrations
+    }
+
     /// Returns the environment's project service.
     #[must_use]
     pub const fn project(&self) -> &Arc<crate::project::ProjectModule> {

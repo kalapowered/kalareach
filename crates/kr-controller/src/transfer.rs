@@ -1464,6 +1464,27 @@ impl TransferModule {
         let service = Arc::clone(&self.service);
         let actor = actor_id.clone();
         let params = mutation.params.clone();
+        // What a binding asks of the installed integrations: a typed submission is bound only for
+        // a contribution one of them declared. The admissions are computed here, where this task
+        // may wait on the catalogue, and the packages are read inside the blocking work, after the
+        // retained look-up, so a binding that has its record never waits on either.
+        let asked = (method == Method::AgentDraftAddAttachment)
+            .then(|| typed::<kr_protocol::transfer::AgentDraftAddAttachmentParams>(&params).ok())
+            .flatten()
+            .map(|params| params.contribution);
+        let snapshot = match &asked {
+            Some(contribution)
+                if contribution.insertion_method
+                    == kr_protocol::transfer::InsertionMethod::TypedSubmission =>
+            {
+                admission
+                    .controller
+                    .current_snapshot(tokio::time::Instant::now())
+                    .await
+            }
+            _ => None,
+        };
+        let integrations = Arc::clone(admission.controller.integrations());
         let action_id = mutation.action_id.get();
         let name = method.as_str();
         #[cfg(feature = "testing")]
@@ -1534,6 +1555,16 @@ impl TransferModule {
             admission.check()?;
             #[cfg(feature = "testing")]
             after_the_outer_check.wait();
+            // Whether an installed integration declared the path this binding asks for. A
+            // declaration that cannot be read is not known, which is a refusal of this attempt
+            // alone and is not retained: the same action asked again once the packages can be
+            // read is decided then.
+            let declared = match &asked {
+                Some(contribution) => {
+                    declaration_stands(contribution, snapshot.as_ref(), &integrations)?
+                }
+                None => true,
+            };
             // The action this mutation is performed under. The draft methods, whose idempotency is
             // their own identifier, commit it beside the state they change, which is what makes a
             // crash between the mutation and its record impossible.
@@ -1630,7 +1661,9 @@ impl TransferModule {
                     Method::AgentDraftAddAttachment => {
                         let params: kr_protocol::transfer::AgentDraftAddAttachmentParams =
                             typed(&params)?;
-                        require_declared_path(params.contribution.insertion_method)?;
+                        if !declared {
+                            return Err(undeclared_path(params.contribution.insertion_method));
+                        }
                         let draft_limit = device.map(|bounds| bounds.open_drafts);
                         let bind = || {
                             service.draft_add_attachment(
@@ -2315,29 +2348,109 @@ fn subject_of(params: &ParamsValue, method: Method) -> Answer<Option<Subject>> {
     })
 }
 
-/// Refuses an insertion path that no integration declared for the session.
+/// The refusal of an insertion path that no installed integration declared for this contribution.
+fn undeclared_path(method: kr_protocol::transfer::InsertionMethod) -> ProtocolError {
+    ProtocolError::new(
+        ErrorCode::UnsupportedCapability,
+        format!(
+            "no installed integration declared {} for this contribution",
+            method.as_str()
+        ),
+    )
+}
+
+/// Whether the path a contribution asks for is one an installed integration declared.
 ///
 /// A manual terminal workflow puts nothing in front of the agent: the host binds the completed
 /// transfer, and the person performs the native operation with the file's path, so it needs no
-/// declaration. A typed submission and a verified composer insertion both reach the agent through
-/// its integration, so they are admitted only for a path the session's integration declared for
-/// the operation. The daemon holds no such declaration, so both are refused.
-fn require_declared_path(method: kr_protocol::transfer::InsertionMethod) -> Answer<()> {
+/// declaration. A verified composer insertion is declared by no integration. A typed submission is
+/// declared when an admitted package that uploads to its upstream says, for `prompt_submit`, where
+/// the files of a prompt go, and the contribution is what that package declares: the same media
+/// types (as sets of lower-case names), the same largest file and count, the same destination
+/// (compared as the exact text a person is shown), and a model media capability when it names an
+/// image type. `snapshot` is the admissions in force, which are `None` when they could not be
+/// computed.
+///
+/// # Errors
+///
+/// Returns `RESOURCE_UNAVAILABLE` when the admissions could not be computed, or when no package
+/// declares the path and one the admissions name could not be read: whether it is declared is not
+/// known, and the refusal says nothing of the path.
+fn declaration_stands(
+    contribution: &kr_protocol::transfer::AttachmentContribution,
+    snapshot: Option<&crate::catalogue::admissions::Snapshot>,
+    integrations: &crate::catalogue::integrations::Integrations,
+) -> Answer<bool> {
     use kr_protocol::transfer::InsertionMethod;
 
-    match method {
-        InsertionMethod::ManualTerminalWorkflow => Ok(()),
-        InsertionMethod::TypedSubmission | InsertionMethod::VerifiedComposerInsertion => {
-            Err(ProtocolError::new(
-                ErrorCode::UnsupportedCapability,
-                format!(
-                    "no integration declared {} for this operation; only a manual_terminal_workflow \
-                     can be bound",
-                    method.as_str()
-                ),
-            ))
+    let not_known = |why: &str| {
+        ProtocolError::new(
+            ErrorCode::ResourceUnavailable,
+            format!("whether an installed integration declared this path is not known: {why}"),
+        )
+    };
+    match contribution.insertion_method {
+        InsertionMethod::ManualTerminalWorkflow => Ok(true),
+        InsertionMethod::VerifiedComposerInsertion => Ok(false),
+        InsertionMethod::TypedSubmission => {
+            let snapshot =
+                snapshot.ok_or_else(|| not_known("the admissions could not be computed"))?;
+            let mut unread = false;
+            for (_, read) in integrations.read(&snapshot.packages).packages {
+                match read {
+                    Ok(package) if declares(&package, contribution) => return Ok(true),
+                    Ok(_) => {}
+                    Err(_) => unread = true,
+                }
+            }
+            if unread {
+                Err(not_known("a package could not be read"))
+            } else {
+                Ok(false)
+            }
         }
     }
+}
+
+/// Whether `package` declares `contribution` as the files of a prompt.
+fn declares(
+    package: &kr_worker::broker::catalogue::ReadPackage,
+    contribution: &kr_protocol::transfer::AttachmentContribution,
+) -> bool {
+    use std::collections::BTreeSet;
+
+    let kr_worker::broker::catalogue::ReadPackage::Connector(connector) = package else {
+        return false;
+    };
+    let Some(declared) = &connector.manifest().attachments.0 else {
+        return false;
+    };
+    let routed = connector
+        .table()
+        .operations
+        .as_ref()
+        .and_then(|operations| operations.prompt_submit.as_ref())
+        .is_some_and(|route| route.attachments.is_some());
+    let lower = |types: &[String]| -> BTreeSet<String> {
+        types.iter().map(|name| name.to_ascii_lowercase()).collect()
+    };
+    let names_an_image = contribution
+        .accepted_media_types
+        .iter()
+        .any(|name| name.to_ascii_lowercase().starts_with("image/"));
+    routed
+        && declared.insertion == kr_plugin_sdk::effect::AttachmentInsertion::UpstreamUpload
+        && contribution.operation_id == "prompt_submit"
+        && lower(&declared.accepted_media_types) == lower(&contribution.accepted_media_types)
+        && declared.max_bytes.get() == contribution.max_byte_len.get()
+        && u64::from(declared.max_count.get()) == contribution.max_count.get()
+        && declared
+            .external_destination
+            .0
+            .as_ref()
+            .map(kr_plugin_sdk::text::Label::as_str)
+            == contribution.external_destination.0.as_deref()
+        && (contribution.model_media_capability || !names_an_image)
 }
 
 fn typed<T: kr_protocol::wire::WireMessage>(params: &ParamsValue) -> Answer<T> {
@@ -2382,6 +2495,43 @@ pub fn bring_the_journal_back(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// KR-REQ-12.29: whether a typed submission is declared is decided from the admissions, so
+    /// admissions that could not be computed leave it not known, which is a refusal that says
+    /// nothing of the path and may be asked again. A manual terminal workflow needs no
+    /// declaration and a verified composer insertion has none, whatever the admissions are.
+    #[test]
+    fn a_typed_submission_is_not_decided_without_the_admissions() {
+        use kr_protocol::scalars::{Nullable, U64};
+        use kr_protocol::transfer::{AttachmentContribution, InsertionMethod};
+
+        let by = |insertion_method| AttachmentContribution {
+            operation_id: "prompt_submit".to_owned(),
+            accepted_media_types: vec!["application/octet-stream".to_owned()],
+            max_byte_len: U64::new(1024),
+            max_count: U64::new(2),
+            insertion_method,
+            external_destination: Nullable::null(),
+            model_media_capability: false,
+        };
+        let integrations = crate::catalogue::integrations::Integrations::new();
+
+        let answers: Vec<_> = [
+            InsertionMethod::TypedSubmission,
+            InsertionMethod::ManualTerminalWorkflow,
+            InsertionMethod::VerifiedComposerInsertion,
+        ]
+        .into_iter()
+        .map(|method| {
+            declaration_stands(&by(method), None, &integrations).map_err(|refusal| refusal.code)
+        })
+        .collect();
+
+        assert_eq!(
+            answers,
+            vec![Err(ErrorCode::ResourceUnavailable), Ok(true), Ok(false)]
+        );
+    }
 
     /// A sweep that has begun holds its daemon until its store work ends. The daemon's hold on its
     /// environment is what keeps a daemon started after it from opening the transfer store while
