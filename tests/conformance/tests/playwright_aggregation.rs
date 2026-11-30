@@ -60,7 +60,8 @@ fn playwright_step(words: &[&str], covers: &[&str]) -> Step {
     }
 }
 
-/// The companion's wrapper with the JSON reporter beside the list.
+/// The companion's wrapper with the JSON reporter beside the list: a script of the package that
+/// builds and serves the pages and then runs Playwright with the words after its name.
 const WRAPPER: [&str; 5] = [
     "pnpm",
     "-C",
@@ -68,6 +69,29 @@ const WRAPPER: [&str; 5] = [
     "e2e",
     "--reporter=list,json",
 ];
+
+/// Playwright's own command, which names its `test` subcommand.
+const DIRECT: [&str; 7] = [
+    "pnpm",
+    "-C",
+    "apps/companion",
+    "exec",
+    "playwright",
+    "test",
+    "--reporter=list,json",
+];
+
+/// A command's words, as the record shows it, and the note that its first word may be: a note in
+/// front of the command is `: '<words>' && `, which every shell runs and reads as nothing.
+fn note_and_command(command: &str) -> (Option<&str>, &str) {
+    match command
+        .strip_prefix(": '")
+        .and_then(|rest| rest.split_once("' && "))
+    {
+        Some((note, rest)) => (Some(note), rest),
+        None => (None, command),
+    }
+}
 
 /// A step that ran to its end and wrote `report`.
 fn ran(step: Step, report: Report) -> Executed {
@@ -112,6 +136,11 @@ fn report_of(cases: Vec<Case>) -> Report {
 /// The result of a Linux run of the typescript group over a map that keys the test of `title` at
 /// `line` to the requirement, and the steps that ran.
 fn assembled(line: usize, title: &str, executed: &[Executed]) -> Document {
+    assembled_in(core_plan(), line, title, executed)
+}
+
+/// The same over `plan`, which names the steps that the run could have run.
+fn assembled_in(plan: Plan, line: usize, title: &str, executed: &[Executed]) -> Document {
     let mut map = Map::default();
     map.keys
         .entry(ROW.parse::<Identifier>().expect("an identifier"))
@@ -135,7 +164,7 @@ fn assembled(line: usize, title: &str, executed: &[Executed]) -> Document {
         selection: Some(groups.clone()),
         all_terminals: false,
         platform: Platform::Linux,
-        plan: core_plan(),
+        plan,
         typescript_compiler: None,
         applications: None,
         lister: PathBuf::from("/tmp/l"),
@@ -223,9 +252,9 @@ fn the_command_of_a_playwright_test_is_the_steps_with_its_project_and_the_file_a
     };
     let covers = ["apps/companion/browser/**"];
     assert_eq!(
-        on(playwright_step(&WRAPPER, &covers), Some("one")),
+        on(playwright_step(&DIRECT, &covers), Some("one")),
         [Some(
-            "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --project=one 'browser/forms\\.spec\\.ts:12'"
+            "KR_E2E_BROWSERS=1 pnpm -C apps/companion exec playwright test --project=one '(^|/)browser/forms\\.spec\\.ts$:12'"
                 .to_owned()
         )]
     );
@@ -233,7 +262,9 @@ fn the_command_of_a_playwright_test_is_the_steps_with_its_project_and_the_file_a
         "pnpm",
         "-C",
         "apps/companion",
-        "e2e",
+        "exec",
+        "playwright",
+        "test",
         "--reporter",
         "json",
         "--workers=1",
@@ -241,20 +272,27 @@ fn the_command_of_a_playwright_test_is_the_steps_with_its_project_and_the_file_a
     assert_eq!(
         on(playwright_step(&spelled, &covers), Some("two")),
         [Some(
-            "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --workers=1 --project=two 'browser/forms\\.spec\\.ts:12'"
+            "KR_E2E_BROWSERS=1 pnpm -C apps/companion exec playwright test --workers=1 --project=two '(^|/)browser/forms\\.spec\\.ts$:12'"
                 .to_owned()
         )]
     );
     let mut placed = playwright_step(
-        &["pnpm", "e2e", "--reporter=json", "--output=/tmp/e/pw"],
+        &[
+            "pnpm",
+            "exec",
+            "playwright",
+            "test",
+            "--reporter=json",
+            "--output=/tmp/e/pw",
+        ],
         &covers,
     );
     placed.directory = PACKAGE.to_owned();
-    placed.placeholder_words = vec![3];
+    placed.placeholder_words = vec![5];
     assert_eq!(
         on(placed, None),
         [Some(
-            "cd apps/companion && KR_E2E_BROWSERS=1 pnpm e2e 'browser/forms\\.spec\\.ts:12'"
+            "cd apps/companion && KR_E2E_BROWSERS=1 pnpm exec playwright test '(^|/)browser/forms\\.spec\\.ts$:12'"
                 .to_owned()
         )]
     );
@@ -270,15 +308,21 @@ fn a_playwright_test_no_report_names_gets_a_command_without_a_project() {
         12,
         "submits",
         &[ran(
-            playwright_step(&WRAPPER, &["apps/companion/browser/**"]),
+            playwright_step(&DIRECT, &["apps/companion/browser/**"]),
             report_of(vec![case(30, "another", Some("one"), Passed)]),
         )],
     );
     let record = &document.identifiers[ROW].tests[0];
     assert_eq!(record.outcome, Outcome::NotRun, "{record:?}");
+    let command = record.command.as_deref().expect("a command");
+    let (note, rest) = note_and_command(command);
     assert_eq!(
-        record.command.as_deref(),
-        Some("KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e 'browser/forms\\.spec\\.ts:12'")
+        rest,
+        "KR_E2E_BROWSERS=1 pnpm -C apps/companion exec playwright test '(^|/)browser/forms\\.spec\\.ts$:12'"
+    );
+    assert!(
+        note.is_some_and(|note| note.contains("this command runs every case at this line")),
+        "a command with no project runs the line in every project: {command}"
     );
 }
 
@@ -303,4 +347,190 @@ fn a_playwright_step_reporting_a_file_it_does_not_cover_is_a_problem_of_the_resu
         "{problem}"
     );
     assert!(!document.passed());
+}
+
+/// The commands of the records of the tests that `step` reported at line 12 of the file.
+fn commands(step: Step, cases: Vec<Case>) -> Vec<String> {
+    let document = assembled(12, "submits", &[ran(step, report_of(cases))]);
+    document.identifiers[ROW]
+        .tests
+        .iter()
+        .map(|test| test.command.clone().expect("a command"))
+        .collect()
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
+/// test that no report of the run holds never gets the command of another runner: where no step that
+/// ran covers it and the plan's Playwright step does, it gets none; where a Playwright step and a
+/// Vitest step both cover it, whichever comes first, it gets none; where only a Vitest step covers
+/// it, it gets Vitest's.
+#[test]
+fn a_test_no_report_holds_never_gets_the_command_of_another_runner() {
+    use js::Outcome::Passed;
+    let command_of = |plan: Plan, executed: Vec<Executed>| {
+        assembled_in(plan, 12, "submits", &executed).identifiers[ROW].tests[0]
+            .command
+            .clone()
+    };
+    let other = || report_of(vec![case(30, "another", Some("one"), Passed)]);
+    let playwright = |covers: &[&str]| playwright_step(&DIRECT, covers);
+    let planned = Plan::of_steps(
+        "typescript",
+        vec![playwright(&["apps/companion/browser/**"])],
+    );
+    assert_eq!(command_of(planned, Vec::new()), None);
+    for playwright_first in [false, true] {
+        let vitest = ran(vitest_step(), other());
+        let browser = ran(playwright(&["apps/companion/**"]), other());
+        let executed = if playwright_first {
+            vec![browser, vitest]
+        } else {
+            vec![vitest, browser]
+        };
+        let steps = executed.iter().map(|done| done.step.clone()).collect();
+        let command = command_of(Plan::of_steps("typescript", steps), executed);
+        assert_eq!(command, None, "playwright first: {playwright_first}");
+    }
+    let command = command_of(core_plan(), vec![ran(vitest_step(), other())]);
+    assert!(
+        command.is_some_and(|command| command.contains("vitest run")),
+        "a Vitest test no report holds keeps Vitest's command"
+    );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
+/// file in a Playwright test's command is a pattern that ends at the file's end and starts at a
+/// folder, since Playwright reads a filter as an unanchored expression: `forms.spec.ts` never
+/// selects `forms.spec.tsx` or `xforms.spec.ts`.
+#[test]
+fn the_file_in_a_playwright_command_is_anchored_at_its_end_and_at_a_folder() {
+    use js::Outcome::Passed;
+    let step = playwright_step(&DIRECT, &["apps/companion/browser/**"]);
+    let found = commands(step, vec![case(12, "submits", Some("one"), Passed)]);
+    let pattern = found[0].rsplit(' ').next().expect("a word");
+    assert!(
+        pattern.starts_with("'(^|/)browser/") && pattern.ends_with("\\.spec\\.ts$:12'"),
+        "{pattern}"
+    );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
+/// command of a Playwright test replaces the step's own file filters, `--project` words and
+/// `--shard`, since Playwright adds filters and projects together and a shard can leave the test
+/// out; the step's other options stay with their values.
+#[test]
+fn a_filter_a_project_and_a_shard_among_the_steps_words_are_replaced() {
+    use js::Outcome::Passed;
+    let words = [
+        "pnpm",
+        "exec",
+        "playwright",
+        "test",
+        "browser/smoke",
+        "--project=two",
+        "--project",
+        "three",
+        "four",
+        "--shard",
+        "1/2",
+        "--config",
+        "playwright.config.ts",
+        "--reporter=json",
+        "-g",
+        "@smoke",
+    ];
+    let step = playwright_step(&words, &["apps/companion/browser/**"]);
+    let found = commands(step, vec![case(12, "submits", Some("one"), Passed)]);
+    assert_eq!(
+        found,
+        [
+            "KR_E2E_BROWSERS=1 pnpm exec playwright test --config playwright.config.ts -g @smoke --project=one '(^|/)browser/forms\\.spec\\.ts$:12'"
+        ]
+    );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
+/// project name that Playwright reads as a wildcard (it has no literal form for `*`) gives a command
+/// that says it may run more than the test; a plain name gives a command with no note.
+#[test]
+fn a_project_name_that_is_a_wildcard_marks_the_command_as_possibly_wider() {
+    use js::Outcome::Passed;
+    let step = playwright_step(&DIRECT, &["apps/companion/browser/**"]);
+    let found = commands(
+        step.clone(),
+        vec![case(12, "submits", Some("wide*"), Passed)],
+    );
+    let (note, rest) = note_and_command(&found[0]);
+    assert!(
+        note.is_some_and(|note| note.contains("may run more than this case")),
+        "{}",
+        found[0]
+    );
+    assert!(
+        rest.contains("--project='wide*'") || rest.contains("'--project=wide*'"),
+        "{rest}"
+    );
+    let plain = commands(step, vec![case(12, "submits", Some("wide"), Passed)]);
+    assert_eq!(note_and_command(&plain[0]).0, None, "{}", plain[0]);
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: tests
+/// that one call declares share a line, and their one command runs them all, so each record's
+/// command says "this command runs every case at this line"; a test alone at its line says nothing.
+#[test]
+fn generated_tests_at_one_line_share_a_command_that_says_it_runs_every_case_there() {
+    use js::Outcome::{Failed, Passed};
+    let step = playwright_step(&DIRECT, &["apps/companion/browser/**"]);
+    let shared = commands(
+        step.clone(),
+        vec![
+            case(12, "submits (a)", Some("one"), Passed),
+            case(12, "submits (b)", Some("one"), Failed),
+        ],
+    );
+    assert_eq!(shared.len(), 2);
+    assert_eq!(shared[0], shared[1], "one command for both");
+    assert!(
+        note_and_command(&shared[0])
+            .0
+            .is_some_and(|note| note.contains("this command runs every case at this line")),
+        "{}",
+        shared[0]
+    );
+    let alone = commands(step.clone(), vec![case(12, "submits", Some("one"), Passed)]);
+    assert_eq!(note_and_command(&alone[0]).0, None, "{}", alone[0]);
+    let projects = commands(
+        step,
+        vec![
+            case(12, "submits", Some("one"), Passed),
+            case(12, "submits", Some("two"), Passed),
+        ],
+    );
+    assert!(
+        projects
+            .iter()
+            .all(|command| note_and_command(command).0.is_none()),
+        "a project of its own is a command of its own: {projects:?}"
+    );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a step
+/// that runs Playwright through a wrapper script has words that this tool cannot read, which can
+/// hold a filter or a project, so its command says that it may run more than the test, and keeps
+/// the wrapper's words.
+#[test]
+fn a_command_through_a_wrapper_says_it_may_run_more_than_the_test() {
+    use js::Outcome::Passed;
+    let step = playwright_step(&WRAPPER, &["apps/companion/browser/**"]);
+    let found = commands(step, vec![case(12, "submits", Some("one"), Passed)]);
+    let (note, rest) = note_and_command(&found[0]);
+    assert!(
+        note.is_some_and(|note| note.contains("may run more than this case")),
+        "{}",
+        found[0]
+    );
+    assert_eq!(
+        rest,
+        "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --project=one '(^|/)browser/forms\\.spec\\.ts$:12'"
+    );
 }
