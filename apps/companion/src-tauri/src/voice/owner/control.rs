@@ -116,11 +116,12 @@ impl CallControl {
         }
     }
 
-    /// Ends the control without closing the call.
-    pub(in crate::voice) fn stop(&self) {
+    /// Ends the control without closing the call. A host control ends the writes its link still
+    /// carries and awaits their ends.
+    pub(in crate::voice) async fn stop(&self) {
         match self {
             Self::Managed(control) => control.stop(),
-            Self::Host(control) => control.stop(),
+            Self::Host(control) => control.stop().await,
         }
     }
 }
@@ -263,7 +264,7 @@ mod tests {
         }
         assert_eq!(notes_written(&link), expected);
         assert_eq!(expected.len(), 18);
-        control.stop();
+        control.stop().await;
     }
 
     /// The managed control's frames are what they were before the sentences moved to one table: each
@@ -312,7 +313,7 @@ mod tests {
             !arms.contains("summary the host must not take"),
             "the summary reached the host: {arms}"
         );
-        control.stop();
+        control.stop().await;
         assert_eq!(
             said.managed_words(),
             format!(
@@ -333,7 +334,7 @@ mod tests {
         });
         let control = host_control(Arc::clone(&taken));
         assert_eq!(control.advise_mute(true).await, Reached::Told);
-        control.stop();
+        control.stop().await;
 
         let refused = Arc::new(Recording {
             arms: Mutex::new(Vec::new()),
@@ -341,6 +342,6 @@ mod tests {
         });
         let control = host_control(refused);
         assert_eq!(control.advise_mute(true).await, Reached::NotTold);
-        control.stop();
+        control.stop().await;
     }
 }

@@ -15,6 +15,11 @@
 //! them takes the notice back. With no answer for `silent_after` the device ends its media, because
 //! the host began to close the call when it stopped hearing from this device.
 //!
+//! A miss does not cut the write of the beat. The write goes on, on a task of the link's own, until
+//! its frame is whole, the link's deadline passes or the control ends, and while it does no second
+//! beat is written: that one is a miss at once. The answer to a beat that was missed is read by
+//! nobody; news that the host still retains comes again in the answer to a later beat.
+//!
 //! # What the device sends
 //!
 //! The device decides which sentence goes to the model and when; the host writes the words. A
@@ -27,7 +32,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kr_client::{ClientError, Session, Settled};
+use kr_client::session::ComposedMutation;
+use kr_client::{Answering, ClientError, Session, Settled};
 use kr_protocol::envelope::ActionTarget;
 use kr_protocol::ids::{ActionId, EnvironmentId, SessionId, VoiceSessionId};
 use kr_protocol::method::Method;
@@ -38,7 +44,8 @@ use kr_protocol::voice_host::{
     VoiceControlArm, VoiceControlParams, VoiceEndReason, VoiceHostCallState, VoiceHostRefusal,
     VoiceNewsItem, VoiceNote, VoiceProviderClose,
 };
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::commands::{MUTATION_TTL, NoPreconditions};
@@ -91,6 +98,12 @@ pub(super) trait HostLink: Send + Sync + 'static {
         action_id: ActionId,
         params: &'a VoiceContextSendParams,
     ) -> LinkFuture<'a, VoiceContextSendResult>;
+
+    /// Ends every write the link still carries, awaits their ends and takes no write after. A link
+    /// that carries none has nothing to end.
+    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// An action this device holds the book of until it settles it: dropped before it was settled, it
@@ -131,13 +144,33 @@ impl Drop for Settling {
 
 /// The host's connection, written to as a paired device writes any action. The connection can be
 /// replaced while the call runs, and the next write goes over the one that reaches the host.
+///
+/// A frame is written on a task of the link's own, so that a caller that gives up on its write does
+/// not cut a frame that stands half written, which would close the connection. The caller waits for
+/// the frame to be whole and then for the host's answer, each under its own bound. The tasks end
+/// with the link ([`HostLink::shutdown`]).
 pub(super) struct SessionLink {
     session: std::sync::Mutex<Arc<Session>>,
     environment_id: EnvironmentId,
-    /// How long a write is given, once composed, to be written and settled. A write that is not
-    /// over by then is dropped, which for a frame that stands half written closes the connection.
+    /// How long the frame of a write is given to be written, counted from the start of its task. A
+    /// frame that is not whole by then is dropped half written, which closes the connection.
     deadline: Duration,
+    /// The one place of the heartbeat gate: a heartbeat's frame is written while its task holds it.
+    beat: Arc<Semaphore>,
+    carrying: std::sync::Mutex<Carrying>,
 }
+
+/// The tasks that write for a link.
+#[derive(Default)]
+struct Carrying {
+    tasks: JoinSet<()>,
+    /// Set when the link is shut down: no write is taken after it.
+    closed: bool,
+}
+
+/// What a task that wrote a frame hands to the caller that waits: the host's answer, which is still
+/// to come, and the guard that settles the action once the answer is read.
+type Written = std::result::Result<(Answering, Settling), WriteError>;
 
 impl SessionLink {
     pub(super) fn new(
@@ -149,6 +182,8 @@ impl SessionLink {
             session: std::sync::Mutex::new(session),
             environment_id,
             deadline,
+            beat: Arc::new(Semaphore::new(1)),
+            carrying: std::sync::Mutex::new(Carrying::default()),
         }
     }
 
@@ -160,16 +195,39 @@ impl SessionLink {
             .expect("the session lock is not poisoned") = session;
     }
 
+    /// Whether the link was shut down.
+    fn is_shut_down(&self) -> bool {
+        self.carrying
+            .lock()
+            .expect("the carrying lock is not poisoned")
+            .closed
+    }
+
+    /// Writes a request and returns the host's answer. A heartbeat is written only while no other
+    /// heartbeat's frame is being written: one that finds the gate taken is not sent.
     async fn write<P, T>(
         &self,
         method: Method,
         action_id: ActionId,
         params: &P,
+        is_beat: bool,
     ) -> std::result::Result<T, WriteError>
     where
         P: serde::Serialize + Sync,
         T: kr_protocol::wire::WireMessage,
     {
+        if self.is_shut_down() {
+            return Err(WriteError::NotSent);
+        }
+        let place = if is_beat {
+            Some(
+                Arc::clone(&self.beat)
+                    .try_acquire_owned()
+                    .map_err(|_| WriteError::NotSent)?,
+            )
+        } else {
+            None
+        };
         let session = Arc::clone(
             &self
                 .session
@@ -188,39 +246,100 @@ impl SessionLink {
             )
             .await
             .map_err(|_| WriteError::NotSent)?;
+        let (handed, hears) = oneshot::channel();
+        {
+            // The check and the spawn are made under one hold of the lock, so that a shutdown
+            // either takes this task with the others or is seen here.
+            let mut carrying = self
+                .carrying
+                .lock()
+                .expect("the carrying lock is not poisoned");
+            if carrying.closed {
+                return Err(WriteError::NotSent);
+            }
+            while carrying.tasks.try_join_next().is_some() {}
+            carrying.tasks.spawn(carry(
+                Arc::clone(&session),
+                composed,
+                action_id,
+                self.deadline,
+                place,
+                handed,
+            ));
+        }
+        // Dropping this wait, as a caller's time-out does, leaves the task writing. A task that
+        // ended without handing anything over was ended with the link, with the request written
+        // or not.
+        let (answering, mut settling) = hears.await.map_err(|_| WriteError::Unknown)??;
+        let answered = answering.await;
         // The device never repeats one of these under the same action, and an action it keeps
         // unsettled is counted against it: it is settled whatever the host answered, and also
         // when a time-out drops this write before the host answers.
-        let mut settling = Settling::new(Arc::clone(&session), action_id);
-        let sent = tokio::time::timeout(self.deadline, async {
-            let sent = session.send(&composed).await;
-            settling.settle().await;
-            sent
-        })
-        .await
-        // Dropped at its deadline: the request may have been written, and no answer came.
-        .map_err(|_| WriteError::Unknown)?;
-        match sent {
+        settling.settle().await;
+        match answered {
             Ok(Settled::Result(value)) => value.to_typed::<T>().map_err(|_| WriteError::Unknown),
             // A receipt shows that the host holds the action, never what became of it.
             Ok(Settled::Receipt(_)) => Err(WriteError::Unknown),
-            Err(error) => Err(match Unopened::of_connection(&session, &error) {
-                // The host refused the connection itself, for its bound or at its admission: the
-                // connection is lost, as it is for every dialer, and the host answered none of
-                // this write. Only a refusal of the request itself is the host's answer to it.
-                Some(_) => WriteError::Unknown,
-                None => match error {
-                    ClientError::Host(error) => WriteError::Refused(error.message),
-                    ClientError::Cbor(_)
-                    | ClientError::NoActionWindow
-                    | ClientError::Misdirected { .. }
-                    | ClientError::StillAccounting
-                    | ClientError::TooManyOutstandingMutations { .. }
-                    | ClientError::TooManyUnresolvedActions { .. } => WriteError::NotSent,
-                    _ => WriteError::Unknown,
-                },
-            }),
+            Err(error) => Err(failure(&session, error)),
         }
+    }
+}
+
+/// Writes the frame of a composed request on a task of the link's own, and hands the host's answer
+/// to the caller that still waits for it. The heartbeat's place, when the write holds it, is given
+/// back when the task ends: the frame is whole, the write failed, or `deadline` passed.
+///
+/// A caller that has gone by the time the frame is whole reads nothing, and the action is not
+/// settled by the guard it would have settled it with, so the task drops the answer, which gives
+/// back its place among the connection's outstanding mutations, and settles the action itself.
+async fn carry(
+    session: Arc<Session>,
+    composed: ComposedMutation,
+    action_id: ActionId,
+    deadline: Duration,
+    place: Option<OwnedSemaphorePermit>,
+    handed: oneshot::Sender<Written>,
+) {
+    let _place = place;
+    // A task that is ended before it settles the action leaves the settling to the guard.
+    let mut settling = Settling::new(Arc::clone(&session), action_id);
+    match tokio::time::timeout(deadline, session.send_whole(&composed)).await {
+        Ok(Ok(answering)) => {
+            if let Err(Ok((answering, mut settling))) = handed.send(Ok((answering, settling))) {
+                drop(answering);
+                settling.settle().await;
+            }
+        }
+        Ok(Err(error)) => {
+            settling.settle().await;
+            let _ = handed.send(Err(failure(&session, error)));
+        }
+        // The frame was not whole at the deadline and was dropped: it may have been written, and
+        // no answer will come.
+        Err(_) => {
+            settling.settle().await;
+            let _ = handed.send(Err(WriteError::Unknown));
+        }
+    }
+}
+
+/// What a write that failed is to its caller.
+fn failure(session: &Session, error: ClientError) -> WriteError {
+    match Unopened::of_connection(session, &error) {
+        // The host refused the connection itself, for its bound or at its admission: the
+        // connection is lost, as it is for every dialer, and the host answered none of this write.
+        // Only a refusal of the request itself is the host's answer to it.
+        Some(_) => WriteError::Unknown,
+        None => match error {
+            ClientError::Host(error) => WriteError::Refused(error.message),
+            ClientError::Cbor(_)
+            | ClientError::NoActionWindow
+            | ClientError::Misdirected { .. }
+            | ClientError::StillAccounting
+            | ClientError::TooManyOutstandingMutations { .. }
+            | ClientError::TooManyUnresolvedActions { .. } => WriteError::NotSent,
+            _ => WriteError::Unknown,
+        },
     }
 }
 
@@ -230,7 +349,10 @@ impl HostLink for SessionLink {
         action_id: ActionId,
         params: &'a VoiceControlParams,
     ) -> LinkFuture<'a, VoiceControlAnswer> {
-        Box::pin(self.write(Method::VoiceControl, action_id, params))
+        // Only a heartbeat is gated: another write is bound by the connection's own limit on
+        // outstanding mutations and by the link's deadline.
+        let is_beat = matches!(params.arm, VoiceControlArm::Heartbeat { .. });
+        Box::pin(self.write(Method::VoiceControl, action_id, params, is_beat))
     }
 
     fn send_context<'a>(
@@ -238,7 +360,23 @@ impl HostLink for SessionLink {
         action_id: ActionId,
         params: &'a VoiceContextSendParams,
     ) -> LinkFuture<'a, VoiceContextSendResult> {
-        Box::pin(self.write(Method::VoiceContextSend, action_id, params))
+        Box::pin(self.write(Method::VoiceContextSend, action_id, params, false))
+    }
+
+    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            let mut tasks = {
+                let mut carrying = self
+                    .carrying
+                    .lock()
+                    .expect("the carrying lock is not poisoned");
+                carrying.closed = true;
+                std::mem::take(&mut carrying.tasks)
+            };
+            // Every task is aborted and its end is awaited: a frame that stands half written is
+            // dropped, which closes the connection, and what a task held is given back.
+            tasks.shutdown().await;
+        })
     }
 }
 
@@ -480,9 +618,12 @@ impl HostControl {
     }
 
     /// Ends the control. Nothing more is told and no heartbeat is sent; the call is ended by the
-    /// stop the owner sends the host.
-    pub(super) fn stop(&self) {
+    /// stop the owner sends the host. Every write the link still carries is ended with it, though
+    /// other clones of the control hold the link, and its end is awaited: a frame that stands half
+    /// written is cut, and the connection closes.
+    pub(super) async fn stop(&self) {
         self.stop.notify_one();
+        self.link.shutdown().await;
     }
 
     async fn ask(

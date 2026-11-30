@@ -77,8 +77,8 @@ use super::host::{
     not_reached_words, revoke_at_host, sent_nothing,
 };
 use super::host_control::{
-    CloseEvidence, CloseWord, ContextQueued, HostControl, HostEnding, HostLimits, HostNews,
-    HostSendError, PollLimits, SessionLink, final_close_word,
+    CloseEvidence, CloseWord, ContextQueued, HostControl, HostEnding, HostLimits, HostLink,
+    HostNews, HostSendError, PollLimits, SessionLink, final_close_word,
 };
 use super::provider;
 use super::view::{DelegationRow, EndedView, HostEnd, OwedView, ProblemKind, VoiceCallState};
@@ -665,7 +665,7 @@ async fn read_the_word_of_a_stopped_control(
     within: Duration,
 ) -> CloseWord {
     if let Some(control) = control {
-        control.stop();
+        control.stop().await;
     }
     collect_close_evidence(draining, within).await;
     CloseWord::of(evidence.get())
@@ -3183,7 +3183,7 @@ impl Owner {
             self.shared.record_service(id, broker, service.as_ref());
         }
         if let Some(control) = self.control.take() {
-            control.stop();
+            control.stop().await;
         }
         self.link = None;
         if let Some(draining) = draining {
@@ -3567,6 +3567,8 @@ pub(super) async fn stop_and_read(
             },
         )
         .await;
+        // The look's own link goes with the look: a request it gave up on ends here.
+        link.shutdown().await;
     }
     Stopped {
         end: asked.end,

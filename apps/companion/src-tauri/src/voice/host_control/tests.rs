@@ -160,7 +160,7 @@ async fn a_heartbeat_goes_at_once_under_a_fresh_action_and_acknowledges_the_news
     // The second beat repeats an item the device already holds: it is told once. The wait ends just
     // after the third beat went.
     tokio::time::sleep_until(Instant::now() + 2 * BEAT + Duration::from_millis(1)).await;
-    control.stop();
+    control.stop().await;
     let seen = script.seen();
     assert!(seen.len() >= 3, "{} heartbeats were sent", seen.len());
     let after: Vec<u64> = seen
@@ -224,7 +224,7 @@ async fn two_heartbeats_in_a_row_that_get_no_answer_are_told_once_and_an_answer_
         next(&mut events).await,
         HostNews::Attached { reattached: true }
     );
-    control.stop();
+    control.stop().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -400,7 +400,7 @@ async fn a_note_a_mute_and_a_question_about_a_delegation_are_written_as_the_arms
     assert!(
         matches!(&arms[3], VoiceControlArm::Heard { delegation_id } if delegation_id.as_str() == "d-1")
     );
-    control.stop();
+    control.stop().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -426,7 +426,7 @@ async fn a_write_the_host_does_not_answer_is_unanswered_after_its_bound_and_one_
         control.note(VoiceNote::NothingWasDone, Some("")).await,
         Err(HostSendError::NotSent)
     );
-    control.stop();
+    control.stop().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -457,7 +457,7 @@ async fn a_context_send_is_queued_with_its_identity_or_refused_with_the_hosts_re
             .await,
         Err(HostSendError::Refused(Some(VoiceHostRefusal::Busy)))
     );
-    control.stop();
+    control.stop().await;
 }
 
 fn poll_limits() -> PollLimits {
@@ -899,7 +899,7 @@ async fn a_heartbeat_that_is_missed_while_its_frame_is_written_is_not_cut() {
         "the connection took no heartbeat after the held one"
     );
     assert_eq!(held.beats().cut, 0);
-    held.control.stop();
+    held.control.stop().await;
 }
 
 /// While one heartbeat's frame is being written no second one is: across three more periods one
@@ -928,7 +928,7 @@ async fn no_second_heartbeat_is_written_while_the_one_before_it_is_still_being_w
         "the same outage was told twice"
     );
     held.connection.release_parked();
-    held.control.stop();
+    held.control.stop().await;
 }
 
 /// A heartbeat that was written whole and is not answered does not stop the next one: each is
@@ -952,7 +952,7 @@ async fn a_beat_whose_answer_is_pending_does_not_stop_the_next_one() {
             "heartbeat {beat} found the book holding more than its own action"
         );
     }
-    held.control.stop();
+    held.control.stop().await;
 }
 
 /// A write the host does not take by the link's deadline is ended at it, and a frame that stands
@@ -983,7 +983,7 @@ async fn a_write_the_host_does_not_take_by_its_deadline_is_ended_with_the_connec
     assert!(book_is_empty, "the write left an action on the book");
     let places_are_back = places_are_free(&held.session, 1).await;
     assert!(places_are_back, "the write kept its place");
-    held.control.stop();
+    held.control.stop().await;
 }
 
 /// The answer to a heartbeat that comes after its time was out is read by nobody, and the next
@@ -1041,7 +1041,7 @@ async fn an_answer_that_comes_after_its_heartbeat_was_missed_is_read_by_the_next
     assert!(book_is_empty, "the beats left an action on the book");
     let places_are_back = places_are_free(&held.session, 2).await;
     assert!(places_are_back, "the beats kept their places");
-    held.control.stop();
+    held.control.stop().await;
 }
 
 /// A write that is still held when the control ends is ended with it, though another clone of the
@@ -1060,7 +1060,7 @@ async fn a_write_still_held_when_the_control_ends_is_ended_with_it() {
         "the write was cut before the control ended"
     );
 
-    held.control.stop();
+    held.control.stop().await;
 
     assert_eq!(
         held.beats().cut,
