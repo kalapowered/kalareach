@@ -302,7 +302,32 @@ where
         .into_iter()
         .map(|argument| argument.as_ref().to_owned())
         .collect();
-    let output = Command::new("git")
+    let output = plain_git(directory, &arguments, &[]);
+    assert!(
+        output.status.success(),
+        "git {arguments:?} in {} failed: {}",
+        directory.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Runs installed Git directly, as [`git_raw`] does, and returns what it did whether or not it
+/// succeeded.
+///
+/// `environment` is added to the fixture's own: a test that needs a variable on the plain Git's
+/// command, and only there, names it here. Standard output is a pipe, so Git pages nothing.
+///
+/// # Panics
+///
+/// Panics when installed Git cannot be started.
+#[must_use]
+pub fn plain_git(
+    directory: &Path,
+    arguments: &[std::ffi::OsString],
+    environment: &[(&str, &OsStr)],
+) -> std::process::Output {
+    Command::new("git")
         .arg("-C")
         .arg(directory)
         .arg("-c")
@@ -317,7 +342,7 @@ where
         // refuses by default. Nothing here reaches a network.
         .arg("-c")
         .arg("protocol.file.allow=always")
-        .args(&arguments)
+        .args(arguments)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -326,15 +351,148 @@ where
         .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
         .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
         .env("LC_ALL", "C")
+        .envs(environment.iter().copied())
         .output()
-        .expect("installed Git runs");
-    assert!(
-        output.status.success(),
-        "git {arguments:?} in {} failed: {}",
-        directory.display(),
-        String::from_utf8_lossy(&output.stderr)
+        .expect("installed Git runs")
+}
+
+/// What a program did on a terminal of its own.
+#[cfg(unix)]
+pub struct TerminalRun {
+    /// Its exit code, or nothing when a signal ended it.
+    pub status: Option<i32>,
+    /// Everything it wrote to the terminal.
+    pub terminal: String,
+    /// Everything it wrote to its standard error.
+    pub stderr: String,
+}
+
+/// Runs a program with a pseudo-terminal as its standard output and nothing on its standard input,
+/// in exactly the environment it is given, and waits for it.
+///
+/// Git starts a pager only when its standard output is a terminal. A test that gives it a pipe
+/// cannot tell a pager that was disabled from one that never had the chance to start, so the
+/// pager cases run Git here.
+///
+/// # Panics
+///
+/// Panics when the terminal cannot be made, when the program cannot be started, and when it has not
+/// ended within a minute (it is then ended, being the one thing this function started).
+#[cfg(unix)]
+#[must_use]
+pub fn run_on_a_terminal(
+    program: &Path,
+    directory: &Path,
+    arguments: &[std::ffi::OsString],
+    environment: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> TerminalRun {
+    use std::io::Read as _;
+    use std::os::unix::ffi::OsStringExt as _;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    use rustix::fs::{Mode, OFlags};
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+
+    let master =
+        openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a pseudo-terminal can be opened");
+    grantpt(&master).expect("the terminal's other end is granted");
+    unlockpt(&master).expect("the terminal's other end is unlocked");
+    let name = PathBuf::from(std::ffi::OsString::from_vec(
+        ptsname(&master, Vec::new())
+            .expect("the terminal has a name")
+            .into_bytes(),
+    ));
+    let slave = rustix::fs::open(
+        &name,
+        OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .expect("the terminal's other end opens");
+    let mut child = {
+        // The command holds the terminal's other end until it is dropped, and the terminal reports
+        // its end only once nobody holds that end open, so the command goes at the end of this block.
+        let mut command = Command::new(program);
+        command
+            .current_dir(directory)
+            .args(arguments)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(slave))
+            .stderr(Stdio::piped());
+        for (name, value) in environment {
+            command.env(name, value);
+        }
+        command.spawn().expect("the program starts")
+    };
+    let mut terminal = std::fs::File::from(master);
+    let written = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        loop {
+            match terminal.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                // Linux answers a read of a terminal whose other end has gone with an error.
+                Err(_) => break,
+            }
+        }
+        bytes
+    });
+    let mut errors = child.stderr.take().expect("standard error is a pipe");
+    let complained = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = errors.read_to_end(&mut bytes);
+        bytes
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait().expect("the program can be waited on") {
+            Some(status) => break status,
+            None if started.elapsed() > Duration::from_secs(60) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{} did not end within a minute", program.display());
+            }
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    TerminalRun {
+        status: status.code(),
+        terminal: String::from_utf8_lossy(&written.join().expect("the terminal was read"))
+            .into_owned(),
+        stderr: String::from_utf8_lossy(&complained.join().expect("standard error was read"))
+            .into_owned(),
+    }
+}
+
+/// Runs installed Git on a terminal of its own, as [`plain_git`] runs it on a pipe.
+///
+/// # Panics
+///
+/// Panics as [`run_on_a_terminal`] does.
+#[cfg(unix)]
+#[must_use]
+pub fn plain_git_on_a_terminal(
+    directory: &Path,
+    arguments: &[&str],
+    environment: &[(&str, &OsStr)],
+) -> TerminalRun {
+    let mut variables: Vec<(std::ffi::OsString, std::ffi::OsString)> = vec![
+        ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        ("GIT_CONFIG_SYSTEM".into(), "/dev/null".into()),
+        ("LC_ALL".into(), "C".into()),
+    ];
+    variables.extend(
+        environment
+            .iter()
+            .map(|(name, value)| ((*name).into(), (*value).to_owned())),
     );
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    let arguments: Vec<std::ffi::OsString> = arguments.iter().map(Into::into).collect();
+    run_on_a_terminal(Path::new("git"), directory, &arguments, &variables)
 }
 
 /// Replaces a directory by a copy of it, which is another object with the same contents.
@@ -494,6 +652,8 @@ pub struct Planted {
     pub path: PathBuf,
     /// Where a helper that ran would write.
     pub sentinels: PathBuf,
+    /// The marker program every planted entry invokes, which a test can plant further entries with.
+    pub marker: PathBuf,
     /// The configuration keys that were planted and must be neutralised.
     pub neutralised: Vec<String>,
 }
@@ -609,6 +769,7 @@ pub fn planted_repository(parent: &Path, name: &str, include_refused: bool) -> P
     Planted {
         path,
         sentinels,
+        marker,
         neutralised,
     }
 }
