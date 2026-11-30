@@ -4,9 +4,11 @@
 //! launches the Codex stand-in as the terminal, which runs through the gateway with a server of its
 //! own. It then reads what the product printed, handed out, passed as arguments or told a client of
 //! that launch, and looks for the launch's credential in it. The stand-in is built by the workspace
-//! (`cargo build -p kr-codex-stand-in` for a package-scoped run). The cases read the arguments of
-//! the processes the launch started and end them at the end, so they run inside the process
-//! namespace the suite's runner gives, not directly on a developer's machine.
+//! (`cargo build -p kr-codex-stand-in` for a package-scoped run). A case reads the arguments (and,
+//! on Linux, the environment) of the processes the launch started, each by its process number and
+//! never from a listing of every process, and the launch's processes are ended when the case ends.
+//! A runner that gives the suite a process namespace of its own keeps that to the suite's own
+//! processes; a runner without one has the same reads.
 
 #![cfg(unix)]
 
@@ -18,6 +20,8 @@ use std::path::{Path, PathBuf};
 use common::LIVENESS;
 use common::credential::LaunchCredential;
 use common::gateway::{COMMAND, Gateway, Launched, directory_of, eventually};
+use common::session::session;
+use kr_protocol::ids::ApplicationInstanceId;
 use kr_protocol::root::CommandBackend;
 
 /// A launch that is up: the terminal has run its turn through the gateway and stays connected, and
@@ -26,12 +30,20 @@ struct Up {
     launched: Launched,
     answer: CommandBackend,
     credential: LaunchCredential,
+    /// The folder of the record that lists what the worker's own places created for this launch.
+    created: PathBuf,
     // Declared last: the shell's backends end what is left once the launch has let go.
     shell: Gateway,
 }
 
 fn up() -> Up {
     let shell = Gateway::new();
+    let created = shell.placed.host.root().join("created");
+    std::fs::create_dir(&created).expect("the folder of the creation record");
+    shell
+        .runtime
+        .block_on(async { kr_ipc::testing::created::begin(&created) })
+        .expect("the creation record begins on the shell's runtime");
     let answer = shell
         .establish(&["codex"])
         .expect("a backend is established");
@@ -50,6 +62,7 @@ fn up() -> Up {
         launched,
         answer,
         credential,
+        created,
         shell,
     }
 }
@@ -81,8 +94,9 @@ fn arguments_of(pid: u64) -> String {
 }
 
 /// KR-REQ-12.14: no address the listener publishes has a network form, and its socket and the
-/// folder it is in are private. With two standing cases for the entry side, this is the evidence
-/// that the listener is never exposed through iroh.
+/// folder it is in are private. This is the part of the evidence that the listener is never
+/// exposed through iroh that the published addresses and the file modes show; the rest is argued
+/// below.
 ///
 /// What this shows, of a launch that a backend established the way a session does: the endpoint
 /// the launch record and the registration name, and the gateway socket the launch record names for
@@ -91,10 +105,12 @@ fn arguments_of(pid: u64) -> String {
 /// The registration and the launch record name one endpoint. The only URL among the three is the
 /// terminal's, and its scheme is `unix` with no host, user, query or fragment. None of them has a
 /// host name, a port or a relay address. The entry side is not shown here; two standing cases of
-/// the worker's tests show it: `kr_req_12_14_the_transport_runs_over_an_endpoint_this_host_bound`
-/// reads the peer of an accepted connection from the kernel, and
+/// the worker's tests show part of it: `kr_req_12_14_the_transport_runs_over_an_endpoint_this_host_bound`
+/// reads the peer of an accepted connection from the kernel (the transport in its name is the
+/// bridge's link over the local endpoint, not the network transport), and
 /// `kr_req_12_14_the_address_is_private_browsers_are_refused_and_nothing_printed_carries_a_credential`
-/// refuses an address that something other than this machine could reach.
+/// refuses an address that something other than this machine could reach (an address, not a
+/// connected peer).
 ///
 /// What is argued and not shown: that no code joins the transport and the listener. The
 /// transport hands a peer only typed control frames and data streams, and the listener's one
@@ -178,10 +194,9 @@ fn kr_req_12_14_no_published_address_has_a_network_form_and_the_socket_and_folde
 /// record the backend keeps, the answer the shell is given (variables and all), what the terminal
 /// printed, and the name of every entry in the launch's folder. The credential is searched for in
 /// each as the text the credential file holds and in five other forms of the same bytes. The
-/// control for the search is each form planted in a text of its own. The launch's credential file
-/// is read too, and is found to hold it, so the search reads where the credential is. Every `://`
-/// in what is read is a URL, and each is the terminal's `unix` address: an empty authority, and no
-/// `@`, `?` or `#`.
+/// control for the search is each form planted in a text of its own. Every `://` in what is read
+/// is checked for a shape: the scheme `unix`, an empty authority, and no `@`, `?` or `#`; the case
+/// does not check that each URL is the terminal's own address.
 #[test]
 fn kr_req_12_14_no_registration_record_or_address_a_launch_publishes_carries_its_credential() {
     let up = up();
@@ -193,12 +208,6 @@ fn kr_req_12_14_no_registration_record_or_address_a_launch_publishes_carries_its
         );
     }
     let directory = up.directory();
-    let credential_file = std::fs::read(directory.join("credential")).expect("the credential file");
-    assert_eq!(
-        up.credential.found_in(&credential_file),
-        Some("hexadecimal"),
-        "the control: the credential is in the one file that holds it"
-    );
     let names: Vec<String> = std::fs::read_dir(&directory)
         .expect("the launch's folder")
         .map(|entry| {
@@ -254,16 +263,51 @@ fn kr_req_12_14_no_registration_record_or_address_a_launch_publishes_carries_its
     assert!(urls >= 1, "the terminal's URL was among what was read");
 }
 
-/// KR-REQ-12.14: the credential is in no argument of a process a launch starts.
+/// The environment of one process, as `(name, value)` pairs, from the process's own record in
+/// `/proc`. The cases that read it print a variable's name and never its value.
+#[cfg(target_os = "linux")]
+fn environment_of(pid: u64) -> Vec<(String, Vec<u8>)> {
+    std::fs::read(format!("/proc/{pid}/environ"))
+        .expect("the process's environment is readable")
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let at = entry
+                .iter()
+                .position(|byte| *byte == b'=')
+                .unwrap_or(entry.len());
+            (
+                String::from_utf8_lossy(&entry[..at]).into_owned(),
+                entry.get(at + 1..).unwrap_or_default().to_vec(),
+            )
+        })
+        .collect()
+}
+
+/// KR-REQ-12.14: the credential is in no argument of the terminal, the server or what the server
+/// started, as they stand at one moment, in no variable of the terminal's or the server's
+/// environment on Linux, and in no word of the record of what the worker's places of creation
+/// made.
 ///
-/// The processes are the terminal, which the launcher became; the server the backend started for
-/// it; and what the server started. Each one's arguments are read from the process listing, asked
-/// for that one process by its number, and the credential is searched for in all its forms. The
-/// control for the reading is the terminal's own arguments, which hold the terminal's address as
-/// the product passes it, where a credential in a URL would be, and the server's, which hold the
-/// server's own mode. The control for the search is each form planted in a text of its own.
+/// What is read, of a launch that is up: the arguments of the terminal, which the launcher
+/// became; of the one server the backend started for it; and of each process the session records
+/// below the server, each from the process listing, asked for that one process by its number. On
+/// Linux, the environment of the terminal and of the server, from each process's own record in
+/// `/proc`; a failed assertion names the variable and never prints a value. And the record of
+/// creations that the worker's places of creation (the server's start, the backend's probe)
+/// write before they make a process, which holds what ended before the case reads. The credential
+/// is searched for in all its forms. The control for the reading is the terminal's own arguments,
+/// which hold the terminal's address as the product passes it, where a credential in a URL would
+/// be, the server's, which hold the server's own mode, the terminal's environment, which holds
+/// what the shell exported, and the creation record, which holds the server's start. The control
+/// for the search is each form planted in a text of its own.
+///
+/// Not read: the launcher's arguments before it became the terminal (the shell's answer sets
+/// them, and the case for the addresses reads that answer), a process the terminal starts (the
+/// stand-in starts none), a process that ended without a record of its creation, an environment
+/// where there is no `/proc`, and a file name outside the launch's folder.
 #[test]
-fn kr_req_12_14_the_credential_is_in_no_argument_of_a_process_the_launch_started() {
+fn kr_req_12_14_the_credential_is_in_no_argument_of_the_terminal_the_server_or_what_it_started() {
     let up = up();
     for (form, planted) in up.credential.planted() {
         assert_eq!(
@@ -272,7 +316,8 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_a_process_the_launch_started
             "the search finds the {form} form of a credential"
         );
     }
-    let terminal = arguments_of(u64::from(up.launched.child.id()));
+    let terminal_process = u64::from(up.launched.child.id());
+    let terminal = arguments_of(terminal_process);
     let gateway = format!("unix://{}", up.directory().join("gw.sock").display());
     assert!(
         terminal.contains("--remote") && terminal.contains(&gateway),
@@ -280,7 +325,8 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_a_process_the_launch_started
     );
     let servers = up.shell.servers();
     assert_eq!(servers.len(), 1, "{servers:?}");
-    let server = arguments_of(servers[0].pid.get());
+    let server_process = servers[0].pid.get();
+    let server = arguments_of(server_process);
     assert!(
         server.contains("app-server"),
         "the reading is of the server: {server:?}"
@@ -300,8 +346,58 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_a_process_the_launch_started
         assert_eq!(
             up.credential.found_in(arguments.as_bytes()),
             None,
-            "the arguments of {what} carry the credential: {arguments:?}"
+            "the arguments of {what} carry the credential"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let exported = &up.answer.environment[0];
+        for (what, process) in [
+            ("the terminal", terminal_process),
+            ("the server", server_process),
+        ] {
+            let environment = environment_of(process);
+            if what == "the terminal" {
+                assert!(
+                    environment.iter().any(|(name, value)| {
+                        *name == exported.name && value.as_slice() == exported.value.as_bytes()
+                    }),
+                    "the control: the environment of {what} holds {} as the shell exported it",
+                    exported.name
+                );
+            } else {
+                assert!(
+                    !environment.is_empty(),
+                    "the control: the environment of {what} was read"
+                );
+            }
+            for (name, value) in &environment {
+                assert!(
+                    up.credential.found_in(value).is_none(),
+                    "the variable {name} of the environment of {what} holds the credential"
+                );
+            }
+        }
+    }
+
+    let created = kr_ipc::testing::created::read(&up.created).expect("the creation record");
+    assert!(
+        created.iter().any(|line| line.what == "backend"),
+        "the control: the creation record holds the server's start: {:?}",
+        created.iter().map(|line| &line.what).collect::<Vec<_>>()
+    );
+    for line in &created {
+        for (position, word) in std::iter::once(&line.program)
+            .chain(&line.arguments)
+            .enumerate()
+        {
+            assert!(
+                up.credential.found_in(word.as_bytes()).is_none(),
+                "word {position} of a creation of {:?} carries the credential",
+                line.what
+            );
+        }
     }
 }
 
@@ -348,16 +444,102 @@ fn told_until(
     (told, announced)
 }
 
-/// KR-REQ-12.14: the credential is in no record a client is told of a launch.
+/// What a paired device pulls of one instance while it is up, as the worker's methods answer it:
+/// the answers of `agent.snapshot`, `agent.capabilities`, `agent.commands`,
+/// `agent.approval.inspect` (for each pending resource, and for one the broker does not hold, whose
+/// refusal is the answer) and `agent.instances`. Each is made with the broker's own function that
+/// serves the method, and the answer is serialised as the JSON it travels as (a refusal as its
+/// debug text). What the service adds around an answer, its frame, is not read.
+fn pulled(shell: &Gateway, instance: ApplicationInstanceId) -> Vec<(&'static str, Vec<u8>)> {
+    use kr_protocol::agent::{
+        AgentApprovalInspectParams, AgentCapabilitiesParams, AgentCommandsParams,
+        AgentSnapshotParams,
+    };
+    use kr_protocol::ids::PendingResourceId;
+    use kr_protocol::scalars::{Nullable, Uuid};
+    use kr_worker::history_filter::{HistoryFilter, ViewerScope};
+
+    fn json<T: serde::Serialize, E: std::fmt::Debug>(answer: Result<T, E>) -> Vec<u8> {
+        match answer {
+            Ok(answer) => serde_json::to_vec(&answer).expect("an answer is JSON"),
+            Err(refusal) => format!("{refusal:?}").into_bytes(),
+        }
+    }
+
+    let subject = || kr_worker::broker::subject(session(), instance);
+    let filter = HistoryFilter::new(ViewerScope::owner());
+    let broker = &shell.broker;
+    let snapshot = broker.agent_snapshot(
+        &AgentSnapshotParams {
+            subject: subject(),
+            from_node: Nullable::null(),
+        },
+        &filter,
+        kr_protocol::limits::MAX_CONTROL_FRAME_LEN,
+    );
+    let capabilities = broker.agent_capabilities(&AgentCapabilitiesParams { subject: subject() });
+    let commands = broker.agent_commands(&AgentCommandsParams { subject: subject() });
+    assert!(
+        snapshot.is_ok() && capabilities.is_ok() && commands.is_ok(),
+        "the control: the worker answers the three methods for a running instance"
+    );
+    let mut pulled = vec![
+        ("the answer to agent.snapshot", json(snapshot)),
+        ("the answer to agent.capabilities", json(capabilities)),
+        ("the answer to agent.commands", json(commands)),
+    ];
+    let mut pending: Vec<PendingResourceId> = broker
+        .pending_resources()
+        .iter()
+        .map(|resource| resource.resource_id)
+        .collect();
+    let absent = PendingResourceId::new(Uuid::from_bytes([0xab; 16]));
+    pending.push(absent);
+    for resource_id in pending {
+        let inspected = broker.inspect_approval(
+            &AgentApprovalInspectParams {
+                subject: subject(),
+                resource_id,
+            },
+            &filter,
+        );
+        assert!(
+            resource_id != absent || inspected.is_err(),
+            "the control: a resource the broker does not hold is refused"
+        );
+        pulled.push(("the answer to agent.approval.inspect", json(inspected)));
+    }
+    let instances = shell.view.runtime.session().agent_instances();
+    assert!(
+        instances
+            .instances
+            .iter()
+            .any(|listed| listed.application_instance_id == instance),
+        "the control: the list of instances holds the running one"
+    );
+    pulled.push((
+        "the answer to agent.instances",
+        serde_json::to_vec(&instances).expect("the list is JSON"),
+    ));
+    pulled
+}
+
+/// KR-REQ-12.14: the credential is in no record a client is told of a launch, and in no answer a
+/// paired device pulls of it.
 ///
-/// What is read, from the launch's start to the end of its instance: every delivery the session's
-/// view is sent, which is what the worker tells an attached client (the instance announcements as
-/// the JSON they travel as, the resource events, any terminal output); and, while the launch is
-/// up, the launch profile the broker holds for the instance (as JSON), the instance's binding, the
-/// live bindings, the pending resources and the resource snapshot. The credential is searched for
-/// in all its forms. The control for the search is each form planted in a text of its own, and the
-/// control for the reading is that the view was told the instance began and ended and the profile
-/// names the arguments the program ran, which hold the terminal's address.
+/// What is read: every delivery the session's view is sent from the launch's start to the end of
+/// its instance, which is what the session tells an attached view (the instance announcements as
+/// the JSON they travel as, the resource events, any other delivery as its debug text, and the
+/// output the session streams, which this launch's terminal does not write: its output is read by
+/// the case for the addresses, from the file the harness keeps); the answers a paired device pulls
+/// while the launch is up (`pulled`); and the launch profile the broker holds for the instance (as
+/// JSON), the instance's binding, the live bindings, the pending resources and the resource
+/// snapshot. The credential is searched for in all its forms. The control for the search is each
+/// form planted in a text of its own, and the control for the reading is that the view was told the
+/// instance began and ended, each pulled method answers, and the profile names the arguments the
+/// program ran, which hold the terminal's address. Not read: the frames the worker's service
+/// writes around these answers, what the controller sends over the transport, the controller's
+/// attention and push items, and anything on Windows, where no gateway runs.
 #[test]
 fn kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_launch() {
     let mut up = up();
@@ -408,6 +590,7 @@ fn kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_launch() {
             format!("{:?}", up.shell.broker.resource_snapshot()).into_bytes(),
         ),
     ];
+    held.extend(pulled(&up.shell, instance));
 
     let _ = up.launched.child.kill();
     let _ = up.launched.ends();

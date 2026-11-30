@@ -1,8 +1,10 @@
-//! A launch's credential, in every form it could take in something that was written out.
+//! A launch's credential, in six forms that it could take in something that was written out.
 //!
 //! The launch keeps its private exchange in an owner-only file as 64 hexadecimal characters. A
 //! case that looks for it in what the product prints, hands out or tells a client looks for the
-//! text as it stands and for the other forms a careless copy would make of the same 32 bytes.
+//! text as it stands and for five other forms of the same 32 bytes: upper-case hexadecimal,
+//! padded base64, unpadded base64url, the raw bytes and a list of their values in decimal. A form
+//! not in that list (a split, a reversed or an encrypted copy) is not searched for.
 
 use std::path::Path;
 
