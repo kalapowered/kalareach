@@ -43,8 +43,8 @@ use kr_client::Shown;
 use kr_client::pairing::checkpoint::{Held, PairedCheckpoints, SnapshotCause};
 use kr_client::recovery::{
     AccountSource, BundleStore, Candidate, CandidateState, FilesRestore, HostBackups, HostCover,
-    Left, LocalSettings, LostWrite, RecoveryError, RestoreError, RestoreSource, cover_host_archive,
-    fresh_locator, qr_payload, render_kit,
+    Left, LocalSettings, LostWrite, PairingStanding, RecoveryError, RestoreError, RestoreSource,
+    cover_host_archive, fresh_locator, qr_payload, render_kit,
 };
 use kr_client::services::account::{
     AccountMark, AccountToken, AccountTokenSource, BACKUP_WRITE_SCOPE, SignedInAccount,
@@ -225,6 +225,16 @@ pub enum PairingView {
     Owed,
     /// No paired host is owed an answer for the archive, or this computer holds none.
     None,
+}
+
+impl From<PairingStanding> for PairingView {
+    fn from(standing: PairingStanding) -> Self {
+        match standing {
+            PairingStanding::Held { .. } => Self::Held,
+            PairingStanding::Owed => Self::Owed,
+            PairingStanding::None => Self::None,
+        }
+    }
 }
 
 /// A host as an archive's line names it, as data: the page puts the name into its sentence as text,
@@ -907,15 +917,17 @@ impl Recovery {
         destination: &Path,
         archive: Option<ArchiveId>,
     ) -> Result<ExportSaved> {
-        let (bytes, archive_id, generation) = {
+        let (bytes, archive_id, generation, pairing) = {
             let _step = self.step().await?;
             let (record, source) = self.reading(account)?;
             let kit = self.kit_of(&record)?;
-            let (export, generation) = match archive {
+            // The bundle alone names no archive and reads no checkpoint, so it has no standing.
+            let (export, generation, pairing) = match archive {
                 None => (
                     FilesRestore::export_bundle(kit, source)
                         .await
                         .map_err(said_by_restore)?,
+                    None,
                     None,
                 ),
                 Some(archive) => {
@@ -924,9 +936,11 @@ impl Recovery {
                         .await
                         .map_err(said_by_restore)?;
                     let generation = prepared.plan().generation.get().to_string();
+                    let pairing = PairingView::from(prepared.plan().pairing);
                     (
                         prepared.export().await.map_err(said_by_restore)?,
                         Some(generation),
+                        Some(pairing),
                     )
                 }
             };
@@ -935,6 +949,7 @@ impl Recovery {
                 bytes,
                 archive.map(|archive| archive.to_string()),
                 generation,
+                pairing,
             )
         };
         let written = bytes.len() as u64;
@@ -953,7 +968,7 @@ impl Recovery {
             archive_id,
             generation,
             bytes: written,
-            pairing: Some(PairingView::None),
+            pairing,
         })
     }
 
@@ -1394,7 +1409,8 @@ fn said(error: RecoveryError) -> CommandError {
 /// endpoint and name: a host that holds an archive back is found there by its endpoint, and a host
 /// that is not there is still named by its mark.
 fn archive_view(candidate: Candidate, listed: &[(EndpointKey, Option<String>)]) -> ArchiveView {
-    match candidate.newest {
+    let pairing = PairingView::from(candidate.pairing);
+    let view = match candidate.newest {
         CandidateState::Newest(newest) => ArchiveView {
             archive_id: candidate.archive_id.to_string(),
             generation: Some(newest.generation.get().to_string()),
@@ -1438,7 +1454,8 @@ fn archive_view(candidate: Candidate, listed: &[(EndpointKey, Option<String>)]) 
             checkpoint_generation: Some(generation.get().to_string()),
             ..ArchiveView::withheld(candidate.archive_id, WithheldView::BundleDisagree)
         },
-    }
+    };
+    ArchiveView { pairing, ..view }
 }
 
 /// What a restore's failure is to the person: the service's own when it was the service, and words

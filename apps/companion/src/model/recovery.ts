@@ -206,18 +206,28 @@ export function exportFileName(archive: RecoveryArchive | null): string {
 const COPY_SAVED = 'Offline copy saved. It opens only with the kit.'
 
 /**
+ * What the page says of an archive that no host's checkpoint covers yet: a host this device owns
+ * has not given one, so the device cannot tell whether the service offers an older backup than that
+ * host published.
+ */
+export const OWED_WORDS =
+  'This device does not yet hold a backup checkpoint from a host it owns, because the host has not answered, its answer could not be checked or saved, or the host runs a version that cannot answer. It cannot tell whether the service offers an older backup than that host published, and it asks that host again while the host is in contact.'
+
+/**
  * What the list says under an offered archive whose standing is owed, or null when it says
  * nothing: a withheld archive has its own words, and held and none need none.
  */
 export function describeStanding(archive: RecoveryArchive): string | null {
-  void archive
-  return null
+  return archive.withheld === null && archive.pairing === 'owed' ? OWED_WORDS : null
 }
 
-/** What the page says once an offline copy has been saved, from the standing the copy was made with. */
+/**
+ * What the page says once an offline copy has been saved. The standing is the one the copy was made
+ * with, which the backend read when it made the copy: null is the recovery bundle alone, for which
+ * nothing is read, and `none` is a reading that found no standing; neither has anything to say.
+ */
 export function describeExportSaved(saved: ExportSaved): string {
-  void saved
-  return COPY_SAVED
+  return saved.pairing === 'owed' ? `${COPY_SAVED} ${OWED_WORDS}` : COPY_SAVED
 }
 
 /**
