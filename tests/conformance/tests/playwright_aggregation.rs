@@ -279,3 +279,26 @@ fn a_playwright_test_no_report_names_gets_a_command_without_a_project() {
         Some("KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e 'e2e/forms\\.spec\\.ts:12'")
     );
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
+/// Playwright step whose report names a test in a file that none of its `covers` patterns match is a
+/// problem of the result, as for a step that reads a package's unit tests, and the run does not pass.
+#[test]
+fn a_playwright_step_reporting_a_file_it_does_not_cover_is_a_problem_of_the_result() {
+    use js::Outcome::Passed;
+    let document = assembled(
+        12,
+        "submits",
+        &[ran(
+            playwright_step(&WRAPPER, &["apps/companion/src/**"]),
+            report_of(vec![case(12, "submits", Some("one"), Passed)]),
+        )],
+    );
+    assert_eq!(document.problems.len(), 1, "{:?}", document.problems);
+    let problem = &document.problems[0];
+    assert!(
+        problem.contains("step 1") && problem.contains(FILE) && problem.contains("`covers`"),
+        "{problem}"
+    );
+    assert!(!document.passed());
+}
