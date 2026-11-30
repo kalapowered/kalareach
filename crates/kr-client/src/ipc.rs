@@ -232,7 +232,9 @@ impl IpcTransport {
     /// A frame that is stopped part way is not finished: the connection ends, and the peer reads a
     /// frame that stops short and acts on nothing of it. A bounded write that finds the
     /// connection ended before it took a byte has sent nothing, and says so; an unbounded one
-    /// fails.
+    /// fails. A bounded write that a peer which has gone refused at its first byte, as a Unix
+    /// socket refuses it, has sent nothing and says so too; a Windows named pipe can still take a
+    /// frame for a reader that has only just gone, and that write says that the frame went whole.
     async fn write(
         &self,
         frame: &ControlFrame,
