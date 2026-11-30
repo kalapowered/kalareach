@@ -74,18 +74,11 @@ const NAMED: [(&str, &[Entry]); 4] = [
     ),
     (
         "crates/kr-controller/src/supervision.rs",
-        &[
-            (
-                "launchctl_within",
-                1,
-                "the program the daemon's runner is given, which only that runner starts, after its refusal",
-            ),
-            (
-                "start_job",
-                2,
-                "the program of a worker job's bootstrap and kickstart commands, which go to the daemon's runner",
-            ),
-        ],
+        &[(
+            "",
+            1,
+            "the constant that names the program of every launchd command and question of the daemon, which each use hands to the daemon's runner and to nothing else, after its refusal",
+        )],
     ),
     (
         "crates/kr-worker/src/desktop/platform.rs",
