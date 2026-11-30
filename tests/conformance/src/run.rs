@@ -312,7 +312,7 @@ pub fn execute(step: &Step, number: usize, place: &Place<'_>, packages: &[Packag
                     .or_else(|| unrecorded(&records, &executed.binaries));
             }
         }
-        Reading::Build | Reading::Exit => {}
+        Reading::Build | Reading::Exit | Reading::Playwright { .. } => {}
         Reading::Vitest { .. } => match step.output.as_deref() {
             Some(path) => match vitest::read(Path::new(path), place.root) {
                 Ok(report) => {

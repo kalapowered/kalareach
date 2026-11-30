@@ -67,6 +67,8 @@ pub enum ReadingKind {
     Build,
     /// A package's `test` script, reporting in JSON.
     Vitest,
+    /// A package's end-to-end tests, run by Playwright and reporting in JSON.
+    Playwright,
     /// A phone application's unit tests.
     Lane,
     /// A command whose exit status is all there is to record: a set-up step reads so.
@@ -502,6 +504,19 @@ fn holds_placeholder(text: &str) -> bool {
     ["{evidence}", "{scratch}", "{root}", "{output}"]
         .iter()
         .any(|placeholder| text.contains(placeholder))
+}
+
+/// The files whose tests a step that reads a package's tests covers: the patterns it names, or the
+/// package's own directory.
+fn covered(definition: &StepDef) -> Vec<String> {
+    definition.covers.clone().unwrap_or_else(|| {
+        let directory = definition.package.as_deref().unwrap_or_default();
+        vec![if directory == "." {
+            "**".to_owned()
+        } else {
+            format!("{directory}/**")
+        }]
+    })
 }
 
 /// The step's output with its placeholders given their values.
@@ -1546,10 +1561,12 @@ impl Plan {
                         Reading::Build => ReadingKind::Build,
                         Reading::Exit => ReadingKind::Exit,
                         Reading::Vitest { .. } => ReadingKind::Vitest,
+                        Reading::Playwright { .. } => ReadingKind::Playwright,
                         Reading::Lane(_) => ReadingKind::Lane,
                     },
                     package: match &step.reading {
-                        Reading::Vitest { directory, .. } => Some(directory.clone()),
+                        Reading::Vitest { directory, .. }
+                        | Reading::Playwright { directory, .. } => Some(directory.clone()),
                         _ => None,
                     },
                     config: match &step.reading {
@@ -1557,7 +1574,9 @@ impl Plan {
                         _ => None,
                     },
                     covers: match &step.reading {
-                        Reading::Vitest { covers, .. } => Some(covers.clone()),
+                        Reading::Vitest { covers, .. } | Reading::Playwright { covers, .. } => {
+                            Some(covers.clone())
+                        }
                         _ => None,
                     },
                     lane: match step.reading {
@@ -1657,14 +1676,11 @@ impl Plan {
                         ReadingKind::Vitest => Reading::Vitest {
                             directory: definition.package.clone().unwrap_or_default(),
                             config: definition.config.clone(),
-                            covers: definition.covers.clone().unwrap_or_else(|| {
-                                let directory = definition.package.as_deref().unwrap_or_default();
-                                vec![if directory == "." {
-                                    "**".to_owned()
-                                } else {
-                                    format!("{directory}/**")
-                                }]
-                            }),
+                            covers: covered(definition),
+                        },
+                        ReadingKind::Playwright => Reading::Playwright {
+                            directory: definition.package.clone().unwrap_or_default(),
+                            covers: covered(definition),
                         },
                         ReadingKind::Lane => Reading::Lane(definition.lane.unwrap_or(Tests::Junit)),
                     },

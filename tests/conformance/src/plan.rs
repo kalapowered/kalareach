@@ -80,6 +80,14 @@ pub enum Reading {
         /// runs.
         covers: Vec<String>,
     },
+    /// A package's end-to-end tests, run by Playwright and reported to the step's output, a JSON
+    /// file, for the package in the directory named.
+    Playwright {
+        /// The package's directory, relative to the repository.
+        directory: String,
+        /// The files, as patterns relative to the repository, whose tests the step runs.
+        covers: Vec<String>,
+    },
     /// A phone application's unit tests, which the step's script runs and leaves the results of at
     /// the step's output.
     Lane(Tests),
