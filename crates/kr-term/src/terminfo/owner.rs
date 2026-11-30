@@ -16,9 +16,10 @@
 //!   itself;
 //! - the data entry `acsc` is a table, owned by the line-drawing set that `smacs` designates, which
 //!   the grid library draws. The examination designates the set on a fresh engine, sends the second
-//!   character of each pair (the first is the curses name, and in this database the two are the
-//!   same) and reads the glyph that was drawn. A pair is supported when the glyph is one glyph that
-//!   is not the character itself.
+//!   character of each pair, which is what the terminal is sent, and reads the glyph that was drawn.
+//!   The first character of a pair is the curses name an application asks for, and the set draws the
+//!   name's glyph when that character is sent. A pair is supported when the two glyphs are the same
+//!   and are one glyph that is not the character itself.
 //!
 //! A name that no rule knows is reported as not examined, never as covered.
 
@@ -292,7 +293,9 @@ fn report(query: &str, setup: &str, expansion: Vec<u8>) -> Option<Examination> {
 /// Terminfo spells this entry the way a program matches the reply, not as a program that prints
 /// it: it never pushes a parameter, so `expand` would print zeros. `%d` stands for the next number
 /// of the position, and `%i` says that the numbers count from zero while the reply counts from one.
-/// Any other directive is not a pattern this examination knows, and gives `None`.
+/// The pattern has to stand for both numbers: a literal reply, or a pattern with one coordinate
+/// fixed, would equal the reply at the examined position and at no other. A pattern with another
+/// number of slots, or any other directive, is not one this examination knows, and gives `None`.
 fn position_pattern(pattern: &str, position: [i32; 2]) -> Option<Vec<u8>> {
     let mut numbers = position.iter().map(|from_one| from_one - 1);
     let mut offset = 0;
@@ -310,7 +313,8 @@ fn position_pattern(pattern: &str, position: [i32; 2]) -> Option<Vec<u8>> {
             _ => return None,
         }
     }
-    Some(filled)
+    // Both numbers were used. A number left over is a coordinate that the pattern fixes.
+    numbers.next().is_none().then_some(filled)
 }
 
 /// The one reply a fresh engine writes to `query`, after `setup` has been fed to it.
@@ -337,10 +341,13 @@ fn table(cap: &StringCapability) -> Option<Examination> {
     let mut equal = pairs.remainder().is_empty();
     let mut glyphs = Vec::new();
     for pair in pairs {
-        // The first character is the curses name; the second is what an application sends.
-        let sent = pair[1];
+        // The first character is the curses name an application asks for, and the set draws the
+        // glyph that the name stands for when that character is sent. The second is what the
+        // terminal is sent, so its glyph has to be the name's.
+        let (name, sent) = (pair[0], pair[1]);
         let glyph = drawn(&designation, sent)?;
-        equal &= is_one_drawn_glyph(&glyph, sent);
+        let expected = drawn(&designation, name)?;
+        equal &= glyph == expected && is_one_drawn_glyph(&glyph, sent);
         glyphs.push((sent, glyph));
     }
     Some(Examination {
