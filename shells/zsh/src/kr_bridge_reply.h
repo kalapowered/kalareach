@@ -1,7 +1,7 @@
 /*
  * What a host writes into a terminal in answer to a question an application asked it.
  *
- * Copyright (c) Kala Powered.
+ * Copyright (c) 2026, KalaReach contributors.
  *
  * This file is added to Zsh by the KalaReach reader patch set and is distributed under the Zsh
  * licence that governs the rest of the package; see shells/zsh/LICENSE.

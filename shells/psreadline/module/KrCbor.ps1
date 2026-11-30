@@ -1,6 +1,6 @@
 # Canonical KR-CBOR-1, as the bridge endpoint carries it.
 #
-# Copyright (c) Kala Powered. Distributed under the BSD 3-Clause Licence in the repository root.
+# Copyright (c) 2026, KalaReach contributors. Distributed under the BSD 3-Clause Licence in the repository root.
 #
 # The worker decodes strictly and re-encodes what it decoded, byte for byte, so anything written
 # here has to be canonical: definite lengths, the shortest integer form, and map keys in canonical

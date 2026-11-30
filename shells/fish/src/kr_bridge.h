@@ -1,7 +1,7 @@
 /*
  * The KalaReach root-editor bridge: the interface between the patched reader and the bridge core.
  *
- * Copyright (c) Kala Powered.
+ * Copyright (c) 2026, KalaReach contributors.
  *
  * This file is added to fish by the KalaReach reader patch set and is
  * distributed under the GNU General Public Licence, version 2, that governs the rest of

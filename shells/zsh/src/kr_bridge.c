@@ -2,7 +2,7 @@
  * The KalaReach root-editor bridge: the endpoint, the frames and every decision the contract puts
  * on the reader's side.
  *
- * Copyright (c) Kala Powered.
+ * Copyright (c) 2026, KalaReach contributors.
  *
  * This file is added to Zsh by the KalaReach reader patch set and is distributed under the Zsh
  * licence that governs the rest of the package; see shells/zsh/LICENSE.

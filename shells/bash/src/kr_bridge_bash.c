@@ -1,7 +1,7 @@
 /*
  * The shell half of the KalaReach root-editor bridge: the parts only Bash itself can do.
  *
- * Copyright (c) Kala Powered.
+ * Copyright (c) 2026, KalaReach contributors.
  *
  * This file is added to GNU Bash by the KalaReach reader patch set and is distributed under the
  * GNU General Public Licence, version 3 or later, that governs the rest of the package; see

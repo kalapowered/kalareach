@@ -1,7 +1,7 @@
 This file is kr_bridge.def, from which is created kr_bridge.c.
 It implements the builtin "kr-bridge" in Bash.
 
-Copyright (c) Kala Powered.
+Copyright (c) 2026, KalaReach contributors.
 
 This file is added to GNU Bash by the KalaReach reader patch set.
 

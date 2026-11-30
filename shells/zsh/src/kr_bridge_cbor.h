@@ -1,7 +1,7 @@
 /*
  * The KR-CBOR-1 encoder and the bounded decoder the bridge frames use.
  *
- * Copyright (c) Kala Powered.
+ * Copyright (c) 2026, KalaReach contributors.
  *
  * This file is added to Zsh by the KalaReach reader patch set and is distributed under the Zsh
  * licence that governs the rest of the package; see shells/zsh/LICENSE.

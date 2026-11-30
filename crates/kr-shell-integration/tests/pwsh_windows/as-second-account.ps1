@@ -1,6 +1,6 @@
 # Holds a named pipe as a second local account, for the bridge client's account check.
 #
-# Copyright (c) Kala Powered. Distributed under the BSD 3-Clause Licence in the repository root.
+# Copyright (c) 2026, KalaReach contributors. Distributed under the BSD 3-Clause Licence in the repository root.
 #
 # The endpoint namespace is shared by every account, so a pipe another account created first can sit
 # at the name a worker exported. This script makes one: it creates the pipe under a real logon token

@@ -1,6 +1,6 @@
 # Reports the impersonation level the bridge client grants the server it reaches.
 #
-# Copyright (c) Kala Powered. Distributed under the BSD 3-Clause Licence in the repository root.
+# Copyright (c) 2026, KalaReach contributors. Distributed under the BSD 3-Clause Licence in the repository root.
 #
 # It creates a pipe owned by this account and listing no other, as a worker's pipe is, waits for one
 # client, reads the first byte the client sends and then reads the client's token from the

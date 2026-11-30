@@ -1,6 +1,6 @@
 # Drives the PSReadLine package's bridge client against a worker endpoint, without the editor.
 #
-# Copyright (c) Kala Powered. Distributed under the BSD 3-Clause Licence in the repository root.
+# Copyright (c) 2026, KalaReach contributors. Distributed under the BSD 3-Clause Licence in the repository root.
 #
 # The module's endpoint, framing and handshake live in KrBridge.ps1 and are what this exercises:
 # it connects to the address the worker exported, sends the hello with the proof over the bootstrap

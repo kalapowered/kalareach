@@ -1,6 +1,6 @@
 //! The fish half of the KalaReach root-editor bridge.
 //!
-//! Copyright (c) Kala Powered.
+//! Copyright (c) 2026, KalaReach contributors.
 //!
 //! This file is added to fish by the KalaReach reader patch set and is
 //! distributed under the GNU General Public Licence, version 2, that governs the rest of

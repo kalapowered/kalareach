@@ -1,7 +1,7 @@
 /*
  * The ZLE half of the KalaReach root-editor bridge.
  *
- * Copyright (c) Kala Powered.
+ * Copyright (c) 2026, KalaReach contributors.
  *
  * This file is added to Zsh by the KalaReach reader patch set and is distributed under the Zsh
  * licence that governs the rest of the package; see shells/zsh/LICENSE.

@@ -1,6 +1,6 @@
 # The root-editor bridge: the endpoint, the handshake, the reader's events and its mailbox.
 #
-# Copyright (c) Kala Powered. Distributed under the BSD 3-Clause Licence in the repository root.
+# Copyright (c) 2026, KalaReach contributors. Distributed under the BSD 3-Clause Licence in the repository root.
 #
 # The contract is the same one every managed package answers; what is particular here is the
 # mechanism. This reader has no patch behind it and no asynchronous editing method of its own, so

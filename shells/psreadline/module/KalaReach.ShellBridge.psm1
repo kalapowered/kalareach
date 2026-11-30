@@ -1,6 +1,6 @@
 # The KalaReach root-editor bridge for PowerShell, bound into the installed PSReadLine.
 #
-# Copyright (c) Kala Powered. Distributed under the BSD 3-Clause Licence in the repository root.
+# Copyright (c) 2026, KalaReach contributors. Distributed under the BSD 3-Clause Licence in the repository root.
 #
 # This package rebuilds no shell. PSReadLine is the line editor the person already has, and this
 # module binds into it: it wraps the host's read-line entry point for the reader's own boundaries,

@@ -1,7 +1,7 @@
 /*
  * What the patched Readline reader calls, and what it exposes to the bridge core.
  *
- * Copyright (c) Kala Powered.
+ * Copyright (c) 2026, KalaReach contributors.
  *
  * This file is added to GNU Bash's bundled Readline by the KalaReach reader patch set and is
  * distributed under the GNU General Public Licence, version 3 or later, that governs the rest of

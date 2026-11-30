@@ -1,6 +1,6 @@
 # Builds the line a launch installs for an argument vector, runs it, and reports what became of it.
 #
-# Copyright (c) Kala Powered. Distributed under the BSD 3-Clause Licence in the repository root.
+# Copyright (c) 2026, KalaReach contributors. Distributed under the BSD 3-Clause Licence in the repository root.
 #
 # The line comes from the module's own `Get-KrLaunchText`, the function the reader calls when a
 # launch arrives, and is then run with `Invoke-Expression`, which binds the arguments of a native

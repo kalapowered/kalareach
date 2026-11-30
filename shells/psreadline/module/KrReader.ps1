@@ -1,6 +1,6 @@
 # PSReadLine's buffer and invocation state, as the contract asks the reader about it.
 #
-# Copyright (c) Kala Powered. Distributed under the BSD 3-Clause Licence in the repository root.
+# Copyright (c) 2026, KalaReach contributors. Distributed under the BSD 3-Clause Licence in the repository root.
 #
 # Everything the contract asks a package to prove about its reader is read here in one operation,
 # at the instant the reader is asked. PSReadLine keeps no counters of its own for a prompt
