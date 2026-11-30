@@ -99,8 +99,8 @@ pub struct Observed {
     pub save_failed: bool,
 }
 
-/// What a report on the reader is made of, read together: the held copy, what the last reads met,
-/// and the route error the gate gives.
+/// What a report on the reader is made of: the held copy, what the last reads met, and the route
+/// error the gate gives. It is not one snapshot; see [`MatrixReader::report`].
 pub struct Report {
     /// What the held copy says of this build.
     pub view: Option<View>,
@@ -301,9 +301,13 @@ impl MatrixReader {
 
     /// The held copy, what the last reads met and the gate's route error, as one report.
     ///
-    /// A read clears the failure of the one before it, and then accepts a copy, so the lock on what
-    /// the reads met is held while the gate is read: no read can accept a copy between the failure
-    /// the report carries and the gate beside it.
+    /// What the reads met is copied under the lock that a read takes to record it, and the lock is
+    /// held while the held copy and the gate are read, so no read changes it within one report.
+    /// The report is not one snapshot, though. A read accepts a copy without that lock, and the
+    /// held copy is read twice, once for the view and once for the gate, each time under its own
+    /// lock. A copy accepted between the two reads pairs the old view with the new gate, and a read
+    /// clears its refusal only after it accepts a copy, so a report between the two carries the
+    /// refusal of the read before beside the gate of the new copy.
     #[must_use]
     pub fn report(&self) -> Report {
         let observed = self.shared.observed();

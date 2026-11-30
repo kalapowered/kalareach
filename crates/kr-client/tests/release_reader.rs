@@ -5,9 +5,10 @@
 //! matrix, and unsupported skew returns a route error. A host that stays up reads the published
 //! document through this reader, and a companion that is opened can read it the same way, so what is
 //! held here is its own part: the first read is made when the reader starts, the newest accepted
-//! copy is kept in a file, the gate closes only for a skew a verified copy found, and the task follows the owner its wall
-//! source stands for. The managed service is the stand-in, signing the matrix with a key the test
-//! makes and the reader is given to pin; every wait the reader asks for is held by the test.
+//! copy is kept in a file, the gate closes only for a skew a verified copy found, and the task
+//! follows the owner its wall source stands for. The managed service is the stand-in, signing the
+//! matrix with a key the test makes and the reader is given to pin; every wait the reader asks for
+//! is held by the test.
 
 use std::future::Future;
 use std::path::PathBuf;
