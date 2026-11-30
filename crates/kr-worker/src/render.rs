@@ -2016,6 +2016,21 @@ mod tests {
         );
     }
 
+    /// A restoration prints how much it wrote and what it could not carry, and nothing of the
+    /// screen it describes, whose bytes are the application's.
+    #[test]
+    fn a_restoration_prints_none_of_the_screen_it_carries() {
+        let restoration = Restoration {
+            bytes: vec![0xe2, 0x82, 0xac, 0xe2, 0x82, 0xac],
+            carried: Carried::default(),
+        };
+        let printed = format!("{restoration:?}");
+        assert!(
+            !printed.contains("226") && !printed.contains("130") && !printed.contains("172"),
+            "{printed}"
+        );
+    }
+
     /// KR-REQ-01.11: a restoration asks a terminal of the profile for nothing it has no class for.
     ///
     /// The mouse modes are written as resets and a set whatever the screen holds, and a mode the

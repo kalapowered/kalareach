@@ -2217,4 +2217,77 @@ mod tests {
             "the reports are told to nobody when nothing was asked, and the paste is whole"
         );
     }
+
+    /// The text `input` makes when it comes in two reads cut at `cut`, with what is held at the end
+    /// handed on as text, and how many reports it holds.
+    fn text_and_reports(input: &[u8], cut: usize) -> (Vec<u8>, usize) {
+        let mut filter = SgrMouseFilter::default();
+        let mut parts = filter.push(&input[..cut]);
+        parts.extend(filter.push(&input[cut..]));
+        let mut text = Vec::new();
+        let mut reports = 0;
+        for part in parts {
+            match part {
+                Part::Text(bytes) => text.extend(bytes),
+                Part::Report(_) => reports += 1,
+            }
+        }
+        text.extend(filter.flush());
+        (text, reports)
+    }
+
+    /// Bytes that begin a report or a marker and turn out to be neither give up only themselves: an
+    /// escape among the bytes that follow is looked at again from there. Alt+[ followed by a click
+    /// is the click; a paste whose text ends where the closing marker begins is closed by the
+    /// marker that comes after it; Alt+[ followed by a paste is the paste.
+    #[test]
+    fn an_escape_among_bytes_that_were_not_a_report_or_a_marker_begins_one_of_its_own() {
+        let click = b"\x1b[<0;10;5M".as_slice();
+        let mut cases: Vec<(String, Vec<u8>, Vec<u8>, usize)> = Vec::new();
+        cases.push((
+            "Alt+[ and then a click".to_owned(),
+            [b"\x1b[".as_slice(), click, b"Z"].concat(),
+            b"\x1b[Z".to_vec(),
+            1,
+        ));
+        for prefix in [b"\x1b[".as_slice(), b"\x1b[2", b"\x1b[20", b"\x1b[201"] {
+            cases.push((
+                format!("a paste whose text ends in {prefix:?}, then a click after it"),
+                [b"\x1b[200~ab".as_slice(), prefix, b"\x1b[201~", click, b"Z"].concat(),
+                [b"\x1b[200~ab".as_slice(), prefix, b"\x1b[201~Z"].concat(),
+                1,
+            ));
+        }
+        cases.push((
+            "Alt+[ and then a paste that holds a report".to_owned(),
+            [b"\x1b[".as_slice(), b"\x1b[200~a", click, b"b\x1b[201~Z"].concat(),
+            [b"\x1b[".as_slice(), b"\x1b[200~a", click, b"b\x1b[201~Z"].concat(),
+            0,
+        ));
+        for (name, input, text, reports) in cases {
+            for cut in 0..=input.len() {
+                assert_eq!(
+                    text_and_reports(&input, cut),
+                    (text.clone(), reports),
+                    "{name}, cut at {cut}"
+                );
+            }
+        }
+    }
+
+    /// A report part prints that it is one and nothing of where the pointer was.
+    #[test]
+    fn a_report_part_prints_nothing_of_the_pointer() {
+        let part = Part::Report(kr_keys::MouseEvent {
+            action: kr_keys::MouseAction::Press(kr_keys::MouseButton::Left),
+            column: 9876,
+            row: 5432,
+            modifiers: kr_keys::Modifiers::default(),
+        });
+        let printed = format!("{part:?}");
+        assert!(
+            !printed.contains("9876") && !printed.contains("5432"),
+            "{printed}"
+        );
+    }
 }
