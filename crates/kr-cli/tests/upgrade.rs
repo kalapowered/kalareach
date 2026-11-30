@@ -2993,8 +2993,8 @@ fn stamp_events(journal: &Path, table: &str) {
 }
 
 /// Asks a question in a session's journal as a worker of this release does, through the question
-/// ledger that lives in the journal's own file, and returns what it asked.
-fn ask_in_the_journal(journal: &Path, session_id: SessionId) -> String {
+/// ledger that lives in the journal's own file.
+fn ask_in_the_journal(journal: &Path, session_id: SessionId) {
     let questions = kr_worker::questions::Questions::open(
         Some(journal),
         session_id,
@@ -3032,7 +3032,6 @@ fn ask_in_the_journal(journal: &Path, session_id: SessionId) -> String {
             },
         )
         .expect("the question is created");
-    params.question
 }
 
 /// The attention inbox of one session as a paired device reads it, when it can be read.
@@ -5467,10 +5466,14 @@ async fn a_share_with_the_live_screen_of_the_session_of_the_release_before_is_is
 /// own. The host events this release records for an agent turn that ended and a command that
 /// failed are in the same journal: this release raised an item for each while the session was
 /// live, and after the rollback the release before lists them, with no gap, and serves the words
-/// of each. The journal holds the two columns that say where in the order of a boot a row was
-/// decided, on its host events and on its question feed, and the rows of both carry them filled,
-/// the question's creation among them: the release before names the columns it reads, so it reads
-/// the same rows, and lists the question with its words.
+/// of each from the host events of the journal, which hold the two columns that say where in the
+/// order of a boot a row was decided: the release before names the columns it reads. The journal
+/// holds the same two columns on its question feed, and the rows of both carry them filled. The
+/// session also asked a question, which this release raised as an item while the session was live;
+/// the close ended it, as the release before ends a closed session's pending question, so the
+/// release before lists no question for the session. The case does not show the release before
+/// reading a row of the question feed: it opens the attention store that this release's daemon
+/// wrote, which has read the question already.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_release_before_reads_the_journal_of_a_command_session_this_release_wrote() {
     let updated = Updated::new().await;
@@ -5483,7 +5486,7 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
     let worker_now = host.worker_process(session_now);
     let path = host.tree.environment().journal_database(session_now);
     insert_host_events(&path, &rows_this_release_records_of_a_session_s_work());
-    let asked = ask_in_the_journal(&path, session_now);
+    ask_in_the_journal(&path, session_now);
     let endpoint = host
         .tree
         .environment()
@@ -5493,14 +5496,31 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
                   rule: kr_protocol::attention::AttentionRule| {
         inbox.items.iter().any(|item| item.rule == rule)
     };
-    until("the daemon of this release to raise the work", || async {
+    let live = until("the daemon of this release to raise the work", || async {
         let inbox = read_inbox_here(&endpoint, session_now).await?;
         (raised(&inbox, kr_protocol::attention::AttentionRule::ReviewReady)
             && raised(&inbox, kr_protocol::attention::AttentionRule::CommandFailed)
             && raised(&inbox, kr_protocol::attention::AttentionRule::PendingInput))
-        .then_some(())
+        .then_some(inbox)
     })
     .await;
+    // The store reads a session's question feed before its host events, so the item for the
+    // question is the first the store took, and the two items the release before lists after the
+    // rollback were taken after it.
+    let revision_of = |rule: kr_protocol::attention::AttentionRule| {
+        live.items
+            .iter()
+            .find(|item| item.rule == rule)
+            .map(|item| item.revision.get())
+            .expect("the item is listed")
+    };
+    let question_revision = revision_of(kr_protocol::attention::AttentionRule::PendingInput);
+    assert!(
+        question_revision < revision_of(kr_protocol::attention::AttentionRule::ReviewReady)
+            && question_revision
+                < revision_of(kr_protocol::attention::AttentionRule::CommandFailed),
+        "the question's item was taken before the host events' items: {live:?}"
+    );
 
     // The journal this release's worker made holds the two evidence columns, as nullable columns
     // of the tables the release before reads by name, and the rows then carry them filled.
@@ -5522,6 +5542,23 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
     // release's own writer, from the summary the worker recorded with the marker set.
     host.close(&updated.kr_now(), &display);
     host.worker_ended(&worker_now).await;
+    // The close ends the pending question: a closed session's request can no longer be answered,
+    // while the review work and the failed command stay.
+    let last_close_read = std::cell::RefCell::new(String::from("no inbox could be read"));
+    until_seeing(
+        "the daemon of this release to end the question's item at the close",
+        || last_close_read.borrow().clone(),
+        || async {
+            let read = read_inbox_here(&endpoint, session_now).await;
+            *last_close_read.borrow_mut() = format!("{read:?}");
+            let inbox = read?;
+            (raised(&inbox, kr_protocol::attention::AttentionRule::ReviewReady)
+                && raised(&inbox, kr_protocol::attention::AttentionRule::CommandFailed)
+                && !raised(&inbox, kr_protocol::attention::AttentionRule::PendingInput))
+            .then_some(())
+        },
+    )
+    .await;
     let recorded = {
         let mut journal = kr_worker::journal::Journal::open(&path).expect("opens the journal");
         let mut summary = journal
@@ -5573,8 +5610,9 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
         "the directory the journal recorded is shown, not a summary rebuilt from the closure: {read}"
     );
 
-    // The release before's daemon lists what this release raised from the rows, with no gap, and
-    // serves the words of each, which follow the line of identifiers the row carries.
+    // The release before's daemon lists the two items this release kept, with no gap, and serves
+    // the words of each from the host events of the journal. It lists no question: the session is
+    // closed, and its pending question ended at the close.
     let last_read = std::cell::RefCell::new(String::from("no inbox could be read"));
     let inbox = until_seeing(
         "the daemon of the release before to list the work this release raised",
@@ -5585,13 +5623,16 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
             let inbox = read?;
             (raised(&inbox, kr_protocol::attention::AttentionRule::ReviewReady)
                 && raised(&inbox, kr_protocol::attention::AttentionRule::CommandFailed)
-                && raised(&inbox, kr_protocol::attention::AttentionRule::PendingInput)
                 && inbox.items.iter().all(|item| item.summary.0.is_some()))
             .then_some(inbox)
         },
     )
     .await;
     assert!(inbox.gaps.is_empty(), "{inbox:?}");
+    assert!(
+        !raised(&inbox, kr_protocol::attention::AttentionRule::PendingInput),
+        "the release before lists no question for a closed session: {inbox:?}"
+    );
     let words = |rule: kr_protocol::attention::AttentionRule| {
         inbox
             .items
@@ -5609,11 +5650,6 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
         words(kr_protocol::attention::AttentionRule::CommandFailed),
         "A command exited with status 3.",
         "{inbox:?}"
-    );
-    assert_eq!(
-        words(kr_protocol::attention::AttentionRule::PendingInput),
-        asked,
-        "the release before lists the question this release asked, with its words: {inbox:?}"
     );
 
     host.close(&updated.kr_before(), &updated.display);
