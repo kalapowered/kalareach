@@ -2037,6 +2037,9 @@ mod reader {
         unreadable: std::sync::atomic::AtomicBool,
         /// Whether the write that follows the console's spelling fails.
         refuses_the_write: std::sync::atomic::AtomicBool,
+        /// Whether the change that gives the console's records back fails and leaves its mode as
+        /// it was.
+        fails_to_give_back: std::sync::atomic::AtomicBool,
     }
 
     impl Mode {
@@ -2061,6 +2064,8 @@ mod reader {
         reads: VecDeque<Vec<ConsoleRead>>,
         held: Vec<KeyRecord>,
         bytes: mpsc::Receiver<Vec<u8>>,
+        /// What the case sent that no read has taken yet, one read each.
+        queued: VecDeque<Vec<u8>>,
         steps: Steps,
         bounds: Bounds,
         mode: Arc<Mode>,
@@ -2139,7 +2144,8 @@ mod reader {
 
         fn bytes(&mut self) -> std::io::Result<Vec<u8>> {
             self.steps.lock().expect("steps").push("bytes");
-            let read = self.bytes.try_recv().unwrap_or_default();
+            self.queued.extend(self.bytes.try_iter());
+            let read = self.queued.pop_front().unwrap_or_default();
             self.paused_at("bytes");
             Ok(read)
         }
@@ -2259,6 +2265,12 @@ mod reader {
                 },
                 move || {
                     given_back.lock().expect("steps").push("give back");
+                    if reports
+                        .fails_to_give_back
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        return Err(CliError::Terminal(Shown::said("the console refused")));
+                    }
                     reports.takes(false);
                     Ok(())
                 },
@@ -2283,6 +2295,7 @@ mod reader {
                 reads: reads.into(),
                 held,
                 bytes: spelled,
+                queued: VecDeque::new(),
                 steps: Arc::clone(&steps),
                 bounds: Arc::clone(&bounds),
                 mode: Arc::clone(&mode),
@@ -2380,6 +2393,15 @@ mod reader {
             let stopped = self.stops();
             assert!(!stopped.still_running, "the reader ended");
             self.steps.lock().expect("steps").clone()
+        }
+
+        /// Everything the thread has handed on so far, without waiting for more.
+        fn handed_so_far(&mut self) -> Vec<TerminalInput> {
+            let mut handed = Vec::new();
+            while let Ok(read) = self.input.try_recv() {
+                handed.push(read);
+            }
+            handed
         }
 
         /// Waits for the thread to end, within ten seconds, without making the stop.
@@ -3032,6 +3054,199 @@ mod reader {
             !steps.contains(&"ask"),
             "the console was asked after the request was withdrawn: {steps:?}"
         );
+    }
+
+    /// Makes `change` of the switch while the reader, held inside the call the run was started
+    /// with, has begun on the request: the switch gives up waiting, and says so.
+    fn change_the_reader_does_not_finish_in_time(
+        switch: &InputSwitch,
+        held: &mpsc::Receiver<()>,
+        change: impl Fn(&InputSwitch) -> Result<()> + Sync,
+    ) -> Result<()> {
+        std::thread::scope(|scope| {
+            let asking = scope.spawn(|| change(switch));
+            held.recv().expect("the reader began on the request");
+            asking.join().expect("the switch ended")
+        })
+    }
+
+    /// A spelling the reader makes after the switch gave up waiting for it is a spelling all the
+    /// same: the next change is decided from where the console stands, so that the end of bracketed
+    /// paste gives the console its records back.
+    #[test]
+    fn a_spelling_made_after_the_switch_gave_up_is_known_to_the_next_change() {
+        let mut run = Run::paused("held", Vec::new(), Vec::new());
+        assert!(
+            change_the_reader_does_not_finish_in_time(&run.switch, &run.held, |switch| switch
+                .follow_paste(true))
+            .is_err(),
+            "the reader did not answer in time"
+        );
+        run.release.send(()).expect("the reader is held");
+        // The reader has finished the request once it reads what the console spells.
+        run.bytes.send(b"x".to_vec()).expect("the reader waits");
+        run.has_input();
+        assert_eq!(run.next(), TerminalInput::Bytes(b"x".to_vec()));
+        assert!(
+            run.mode.spelled.load(std::sync::atomic::Ordering::SeqCst),
+            "the console spells its keys, as the reader made it"
+        );
+        run.switch
+            .follow_paste(false)
+            .expect("the console is given its records back");
+        assert!(
+            !run.mode.spelled.load(std::sync::atomic::Ordering::SeqCst),
+            "the end of bracketed paste gave the console its records back"
+        );
+        let steps = run.ends();
+        assert_eq!(times(&steps, "give back"), 1, "{steps:?}");
+    }
+
+    /// A return to records that the reader makes after the switch gave up waiting for it is a return
+    /// all the same: the next paste has the console spell its keys again.
+    #[test]
+    fn a_return_to_records_made_after_the_switch_gave_up_is_known_to_the_next_change() {
+        let down = key(u16::from(b'A'), u16::from(b'a'), true);
+        let mut run = Run::paused("bytes", vec![vec![vec![down]]], Vec::new());
+        run.switch.follow_paste(true).expect("spelled");
+        assert!(
+            change_the_reader_does_not_finish_in_time(&run.switch, &run.held, |switch| switch
+                .follow_paste(false))
+            .is_err(),
+            "the reader did not answer in time"
+        );
+        run.release.send(()).expect("the reader is held");
+        // The reader has finished the request once it reads the console's records again.
+        run.has_input();
+        assert_eq!(run.next(), TerminalInput::Keys(vec![down]));
+        run.switch
+            .follow_paste(true)
+            .expect("the console spells its keys again");
+        assert!(
+            run.mode.spelled.load(std::sync::atomic::Ordering::SeqCst),
+            "the next paste had the console spell its keys"
+        );
+        let steps = run.ends();
+        assert_eq!(times(&steps, "ask"), 2, "{steps:?}");
+        assert_eq!(times(&steps, "write"), 2, "{steps:?}");
+    }
+
+    /// The answer of a request the switch gave up on is the answer to that request: the one that
+    /// follows it is answered by the reader's own answer to it.
+    #[test]
+    fn the_answer_of_a_request_given_up_on_is_not_taken_for_the_answer_of_the_next() {
+        let down = key(u16::from(b'A'), u16::from(b'a'), true);
+        let mut run = Run::paused("held", vec![vec![vec![down]]], Vec::new());
+        run.mode
+            .refuses_the_write
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            change_the_reader_does_not_finish_in_time(&run.switch, &run.held, |switch| switch
+                .follow_paste(true))
+            .is_err(),
+            "the reader did not answer in time"
+        );
+        run.release.send(()).expect("the reader is held");
+        // The reader has finished the request, with the write's refusal, once it reads the
+        // console's records again.
+        run.has_input();
+        assert_eq!(run.next(), TerminalInput::Keys(vec![down]));
+        run.mode
+            .refuses_the_write
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        run.switch
+            .follow_paste(true)
+            .expect("the console takes the write now, and the answer is the reader's own");
+        assert!(run.mode.spelled.load(std::sync::atomic::Ordering::SeqCst));
+        run.ends();
+    }
+
+    /// A console whose write failed and whose records could not be given back spells its keys
+    /// without what that input needs. A request that comes after that is not answered as done: it
+    /// writes the console again, whichever of the two reasons asked.
+    #[test]
+    fn a_console_that_could_neither_be_written_nor_given_back_is_written_by_the_next_request() {
+        use std::sync::atomic::Ordering::SeqCst;
+
+        for engages in [false, true] {
+            let run = Run::start(true, Vec::new());
+            run.mode.refuses_the_write.store(true, SeqCst);
+            run.mode.fails_to_give_back.store(true, SeqCst);
+            let first = if engages {
+                run.switch.engage()
+            } else {
+                run.switch.follow_paste(true)
+            };
+            assert!(first.is_err(), "the write failed");
+            assert!(
+                run.mode.spelled.load(SeqCst),
+                "the console could not be given its records back"
+            );
+            run.mode.refuses_the_write.store(false, SeqCst);
+            run.mode.fails_to_give_back.store(false, SeqCst);
+            let next = if engages {
+                run.switch.engage()
+            } else {
+                run.switch.follow_paste(true)
+            };
+            next.expect("the console takes the write now");
+            let steps: Vec<_> = run
+                .ends()
+                .into_iter()
+                .filter(|step| *step != "bytes")
+                .collect();
+            assert_eq!(
+                steps,
+                ["ask", "write", "give back", "ask", "write"],
+                "refusal: {engages}"
+            );
+        }
+    }
+
+    /// A read of the console's text that made none says nothing of what the console holds behind
+    /// it: the records it passed over, or the first half of a character it held back, are not the
+    /// end of the queue. The text behind it is handed on before the console is given back.
+    #[test]
+    fn a_read_that_made_no_text_does_not_end_the_text_the_console_holds() {
+        let mut run = Run::start(true, Vec::new());
+        run.switch.follow_paste(true).expect("spelled");
+        run.bytes.send(Vec::new()).expect("the reader waits");
+        run.bytes.send(b"ab".to_vec()).expect("the reader waits");
+        run.switch
+            .follow_paste(false)
+            .expect("the console is given its records back");
+        assert_eq!(
+            run.handed_so_far(),
+            [TerminalInput::Bytes(b"ab".to_vec())],
+            "the text behind the empty read was handed on before the answer"
+        );
+        let steps = run.ends();
+        assert_eq!(times(&steps, "give back"), 1, "{steps:?}");
+        let given_back = steps.iter().position(|step| *step == "give back");
+        let last_read = steps.iter().rposition(|step| *step == "bytes");
+        assert!(
+            given_back > last_read,
+            "the console is given back after its text is read: {steps:?}"
+        );
+    }
+
+    /// What a read of the console prints names its kind and nothing a person typed or did.
+    #[test]
+    fn a_read_of_the_console_prints_no_key_and_no_position() {
+        let keys = ConsoleRead::Keys(vec![key(0x51, 0x20ac, true)]);
+        let mouse = ConsoleRead::Mouse(crate::mouse::MouseRecord {
+            column: 9876,
+            row: 5432,
+            buttons: 1,
+            control_keys: 0,
+            flags: 0,
+        });
+        for read in [keys, mouse] {
+            let printed = format!("{read:?}");
+            for text in ["8364", "9876", "5432"] {
+                assert!(!printed.contains(text), "{printed}");
+            }
+        }
     }
 
     /// Requests one after another are each answered: the reader has finished with one before the

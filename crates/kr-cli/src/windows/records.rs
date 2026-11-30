@@ -498,3 +498,34 @@ pub enum ConsoleEvent {
         kind: u32,
     },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ConsoleEvent, KeyRecord, MouseRecord};
+
+    /// An event the console reported prints its kind and nothing a person typed or did.
+    #[test]
+    fn an_event_of_the_console_prints_no_key_and_no_position() {
+        let key = ConsoleEvent::Key(KeyRecord {
+            virtual_key: 0x51,
+            scan_code: 0,
+            unicode: 0x20ac,
+            key_down: true,
+            control_keys: 0,
+            repeat: 1,
+        });
+        let mouse = ConsoleEvent::Mouse(MouseRecord {
+            column: 9876,
+            row: 5432,
+            buttons: 1,
+            control_keys: 0,
+            flags: 0,
+        });
+        for event in [key, mouse] {
+            let printed = format!("{event:?}");
+            for text in ["8364", "9876", "5432"] {
+                assert!(!printed.contains(text), "{printed}");
+            }
+        }
+    }
+}
