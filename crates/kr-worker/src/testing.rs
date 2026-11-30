@@ -898,3 +898,32 @@ pub fn settle_written_input(session: &Session, batches: &[InputBatch]) {
         domain.settle_written(batch);
     }
 }
+
+// What a harness that drives the descriptor receipt by hand names: the control buffer's size, what
+// the receipt answers and why it refuses, and the helper it reserves its room in. No program of the
+// product reads them through this module.
+pub use crate::acp::receipt::{RIGHTS_ROOM, Received, Refusal};
+pub use crate::helper::Helper;
+
+/// Makes the helper the descriptor receipt reserves its room in, for a harness that drives the
+/// receipt by hand.
+#[must_use]
+pub fn helper() -> Helper {
+    Helper
+}
+
+/// Receives one hand-over from `socket` as the receipt does, for a harness that drives the receipt
+/// by hand. `rights_room` is the size of the control buffer, in descriptors; [`RIGHTS_ROOM`] is the
+/// one the worker uses.
+///
+/// # Errors
+///
+/// Returns the reason the receipt took no descriptor.
+pub async fn receive_descriptors(
+    socket: &tokio::net::UnixStream,
+    helper: &Helper,
+    deadline: tokio::time::Instant,
+    rights_room: usize,
+) -> Result<Received, Refusal> {
+    crate::acp::receipt::receive(socket, helper, deadline, rights_room).await
+}

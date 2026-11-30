@@ -73,6 +73,7 @@ pub mod environment;
 pub mod error;
 pub mod external;
 pub mod fence;
+mod helper;
 pub mod history;
 pub mod history_filter;
 pub mod input;

@@ -20,4 +20,5 @@ pub mod core;
 pub mod frame;
 pub mod link;
 pub mod oversize;
+pub(crate) mod receipt;
 pub mod text;

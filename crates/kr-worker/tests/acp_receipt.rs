@@ -1,0 +1,714 @@
+//! What the worker takes from a launcher's connection: the two descriptors of the hand-over, and
+//! the first frame that names a launcher.
+//!
+//! The cases here start no process, signal none and remove nothing outside the folder one of them
+//! makes. They use sockets, pipes and a terminal pair of the test process, and every one takes the
+//! lock below, because several of them count the descriptors the process holds.
+//!
+//! Two of them are about the platform and not the product: what the largest message a socket
+//! carries is, and what a terminal answers to `poll`. They run before any code depends on the
+//! answer, and each fails by a panic, an inconclusive trial included.
+
+#![cfg(unix)]
+
+use std::future::Future;
+use std::io::{IoSlice, IoSliceMut, Read as _};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use kr_worker::testing::{Refusal, helper, receive_descriptors};
+use rustix::io::Errno;
+use rustix::net::{
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
+    SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
+};
+
+/// How long a case waits for something that has to happen before it says it did not. It decides
+/// nothing but how long a wrong product takes to be told so.
+const BOUND: Duration = Duration::from_secs(5);
+
+/// The descriptors the receipt's control buffer holds. The platform's largest message has to be
+/// well under it.
+const ROOM: usize = 1024;
+
+/// The cases take turns, because several count the descriptors this process holds.
+static TURN: Mutex<()> = Mutex::new(());
+
+fn turn() -> MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Waits until `condition` holds, and says by `what` that it did not within `bound`.
+fn until(mut condition: impl FnMut() -> bool, bound: Duration, what: &str) {
+    let end = std::time::Instant::now() + bound;
+    while !condition() {
+        assert!(
+            std::time::Instant::now() < end,
+            "{what}: not so after {bound:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Runs `future` on a runtime of its own, which the case ends with.
+fn run<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(future)
+}
+
+/// How many descriptors this process holds. The directory that lists them is one of them, in
+/// every count alike.
+fn open_descriptors() -> usize {
+    std::fs::read_dir("/dev/fd")
+        .expect("the process's descriptors are listed")
+        .count()
+}
+
+/// The soft limit on descriptors, raised for the case and put back when it ends, however it ends.
+struct RaisedLimit(rustix::process::Rlimit);
+
+impl RaisedLimit {
+    fn raise() -> Self {
+        let before = rustix::process::getrlimit(rustix::process::Resource::Nofile);
+        let wanted = before.maximum.map_or(10_240, |maximum| maximum.min(10_240));
+        let raised = rustix::process::Rlimit {
+            current: Some(before.current.map_or(wanted, |current| current.max(wanted))),
+            maximum: before.maximum,
+        };
+        rustix::process::setrlimit(rustix::process::Resource::Nofile, raised)
+            .expect("the limit on descriptors is raised");
+        Self(before)
+    }
+}
+
+impl Drop for RaisedLimit {
+    fn drop(&mut self) {
+        let put_back = rustix::process::setrlimit(rustix::process::Resource::Nofile, self.0);
+        if !std::thread::panicking() {
+            put_back.expect("the limit on descriptors is put back");
+        }
+    }
+}
+
+/// A connected pair of sockets that never block: a call that cannot finish is an error the case
+/// reads.
+fn pair() -> (UnixStream, UnixStream) {
+    let (one, other) = UnixStream::pair().expect("a socket pair");
+    one.set_nonblocking(true).expect("non-blocking");
+    other.set_nonblocking(true).expect("non-blocking");
+    (one, other)
+}
+
+/// Sends one byte and `descriptors`, in `parts` control messages, the way a launcher does.
+fn send_parts(
+    sender: &UnixStream,
+    descriptors: &[BorrowedFd<'_>],
+    parts: usize,
+) -> rustix::io::Result<usize> {
+    let mut space = vec![
+        MaybeUninit::<u8>::uninit();
+        rustix::cmsg_space!(ScmRights(descriptors.len())) + parts * 64
+    ];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    for part in descriptors.chunks(descriptors.len().div_ceil(parts).max(1)) {
+        assert!(
+            control.push(SendAncillaryMessage::ScmRights(part)),
+            "the control buffer holds every part"
+        );
+    }
+    sendmsg(
+        sender,
+        &[IoSlice::new(b"x")],
+        &mut control,
+        SendFlags::empty(),
+    )
+}
+
+/// What one receive of `receiver` took: the bytes, the flags and the descriptors.
+fn take_one_message(receiver: &UnixStream) -> (usize, ReturnFlags, Vec<OwnedFd>) {
+    let mut data = [0_u8; 1];
+    let mut space = vec![MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(ROOM))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    let message = recvmsg(
+        receiver,
+        &mut [IoSliceMut::new(&mut data)],
+        &mut control,
+        RecvFlags::empty(),
+    )
+    .expect("inconclusive: the message did not arrive");
+    let taken = control
+        .drain()
+        .filter_map(|message| match message {
+            RecvAncillaryMessage::ScmRights(descriptors) => Some(descriptors.collect::<Vec<_>>()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    (message.bytes, message.flags, taken)
+}
+
+/// The most descriptors one message of `parts` control messages carries on this platform: the
+/// count before the first that the kernel refuses as invalid. Each trial is received and closed.
+/// Any other refusal leaves the question open, which is a failure.
+fn largest_message(sender: &UnixStream, receiver: &UnixStream, parts: usize) -> usize {
+    let (carried, _kept) = UnixStream::pair().expect("a socket pair to send");
+    for count in 1..=ROOM + 1 {
+        let descriptors = vec![carried.as_fd(); count];
+        match send_parts(sender, &descriptors, parts) {
+            Ok(_) => {
+                let (bytes, flags, taken) = take_one_message(receiver);
+                assert_eq!(bytes, 1, "one byte travels with the descriptors");
+                assert!(
+                    !flags.contains(ReturnFlags::CTRUNC),
+                    "the control data of {count} descriptors was cut short by a buffer of {ROOM}"
+                );
+                assert_eq!(taken.len(), count, "every descriptor sent arrives");
+            }
+            Err(error) if error == Errno::INVAL || error == Errno::MSGSIZE => return count - 1,
+            Err(error) => panic!("inconclusive: sending {count} descriptors failed with {error}"),
+        }
+    }
+    panic!("the platform carried more than {ROOM} descriptors in one message")
+}
+
+/// KR-REQ-12.27: no message the platform carries has more descriptors than the receipt's control
+/// buffer holds, so the kernel cannot cut one short.
+///
+/// This tests the platform and not the product. It sends ever more descriptors in one message,
+/// in one control message and in several, until the kernel refuses a count as invalid, and the
+/// last count that passed is the limit; each trial is received and closed. Two messages of that
+/// size sent before one receive arrive one at a time, whole, and the process holds as many
+/// descriptors at the end as it did at the start.
+#[test]
+fn kr_req_12_27_no_message_carries_more_descriptors_than_the_receipts_buffer_holds() {
+    let _turn = turn();
+    let _limit = RaisedLimit::raise();
+    let (sender, receiver) = pair();
+    let before = open_descriptors();
+    let mut largest = 0;
+    for parts in [1, 3] {
+        let limit = largest_message(&sender, &receiver, parts);
+        assert!(
+            parts > 1 || limit >= 2,
+            "{limit} descriptors in one control message: not even the hand-over's own two"
+        );
+        assert!(
+            limit < ROOM,
+            "{limit} descriptors in {parts} control messages fill the receipt's buffer of {ROOM}"
+        );
+        println!("the platform carries at most {limit} descriptors in {parts} control messages");
+        largest = largest.max(limit);
+    }
+    let (carried, kept) = UnixStream::pair().expect("a socket pair to send");
+    let descriptors = vec![carried.as_fd(); largest];
+    for _ in 0..2 {
+        send_parts(&sender, &descriptors, 1).expect("a message of the largest size is sent");
+    }
+    for round in ["first", "second"] {
+        let (bytes, flags, taken) = take_one_message(&receiver);
+        assert_eq!(bytes, 1, "the {round} message's byte arrives");
+        assert!(
+            !flags.contains(ReturnFlags::CTRUNC),
+            "the {round} message was cut short"
+        );
+        assert_eq!(
+            taken.len(),
+            largest,
+            "one receive takes the descriptors of the {round} message only"
+        );
+    }
+    drop(descriptors);
+    drop(carried);
+    drop(kept);
+    assert_eq!(
+        open_descriptors(),
+        before,
+        "every descriptor that arrived was closed"
+    );
+}
+
+/// KR-REQ-11.26: what a terminal answers on the platform the launcher's first read leans on.
+///
+/// This tests the platform and not the product, on a terminal pair of the test process. A read of
+/// the slave with no minimum returns no bytes when nothing was typed; `poll` on the slave answers
+/// that typed input can be read, or answers that it cannot poll a terminal at all, and then the
+/// read finds the input; and once the master is closed the slave reads as hung up, or its read
+/// fails with an input and output error.
+#[test]
+fn kr_req_11_26_a_terminal_pair_answers_poll_and_a_read_with_no_minimum_as_the_launcher_expects() {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::fs::{Mode, OFlags};
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    use rustix::termios::{OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr};
+
+    let _turn = turn();
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a terminal master");
+    grantpt(&master).expect("the slave is granted");
+    unlockpt(&master).expect("the slave is unlocked");
+    let name = ptsname(&master, Vec::new()).expect("the slave's name");
+    let slave = rustix::fs::open(
+        name.as_c_str(),
+        OFlags::RDWR | OFlags::NOCTTY,
+        Mode::empty(),
+    )
+    .expect("the slave opens");
+    let mut modes = tcgetattr(&slave).expect("the slave's modes");
+    modes.make_raw();
+    modes.special_codes[SpecialCodeIndex::VMIN] = 0;
+    modes.special_codes[SpecialCodeIndex::VTIME] = 0;
+    tcsetattr(&slave, OptionalActions::Now, &modes).expect("the slave's modes are set");
+
+    let mut byte = [0_u8; 1];
+    assert_eq!(
+        rustix::io::read(&slave, &mut byte).expect("a read of no input"),
+        0,
+        "a read with no minimum returns no bytes when nothing was typed"
+    );
+
+    rustix::io::write(&master, b"a").expect("a byte is typed");
+    let mut watched = [PollFd::new(&slave, PollFlags::IN)];
+    let waited = Timespec {
+        tv_sec: 5,
+        tv_nsec: 0,
+    };
+    poll(&mut watched, Some(&waited)).expect("poll answers");
+    let answer = watched[0].revents();
+    println!("poll on the slave answered {answer:?} for typed input");
+    if !answer.contains(PollFlags::NVAL) {
+        assert!(
+            answer.contains(PollFlags::IN),
+            "poll on the slave answered {answer:?} for typed input"
+        );
+    }
+    until(
+        || rustix::io::read(&slave, &mut byte).is_ok_and(|read| read == 1),
+        BOUND,
+        "the typed byte is read from the slave",
+    );
+    assert_eq!(&byte, b"a", "the byte read is the byte typed");
+
+    drop(master);
+    let mut watched = [PollFd::new(&slave, PollFlags::IN)];
+    poll(&mut watched, Some(&waited)).expect("poll answers after the master is closed");
+    let answer = watched[0].revents();
+    let read = rustix::io::read(&slave, &mut byte);
+    println!("after the master closed, poll answered {answer:?} and a read answered {read:?}");
+    assert!(
+        answer.contains(PollFlags::HUP) || read == Err(Errno::IO),
+        "after the master closed, poll answered {answer:?} and a read answered {read:?}"
+    );
+}
+
+/// A connection the worker receives on, and the launcher's end of it.
+fn connection() -> (UnixStream, tokio::net::UnixStream) {
+    let (launcher, worker) = pair();
+    let worker =
+        tokio::net::UnixStream::from_std(worker).expect("the worker's end joins the runtime");
+    (launcher, worker)
+}
+
+/// A descriptor to hand over, and what the sender keeps to see that it has ended.
+enum Witness {
+    /// The other end of a stream socket: it reads end of file once every copy is closed.
+    Peer(UnixStream),
+    /// The write end of a pipe: a write fails once every read end is closed.
+    Writer(std::io::PipeWriter),
+    /// Nothing: the process's count of descriptors is the witness.
+    Count,
+}
+
+impl Witness {
+    fn ended(&mut self) -> bool {
+        let mut byte = [0_u8; 1];
+        match self {
+            Self::Peer(peer) => peer.read(&mut byte).is_ok_and(|read| read == 0),
+            Self::Writer(writer) => rustix::io::write(&*writer, b"x") == Err(Errno::PIPE),
+            Self::Count => true,
+        }
+    }
+}
+
+/// A stream socket to hand over.
+fn stream_socket() -> (OwnedFd, Witness) {
+    let (handed, kept) = UnixStream::pair().expect("a socket pair");
+    kept.set_nonblocking(true).expect("non-blocking");
+    (handed.into(), Witness::Peer(kept))
+}
+
+/// A datagram socket to hand over.
+fn datagram_socket() -> (OwnedFd, Witness) {
+    let (handed, _kept) = std::os::unix::net::UnixDatagram::pair().expect("a datagram pair");
+    (handed.into(), Witness::Count)
+}
+
+/// The read end of a pipe to hand over.
+fn pipe_read_end() -> (OwnedFd, Witness) {
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    (reader.into(), Witness::Writer(writer))
+}
+
+/// Hands `set` over in one message and closes the sender's own copies, as the launcher does, so
+/// that what is left of each descriptor is the copy in the message.
+fn hand_over(sender: &UnixStream, set: Vec<(OwnedFd, Witness)>) -> Vec<Witness> {
+    let (handed, witnesses): (Vec<_>, Vec<_>) = set.into_iter().unzip();
+    let borrowed: Vec<_> = handed.iter().map(AsFd::as_fd).collect();
+    send_parts(sender, &borrowed, 1).expect("the hand-over is sent");
+    drop(handed);
+    witnesses
+}
+
+/// The two descriptors a launcher hands over.
+fn good_set() -> Vec<(OwnedFd, Witness)> {
+    vec![stream_socket(), pipe_read_end()]
+}
+
+/// How long a refused hand-over's descriptors may take to be closed.
+fn every_end_is_seen(witnesses: &mut [Witness], what: &str) {
+    until(|| witnesses.iter_mut().all(Witness::ended), BOUND, what);
+}
+
+/// KR-REQ-12.27: the receipt reads the largest message the platform carries without the kernel
+/// cutting it short, closes what it took, and leaves the process with the descriptors it had.
+///
+/// A message of the right two descriptors is accepted first, so that a receipt that reads nothing
+/// does not pass for one that refuses what it should.
+///
+/// Red until the receipt reads the message.
+#[test]
+fn kr_req_12_27_the_receipt_reads_the_largest_message_and_closes_what_it_took() {
+    let _turn = turn();
+    let _limit = RaisedLimit::raise();
+    run(async {
+        let (launcher, worker) = connection();
+        let helper = helper();
+        let deadline = tokio::time::Instant::now() + BOUND;
+        let mut good = hand_over(&launcher, good_set());
+        let received =
+            receive_descriptors(&worker, &helper, deadline, kr_worker::testing::RIGHTS_ROOM)
+                .await
+                .expect("the right two descriptors are accepted");
+        drop(received);
+        every_end_is_seen(
+            &mut good,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+
+        let (scratch_sender, scratch_receiver) = pair();
+        let largest = largest_message(&scratch_sender, &scratch_receiver, 1);
+        let (carried, _kept) = UnixStream::pair().expect("a socket pair to send");
+        let before = open_descriptors();
+        send_parts(&launcher, &vec![carried.as_fd(); largest], 1)
+            .expect("the largest message is sent");
+        let refused =
+            receive_descriptors(&worker, &helper, deadline, kr_worker::testing::RIGHTS_ROOM).await;
+        assert_eq!(
+            refused.err(),
+            Some(Refusal::Count),
+            "{largest} descriptors are a refusal for their count, not for a cut message"
+        );
+        until(
+            || open_descriptors() == before,
+            BOUND,
+            "every descriptor of the largest message is closed",
+        );
+    });
+}
+
+/// KR-REQ-12.27: three descriptors are refused for their count, and every one is closed.
+///
+/// The receiving socket stays open while the witnesses are read, because a closed socket closes
+/// the descriptors still in flight and would make the refusal look like the receipt's work.
+///
+/// Red until the receipt reads the message.
+#[test]
+fn kr_req_12_27_a_message_of_three_descriptors_is_refused_and_every_one_is_closed() {
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let helper = helper();
+        let deadline = tokio::time::Instant::now() + BOUND;
+        let mut good = hand_over(&launcher, good_set());
+        let accepted =
+            receive_descriptors(&worker, &helper, deadline, kr_worker::testing::RIGHTS_ROOM)
+                .await
+                .expect("the right two descriptors are accepted");
+        drop(accepted);
+        every_end_is_seen(
+            &mut good,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+
+        let mut witnesses = hand_over(
+            &launcher,
+            vec![stream_socket(), stream_socket(), stream_socket()],
+        );
+        let refused =
+            receive_descriptors(&worker, &helper, deadline, kr_worker::testing::RIGHTS_ROOM).await;
+        assert_eq!(
+            refused.err(),
+            Some(Refusal::Count),
+            "three descriptors are refused for their count"
+        );
+        every_end_is_seen(
+            &mut witnesses,
+            "every descriptor of the refused message is closed",
+        );
+    });
+}
+
+/// KR-REQ-12.27: a datagram socket in the stream's place and a read end in the pipe's are refused
+/// for their kind, and both are closed.
+///
+/// A datagram socket has no end-of-file witness, so its witness is the process's count of
+/// descriptors, equal before the message is read and after the refusal.
+///
+/// Red until the receipt reads the message.
+#[test]
+fn kr_req_12_27_a_datagram_socket_is_refused_for_its_kind_and_closed() {
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let helper = helper();
+        let deadline = tokio::time::Instant::now() + BOUND;
+        let mut good = hand_over(&launcher, good_set());
+        let accepted =
+            receive_descriptors(&worker, &helper, deadline, kr_worker::testing::RIGHTS_ROOM)
+                .await
+                .expect("the right two descriptors are accepted");
+        drop(accepted);
+        every_end_is_seen(
+            &mut good,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+
+        let mut witnesses = hand_over(&launcher, vec![datagram_socket(), pipe_read_end()]);
+        let before = open_descriptors();
+        let refused =
+            receive_descriptors(&worker, &helper, deadline, kr_worker::testing::RIGHTS_ROOM).await;
+        assert_eq!(
+            refused.err(),
+            Some(Refusal::Kind),
+            "a datagram socket is not the agent's stream"
+        );
+        every_end_is_seen(
+            &mut witnesses,
+            "the pipe's read end of the refused message is closed",
+        );
+        until(
+            || open_descriptors() == before,
+            BOUND,
+            "the datagram socket of the refused message is closed",
+        );
+    });
+}
+
+/// KR-REQ-12.27: the right two descriptors in a control buffer that holds one are refused as cut
+/// short, and both are closed: the kernel closes the one it did not install, and the receipt the
+/// one it did.
+///
+/// Linux only: its kernel closes what it did not install, so a short buffer is safe there.
+///
+/// Red until the receipt reads the message.
+#[cfg(target_os = "linux")]
+#[test]
+fn kr_req_12_27_a_control_buffer_too_small_for_the_message_is_refused_and_both_are_closed() {
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let helper = helper();
+        let deadline = tokio::time::Instant::now() + BOUND;
+        let mut good = hand_over(&launcher, good_set());
+        let accepted =
+            receive_descriptors(&worker, &helper, deadline, kr_worker::testing::RIGHTS_ROOM)
+                .await
+                .expect("the right two descriptors are accepted");
+        drop(accepted);
+        every_end_is_seen(
+            &mut good,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+
+        let mut witnesses = hand_over(&launcher, good_set());
+        let refused = receive_descriptors(&worker, &helper, deadline, 1).await;
+        assert_eq!(
+            refused.err(),
+            Some(Refusal::Truncated),
+            "a control buffer of one descriptor cuts a message of two short"
+        );
+        every_end_is_seen(
+            &mut witnesses,
+            "both descriptors of the cut message are closed",
+        );
+    });
+}
+
+/// KR-REQ-11.26: on Linux the receipt's descriptors are marked close-on-exec as they arrive, so
+/// no process the worker starts keeps the agent's stream open.
+///
+/// Red until the receipt reads the message.
+#[cfg(target_os = "linux")]
+#[test]
+fn kr_req_11_26_the_descriptors_the_receipt_accepts_close_on_exec() {
+    use rustix::io::{FdFlags, fcntl_getfd};
+
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let helper = helper();
+        let deadline = tokio::time::Instant::now() + BOUND;
+        let _witnesses = hand_over(&launcher, good_set());
+        let (socket, pipe) =
+            receive_descriptors(&worker, &helper, deadline, kr_worker::testing::RIGHTS_ROOM)
+                .await
+                .expect("the right two descriptors are accepted")
+                .into_parts();
+        for (name, descriptor) in [("stream", &socket), ("pipe", &pipe)] {
+            assert!(
+                fcntl_getfd(descriptor)
+                    .expect("the descriptor's flags")
+                    .contains(FdFlags::CLOEXEC),
+                "the {name} the receipt accepted is not marked close-on-exec"
+            );
+        }
+    });
+}
+
+/// The first frame of a connection, as the worker reads it.
+mod first_frame {
+    use std::sync::Arc;
+
+    use kr_protocol::gateway::NativeFraming;
+    use kr_protocol::ids::{
+        ApplicationInstanceId, EnvironmentId, LaunchProfileId, PluginId, SessionId,
+    };
+    use kr_protocol::scalars::Uuid;
+    use kr_worker::broker::attach::Opening;
+    use kr_worker::broker::{
+        Accepted, Broker, Framing, NativeGateway, NativeLaunch, PeerIdentity, Stream,
+    };
+    use kr_worker::persistence::JournalHealth;
+    use tokio::io::AsyncWriteExt as _;
+
+    /// A directory only its owner can enter, short enough for a socket's path, removed when the
+    /// case ends.
+    struct Directory(std::path::PathBuf);
+
+    impl Directory {
+        fn make() -> Self {
+            let name: String = kr_ipc::new_uuid()
+                .to_string()
+                .chars()
+                .filter(char::is_ascii_hexdigit)
+                .take(8)
+                .collect();
+            let directory = std::env::temp_dir().join(format!("kr-t-{name}"));
+            kr_ipc::paths::create_private_directory(&directory)
+                .expect("a private directory is made");
+            Self(directory)
+        }
+    }
+
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A gateway bound in `directory`, which has launched nothing.
+    fn gateway(directory: &Directory) -> NativeGateway {
+        let broker = Arc::new(
+            Broker::open(
+                None,
+                SessionId::new(Uuid::from_bytes([1; 16])),
+                JournalHealth::shared(),
+            )
+            .expect("the broker opens"),
+        );
+        let launch = NativeLaunch {
+            profile_id: LaunchProfileId::new("lp-1").expect("valid"),
+            expected_process: None,
+            application_instance_id: ApplicationInstanceId::new(Uuid::from_bytes([2; 16])),
+            plugin_id: PluginId::new("kalareach/codex").expect("valid"),
+            installed_protocol_version: "1".to_owned(),
+            framing: Framing::new(NativeFraming::JsonLines),
+            site: EnvironmentId::new(Uuid::from_bytes([4; 16])),
+            os_user: "agent-user".to_owned(),
+        };
+        NativeGateway::bind(Arc::clone(&broker), &directory.0, launch).expect("the endpoint binds")
+    }
+
+    /// The first frame a launcher writes: its build match, then what it presents.
+    pub const FRAME: &str = concat!(
+        r#"{"kr_acp":{"wire":1,"release":"0.0.0+0","hello":{"credential":"00","pid":1,"#,
+        r#""start":1,"path":"/x"}}}"#,
+        "\n"
+    );
+
+    /// What the worker makes of a connection whose peer wrote `bytes` and then waited.
+    pub fn opened(bytes: &str) -> kr_worker::broker::error::Result<Opening> {
+        let directory = Directory::make();
+        let peer = PeerIdentity::from_kernel(
+            kr_ipc::identity::current_process_start_identity().expect("this process's identity"),
+            true,
+        );
+        super::run(async {
+            let gateway = gateway(&directory);
+            let (mut launcher, worker) = tokio::net::UnixStream::pair().expect("a socket pair");
+            launcher
+                .write_all(bytes.as_bytes())
+                .await
+                .expect("the frame is written");
+            let opening = gateway
+                .open(Accepted {
+                    peer,
+                    stream: Stream::Socket(worker),
+                })
+                .await;
+            drop(launcher);
+            opening
+        })
+    }
+}
+
+/// KR-REQ-11.26: a launcher's first frame with nothing after it is read and not taken for a
+/// bridge's hello or an invocation's.
+///
+/// Red until the first frame of a launcher is read.
+#[test]
+fn kr_req_11_26_a_launchers_first_frame_is_read_as_neither_a_bridge_nor_an_invocation() {
+    let _turn = turn();
+    let opening = first_frame::opened(first_frame::FRAME)
+        .expect("a launcher's first frame with nothing after it is accepted");
+    assert!(
+        !matches!(
+            opening,
+            kr_worker::broker::attach::Opening::Bridge(_)
+                | kr_worker::broker::attach::Opening::Launch(_)
+        ),
+        "a launcher's first frame opened as a bridge or an invocation"
+    );
+}
+
+/// KR-REQ-11.26: a first frame with a byte after it is refused.
+///
+/// A clean frame is read first, so that a worker that refuses every such line does not pass for
+/// one that refuses the byte.
+///
+/// Red until the first frame of a launcher is read.
+#[test]
+fn kr_req_11_26_a_launchers_first_frame_with_a_byte_after_it_is_refused() {
+    let _turn = turn();
+    first_frame::opened(first_frame::FRAME)
+        .expect("a launcher's first frame with nothing after it is accepted");
+    let with_a_byte = format!("{}x", first_frame::FRAME);
+    assert!(
+        first_frame::opened(&with_a_byte).is_err(),
+        "a launcher's first frame with a byte after it was accepted"
+    );
+}
