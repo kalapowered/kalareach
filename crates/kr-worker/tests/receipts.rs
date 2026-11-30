@@ -5773,29 +5773,33 @@ fn rejected(host: &Host, caller: &ActorId, action_id: ActionId) {
 }
 
 /// KR-REQ-23.46, the part about an action past its dispatch marker: `action.cancel`, sent over a
-/// local connection to the worker's own mutation handler, refuses the caller's own action once it
-/// is dispatching or applied, and leaves that action's receipt as it was.
+/// local connection to `WorkerService::mutation`, refuses an action once it is dispatching or
+/// applied, whether it is the caller's own or another actor's reached under owner authority, and
+/// leaves that action's receipt as it was.
 ///
-/// The refusal is the handler's and is decided before the cancellation's own dispatch marker, so
-/// the cancellation's receipt reads `rejected`. The case does not claim whose intent a caller may
-/// cancel, which the owner-authority cases above show, and it does not claim that a dispatched
-/// action can be cancelled at all: that is a separate upstream action with its own receipt.
+/// The refusal is the `action.cancel` arm of `WorkerService::decidable` and is decided before the
+/// cancellation's own dispatch marker, so the cancellation's receipt reads `rejected`. The case
+/// does not claim whose intent a caller may cancel, which the owner-authority cases above show,
+/// and it does not claim how a dispatched action is cancelled: that is a separate upstream action
+/// with its own receipt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn action_cancel_refuses_the_callers_own_action_once_it_is_past_its_dispatch_marker() {
+async fn action_cancel_refuses_an_action_once_it_is_past_its_dispatch_marker() {
     let host = host().await;
     let mut client = cli(&host).await;
     let caller = actor(&format!("local:{}", kr_ipc::paths::current_uid()));
+    let device = actor("device:phone");
 
-    // Two of the caller's own actions: one holds a dispatch marker, and one is applied.
+    // Two of the caller's own actions, one that holds a dispatch marker and one that is applied,
+    // and one dispatching action of another actor.
     {
         let mut session = host.service.runtime().session();
         let journal = session.journal_mut().expect("a journal");
-        for byte in [80, 81] {
+        for (owner, byte) in [(&caller, 80), (&caller, 81), (&device, 82)] {
             let mut submission = fresh(byte, byte, byte);
-            submission.actor_id = caller.clone();
+            submission.actor_id = owner.clone();
             journal.accept(&submission).expect("an admitted intent");
             journal
-                .mark_dispatching(caller.clone(), action(byte), kr_ipc::now_ms())
+                .mark_dispatching(owner.clone(), action(byte), kr_ipc::now_ms())
                 .expect("the marker is committed");
         }
         journal
@@ -5809,20 +5813,21 @@ async fn action_cancel_refuses_the_callers_own_action_once_it_is_past_its_dispat
             )
             .expect("the outcome is recorded");
     }
-    let read = |id: ActionId| {
+    let read = |owner: &ActorId, id: ActionId| {
         let mut session = host.service.runtime().session();
         let journal = session.journal_mut().expect("a journal");
         journal
-            .read(caller.clone(), id)
+            .read(owner.clone(), id)
             .expect("reads")
             .expect("a receipt")
     };
 
-    for (past_the_marker, state) in [
-        (action(80), ReceiptState::Dispatching),
-        (action(81), ReceiptState::Applied),
+    for (owner, past_the_marker, state) in [
+        (&caller, action(80), ReceiptState::Dispatching),
+        (&caller, action(81), ReceiptState::Applied),
+        (&device, action(82), ReceiptState::Dispatching),
     ] {
-        let before = read(past_the_marker);
+        let before = read(owner, past_the_marker);
         assert_eq!(before.state, state);
         let cancel = MutationRequest {
             method: Method::ActionCancel.into(),
@@ -5842,7 +5847,7 @@ async fn action_cancel_refuses_the_callers_own_action_once_it_is_past_its_dispat
             panic!("an action in state {state} is not a pending action, so it is not cancelled");
         };
         assert_eq!(error.code, ErrorCode::InvalidArgument, "{state}");
-        let own = read(named);
+        let own = read(&caller, named);
         assert_eq!(
             own.state,
             ReceiptState::Rejected,
@@ -5855,7 +5860,7 @@ async fn action_cancel_refuses_the_callers_own_action_once_it_is_past_its_dispat
         );
         assert!(!own.state.has_dispatch_marker(), "{state}");
 
-        let after = read(past_the_marker);
+        let after = read(owner, past_the_marker);
         assert_eq!(after.state, before.state, "{state}");
         assert_eq!(after.revision.get(), before.revision.get(), "{state}");
     }

@@ -3085,23 +3085,51 @@ fn kr_req_23_30_the_repeat_refuses_an_action_whose_binding_is_gone() {
     assert_eq!(acting.sent(), 0);
 }
 
-/// KR-REQ-12.04, the part about a transcript: a binding whose installation granted the transcript
-/// tail and nothing else is made by `Broker::bind` with the observation grant, no stream and no
-/// right to act upstream, and the admission `Broker::issue_token` makes for an action that needs
-/// that right refuses it as a `Grant` refusal. A binding granted a live source and the right to
-/// act upstream beside the transcript tail is admitted for the same action. A transcript gives
-/// history, and it gives no ownership of the live execution.
+/// The example declarative package, which asks, beside what it always asks for, for the transcript
+/// tail and the right to act upstream: the capabilities an installation hands it in the case below.
+fn declarative_asking_for_the_tail(root: &Path, plugin_name: &str) -> ConnectorSource {
+    fixture::declarative_package_with(root, plugin_name, |manifest| {
+        let asked = manifest["capabilities"]
+            .as_array_mut()
+            .expect("the manifest asks for capabilities");
+        for (capability, reason) in [
+            (
+                "terminal.transcript_tail",
+                "Read the transcript the application keeps",
+            ),
+            ("upstream.action", "Deliver a message into the session"),
+        ] {
+            asked.push(serde_json::json!({ "capability": capability, "reason": reason }));
+        }
+    })
+    .expect("the package is written")
+}
+
+/// KR-REQ-12.04, the capability side of its sentence about a transcript: a binding whose
+/// installation granted the transcript tail and nothing else is made by `Broker::bind` with the
+/// observation grant and nothing that reaches the live execution: no stream and no upstream-action
+/// grant. The admission step `Broker::issue_token` refuses an action that needs the upstream-action
+/// grant with a `Grant` refusal. A binding granted a live source and the upstream-action grant
+/// beside the tail is admitted for the same action. Both packages ask for the capabilities their
+/// installation grants.
 ///
-/// The binder takes the transcript tail from the installation's capability table and reads no
-/// transcript file here, so the case does not claim what a file's content is worth. It does not
-/// claim how another process's claim on a saved conversation is refused: the launch cases show that.
+/// The case calls the token step directly. A real `plugin.action.invoke` reaches it only after the
+/// checks for a registered action and for the mutation's admission, which would refuse this
+/// binding first, because it has no registered action and no transport. It does not claim who owns
+/// the live execution (the launch's and the stream's claims decide that), nor that a transcript's
+/// history reaches the binding: the worker loads no transcript from disk, the binder takes the
+/// capability from the installation's table, and this binding has no stream to carry history.
+/// It does not claim how another process's claim on a saved conversation is refused: the launch
+/// cases show that.
 #[test]
-fn kr_req_12_04_a_binding_that_rests_on_a_transcript_tail_alone_observes_and_owns_nothing_live() {
+fn kr_req_12_04_a_binding_that_rests_on_a_transcript_tail_alone_observes_and_holds_nothing_live() {
     let worker = Worker::open();
-    let mut transcript = declarative(worker.packages.path());
+    let mut transcript =
+        declarative_asking_for_the_tail(worker.packages.path(), "example-transcript-tail");
     transcript.granted.clear();
     transcript.granted.insert(PluginCapability::TranscriptTail);
-    let mut with_live_source = worker.package(&fixture::Shape::gemini_cli(&["--flag"]));
+    let mut with_live_source =
+        declarative_asking_for_the_tail(worker.packages.path(), "example-live-source");
     for capability in [
         PluginCapability::TranscriptTail,
         PluginCapability::BrokerSemanticEvents,
@@ -3150,7 +3178,7 @@ fn kr_req_12_04_a_binding_that_rests_on_a_transcript_tail_alone_observes_and_own
     assert!(worker.grants(2).holds(BrokerGrant::UpstreamAction));
     assert!(
         streams(2).semantic,
-        "the live source is the connector's own frames"
+        "the live source is the frames stream, which this binding was granted"
     );
     worker
         .rich_admission(2, 2)

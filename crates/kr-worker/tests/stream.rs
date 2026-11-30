@@ -4146,12 +4146,14 @@ fn turn_with_text(method: &str, thread: &str, turn: &str, text: &str, stamp: u64
 
 /// KR-REQ-12.06, the part about prompt text and timestamps: through the stream owner's
 /// `Duplex::from_client` and `Duplex::from_upstream`, two conversations whose replies carry equal
-/// prompt text and equal timestamps are two bindings told apart by the identifier the reply names,
-/// and a text or a time that changes under one identifier selects no conversation.
+/// prompt text and equal timestamps are two conversations that the binding tells apart by the
+/// identifier the reply names, and a text or a time that changes under one identifier selects no
+/// conversation.
 ///
 /// The case drives a gateway-served terminal that starts one conversation and resumes another. It
 /// does not claim how a reply that names no identifier is treated, nor the stale-revision and
-/// suspension rules, which the cases around it show.
+/// suspension rules, which the cases around it show, nor the routes that do not read a gateway
+/// stream: the native bridge's reports and the agent client protocol route.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn kr_req_12_06_equal_prompt_text_and_timestamps_never_make_two_threads_one() {
     const TEXT: &str = "run the tests and fix the build";
