@@ -215,7 +215,8 @@ fn a_test_whose_attempts_do_not_give_its_reported_status_is_refused() {
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a suite
 /// whose `specs` is missing or is not a list, a suite whose `suites` is not a list, and a spec whose
 /// `tests` is missing, is not a list or holds no test are refused, so that a damaged report never
-/// loses a test without a word; a suite with no `suites` member reads.
+/// loses a test without a word (a spec with no test is refused by its own check, in a report whose
+/// counts still agree); a suite with no `suites` member reads.
 #[test]
 fn a_suite_or_spec_of_the_wrong_type_or_a_spec_with_no_test_is_refused() {
     let damage: [(Change, &str); 6] = [
@@ -244,12 +245,19 @@ fn a_suite_or_spec_of_the_wrong_type_or_a_spec_with_no_test_is_refused() {
             "specs",
         ),
         (
-            |report| report["suites"][0]["specs"][0]["tests"] = json!([]),
-            "tests",
+            // A copy of a spec with its tests emptied adds no test, so the report's counts still
+            // agree with its tests and only the check of the spec itself can refuse it.
+            |report| {
+                let specs = report["suites"][0]["specs"].as_array_mut().expect("specs");
+                let mut empty = specs[0].clone();
+                empty["tests"] = json!([]);
+                specs.push(empty);
+            },
+            "has no `tests` list with a test in it",
         ),
         (
             |report| report["suites"][0]["specs"][0]["tests"] = json!("damaged"),
-            "tests",
+            "has no `tests` list with a test in it",
         ),
     ];
     for (change, words) in damage {
