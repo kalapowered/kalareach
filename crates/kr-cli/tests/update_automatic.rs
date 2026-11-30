@@ -5,6 +5,11 @@
 //! own `kr` runs. Turning the policy to automatic is a ceremony at a terminal outside every session
 //! that ends with a typed word, so those cases run `kr` in a terminal window of their own; turning
 //! it to manual is a restriction and runs with no terminal at all.
+//!
+//! A Windows host runs no automatic update in this release: the command is refused there, and the
+//! two Windows cases state that refusal. The cases that run an automatic update, or read a release
+//! the channel publishes, run where the host does: the channel's fixtures name `.tar.gz` files, and
+//! a Windows host takes `.zip` files from a channel.
 
 // The host and the releases come from the update suite's harness, which this file uses a part of.
 #![allow(dead_code, unused_imports)]
@@ -56,6 +61,7 @@ fn said(output: &Output) -> String {
 
 /// KR-REQ-26.09: choosing automatic is a ceremony at a terminal. A command with no terminal is
 /// refused, with nothing written, before it asks anything.
+#[cfg(not(windows))]
 #[test]
 fn automatic_is_refused_with_no_terminal_and_writes_nothing() {
     let host = installed();
@@ -85,6 +91,9 @@ fn automatic_is_refused_with_no_terminal_and_writes_nothing() {
 #[test]
 fn a_choice_that_cannot_be_written_is_refused_before_a_terminal_is_wanted() {
     let host = installed();
+    // A Windows host refuses the choice before it reads the source, so the sources are tried on the
+    // hosts that read them.
+    #[cfg(not(windows))]
     for source in [
         "ftp://updates.builder.example/host",
         "http://updates.builder.example/host",
@@ -595,6 +604,7 @@ fn assert_not_admitted(host: &Host, refused: &Assembled) {
 
 /// KR-REQ-26.09: a release that carries the root that follows the host's is taken by the update a
 /// person runs, and not by an automatic one: a root changes hands only where a person decided it.
+#[cfg(not(windows))]
 #[test]
 fn an_automatic_update_refuses_a_release_that_carries_another_root() {
     let rotated = channel_root_naming(2, &keys().root, &keys().next_targets, &[&keys().root]);
@@ -636,6 +646,7 @@ fn an_automatic_update_refuses_a_release_that_carries_another_root() {
 
 /// KR-REQ-26.09: a release that no longer lists a public major the current release lists is taken
 /// by the update a person runs, and not by an automatic one.
+#[cfg(not(windows))]
 #[test]
 fn an_automatic_update_refuses_a_release_that_drops_a_public_major() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2).listing_public_majors(&[2]);
@@ -660,6 +671,7 @@ fn an_automatic_update_refuses_a_release_that_drops_a_public_major() {
 /// KR-REQ-26.09: after a rollback the release the host went back from is not one an automatic
 /// update takes, nor is any release that is not above it; one that is above it is taken. The update
 /// a person runs is as it was.
+#[cfg(not(windows))]
 #[test]
 fn an_automatic_update_takes_only_a_release_above_the_one_the_host_rolled_back_from() {
     let host = installed();
@@ -701,6 +713,7 @@ fn an_automatic_update_takes_only_a_release_above_the_one_the_host_rolled_back_f
 /// KR-REQ-26.09: an update does nothing unless this `kr` is of the release that is current, because
 /// a newer release may be current already. The update a person runs says so and fails; an automatic
 /// one skips, ends with success and says why.
+#[cfg(not(windows))]
 #[test]
 fn an_automatic_update_run_by_a_stale_kr_skips_and_succeeds() {
     let host = installed();
@@ -744,6 +757,7 @@ fn an_automatic_update_run_by_a_stale_kr_skips_and_succeeds() {
 /// KR-REQ-26.09: an update that finds another running waits without touching the store: the update
 /// a person runs exits 9 with the words it had. The automatic one says that it is the automatic
 /// update that did nothing, and succeeds: nobody reads an exit 9 when a scheduler runs it.
+#[cfg(not(windows))]
 #[test]
 fn an_update_that_finds_another_running_waits_and_the_automatic_one_says_so() {
     let host = installed();
@@ -814,6 +828,7 @@ fn assert_staging_is_empty(host: &Host) {
 
 /// KR-REQ-26.09: the release the channel publishes above the current one is read, checked and
 /// installed as the release of an archive is, and the newest metadata the channel served is kept.
+#[cfg(not(windows))]
 #[test]
 fn a_newer_release_is_read_from_the_channel_and_installed() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -838,6 +853,7 @@ fn a_newer_release_is_read_from_the_channel_and_installed() {
 
 /// KR-REQ-26.09: a channel that offers nothing above the current release costs no release's
 /// download.
+#[cfg(not(windows))]
 #[test]
 fn a_channel_with_nothing_newer_has_no_release_read() {
     let (host, server) = channel_host(&[&first()]);
@@ -851,6 +867,7 @@ fn a_channel_with_nothing_newer_has_no_release_read() {
 /// KR-REQ-26.09: a release shorter than the length the channel signed for it is refused though its
 /// digest is the file's own: the stream's length is the signed one, whatever the library found of
 /// the digest.
+#[cfg(not(windows))]
 #[test]
 fn a_release_shorter_than_its_signed_length_is_refused() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -874,6 +891,7 @@ fn a_release_shorter_than_its_signed_length_is_refused() {
 
 /// KR-REQ-26.09: a release that is not what the channel signed, by one byte or by more bytes than
 /// its length, is refused, and nothing of it is admitted or left.
+#[cfg(not(windows))]
 #[test]
 fn a_release_that_is_not_what_the_channel_signed_is_refused() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -992,6 +1010,7 @@ fn a_channel_that_cannot_be_reached_changes_nothing() {
 
 /// KR-REQ-26.09: a channel that ends the connection part way through a release, or goes silent, is
 /// given up on, and nothing of the release is admitted or left.
+#[cfg(not(windows))]
 #[test]
 fn a_channel_that_stops_part_way_through_a_release_is_given_up_on() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1050,6 +1069,7 @@ fn metadata_longer_than_allowed_is_refused() {
 /// library, which takes the signed length for it, and is refused by this host's own cap. The
 /// words say that the channel is at fault, an automatic run ends with exit 1 and not as a skip, no
 /// release is asked for, and nothing of the channel is kept.
+#[cfg(not(windows))]
 #[test]
 fn a_signed_targets_document_longer_than_allowed_is_refused_and_nothing_is_kept() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1098,6 +1118,7 @@ fn what_an_earlier_read_of_the_channel_left_is_removed() {
 /// and a file that a file manager adds, do not stop the channel from being read. The read goes on,
 /// removes the temporary file (the update lock is held, so no write of the record is under way),
 /// and leaves the other file alone and out of what it keeps.
+#[cfg(not(windows))]
 #[test]
 fn a_temporary_file_in_the_channels_record_does_not_stop_the_channel_being_read() {
     let (host, _server) = channel_host(&[&first()]);
@@ -1123,6 +1144,7 @@ fn a_temporary_file_in_the_channels_record_does_not_stop_the_channel_being_read(
 /// KR-REQ-26.09: a proxy that asks for a login, which an update outside the control daemon cannot
 /// give, is said to be the reason: the request went to the proxy and never to the channel, and
 /// nothing is admitted or left.
+#[cfg(not(windows))]
 #[test]
 fn a_proxy_that_asks_for_a_login_is_named_as_the_reason() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1165,6 +1187,7 @@ fn a_proxy_that_asks_for_a_login_is_named_as_the_reason() {
 /// login, is named as the reason, for the update a person runs and for an automatic one: the
 /// refusal reaches the client as an error before any answer, it is exit 1, and the command names
 /// `--archive`. The proxy is asked for a tunnel and nothing reaches the channel.
+#[cfg(not(windows))]
 #[test]
 fn a_proxy_that_refuses_the_tunnel_to_an_https_channel_is_named_as_the_reason() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1200,6 +1223,7 @@ fn a_proxy_that_refuses_the_tunnel_to_an_https_channel_is_named_as_the_reason() 
 }
 
 /// KR-REQ-26.09: a release that the disk has no room for is refused before any of it is read.
+#[cfg(not(windows))]
 #[test]
 fn a_release_the_disk_has_no_room_for_is_refused_before_it_is_read() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1221,6 +1245,7 @@ fn a_release_the_disk_has_no_room_for_is_refused_before_it_is_read() {
 
 /// KR-REQ-26.09: a release that arrives a little at a time, so that the channel is never silent, is
 /// given up on when it has taken longer than the total a release may take.
+#[cfg(not(windows))]
 #[test]
 fn a_release_that_takes_longer_than_the_total_allowed_is_given_up_on() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1240,6 +1265,7 @@ fn a_release_that_takes_longer_than_the_total_allowed_is_given_up_on() {
 
 /// KR-REQ-26.09: a check over the channel reads the release and checks it, and changes nothing of
 /// the host: the update that follows it installs the release.
+#[cfg(not(windows))]
 #[test]
 fn a_check_over_the_channel_reads_the_release_and_installs_nothing() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1271,6 +1297,9 @@ fn a_check_over_the_channel_reads_the_release_and_installs_nothing() {
 /// KR-REQ-26.09: an update an earlier run left part way, before its switch, is settled first, with
 /// no network: the channel is out of reach, the update says so, and the daemon the earlier update
 /// stopped is started again from the release still current all the same.
+// A Windows host starts its daemon again by the environment's task, which this case does not
+// register.
+#[cfg(not(windows))]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_update_left_part_way_is_settled_while_the_channel_is_out_of_reach() {
     let host = Host::bare();
@@ -1323,6 +1352,7 @@ async fn an_update_left_part_way_is_settled_while_the_channel_is_out_of_reach() 
 /// release it signs, its sequence and its platform agree, and are not the current release's: the
 /// entries that disagree, and the one that names the release this host runs under a higher
 /// sequence, are passed over whatever sequence they carry, and the one that agrees is taken.
+#[cfg(not(windows))]
 #[test]
 fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_host() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1432,6 +1462,7 @@ fn channel_host_of(entries: &[Signed<'_>]) -> (Host, ChannelServer) {
 /// signed archive of one release that stands under another release's entry, or another sequence,
 /// is refused with exit 1 and nothing is admitted, though the entry's own name, release, sequence
 /// and platform say the same and another release is offered as well.
+#[cfg(not(windows))]
 #[test]
 fn an_archive_that_is_not_the_release_its_entry_lists_is_refused() {
     let platform = kr_cli::update::release::this_target();
@@ -1482,6 +1513,7 @@ fn an_archive_that_is_not_the_release_its_entry_lists_is_refused() {
 /// counts, in the choice as in the check of the archive. A delegated role that lists the older
 /// release at a higher sequence does not turn the choice to it, and the newest release is taken,
 /// for the update a person runs and for an automatic one.
+#[cfg(not(windows))]
 #[test]
 fn an_entry_a_delegated_role_lists_again_does_not_change_the_release_that_is_taken() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1535,6 +1567,7 @@ fn an_entry_a_delegated_role_lists_again_does_not_change_the_release_that_is_tak
 /// channel's metadata on, is named as the reason as it is where it asks at the metadata: exit 1 for
 /// the update a person runs and for an automatic one, the proxy's reason and the `--archive`
 /// remedy in the words, a `failed` line in the log, and nothing admitted or left.
+#[cfg(not(windows))]
 #[test]
 fn a_proxy_that_asks_for_a_login_at_the_release_is_named_as_the_reason() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1580,6 +1613,7 @@ fn a_proxy_that_asks_for_a_login_at_the_release_is_named_as_the_reason() {
 /// which the library takes as the end of the chain of roots and goes on from, is not the reason for
 /// a release that is not what the channel signed: the release's own failure is the words, with
 /// exit 1, for the update a person runs and for an automatic one.
+#[cfg(not(windows))]
 #[test]
 fn a_login_the_library_goes_past_does_not_name_the_failure_of_the_release() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1626,6 +1660,7 @@ fn a_login_the_library_goes_past_does_not_name_the_failure_of_the_release() {
 /// KR-REQ-26.09: the same refusal at the request for a next root does not name a release the channel
 /// does not serve either: the channel's error is the words. The update a person runs fails with
 /// exit 1, and an automatic one ends with success, says why and writes a `skipped` line.
+#[cfg(not(windows))]
 #[test]
 fn a_login_the_library_goes_past_does_not_name_an_error_at_the_release() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1758,6 +1793,7 @@ fn an_automatic_run_over_a_document_that_cannot_be_used_is_refused() {
 
 /// KR-REQ-26.09: an automatic run where the policy is automatic reads the channel and switches to
 /// what it offers, and its line says what it did. The update a person runs writes no line.
+#[cfg(not(windows))]
 #[test]
 fn an_automatic_run_switches_to_what_the_channel_offers_and_logs_it() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1790,6 +1826,7 @@ fn an_automatic_run_switches_to_what_the_channel_offers_and_logs_it() {
 
 /// KR-REQ-26.09: a channel that cannot be reached, or whose metadata has expired, ends an automatic
 /// run with success and the reason said, and changes nothing; the update a person runs fails.
+#[cfg(not(windows))]
 #[test]
 fn a_channel_out_of_reach_ends_an_automatic_run_with_success() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1826,6 +1863,7 @@ fn a_channel_out_of_reach_ends_an_automatic_run_with_success() {
 
 /// KR-REQ-26.09: a release that is not what the channel signed ends an automatic run with exit 1,
 /// as a release that a guard refuses does; nothing is admitted, and the line says it failed.
+#[cfg(not(windows))]
 #[test]
 fn a_release_that_is_refused_ends_an_automatic_run_with_exit_1() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1894,6 +1932,7 @@ fn a_manual_run_on_a_host_a_package_manager_keeps_says_who_updates_it() {
 }
 
 /// KR-REQ-26.09: the log is emptied before a run writes to it once it is longer than a megabyte.
+#[cfg(not(windows))]
 #[test]
 fn the_log_of_automatic_updates_is_emptied_when_it_is_longer_than_a_megabyte() {
     let (host, _server) = channel_host(&[&first()]);
@@ -1911,14 +1950,13 @@ fn the_log_of_automatic_updates_is_emptied_when_it_is_longer_than_a_megabyte() {
 
 /// KR-REQ-26.09: on Windows a link at the log's place is not written through: the file the link
 /// names is left as it was, though the automatic run that the gate refuses there writes its line.
-/// This case is compiled by the Windows lint and has not run, and it ends early where the account
-/// holds no privilege to make a link.
+/// It ends early where the account holds no privilege to make a link.
 #[cfg(windows)]
 #[test]
 fn the_log_of_automatic_updates_is_not_written_through_a_link_on_windows() {
     let host = installed();
     write_policy(&host, "automatic", Some(SOURCE));
-    let elsewhere = host.scratch("elsewhere.txt");
+    let elsewhere = host.scratch("elsewhere").join("kept.txt");
     std::fs::write(&elsewhere, "kept\n").expect("a file");
     let log = host.store.root().join(AUTOMATIC_LOG);
     if std::os::windows::fs::symlink_file(&elsewhere, &log).is_err() {
