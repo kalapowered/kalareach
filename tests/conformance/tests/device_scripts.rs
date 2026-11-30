@@ -2586,17 +2586,22 @@ fn push_script() -> &'static Script {
 }
 
 /// The driver's `start` makes the state folder and answers; its `stop` ends everything.
-const DRIVER_STARTS: &str = r#"mkdir -p "$state"; echo '{"step":"start"}'; exit 0"#;
+const DRIVER_STARTS: &str = r#"mkdir -p "$state"; echo '{"step":"start","name":"push","origin":"http://127.0.0.1:1","migrated":0}'; exit 0"#;
 const DRIVER_STOPS: &str = r#"echo '{"step":"stop","stopped":["push"]}'; exit 0"#;
 
 /// A run of the push script on a machine that has KalaReach's device, which boots, takes the
 /// package and gets as far as the host, which the stand-in does not start.
 fn push_run(setup: Setup) -> Run {
+    push_run_with(setup, &[])
+}
+
+/// [`push_run`] with more of the script's environment.
+fn push_run_with(setup: Setup, extra: &[(&str, &str)]) -> Run {
     run_with(
         push_script(),
         &[KALAREACH],
         None,
-        &[],
+        extra,
         &Setup {
             boots_as: Some(KALAREACH),
             ..setup
@@ -2633,7 +2638,7 @@ fn adb_calls_containing(run: &Run, word: &str) -> usize {
 }
 
 #[test]
-fn a_run_that_ended_early_stops_the_gateway_then_scans_then_ends_the_device_and_leaves_no_folder() {
+fn a_run_that_ended_early_stops_the_gateway_then_scans_then_ends_the_device_and_keeps_its_folder() {
     let run = push_run(Setup {
         driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
         ..Setup::default()
@@ -2671,10 +2676,10 @@ fn a_run_that_ended_early_stops_the_gateway_then_scans_then_ends_the_device_and_
         "no device is wiped: {:?}",
         run.calls
     );
-    assert!(
-        kept_run_folders(&run).is_empty(),
-        "a run that ended everything leaves no folder: {:?}\n{}",
-        kept_run_folders(&run),
+    assert_eq!(
+        kept_run_folders(&run).len(),
+        1,
+        "a run that failed keeps its folder, though it ended everything: {}",
         run.output
     );
 }
@@ -2812,7 +2817,6 @@ fn a_file_with_a_mark_is_not_copied_to_the_artefacts_and_keeps_the_run_folder() 
         "a clean file is copied:\n{}",
         clean.output
     );
-    assert!(kept_run_folders(&clean).is_empty(), "{}", clean.output);
 }
 
 #[test]
@@ -2904,12 +2908,6 @@ fn an_emulator_that_does_not_end_with_its_script_is_ended_by_the_number_the_scri
         "the script asked the process it started to end:\n{}",
         run.output
     );
-    assert!(
-        kept_run_folders(&run).is_empty(),
-        "{:?}\n{}",
-        kept_run_folders(&run),
-        run.output
-    );
 }
 
 /// The calls to the debug bridge that are not reads: what installs, sets or stops something.
@@ -2937,12 +2935,6 @@ fn an_emulator_whose_process_ended_and_whose_serial_another_device_took_is_not_t
     assert!(
         changes.is_empty(),
         "nothing is installed, set or stopped on a serial once the process that held it has ended: {changes:?}\n{}",
-        run.output
-    );
-    assert!(
-        kept_run_folders(&run).is_empty(),
-        "{:?}\n{}",
-        kept_run_folders(&run),
         run.output
     );
 }
@@ -2973,12 +2965,6 @@ fn an_emulator_whose_process_ends_right_after_the_check_is_sent_nothing_and_its_
         matches!(run.status, Some(code) if code != 0),
         "{:?}\n{}",
         run.status,
-        run.output
-    );
-    assert!(
-        kept_run_folders(&run).is_empty(),
-        "nothing of this run is on a device that is gone: {:?}\n{}",
-        kept_run_folders(&run),
         run.output
     );
 }
@@ -3246,4 +3232,205 @@ fn the_real_provider_run_refuses_the_shared_device_and_every_other_by_environmen
     // The shared device's function still refuses the push device by environment.
     let (status, _, _) = avd_function("kr_android_avd", &[KALAREACH, PUSH_AVD], Some(PUSH_AVD));
     assert_eq!(status, Some(3));
+}
+
+// ---- The gateway's launcher is a job of the push script ------------------------------------------
+
+/// The holding launcher: it names its origin, holds while the deployment serves, and when the stop
+/// has been asked for prints its last line and goes. It marks its end in the case's own folder.
+const HOLDS: &str = r#"mkdir -p "$state"; echo '{"step":"start","name":"push","origin":"http://127.0.0.1:1","migrated":0,"holder":true}'; n=0; while [ ! -e "$state/stopped" ] && [ "$n" -lt 150 ]; do sleep 0.1; n=$((n + 1)); done; echo '{"step":"start","ended":true,"clean":true,"reason":"stop","strays":[],"left":[]}'; if [ -e "$state/stopped" ]; then : >"$TMPDIR/holder-ended"; else : >"$TMPDIR/holder-cap"; fi; exit 0"#;
+const HOLDS_STOPS: &str =
+    r#": >"$state/stopped"; echo '{"step":"stop","stopped":["push"]}'; exit 0"#;
+
+/// A launcher that prints its last line when the stop is asked for and then stays for as long as the
+/// script that started it lives (at most 30 s), saying in the case's folder which of the two ended it.
+const LINGERS: &str = r#"mkdir -p "$state"; echo '{"step":"start","name":"push","origin":"http://127.0.0.1:1","migrated":0,"holder":true}'; n=0; while [ ! -e "$state/stopped" ] && [ "$n" -lt 150 ]; do sleep 0.1; n=$((n + 1)); done; echo '{"step":"start","ended":true,"clean":true,"reason":"stop","strays":[],"left":[]}'; n=0; while kill -0 "$PPID" 2>/dev/null && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done; if kill -0 "$PPID" 2>/dev/null; then echo cap >"$TMPDIR/holder-gone"; else echo parent-gone >"$TMPDIR/holder-gone"; fi; exit 0"#;
+
+/// A launcher that makes its state and prints nothing until the stop is asked for.
+const SLOW: &str = r#"mkdir -p "$state"; n=0; while [ ! -e "$state/stopped" ] && [ "$n" -lt 150 ]; do sleep 0.1; n=$((n + 1)); done; echo '{"step":"start","ended":true,"clean":true,"reason":"stop","strays":[],"left":[]}'; if [ -e "$state/stopped" ]; then : >"$TMPDIR/holder-ended"; else : >"$TMPDIR/holder-cap"; fi; exit 1"#;
+
+/// A launcher that prints nothing until the stop is asked for, then prints its last line and stays
+/// for as long as the script that started it lives (at most 30 s), saying in the case's folder which
+/// of the two ended it.
+const SLOW_STAYS: &str = r#"mkdir -p "$state"; n=0; while [ ! -e "$state/stopped" ] && [ "$n" -lt 150 ]; do sleep 0.1; n=$((n + 1)); done; echo '{"step":"start","ended":true,"clean":true,"reason":"stop","strays":[],"left":[]}'; n=0; while kill -0 "$PPID" 2>/dev/null && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done; if kill -0 "$PPID" 2>/dev/null; then echo cap >"$TMPDIR/holder-gone"; else echo parent-gone >"$TMPDIR/holder-gone"; fi; exit 1"#;
+
+fn scratch_file(run: &Run, name: &str) -> Option<String> {
+    fs::read_to_string(run.directory.path().join("scratch").join(name)).ok()
+}
+
+fn node_calls(run: &Run) -> Vec<&String> {
+    run.calls
+        .iter()
+        .filter(|call| call.starts_with("node ") && call.contains("local-restore.mjs"))
+        .collect()
+}
+
+#[test]
+fn a_holding_launcher_is_stopped_and_ended_by_the_scripts_own_stop() {
+    let run = push_run(Setup {
+        driver: Some((HOLDS, HOLDS_STOPS)),
+        ..Setup::default()
+    });
+    assert_eq!(run.status, Some(2), "{}", run.output);
+    let calls = node_calls(&run);
+    assert!(
+        calls.iter().any(|call| call.contains(" start --state")),
+        "the gateway was started: {calls:?}"
+    );
+    assert!(
+        calls.iter().any(|call| call.contains(" stop --state")),
+        "the gateway was stopped: {calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .all(|call| !call.contains("--held") && !call.contains("--remove")),
+        "the script passes neither --held nor --remove: {calls:?}"
+    );
+    assert!(
+        scratch_file(&run, "holder-ended").is_some() && scratch_file(&run, "holder-cap").is_none(),
+        "the launcher was not ended by the script's stop\n{}",
+        run.output
+    );
+    assert_eq!(
+        kept_run_folders(&run).len(),
+        1,
+        "a run that failed keeps its folder, whatever its launcher did: {}",
+        run.output
+    );
+}
+
+#[test]
+fn a_launcher_that_prints_its_last_line_and_stays_keeps_the_run_folder_and_is_not_waited_for() {
+    let run = push_run_with(
+        Setup {
+            driver: Some((LINGERS, HOLDS_STOPS)),
+            ..Setup::default()
+        },
+        &[("KR_LAUNCHER_END_SECONDS", "2")],
+    );
+    assert!(
+        matches!(run.status, Some(code) if code != 0),
+        "{:?}\n{}",
+        run.status,
+        run.output
+    );
+    assert!(
+        run.output.contains("the gateway's launcher did not end"),
+        "{}",
+        run.output
+    );
+    assert!(
+        run.output.contains("raw/gateway-start.json)"),
+        "the deadline names the launcher's output file: {}",
+        run.output
+    );
+    assert_eq!(
+        kept_run_folders(&run).len(),
+        1,
+        "the folder stays: {}",
+        run.output
+    );
+    let gone = run.directory.path().join("scratch/holder-gone");
+    let begun = Instant::now();
+    while !gone.exists() && begun.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        scratch_file(&run, "holder-gone").as_deref(),
+        Some("parent-gone\n"),
+        "the script ended while the launcher was still there and did not wait for it"
+    );
+}
+
+#[test]
+fn a_start_that_is_not_answered_and_whose_launcher_stays_keeps_the_run_folder_and_is_not_waited_for()
+ {
+    let run = push_run_with(
+        Setup {
+            driver: Some((SLOW_STAYS, HOLDS_STOPS)),
+            ..Setup::default()
+        },
+        &[
+            ("KR_LAUNCHER_READY_SECONDS", "1"),
+            ("KR_LAUNCHER_END_SECONDS", "2"),
+        ],
+    );
+    assert!(
+        matches!(run.status, Some(code) if code != 0),
+        "{:?}\n{}",
+        run.status,
+        run.output
+    );
+    assert!(
+        run.output.contains("the gateway's launcher did not end"),
+        "{}",
+        run.output
+    );
+    assert_eq!(
+        kept_run_folders(&run).len(),
+        1,
+        "the folder stays: {}",
+        run.output
+    );
+    let gone = run.directory.path().join("scratch/holder-gone");
+    let begun = Instant::now();
+    while !gone.exists() && begun.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        scratch_file(&run, "holder-gone").as_deref(),
+        Some("parent-gone\n"),
+        "the script ended while the launcher was still there and did not wait for it"
+    );
+}
+
+#[test]
+fn a_start_that_is_not_answered_in_time_is_stopped_and_ended_and_the_folder_stays() {
+    let ended = push_run_with(
+        Setup {
+            driver: Some((SLOW, HOLDS_STOPS)),
+            ..Setup::default()
+        },
+        &[("KR_LAUNCHER_READY_SECONDS", "1")],
+    );
+    assert!(
+        ended.output.contains("the gateway did not start"),
+        "{}",
+        ended.output
+    );
+    assert!(
+        scratch_file(&ended, "holder-ended").is_some()
+            && scratch_file(&ended, "holder-cap").is_none(),
+        "the launcher of a start that timed out was not stopped and ended by the script\n{}",
+        ended.output
+    );
+    assert_eq!(
+        kept_run_folders(&ended).len(),
+        1,
+        "a start that failed keeps the folder, though its launcher was stopped and ended: {}",
+        ended.output
+    );
+    assert!(
+        ended.output.contains("launcher ended: 1"),
+        "the launcher of a start that failed is waited for before the folder is judged: {}",
+        ended.output
+    );
+
+    let refused = push_run_with(
+        Setup {
+            driver: Some((
+                SLOW,
+                r#": >"$state/stopped"; echo '{"step":"stop","running":[{"name":"push","group":4242,"why":"members-remain"}]}'; exit 1"#,
+            )),
+            ..Setup::default()
+        },
+        &[("KR_LAUNCHER_READY_SECONDS", "1")],
+    );
+    assert_eq!(
+        kept_run_folders(&refused).len(),
+        1,
+        "a stop that failed keeps the folder: {}",
+        refused.output
+    );
 }
