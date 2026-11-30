@@ -231,6 +231,106 @@ async fn kr_req_11_43_a_session_identifier_alone_or_a_borrowed_identity_is_refus
     }
 }
 
+/// Presents `hello` on the private socket the launch published, and returns what the accept path
+/// refuses it with.
+#[cfg(unix)]
+async fn refused_with(
+    launch: &launched::Launch,
+    hello: serde_json::Value,
+) -> kr_worker::broker::BrokerError {
+    let address = launch.gateway.address().for_diagnostics();
+    let connecting = tokio::spawn(async move {
+        let mut stream = common::connect(&address).await;
+        let mut line = hello.to_string().into_bytes();
+        line.push(b'\n');
+        stream.write_all(&line).await.expect("the hello is written");
+        stream
+    });
+    let refused = launch
+        .accept()
+        .await
+        .expect_err("the connection is refused");
+    drop(connecting.await.expect("the connection was made"));
+    refused
+}
+
+/// KR-REQ-12.14: a connection that carries a header a browser adds is refused for that header, on
+/// the private socket a launch publishes.
+///
+/// Each header in the listener's list, and one of them in capitals, is written in the hello of a
+/// connection that presents the launch's own private exchange and this process as the kernel names
+/// it, so the header is all that is wrong with it up to the check of who started the process. The
+/// refusal names the header, and does not name that later check. The control is the same hello with
+/// no header, which gets as far as that check and is refused by it: so the refusal above was the
+/// header's, and the check for a browser comes first.
+///
+/// The entry is `Launch::accept`, which calls `NativeGateway::accept_bridge`: the program's own
+/// `accept_next`, `open`, `authenticate_bridge` and `admit`, in the order its backend takes them.
+/// It leaves out what the backend adds around them: the wait for the launch to commit, the check
+/// that the registered process executes what was hashed, and the bound on admissions in flight. Not
+/// shown here: Windows, where the worker's endpoint suite sends the header over the named pipe.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kr_req_12_14_a_connection_carrying_a_browsers_header_is_refused_for_that_header() {
+    let placed = Placed::new();
+    let launch = launched::Launch::start(
+        &placed,
+        &placed.forwarder,
+        launched::installed(&placed.forwarder, &[kr_worker::broker::BridgeSurface::Hook]),
+    );
+    let this = kr_ipc::identity::current_process_start_identity().expect("this process");
+    let credential = std::fs::read_to_string(launch.credential_file()).expect("the credential");
+    let hello = |headers: serde_json::Value| {
+        serde_json::json!({"kr_hello": {
+            "credential": credential.trim(),
+            "pid": this.pid.get(),
+            "start": this.start_value.get(),
+            "session": null,
+            "headers": headers,
+            "bridge": {"application": "claude-code", "surface": "hook"},
+        }})
+    };
+    let not_started_by = "was not started by";
+
+    let control = refused_with(&launch, hello(serde_json::json!({}))).await;
+    assert_eq!(
+        control.code(),
+        kr_protocol::error::ErrorCode::PermissionDenied
+    );
+    assert!(
+        control.to_string().contains(not_started_by),
+        "without a header the connection is refused for the process that is not the application's \
+         own: {control}"
+    );
+
+    let mut names: Vec<String> = kr_worker::broker::listener::BROWSER_HEADERS
+        .iter()
+        .map(|header| (*header).to_owned())
+        .collect();
+    names.push("Origin".to_owned());
+    for name in names {
+        let refused = refused_with(
+            &launch,
+            hello(serde_json::json!({ name.as_str(): "https://example.test" })),
+        )
+        .await;
+        assert_eq!(
+            refused.code(),
+            kr_protocol::error::ErrorCode::PermissionDenied,
+            "{name}: {refused}"
+        );
+        assert!(
+            refused.to_string().contains(&name),
+            "{name} is the reason the connection is refused: {refused}"
+        );
+        assert!(
+            !refused.to_string().contains(not_started_by),
+            "{name}: the check for a browser comes before the check of who started the process: \
+             {refused}"
+        );
+    }
+}
+
 /// KR-REQ-05.09: the host validates the integration's installation before it accepts anything
 /// from it. The forwarder at a path the installation did not put in place is refused, and so is a
 /// hook when the installed recipe registered no hooks, although the launch binding and the
