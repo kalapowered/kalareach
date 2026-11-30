@@ -138,8 +138,6 @@ async fn assert_answers(helper: &Helper) {
 
 /// KR-REQ-11.26: a job that starts after its caller's deadline does nothing, and a disposal that
 /// is queued after a deadline still runs.
-///
-/// Red until the helper runs jobs.
 #[tokio::test]
 async fn kr_req_11_26_a_job_that_starts_after_its_callers_deadline_does_nothing() {
     let rooms = Rooms::new(HELPER_ROOM);
@@ -201,8 +199,6 @@ async fn kr_req_11_26_a_job_that_starts_after_its_callers_deadline_does_nothing(
 
 /// KR-REQ-11.26: a job that takes its lock at the edge of its deadline reads the clock again and
 /// inserts nothing.
-///
-/// Red until the helper runs jobs.
 #[tokio::test]
 async fn kr_req_11_26_a_job_that_takes_its_lock_at_the_deadlines_edge_inserts_nothing() {
     let rooms = Rooms::new(HELPER_ROOM);
@@ -257,8 +253,6 @@ async fn kr_req_11_26_a_job_that_takes_its_lock_at_the_deadlines_edge_inserts_no
 /// KR-REQ-11.26: a call offered behind a job whose caller has left answers at once and queues
 /// nothing; work accepted after that job has ended runs after it; a call behind a note waits for
 /// the note and answers.
-///
-/// Red until the helper runs jobs.
 #[tokio::test]
 async fn kr_req_11_26_a_call_behind_a_job_whose_caller_left_answers_at_once_and_queues_nothing() {
     let rooms = Rooms::new(HELPER_ROOM);
@@ -338,8 +332,6 @@ async fn kr_req_11_26_a_call_behind_a_job_whose_caller_left_answers_at_once_and_
 /// KR-REQ-11.26: a value that arrives after its caller has left, or whose caller was cancelled or
 /// dropped before it took the value, is dropped once, by the helper's thread, and never by the
 /// caller.
-///
-/// Red until the helper runs jobs.
 #[tokio::test]
 async fn kr_req_11_26_a_late_value_is_dropped_once_by_the_helpers_thread() {
     let rooms = Rooms::new(HELPER_ROOM);
@@ -416,8 +408,6 @@ async fn kr_req_11_26_a_late_value_is_dropped_once_by_the_helpers_thread() {
 
 /// KR-REQ-11.26: a disposal whose close waits does not hold its caller, keeps its room, and makes
 /// the next call answer that it does not know at once.
-///
-/// Red until the helper runs jobs.
 #[tokio::test]
 async fn kr_req_11_26_a_disposal_that_waits_keeps_its_room_and_refuses_the_next_call() {
     let rooms = Rooms::new(HELPER_ROOM);
@@ -469,8 +459,6 @@ async fn kr_req_11_26_a_disposal_that_waits_keeps_its_room_and_refuses_the_next_
 /// KR-REQ-11.26: the rooms are the worker's, not a helper's: one more call than there are rooms,
 /// across helpers, is refused at once with nothing made, abandoned jobs keep their rooms until
 /// they end, and notes beyond the rooms all land.
-///
-/// Red until the helper runs jobs.
 #[tokio::test]
 async fn kr_req_11_26_the_rooms_are_the_workers_and_a_full_helper_refuses_at_once() {
     let rooms = Rooms::new(HELPER_ROOM);
@@ -559,8 +547,6 @@ async fn kr_req_11_26_the_rooms_are_the_workers_and_a_full_helper_refuses_at_onc
 /// KR-REQ-11.26: a helper whose thread cannot start refuses before anything is made; a job that
 /// panics answers that it does not know, and the job behind it runs with no new offer; a disposal
 /// queued when the thread fails is never dropped on the caller's thread.
-///
-/// Red until the helper runs jobs.
 #[tokio::test]
 async fn kr_req_11_26_a_failed_thread_or_job_leaves_no_value_on_the_callers_thread() {
     let rooms = Rooms::new(HELPER_ROOM);
@@ -627,8 +613,6 @@ async fn kr_req_11_26_a_failed_thread_or_job_leaves_no_value_on_the_callers_thre
 
 /// KR-REQ-11.26: a fixture's runtime ends in bounded time, though a blocking task of its own
 /// never ends.
-///
-/// Red until the fixture bounds its end.
 #[tokio::test]
 async fn kr_req_11_26_a_fixtures_runtime_ends_in_bounded_time() {
     let runtime = OwnedRuntime::new();

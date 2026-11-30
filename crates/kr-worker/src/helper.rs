@@ -1,19 +1,62 @@
 //! The thread that takes blocking work off the runtime.
 //!
 //! A call that can wait is made non-blocking and polled under a deadline, or it runs on a thread
-//! that is not the caller's, and the caller's wait for it has a bound. This is that thread.
+//! that is not the caller's, and the caller's wait for it has a bound. This is that thread. A timer
+//! is never put around a call that runs on the caller's own thread: the timer cannot fire while the
+//! thread is stuck in the call.
+//!
+//! What a [`Helper`] promises:
+//!
+//! - **A thread of its own.** One `std::thread` and a queue, as the diagnostics writer has: not a
+//!   task of the runtime, and not a thread of the runtime's blocking pool, whose drop waits for
+//!   every blocking thread with no bound. The runtime's drop does not wait for it, and it is never
+//!   joined. [`Helper::reserve`] starts it when none runs, and a start that fails refuses the
+//!   reservation, so a service that can dispose of a payload exists before the payload does. It
+//!   ends when no job, reservation or unaccepted result is left, and the decision to end and the
+//!   decision to start are made under one lock, so a job never waits in a queue that no thread
+//!   runs.
+//! - **One job at a time, in order, a bounded number for the whole worker.** [`HELPER_ROOM`] jobs
+//!   may be unfinished across every helper that shares one [`Rooms`]. A reservation, a waited
+//!   call, a batch of notes and a disposal each hold a room. A room goes back only when the job and
+//!   its disposal have ended and any result has been taken or disposed of, never when the caller
+//!   leaves. No room free is an answer that nothing is known, at once, with nothing made. A waited
+//!   call that finds a disposal ahead of it, or a job whose caller has left, answers the same at
+//!   once and queues nothing; behind a note it waits within its own deadline.
+//! - **The deadline decides who owns a value.** A waited call carries one absolute deadline. The
+//!   thread reads the clock and publishes the result under the slot's lock, with no input or output
+//!   under it, and only if the caller is still there and the deadline has not passed. Otherwise the
+//!   thread drops the value, and the answer is that nothing is known. A caller that leaves, by its
+//!   deadline, by cancellation or by dropping its future, never drops a value: one that was
+//!   published and not taken goes to the thread as a disposal, with the room the call holds.
+//! - **Owned inputs.** A job is a closure that owns what it needs; no guard or borrow crosses.
+//! - **The deadline inside the job.** A job that starts after its deadline, or whose caller has
+//!   left, does nothing. A job takes a lock with the time that is left and reads the clock again
+//!   once it holds the lock ([`Within::locked`]). An effect already in progress is not undone by a
+//!   deadline. A deadline bounds ordinary work and not mandatory cleanup: a disposal has no
+//!   deadline.
+//! - **A late value has an owner.** What a job made after its caller left is dropped by the thread.
+//! - **A job that panics is caught.** Its caller is told nothing is known, what it owned is dropped
+//!   on the thread, and the next job runs with no new offer. Queued disposals belong to the shared
+//!   state and only the thread runs them: where no thread can run the queue, the shared state
+//!   forgets what is queued when it drops, so the descriptors stay open in the process until it
+//!   ends and are never closed by the caller.
+//! - **Capacity is reserved before the value exists.** [`Helper::reserve`] comes before the
+//!   descriptor or the child it makes room for, so a full helper refuses before anything is made.
 
 use std::any::Any;
+use std::collections::VecDeque;
 use std::future::Future;
-use std::sync::Arc;
-#[cfg(feature = "testing")]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use kr_ipc::acp_bounds::Bounds;
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 /// How many jobs, in all the helpers of one worker together, may be unfinished.
-pub const HELPER_ROOM: usize = 3;
+pub const HELPER_ROOM: usize = Bounds::DEFAULT.helper_room;
 
 /// What a caller learns of a call that can wait: the answer, or that it does not know.
 #[derive(Debug, PartialEq, Eq)]
@@ -24,21 +67,54 @@ pub enum Reading<T> {
     Unknown,
 }
 
+/// Takes `state`, whose holders never leave it half changed.
+fn locked<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The count of unfinished jobs that every helper of one worker draws on.
 #[derive(Debug, Clone)]
-pub struct Rooms;
+pub struct Rooms {
+    free: Arc<AtomicUsize>,
+}
 
 impl Rooms {
     /// Makes a count of `count` rooms, all free.
     #[must_use]
-    pub fn new(_count: usize) -> Self {
-        Self
+    pub fn new(count: usize) -> Self {
+        Self {
+            free: Arc::new(AtomicUsize::new(count)),
+        }
     }
 
     /// How many rooms are free now.
     #[must_use]
     pub fn free(&self) -> usize {
-        0
+        self.free.load(Ordering::SeqCst)
+    }
+
+    /// Takes one room, or none when none is free.
+    fn take(&self) -> Option<Room> {
+        self.free
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |free| {
+                free.checked_sub(1)
+            })
+            .ok()
+            .map(|_| Room {
+                free: Arc::clone(&self.free),
+            })
+    }
+}
+
+/// One room taken from the count. It goes back when this is dropped.
+#[derive(Debug)]
+struct Room {
+    free: Arc<AtomicUsize>,
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        self.free.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -48,56 +124,39 @@ pub struct Refused;
 
 /// What a job reads of its caller's deadline.
 #[derive(Debug, Clone, Copy)]
-pub struct Within;
+pub struct Within {
+    deadline: std::time::Instant,
+}
 
 impl Within {
     /// Whether the deadline has passed.
     #[must_use]
     pub fn passed(&self) -> bool {
-        true
+        std::time::Instant::now() >= self.deadline
     }
 
     /// How long is left to the deadline, and nothing once it has passed.
     #[must_use]
     pub fn left(&self) -> Duration {
-        Duration::ZERO
+        self.deadline
+            .saturating_duration_since(std::time::Instant::now())
     }
 
     /// Takes a lock with the time left, and answers what `take` took only if the deadline has not
     /// passed once it is held. `take` gets the time left and answers nothing when it cannot take
-    /// the lock in it.
+    /// the lock in it. What `take` took is given up when the deadline passed while it waited.
     pub fn locked<G>(&self, take: impl FnOnce(Duration) -> Option<G>) -> Option<G> {
-        let _ = take;
-        None
-    }
-}
-
-/// A room that a caller holds before the value it will hand over exists.
-#[derive(Debug)]
-pub struct Reservation;
-
-impl Reservation {
-    /// Runs `job` on the helper's thread and waits for its answer until `deadline`.
-    pub async fn call<T: Send + 'static>(
-        self,
-        deadline: Instant,
-        job: impl FnOnce(Within) -> T + Send + 'static,
-    ) -> Reading<T> {
-        let _ = (deadline, job);
-        Reading::Unknown
-    }
-
-    /// Hands `payload` to the helper's thread, which drops it. The room goes back once it is
-    /// dropped.
-    pub fn dispose(self, payload: Box<dyn Any + Send>) {
-        drop(payload);
+        let guard = take(self.left())?;
+        // The lock was taken at the deadline's edge, perhaps after it: the clock is read again.
+        (!self.passed()).then_some(guard)
     }
 }
 
 /// What a harness makes a helper's thread do between jobs.
 #[cfg(feature = "testing")]
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ThreadFault {
+    armed: AtomicBool,
     fired: AtomicBool,
 }
 
@@ -108,6 +167,7 @@ impl ThreadFault {
     #[must_use]
     pub fn armed() -> Arc<Self> {
         Arc::new(Self {
+            armed: AtomicBool::new(true),
             fired: AtomicBool::new(false),
         })
     }
@@ -117,21 +177,490 @@ impl ThreadFault {
     pub fn fired(&self) -> bool {
         self.fired.load(Ordering::SeqCst)
     }
+
+    /// Fails the calling thread when the fault is armed.
+    fn trip(&self) {
+        if self.armed.load(Ordering::SeqCst) {
+            self.fired.store(true, Ordering::SeqCst);
+            panic!("the helper's thread was made to fail");
+        }
+    }
+}
+
+/// What a harness runs on the helper's thread before a disposal's payload is dropped.
+#[cfg(feature = "testing")]
+type DisposalSeam = Arc<dyn Fn(&(dyn Any + Send)) + Send + Sync>;
+
+/// What a harness changes of a helper.
+#[cfg(feature = "testing")]
+#[derive(Default)]
+struct Seams {
+    /// No thread can be started.
+    fail_start: bool,
+    /// Called on the thread with each disposal's payload, before it is dropped.
+    disposal: Option<DisposalSeam>,
+    /// The thread fails between jobs.
+    fault: Option<Arc<ThreadFault>>,
+}
+
+/// What a job is, as far as a call that is offered behind it needs to know.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A call that a caller waits for.
+    Waited,
+    /// A batch of notes, which nobody waits for.
+    Note,
+    /// A payload to drop, whose drop may wait.
+    Dispose,
+}
+
+/// A queued job's kind, and whether its caller has left.
+struct Meta {
+    kind: Kind,
+    left: Option<Arc<AtomicBool>>,
+}
+
+impl Meta {
+    /// Whether a waited call offered behind this job is refused at once.
+    fn refuses_a_waited_call(&self) -> bool {
+        match self.kind {
+            Kind::Dispose => true,
+            Kind::Waited => self
+                .left
+                .as_ref()
+                .is_some_and(|left| left.load(Ordering::SeqCst)),
+            Kind::Note => false,
+        }
+    }
+}
+
+/// What the thread runs for a job, given the shared state.
+type Run = Box<dyn FnOnce(&Shared) + Send>;
+
+struct Entry {
+    meta: Meta,
+    run: Run,
+}
+
+/// What the helper's thread and its callers share, behind one lock.
+#[derive(Default)]
+struct State {
+    /// The jobs that wait for the thread, oldest first.
+    queue: VecDeque<Entry>,
+    /// Whether a thread is running: from the moment it is started until it has decided to end.
+    running: bool,
+    /// Rooms taken by [`Helper::reserve`] and not yet used or given back.
+    reservations: usize,
+    /// Waited calls whose result has not yet been taken or disposed of.
+    unaccepted: usize,
+    /// The job the thread runs now.
+    in_flight: Option<Meta>,
+}
+
+impl State {
+    /// Whether a waited call offered now finds a job ahead of it that refuses it.
+    fn refuses_a_waited_call(&self) -> bool {
+        self.in_flight
+            .iter()
+            .chain(self.queue.iter().map(|entry| &entry.meta))
+            .any(Meta::refuses_a_waited_call)
+    }
+}
+
+/// The notes offered and not yet run.
+#[derive(Default)]
+struct Notes {
+    pending: Vec<Box<dyn FnOnce() + Send>>,
+    /// Whether a job that will run them is queued.
+    offered: bool,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    wake: Condvar,
+    rooms: Rooms,
+    /// A leaf lock: nothing is taken while it is held but the state's lock, in that order.
+    notes: Mutex<Notes>,
+    #[cfg(feature = "testing")]
+    seams: Seams,
+}
+
+impl Shared {
+    fn new(rooms: &Rooms, #[cfg(feature = "testing")] seams: Seams) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::default(),
+            wake: Condvar::new(),
+            rooms: rooms.clone(),
+            notes: Mutex::default(),
+            #[cfg(feature = "testing")]
+            seams,
+        })
+    }
+
+    /// Takes a room and has a thread ready.
+    fn reserve(self: &Arc<Self>) -> Result<Reservation, Refused> {
+        let room = self.rooms.take().ok_or(Refused)?;
+        let mut state = locked(&self.state);
+        self.start_thread(&mut state)?;
+        state.reservations += 1;
+        drop(state);
+        Ok(Reservation {
+            shared: Arc::clone(self),
+            room: Some(room),
+        })
+    }
+
+    /// Starts the thread when none runs. The caller holds the state's lock, so the thread cannot
+    /// look at the queue before `running` says it exists.
+    fn start_thread(self: &Arc<Self>, state: &mut State) -> Result<(), Refused> {
+        if state.running {
+            return Ok(());
+        }
+        #[cfg(feature = "testing")]
+        if self.seams.fail_start {
+            return Err(Refused);
+        }
+        let shared = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("kr-worker-helper".to_owned())
+            .spawn(move || run_thread(&shared))
+            .map_err(|_| Refused)?;
+        state.running = true;
+        Ok(())
+    }
+
+    /// Ends one waited call's claim on the thread: its result was taken or disposed of.
+    fn resolve_unaccepted(&self) {
+        locked(&self.state).unaccepted -= 1;
+        self.wake.notify_all();
+    }
+
+    /// Queues the disposal of a published value that its caller left, and ends that call's claim,
+    /// in one step, so the thread cannot end between the two.
+    fn dispose_published(&self, payload: Box<dyn Any + Send>, room: Option<Room>) {
+        let mut state = locked(&self.state);
+        state.unaccepted -= 1;
+        state.queue.push_back(Entry {
+            meta: Meta {
+                kind: Kind::Dispose,
+                left: None,
+            },
+            run: disposal(payload, room),
+        });
+        drop(state);
+        self.wake.notify_all();
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        // Only the helper's thread runs what is queued. When the last holder lets go with jobs
+        // still queued, no thread can run them, and dropping them here would close descriptors on
+        // whatever thread is the last holder's: they are forgotten, and stay open in the process
+        // until it ends.
+        let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for entry in state.queue.drain(..) {
+            std::mem::forget(entry);
+        }
+    }
+}
+
+/// What the thread does when it ends, however it ends.
+struct ThreadEnd<'a> {
+    shared: &'a Shared,
+    /// Whether the thread decided to end under the state's lock and said so there.
+    decided: bool,
+}
+
+impl Drop for ThreadEnd<'_> {
+    fn drop(&mut self) {
+        if !self.decided {
+            let mut state = locked(&self.shared.state);
+            state.running = false;
+            state.in_flight = None;
+        }
+    }
+}
+
+/// The helper's thread: takes the oldest job, runs it, and ends when nothing is left to do.
+fn run_thread(shared: &Shared) {
+    let mut end = ThreadEnd {
+        shared,
+        decided: false,
+    };
+    loop {
+        #[cfg(feature = "testing")]
+        if let Some(fault) = &shared.seams.fault {
+            fault.trip();
+        }
+        let run = {
+            let mut state = locked(&shared.state);
+            loop {
+                if let Some(Entry { meta, run }) = state.queue.pop_front() {
+                    state.in_flight = Some(meta);
+                    break run;
+                }
+                if state.reservations == 0 && state.unaccepted == 0 {
+                    state.running = false;
+                    end.decided = true;
+                    return;
+                }
+                state = shared
+                    .wake
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        // A job that panics is dropped here, with what it owned, on this thread.
+        let _ = catch_unwind(AssertUnwindSafe(|| run(shared)));
+        locked(&shared.state).in_flight = None;
+    }
+}
+
+/// The job that drops `payload` on the thread, and gives the room back once it has.
+fn disposal(payload: Box<dyn Any + Send>, room: Option<Room>) -> Run {
+    Box::new(move |shared: &Shared| {
+        #[cfg(feature = "testing")]
+        if let Some(seam) = &shared.seams.disposal {
+            seam(&*payload);
+        }
+        #[cfg(not(feature = "testing"))]
+        let _ = shared;
+        drop(payload);
+        drop(room);
+    })
+}
+
+/// A room that a caller holds before the value it will hand over exists.
+pub struct Reservation {
+    shared: Arc<Shared>,
+    /// Gone once the reservation has been used.
+    room: Option<Room>,
+}
+
+impl std::fmt::Debug for Reservation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Reservation")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Reservation {
+    /// Runs `job` on the helper's thread and waits for its answer until `deadline`.
+    ///
+    /// The answer is that nothing is known when the caller leaves first, when a job ahead of this
+    /// one refuses it, or when the job fails. The job's inputs and its value are never dropped by
+    /// the caller once the job is queued.
+    pub async fn call<T: Send + 'static>(
+        mut self,
+        deadline: Instant,
+        job: impl FnOnce(Within) -> T + Send + 'static,
+    ) -> Reading<T> {
+        let Some(room) = self.room.take() else {
+            return Reading::Unknown;
+        };
+        let shared = Arc::clone(&self.shared);
+        let slot = Arc::new(Slot {
+            state: Mutex::new(SlotState::Waiting),
+            room: Mutex::new(Some(room)),
+            answered: Notify::new(),
+        });
+        let left = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = locked(&shared.state);
+            state.reservations -= 1;
+            if state.refuses_a_waited_call() {
+                drop(state);
+                shared.wake.notify_all();
+                return Reading::Unknown;
+            }
+            state.unaccepted += 1;
+            let queued = Arc::clone(&slot);
+            let deadline = deadline.into_std();
+            state.queue.push_back(Entry {
+                meta: Meta {
+                    kind: Kind::Waited,
+                    left: Some(Arc::clone(&left)),
+                },
+                run: Box::new(move |shared: &Shared| run_waited(shared, &queued, deadline, job)),
+            });
+        }
+        shared.wake.notify_all();
+        let mut departure = Departure { shared, slot, left };
+        departure.answer(deadline).await
+    }
+
+    /// Hands `payload` to the helper's thread, which drops it. The room goes back once it is
+    /// dropped. The caller never waits for the drop.
+    pub fn dispose(self, payload: Box<dyn Any + Send>) {
+        self.enqueue(Kind::Dispose, |room| disposal(payload, Some(room)));
+    }
+
+    /// Queues the job that `make` builds from the room, and ends the reservation.
+    fn enqueue(mut self, kind: Kind, make: impl FnOnce(Room) -> Run) {
+        let Some(room) = self.room.take() else {
+            return;
+        };
+        let run = make(room);
+        let mut state = locked(&self.shared.state);
+        state.reservations -= 1;
+        state.queue.push_back(Entry {
+            meta: Meta { kind, left: None },
+            run,
+        });
+        drop(state);
+        self.shared.wake.notify_all();
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        // A reservation that was not used ends, and its room goes back with this value.
+        if self.room.is_some() {
+            locked(&self.shared.state).reservations -= 1;
+            self.shared.wake.notify_all();
+        }
+    }
+}
+
+/// Where a waited call's answer is put, and who owns it.
+struct Slot<T> {
+    state: Mutex<SlotState<T>>,
+    /// The room the call holds until its result is taken or disposed of.
+    room: Mutex<Option<Room>>,
+    /// Told when the thread has published or closed the slot.
+    answered: Notify,
+}
+
+enum SlotState<T> {
+    /// The job is queued or running and its caller is waiting.
+    Waiting,
+    /// The job's value is here and its caller has not taken it.
+    Published(T),
+    /// The caller left before the job ended.
+    Abandoned,
+    /// The value was taken, or there is none and nobody is left to take it.
+    Closed,
+}
+
+impl<T> Slot<T> {
+    /// Ends the call: gives its claim on the thread and its room back.
+    fn finish(&self, shared: &Shared) {
+        let room = locked(&self.room).take();
+        shared.resolve_unaccepted();
+        drop(room);
+    }
+}
+
+/// Runs a waited job on the thread, and decides who owns its value.
+fn run_waited<T: Send + 'static>(
+    shared: &Shared,
+    slot: &Slot<T>,
+    deadline: std::time::Instant,
+    job: impl FnOnce(Within) -> T,
+) {
+    let abandoned = matches!(*locked(&slot.state), SlotState::Abandoned);
+    let value = if abandoned || std::time::Instant::now() >= deadline {
+        // Nothing is done after the deadline, and what the job owns is dropped here.
+        drop(job);
+        None
+    } else {
+        catch_unwind(AssertUnwindSafe(|| job(Within { deadline }))).ok()
+    };
+    let mut state = locked(&slot.state);
+    let caller_present = matches!(*state, SlotState::Waiting);
+    // The clock is read under the slot's lock, so the caller's departure and this decision cannot
+    // both think they came first.
+    let in_time = std::time::Instant::now() < deadline;
+    let value = match (caller_present && in_time, value) {
+        (true, Some(value)) => {
+            *state = SlotState::Published(value);
+            drop(state);
+            slot.answered.notify_one();
+            return;
+        }
+        (_, value) => value,
+    };
+    *state = SlotState::Closed;
+    drop(state);
+    drop(value);
+    slot.finish(shared);
+    slot.answered.notify_one();
+}
+
+/// A waited call's caller, which owns nothing of the value and never drops one.
+struct Departure<T: Send + 'static> {
+    shared: Arc<Shared>,
+    slot: Arc<Slot<T>>,
+    left: Arc<AtomicBool>,
+}
+
+impl<T: Send + 'static> Departure<T> {
+    /// Waits for the answer until `deadline`, and takes the value if it is there.
+    async fn answer(&mut self, deadline: Instant) -> Reading<T> {
+        // The timer alone does not decide: the slot does, below, under its lock.
+        let _ = tokio::time::timeout_at(deadline, self.slot.answered.notified()).await;
+        let mut state = locked(&self.slot.state);
+        match std::mem::replace(&mut *state, SlotState::Closed) {
+            SlotState::Published(value) => {
+                drop(state);
+                self.slot.finish(&self.shared);
+                Reading::Known(value)
+            }
+            SlotState::Waiting | SlotState::Abandoned => {
+                *state = SlotState::Abandoned;
+                self.left.store(true, Ordering::SeqCst);
+                Reading::Unknown
+            }
+            SlotState::Closed => Reading::Unknown,
+        }
+    }
+}
+
+impl<T: Send + 'static> Drop for Departure<T> {
+    fn drop(&mut self) {
+        let mut state = locked(&self.slot.state);
+        match std::mem::replace(&mut *state, SlotState::Closed) {
+            SlotState::Waiting | SlotState::Abandoned => {
+                *state = SlotState::Abandoned;
+                self.left.store(true, Ordering::SeqCst);
+            }
+            SlotState::Published(value) => {
+                // Published and not taken: the value goes to the thread to be dropped, with the
+                // room the call holds, and never drops here.
+                drop(state);
+                self.left.store(true, Ordering::SeqCst);
+                let room = locked(&self.slot.room).take();
+                self.shared.dispose_published(Box::new(value), room);
+            }
+            SlotState::Closed => {}
+        }
+    }
 }
 
 /// The thread that runs the work a caller must not wait for.
-#[derive(Debug)]
 pub struct Helper {
-    shared: Arc<()>,
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for Helper {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Helper").finish_non_exhaustive()
+    }
 }
 
 impl Helper {
     /// Makes a helper that draws its rooms from `rooms`. No thread starts before the first
     /// reservation.
     #[must_use]
-    pub fn new(_rooms: &Rooms) -> Self {
+    pub fn new(rooms: &Rooms) -> Self {
         Self {
-            shared: Arc::new(()),
+            shared: Shared::new(
+                rooms,
+                #[cfg(feature = "testing")]
+                Seams::default(),
+            ),
         }
     }
 
@@ -139,7 +668,15 @@ impl Helper {
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn with_failing_start(rooms: &Rooms) -> Self {
-        Self::new(rooms)
+        Self {
+            shared: Shared::new(
+                rooms,
+                Seams {
+                    fail_start: true,
+                    ..Seams::default()
+                },
+            ),
+        }
     }
 
     /// Makes a helper that calls `seam` on its thread, with the payload of each disposal, before
@@ -150,16 +687,30 @@ impl Helper {
         rooms: &Rooms,
         seam: impl Fn(&(dyn Any + Send)) + Send + Sync + 'static,
     ) -> Self {
-        let _ = seam;
-        Self::new(rooms)
+        Self {
+            shared: Shared::new(
+                rooms,
+                Seams {
+                    disposal: Some(Arc::new(seam)),
+                    ..Seams::default()
+                },
+            ),
+        }
     }
 
     /// Makes a helper whose thread fails as `fault` says.
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn with_thread_fault(rooms: &Rooms, fault: Arc<ThreadFault>) -> Self {
-        let _ = fault;
-        Self::new(rooms)
+        Self {
+            shared: Shared::new(
+                rooms,
+                Seams {
+                    fault: Some(fault),
+                    ..Seams::default()
+                },
+            ),
+        }
     }
 
     /// Takes one room and has a thread ready, before the caller makes what it will hand over.
@@ -168,24 +719,61 @@ impl Helper {
     ///
     /// Returns [`Refused`] when no room is free or no thread can be started. Nothing is held then.
     pub fn reserve(&self) -> Result<Reservation, Refused> {
-        let _ = &self.shared;
-        Err(Refused)
+        self.shared.reserve()
     }
 
     /// Runs `job` on the helper's thread and waits for its answer until `deadline`: the answer, or
-    /// that it is not known.
+    /// that it is not known. A call that finds no room answers at once, and drops `job` on the
+    /// caller's thread: a caller that has an input to protect reserves first, then makes it.
     pub fn call<T: Send + 'static>(
         &self,
         deadline: Instant,
         job: impl FnOnce(Within) -> T + Send + 'static,
     ) -> impl Future<Output = Reading<T>> {
-        let _ = (deadline, job);
-        std::future::ready(Reading::Unknown)
+        let reservation = self.reserve();
+        async move {
+            match reservation {
+                Ok(reservation) => reservation.call(deadline, job).await,
+                Err(Refused) => Reading::Unknown,
+            }
+        }
     }
 
     /// Hands `note` to the helper's thread, which runs it with the other notes pending, and never
-    /// waits for it.
+    /// waits for it. The first note offers one job in one room and the rest join its batch, so a
+    /// burst of notes takes one room and none is dropped. A note that finds no room and no batch
+    /// queued is dropped, with one line in the diagnostics.
     pub fn note(&self, note: impl FnOnce() + Send + 'static) {
-        drop(note);
+        let mut notes = locked(&self.shared.notes);
+        notes.pending.push(Box::new(note));
+        if notes.offered {
+            return;
+        }
+        match self.reserve() {
+            Ok(reservation) => {
+                notes.offered = true;
+                reservation.enqueue(Kind::Note, |room| {
+                    Box::new(move |shared: &Shared| {
+                        let batch = {
+                            let mut notes = locked(&shared.notes);
+                            notes.offered = false;
+                            std::mem::take(&mut notes.pending)
+                        };
+                        for note in batch {
+                            let _ = catch_unwind(AssertUnwindSafe(note));
+                        }
+                        drop(room);
+                    })
+                });
+            }
+            Err(Refused) => {
+                let dropped = notes.pending.pop();
+                drop(notes);
+                crate::diagnostics::tell(format_args!(
+                    "a note for the session was dropped: the helper has no room for it"
+                ));
+                drop(dropped);
+            }
+        }
     }
 }

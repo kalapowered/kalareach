@@ -957,6 +957,15 @@ impl OwnedRuntime {
 }
 
 #[cfg(feature = "testing")]
+impl Drop for OwnedRuntime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(RUNTIME_END);
+        }
+    }
+}
+
+#[cfg(feature = "testing")]
 impl Default for OwnedRuntime {
     fn default() -> Self {
         Self::new()

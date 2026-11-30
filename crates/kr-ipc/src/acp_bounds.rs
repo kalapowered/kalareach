@@ -70,32 +70,75 @@ pub struct Bounds {
 impl Bounds {
     /// The bounds both programs run with.
     pub const DEFAULT: Self = Self {
-        connect_wait: Duration::ZERO,
-        write_wait: Duration::ZERO,
-        send_wait: Duration::ZERO,
-        tick: Duration::ZERO,
-        plan_wait: Duration::ZERO,
-        report_deadline: Duration::ZERO,
-        go_wait: Duration::ZERO,
-        exec_wait: Duration::ZERO,
-        request_wait: Duration::ZERO,
-        orphan_wait: Duration::ZERO,
-        short_collect: Duration::ZERO,
-        gate_life: Duration::ZERO,
-        hello_deadline: Duration::ZERO,
-        verify_deadline: Duration::ZERO,
-        copy_deadline: Duration::ZERO,
-        admit_phase: Duration::ZERO,
-        report_frame_wait: Duration::ZERO,
-        go_deadline: Duration::ZERO,
-        executed_wait: Duration::ZERO,
-        image_phase: Duration::ZERO,
-        hand_over_wait: Duration::ZERO,
-        helper_room: 0,
-        start_lock_wait: Duration::ZERO,
-        session_budget: Duration::ZERO,
-        collect_wait: Duration::ZERO,
-        cleanup_wait: Duration::ZERO,
-        ending_bound: Duration::ZERO,
+        connect_wait: Duration::from_secs(2),
+        write_wait: Duration::from_secs(1),
+        send_wait: Duration::from_secs(1),
+        tick: Duration::from_millis(100),
+        plan_wait: Duration::from_secs(50),
+        report_deadline: Duration::from_secs(6),
+        go_wait: Duration::from_secs(5),
+        exec_wait: Duration::from_secs(5),
+        request_wait: Duration::from_secs(15),
+        orphan_wait: Duration::from_secs(20),
+        short_collect: Duration::from_secs(2),
+        gate_life: Duration::from_secs(20),
+        hello_deadline: Duration::from_secs(5),
+        verify_deadline: Duration::from_secs(10),
+        copy_deadline: Duration::from_secs(25),
+        admit_phase: Duration::from_secs(40),
+        report_frame_wait: Duration::from_secs(8),
+        go_deadline: Duration::from_secs(3),
+        executed_wait: Duration::from_secs(8),
+        image_phase: Duration::from_secs(12),
+        hand_over_wait: Duration::from_secs(5),
+        helper_room: 3,
+        start_lock_wait: Duration::from_secs(10),
+        session_budget: Duration::from_secs(3),
+        collect_wait: Duration::from_secs(5),
+        cleanup_wait: Duration::from_secs(1),
+        ending_bound: Duration::from_secs(16),
     };
+
+    /// The default bounds with every wait divided by `divisor`, for a case that has to see a
+    /// bound run out in a short time. The count of rooms stays as it is, and the relations between
+    /// the waits that rest on a sum of whole seconds do not hold for a divisor above one.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `divisor` is zero.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn shortened(divisor: u32) -> Self {
+        let shorter = |wait: Duration| wait / divisor;
+        let default = Self::DEFAULT;
+        Self {
+            connect_wait: shorter(default.connect_wait),
+            write_wait: shorter(default.write_wait),
+            send_wait: shorter(default.send_wait),
+            tick: shorter(default.tick),
+            plan_wait: shorter(default.plan_wait),
+            report_deadline: shorter(default.report_deadline),
+            go_wait: shorter(default.go_wait),
+            exec_wait: shorter(default.exec_wait),
+            request_wait: shorter(default.request_wait),
+            orphan_wait: shorter(default.orphan_wait),
+            short_collect: shorter(default.short_collect),
+            gate_life: shorter(default.gate_life),
+            hello_deadline: shorter(default.hello_deadline),
+            verify_deadline: shorter(default.verify_deadline),
+            copy_deadline: shorter(default.copy_deadline),
+            admit_phase: shorter(default.admit_phase),
+            report_frame_wait: shorter(default.report_frame_wait),
+            go_deadline: shorter(default.go_deadline),
+            executed_wait: shorter(default.executed_wait),
+            image_phase: shorter(default.image_phase),
+            hand_over_wait: shorter(default.hand_over_wait),
+            helper_room: default.helper_room,
+            start_lock_wait: shorter(default.start_lock_wait),
+            session_budget: shorter(default.session_budget),
+            collect_wait: shorter(default.collect_wait),
+            cleanup_wait: shorter(default.cleanup_wait),
+            ending_bound: shorter(default.ending_bound),
+        }
+    }
 }

@@ -17,8 +17,6 @@ const fn millis(count: u64) -> Duration {
 }
 
 /// KR-REQ-11.26: the default bounds are the table of waits, value for value.
-///
-/// Red until the bounds hold their values.
 #[test]
 fn kr_req_11_26_the_default_bounds_are_the_table_of_waits() {
     let expected = Bounds {
@@ -59,8 +57,6 @@ fn kr_req_11_26_the_default_bounds_are_the_table_of_waits() {
 /// launcher's wait for the plan covers the worker's whole admission, a gated child outlives the
 /// launcher's report and the worker's go, and so on down the table. The cases' own waits are
 /// stated here, since the relations between them and the product's are part of the same table.
-///
-/// Red until the bounds hold their values.
 #[test]
 fn kr_req_11_26_every_wait_is_longer_than_the_work_it_waits_for() {
     let bounds = Bounds::DEFAULT;
