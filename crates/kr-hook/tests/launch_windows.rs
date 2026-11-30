@@ -2270,8 +2270,10 @@ move /y \"%REPORT%.part\" \"%REPORT%\" > NUL\r\n\
 ping -n 600 127.0.0.1 > NUL\r\n\
 exit /b 0\r\n";
 
-/// KR-REQ-11.23: over the endpoint a launch is bound to the program the launcher created, and the
-/// launch's credential stays with the launcher and the broker and is in none of the program.
+/// KR-REQ-11.23 and KR-REQ-12.14: over the endpoint a launch is bound to the program the launcher
+/// created, and the launch's credential stays with the launcher and the broker and is in none of
+/// the program. The part of KR-REQ-12.14 about process arguments is the program's command line,
+/// which the case reads and finds without the credential.
 ///
 /// The launcher presents the credential it reads from the owner-only file beside the registration,
 /// over the backend's named pipe, and the broker registers the program with the digest of the file
