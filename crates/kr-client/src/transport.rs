@@ -103,7 +103,10 @@ crate::debug_fields!(DeviceEnd { action });
 /// ([`ControlTransport::send_before`]): how much of it the peer can have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendOutcome {
-    /// Every byte of the frame went to the connection.
+    /// Every byte of the frame went to the connection. That says the connection took the frame,
+    /// not that the peer is there to read it: a Windows named pipe can still take a frame for a
+    /// reader that has only just gone, and the peer's end then shows at a later write, which sends
+    /// nothing and says so ([`SendOutcome::NoneWent`]).
     Whole,
     /// None of the frame went, so the peer has nothing of it. The time ran out or the caller no
     /// longer wanted it, or the connection could take no frame (it had ended, its writer was
