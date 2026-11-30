@@ -1032,8 +1032,19 @@ pub(crate) trait ConsoleInput {
     fn held(&mut self) -> Vec<kr_term::win32::KeyRecord>;
 
     /// Reads the text the console has spelled as UTF-8, without waiting for more: nothing when what
-    /// the console holds makes no text, which it then takes off.
+    /// the console holds makes no text, which it then takes off, or when what it made is the first
+    /// half of a character that waits for its second. Nothing is not an empty console: more may be
+    /// behind it, and [`Self::holds_input`] says whether it is.
     fn bytes(&mut self) -> std::io::Result<Vec<u8>>;
+
+    /// Says whether the console still holds input that a read of its text has not taken, whatever
+    /// that input is: a read that made no text may have passed over a batch of records and left
+    /// others behind it.
+    fn holds_input(&mut self) -> Result<bool>;
+
+    /// Hands over the first half of a character that the reads of text ended with, when no second
+    /// half came, as the replacement character a lone half is; nothing when no half is held.
+    fn lone_half(&mut self) -> Vec<u8>;
 
     /// Reads the console's input mode and says whether it spells its keys itself, as the console
     /// says and not as the reader believes.
@@ -1301,8 +1312,21 @@ fn hand_on_the_text(
         }
         match console.bytes() {
             Ok(bytes) if bytes.is_empty() => {
-                // Nothing more is typed ahead, so what was held for a report is text.
-                if !hand_on_what_was_held(outlet, filter) || !outlet.may_touch_the_console() {
+                // A read that made no text is not the end of what the console holds: it passed
+                // over records that make none, or held back the first half of a character, and
+                // more may be behind it, to be read before the console is given back.
+                match console.holds_input() {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(_) => return Handed::Ended,
+                }
+                // Nothing more is typed ahead, so a first half that no second half followed is
+                // the character a lone half is, and what was held for a report is text.
+                let half = console.lone_half();
+                if (!half.is_empty() && !hand_on_what_was_spelled(outlet, filter, &half))
+                    || !hand_on_what_was_held(outlet, filter)
+                    || !outlet.may_touch_the_console()
+                {
                     return Handed::Ended;
                 }
                 return Handed::Empty;
@@ -1585,6 +1609,16 @@ pub(crate) fn utf8_of_console_text(units: &[u16], carry: &mut Option<u16>) -> Ve
         .into_bytes()
 }
 
+/// The text of a first half of a character that no second half followed: the replacement
+/// character, as a unit that is no part of a character becomes anywhere else. Nothing when no half
+/// is held. The half is taken from `carry`.
+#[cfg(any(not(unix), test))]
+pub(crate) fn text_of_a_lone_half(carry: &mut Option<u16>) -> Vec<u8> {
+    carry.take().map_or_else(Vec::new, |_| {
+        char::REPLACEMENT_CHARACTER.to_string().into_bytes()
+    })
+}
+
 /// One read of the terminal's input.
 ///
 /// A terminal emulator hands this command bytes. A Windows console hands it the keys as the console
@@ -1822,6 +1856,14 @@ impl ConsoleInput for WindowsConsole {
         let mut units = [0_u16; 4096];
         let read = self.reader.read_text(&mut units)?;
         Ok(utf8_of_console_text(&units[..read], &mut self.carry))
+    }
+
+    fn holds_input(&mut self) -> Result<bool> {
+        Ok(self.reader.waiting()? > 0)
+    }
+
+    fn lone_half(&mut self) -> Vec<u8> {
+        text_of_a_lone_half(&mut self.carry)
     }
 
     fn keys_spelled(&mut self) -> Result<bool> {
@@ -2130,7 +2172,7 @@ mod reader {
     use super::{
         ConsoleInput, ConsoleRead, DRAINS_BEFORE_THE_CHANGE_WAITS, InputSwitch,
         READS_BEFORE_A_REQUEST, ReaderStop, Stopped, TerminalInput, Wakes, Woken,
-        key_can_make_text, start_reader, utf8_of_console_text,
+        key_can_make_text, start_reader, text_of_a_lone_half, utf8_of_console_text,
     };
     use crate::error::{CliError, Result};
 
@@ -2159,6 +2201,8 @@ mod reader {
         /// Whether the change that gives the console's records back fails and leaves its mode as
         /// it was.
         fails_to_give_back: std::sync::atomic::AtomicBool,
+        /// The text of a first half of a character the console holds back, once.
+        lone_half: Mutex<Option<Vec<u8>>>,
     }
 
     impl Mode {
@@ -2267,6 +2311,20 @@ mod reader {
             let read = self.queued.pop_front().unwrap_or_default();
             self.paused_at("bytes");
             Ok(read)
+        }
+
+        fn holds_input(&mut self) -> Result<bool> {
+            self.queued.extend(self.bytes.try_iter());
+            Ok(!self.queued.is_empty())
+        }
+
+        fn lone_half(&mut self) -> Vec<u8> {
+            self.mode
+                .lone_half
+                .lock()
+                .expect("the half")
+                .take()
+                .unwrap_or_default()
         }
 
         fn keys_spelled(&mut self) -> Result<bool> {
@@ -3347,6 +3405,40 @@ mod reader {
             given_back > last_read,
             "the console is given back after its text is read: {steps:?}"
         );
+    }
+
+    /// A first half of a character that no second half followed is handed on as the replacement
+    /// character once the console holds nothing more, before the console is given back, and is not
+    /// kept for the next time the console spells its keys.
+    #[test]
+    fn a_first_half_with_no_second_half_is_handed_on_before_the_console_is_given_back() {
+        let mut run = Run::start(true, Vec::new());
+        run.switch.follow_paste(true).expect("spelled");
+        *run.mode.lone_half.lock().expect("the half") = Some("\u{fffd}".as_bytes().to_vec());
+        run.bytes.send(Vec::new()).expect("the reader waits");
+        run.switch
+            .follow_paste(false)
+            .expect("the console is given its records back");
+        assert_eq!(
+            run.handed_so_far(),
+            [TerminalInput::Bytes("\u{fffd}".as_bytes().to_vec())]
+        );
+        let steps = run.ends();
+        assert_eq!(times(&steps, "give back"), 1, "{steps:?}");
+    }
+
+    /// The first half of a character that waited for its second in vain is the replacement
+    /// character, once.
+    #[test]
+    fn a_first_half_that_waited_in_vain_is_the_replacement_character() {
+        let mut carry = None;
+        assert_eq!(utf8_of_console_text(&[0x0061, 0xd83d], &mut carry), b"a");
+        assert_eq!(
+            text_of_a_lone_half(&mut carry),
+            "\u{fffd}".as_bytes().to_vec()
+        );
+        assert_eq!(carry, None);
+        assert!(text_of_a_lone_half(&mut carry).is_empty());
     }
 
     /// What a read of the console prints names its kind and nothing a person typed or did.
