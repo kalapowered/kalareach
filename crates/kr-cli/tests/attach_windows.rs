@@ -1395,20 +1395,22 @@ const BEFORE_THE_PASTE: usize = 125;
 const PASTED_TEXT: usize = 122;
 
 /// KR-REQ-08.56: a paste at the outer console reaches the session's application, which asked for
-/// bracketed paste, as one paste whose boundaries are the two markers the terminal sent, on the
-/// path that hands keys on as records, with the markers and the text whole where the reader's
-/// reads end inside them.
+/// bracketed paste, as one paste whose boundaries are the two markers the terminal sent, with the
+/// markers and the text whole, a long paste among them.
 ///
 /// The session's root shell starts this test binary, which gives the console virtual-terminal
 /// input as a terminal application does, and, once `kr attach` is attached and a gate exists, asks
 /// for bracketed paste and writes every byte it is given to a file. The console that `kr attach`
 /// runs in is then written letters, a paste in the form a terminal sends it, the opening marker,
-/// the pasted text and the closing marker, and a capital letter after it, in one write. The reader takes
-/// 256 records at a time and the letters before the paste are as many as put the end of its first
-/// read inside the opening marker and the end of its second inside the closing one. The
-/// application is given the letters, the opening marker, the text, the closing marker and the capital
-/// letter, each where it was typed and none twice or changed: a marker lost, cut or read as keys
-/// of its own, or text that came after the closing marker, is the paste's boundary lost.
+/// the pasted text and the closing marker, and a capital letter after it, in one write. While the
+/// application has bracketed paste on, `kr attach` has the console spell its keys itself and reads
+/// its text, up to 4096 units at a read, and what it reads as records would cut at 256 of them: the
+/// letters before the paste and the text are as many as put those ends inside the markers on the
+/// path of records, which is the path the paste leaves. A marker cut across two reads of text is
+/// covered by the cases of `SgrMouseFilter` in `mouse.rs`, not by this one. The application is
+/// given the letters, the opening marker, the text, the closing marker and the capital letter, each
+/// where it was typed and none twice or changed: a marker lost, cut or read as keys of its own, or
+/// text that came after the closing marker, is the paste's boundary lost.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_paste_at_an_attached_console_reaches_the_application_that_asked_for_it_with_its_boundaries()
  {
@@ -2691,31 +2693,35 @@ async fn a_function_key_a_chord_and_ctrl_c_reach_an_application_with_bracketed_p
     .await;
 }
 
-/// KR-REQ-08.56: `kr attach` never writes the Windows console it runs in the reset of auto repeat,
-/// DEC mode 8, whether the session's screen or the application asked for it, and a click and a
-/// paste reach the application whole.
+/// KR-REQ-08.56: the modes of the session's screen that `kr attach` paints on the Windows console it
+/// runs in leave auto repeat, DEC mode 8, out, and a click and a paste reach the application whole.
 ///
-/// A Windows console that is written `CSI ? 8 l` hands the reader of its input only the escape and
-/// the final byte of the sequences of a paste and of a mouse report, so a paste reaches an
-/// application without its markers. A fresh session starts with auto repeat set, so the screen it
-/// restores holds the set and not the reset, the painter leaves the mode out of what it writes this
-/// console, and the console is written the set each time it spells its keys.
+/// This is the painter's skip of the mode. A Windows console that is written `CSI ? 8 l` hands the
+/// reader of its input only the escape and the final byte of the sequences of a paste and of a
+/// mouse report, so a paste reaches an application without its markers. A fresh session starts with
+/// auto repeat set, so the screen it restores holds the set and not the reset, the painter leaves
+/// the mode out of what it writes this console, and the console is written the set each time it
+/// spells its keys. What the console writes to its terminal is what the host passes on, which is not
+/// all that `kr attach` wrote it, so the case does not show that no reset was ever written: it
+/// shows what the painted modes are, and that the bytes the application is given are whole. An
+/// application's own reset of the mode is written and answered with the set of it at once, which
+/// the cases of the session loop show, and no application in this case writes one.
 ///
 /// An application in the session asks for bracketed paste and for clicks in the original encoding,
 /// which has the command paint the modes of the screen again. The console is written a press, a
 /// paste, a release and the letter that ends what the application reads, and the application is
-/// given them whole. The console was written the modes of the screen with the reset of reverse
-/// video and the set of the cursor blink, the writes either side of mode 8, and no
-/// `ESC [ ? 8 l`. It may be written `ESC [ ? 8 h`, which keeps it in auto repeat.
+/// given them whole. What the console passes on holds the modes of the screen with the reset of
+/// reverse video and the set of the cursor blink, the writes either side of mode 8, and no
+/// `ESC [ ? 8 l`. It may hold `ESC [ ? 8 h`, which keeps the console in auto repeat.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_console_attached_with_kr_attach_is_never_written_an_auto_repeat_reset_after_the_application_asks_for_its_modes()
- {
+async fn the_painted_modes_of_the_session_leave_auto_repeat_out_and_a_click_and_a_paste_stay_whole()
+{
     if std::env::var_os(BYTES_READER).is_some() {
         bytes_reader_in_the_session();
         return;
     }
     let shown = what_an_application_that_asked_for_is_given(
-        "a_console_attached_with_kr_attach_is_never_written_an_auto_repeat_reset_after_the_application_asks_for_its_modes",
+        "the_painted_modes_of_the_session_leave_auto_repeat_out_and_a_click_and_a_paste_stay_whole",
         "2004,1000",
         &[
             b"\x1b[<0;10;5M",
@@ -2729,14 +2735,14 @@ async fn a_console_attached_with_kr_attach_is_never_written_an_auto_repeat_reset
     for set in ["\x1b[?5l", "\x1b[?12h"] {
         assert!(
             shown.contains(set),
-            "the console was written the modes of the session's screen, which hold {set:?}; the end \
+            "the console passed on the modes of the session's screen, which hold {set:?}; the end \
              of what it shows: {:?}",
             end_of(&shown)
         );
     }
     assert!(
         !shown.contains("\x1b[?8l"),
-        "the console was written the reset of auto repeat, which a Windows console takes as the end \
+        "the console passed on the reset of auto repeat, which a Windows console takes as the end \
          of the sequences of a paste and of the mouse; the end of what it shows: {:?}",
         end_of(&shown)
     );
