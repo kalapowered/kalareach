@@ -2652,19 +2652,80 @@ fn a_journal_the_importer_cannot_read_is_refused_by_name_and_left_as_it_was() {
         },
         "closure",
     );
-    // Every field a receipt keeps is read as the running host reads it, the error included.
+    // Every field a receipt keeps is read as the running host reads it, the error included. The
+    // host refuses an error code that is not spelt as a code word at all (capital letters, digits
+    // and underscores), so the importer does too.
     refused(
-        "import-unknown-error-code",
+        "import-error-code-not-spelt-as-a-code",
         &|connection| {
             connection
                 .execute(
-                    "UPDATE receipts SET error_code = 'NOT_A_CODE', error_message = 'it failed'",
+                    "UPDATE receipts SET error_code = 'not a code', error_message = 'it failed'",
                     [],
                 )
-                .expect("records an error no build names");
+                .expect("records text that is not spelt as an error code");
         },
         "error code",
     );
+}
+
+#[test]
+fn a_receipt_under_a_code_word_no_build_here_defines_is_imported_and_reads_as_not_known() {
+    // The importer reads every receipt as the running host does, and the host reads a code word
+    // that is spelt as a code but that no build here defines as an outcome that is not known,
+    // never as a refusal. So the receipt is imported, it keeps its word and its message in the
+    // journal, and it reads back as `OUTCOME_UNKNOWN` with the word named.
+    use kr_worker::persistence::import::{Imported, import_journal};
+    const WORD: &str = "A_CODE_FROM_A_LATER_BUILD";
+    let path = journal_path("import-later-error-code");
+    write_version_one_fixture(&path);
+    rusqlite::Connection::open(&path)
+        .expect("opens the fixture")
+        .execute(
+            "UPDATE receipts SET error_code = ?1, error_message = 'the worker restarted'",
+            [WORD],
+        )
+        .expect("records a word no build here defines");
+    assert_eq!(
+        import_journal(&path).expect("imports"),
+        Imported::Imported {
+            from: 1,
+            to: migration::CURRENT,
+            receipts: 1,
+        }
+    );
+    let kept: (Option<String>, Option<String>) = rusqlite::Connection::open(&path)
+        .expect("opens the imported journal")
+        .query_row(
+            "SELECT error_code, error_message FROM receipts",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("reads the stored columns");
+    assert_eq!(
+        kept,
+        (
+            Some(WORD.to_owned()),
+            Some("the worker restarted".to_owned())
+        ),
+        "the import keeps the word and the message as they were"
+    );
+    let journal = Journal::open_existing(&path).expect("a current journal");
+    let error = journal
+        .read(actor(), kr_worker::journal::action_id_from([7; 16]))
+        .expect("reads")
+        .expect("the receipt survived")
+        .error
+        .0
+        .expect("its error came with it");
+    assert_eq!(error.code, ErrorCode::OutcomeUnknown);
+    assert!(
+        error.message.contains(WORD),
+        "the message names the word: {}",
+        error.message
+    );
+    drop(journal);
+    std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
 }
 
 #[test]
