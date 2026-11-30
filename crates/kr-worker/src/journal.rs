@@ -7069,47 +7069,270 @@ mod tests {
             .collect()
     }
 
-    /// The production part of a source: what comes before its first test module.
-    fn production_part(text: &str) -> &str {
-        text.split("#[cfg(test)]\nmod ").next().unwrap_or_default()
+    /// A source's characters with its comments, string literals and character literals blanked, one
+    /// character for each of the source's, so that an offset in one is the same place in the other.
+    /// What is left is the code, whose braces and attributes mean what they say.
+    fn code_of(text: &str) -> Vec<char> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut code = chars.clone();
+        let mut blank = |from: usize, to: usize| {
+            for c in &mut code[from..to.min(chars.len())] {
+                if *c != '\n' {
+                    *c = ' ';
+                }
+            }
+        };
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut at = 0;
+        while at < chars.len() {
+            let next = chars.get(at + 1).copied();
+            if chars[at] == '/' && next == Some('/') {
+                let end = (at..chars.len())
+                    .find(|&i| chars[i] == '\n')
+                    .unwrap_or(chars.len());
+                blank(at, end);
+                at = end;
+            } else if chars[at] == '/' && next == Some('*') {
+                let (mut depth, mut end) = (0_usize, at);
+                while end < chars.len() {
+                    if chars[end] == '/' && chars.get(end + 1) == Some(&'*') {
+                        depth += 1;
+                        end += 2;
+                    } else if chars[end] == '*' && chars.get(end + 1) == Some(&'/') {
+                        depth -= 1;
+                        end += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        end += 1;
+                    }
+                }
+                blank(at, end);
+                at = end;
+            } else if chars[at] == 'r'
+                && (at == 0 || !is_word(chars[at - 1]) || chars[at - 1] == 'b')
+                && matches!(next, Some('"' | '#'))
+                && {
+                    let hashes = chars[at + 1..].iter().take_while(|&&c| c == '#').count();
+                    chars.get(at + 1 + hashes) == Some(&'"')
+                }
+            {
+                let hashes = chars[at + 1..].iter().take_while(|&&c| c == '#').count();
+                let mut end = at + 2 + hashes;
+                while end < chars.len()
+                    && !(chars[end] == '"'
+                        && (1..=hashes).all(|k| chars.get(end + k) == Some(&'#')))
+                {
+                    end += 1;
+                }
+                end = (end + 1 + hashes).min(chars.len());
+                blank(at, end);
+                at = end;
+            } else if chars[at] == '"' {
+                let mut end = at + 1;
+                while end < chars.len() && chars[end] != '"' {
+                    end += if chars[end] == '\\' { 2 } else { 1 };
+                }
+                end = (end + 1).min(chars.len());
+                blank(at, end);
+                at = end;
+            } else if chars[at] == '\'' && (next == Some('\\') || chars.get(at + 2) == Some(&'\''))
+            {
+                // A character literal, and not a lifetime.
+                let mut end = if next == Some('\\') { at + 3 } else { at + 2 };
+                while end < chars.len() && chars[end] != '\'' {
+                    end += 1;
+                }
+                end = (end + 1).min(chars.len());
+                blank(at, end);
+                at = end;
+            } else {
+                at += 1;
+            }
+        }
+        code
     }
 
-    /// The offsets in `text` at which `lead` is followed by exactly the name `table`.
+    /// Where the item that follows an attribute begins its body, when it is a module: the offset of
+    /// its opening brace, or none for a module that is declared and kept in a file of its own. Other
+    /// attributes may stand between, and so may a visibility. An item that is not a module has no
+    /// body here.
+    fn test_module_body(code: &[char], mut at: usize) -> Option<Option<usize>> {
+        let skip_space = |at: &mut usize| {
+            while code.get(*at).is_some_and(|c| c.is_whitespace()) {
+                *at += 1;
+            }
+        };
+        let word_at = |at: usize, word: &str| {
+            code[at..].starts_with(&word.chars().collect::<Vec<_>>())
+                && !code
+                    .get(at + word.len())
+                    .is_some_and(|c| c.is_alphanumeric() || *c == '_')
+        };
+        skip_space(&mut at);
+        while code.get(at) == Some(&'#') && code.get(at + 1) == Some(&'[') {
+            let mut depth = 0_usize;
+            while at < code.len() {
+                match code[at] {
+                    '[' => depth += 1,
+                    ']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            at += 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                at += 1;
+            }
+            skip_space(&mut at);
+        }
+        if word_at(at, "pub") {
+            at += 3;
+            skip_space(&mut at);
+            if code.get(at) == Some(&'(') {
+                while at < code.len() && code[at] != ')' {
+                    at += 1;
+                }
+                at += 1;
+                skip_space(&mut at);
+            }
+        }
+        if !word_at(at, "mod") {
+            return None;
+        }
+        let open = (at..code.len()).find(|&i| code[i] == '{' || code[i] == ';')?;
+        Some((code[open] == '{').then_some(open))
+    }
+
+    /// The production part of a source: the whole of it but the bodies of its test modules. A test
+    /// module may stand anywhere in a file, and what follows it is shipped code.
+    fn production_part(text: &str) -> String {
+        let code = code_of(text);
+        let chars: Vec<char> = text.chars().collect();
+        let attribute: Vec<char> = "#[cfg(test)]".chars().collect();
+        let mut kept = String::new();
+        let (mut copied, mut from) = (0, 0);
+        while let Some(found) = (from..code.len()).find(|&i| code[i..].starts_with(&attribute)) {
+            from = found + attribute.len();
+            let Some(Some(open)) = test_module_body(&code, from) else {
+                continue;
+            };
+            let mut depth = 0_usize;
+            let mut end = open;
+            while end < code.len() {
+                match code[end] {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                end += 1;
+            }
+            kept.extend(&chars[copied..found]);
+            copied = (end + 1).min(chars.len());
+            from = copied;
+        }
+        kept.extend(&chars[copied..]);
+        kept
+    }
+
+    /// One name of a statement, read at `at`: bare, or in double quotes, backticks or brackets,
+    /// with the backslash that a quote carries inside a string literal passed over. It gives the
+    /// name and where it ends.
+    fn name_at(text: &str, mut at: usize) -> Option<(&str, usize)> {
+        let rest = |at: usize| &text[at..];
+        while rest(at).starts_with('\\') {
+            at += 1;
+        }
+        let closer = match rest(at).chars().next()? {
+            '"' => Some('"'),
+            '`' => Some('`'),
+            '[' => Some(']'),
+            _ => None,
+        };
+        if closer.is_some() {
+            at += 1;
+        }
+        let length = rest(at)
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest(at).len());
+        let name = &text[at..at + length];
+        let mut end = at + length;
+        if let Some(closer) = closer {
+            while rest(end).starts_with('\\') {
+                end += 1;
+            }
+            end += usize::from(rest(end).starts_with(closer));
+        }
+        (!name.is_empty()).then_some((name, end))
+    }
+
+    /// Where `table`'s name ends, when the statement text from `at` names it: after the action of
+    /// an `UPDATE OR <action>`, and with or without a schema before the name.
+    fn table_named_at(text: &str, mut at: usize, table: &str) -> Option<usize> {
+        if let Some(action) = text[at..].strip_prefix("or ") {
+            let word = action.split(' ').next().unwrap_or_default();
+            if ["replace", "ignore", "abort", "fail", "rollback"].contains(&word) {
+                at += 3 + word.len() + 1;
+            }
+        }
+        let (first, end) = name_at(text, at)?;
+        if text[end..].starts_with('.') {
+            let (name, end) = name_at(text, end + 1)?;
+            return (name == table).then_some(end);
+        }
+        (first == table).then_some(end)
+    }
+
+    /// The offsets in `text` just after the name of `table` where a statement that begins with
+    /// `lead` names it.
     fn named_after<'a>(
         text: &'a str,
         lead: &'a str,
         table: &'a str,
     ) -> impl Iterator<Item = usize> + 'a {
         text.match_indices(lead)
-            .map(move |(at, _)| at + lead.len())
-            .filter(move |after| {
-                text[*after..].strip_prefix(table).is_some_and(|rest| {
-                    !rest
-                        .chars()
-                        .next()
-                        .is_some_and(|next| next.is_ascii_alphanumeric() || next == '_')
-                })
-            })
+            .filter_map(move |(at, _)| table_named_at(text, at + lead.len(), table))
     }
 
-    /// Whether a statement in `text` updates, deletes or replaces a row of `table`: an `UPDATE`, a
-    /// `DELETE FROM`, a `REPLACE INTO` (which `INSERT OR REPLACE INTO` holds), or an `INSERT INTO`
-    /// that carries an `ON CONFLICT` clause.
+    /// Whether a statement in `text` updates, deletes or replaces a row of `table`: an `UPDATE`
+    /// (with an `OR <action>` or without), a `DELETE FROM`, a `REPLACE INTO` (which `INSERT OR
+    /// REPLACE INTO` holds), or an `INSERT INTO` that carries an `ON CONFLICT` clause before the
+    /// statement ends. The table is named bare, with a schema, or quoted in any of the three ways
+    /// SQLite reads. The statement ends at a semicolon or where another statement begins.
     fn changes_a_row_of(text: &str, table: &str) -> bool {
         let text = text
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
             .to_lowercase();
+        let ends_at =
+            |after: usize| {
+                let rest = &text[after..];
+                let begins = [
+                    "insert ", "delete ", "replace ", "create ", "drop ", "alter ",
+                ];
+                rest.char_indices()
+                    .find(|&(at, c)| {
+                        c == ';'
+                            || (rest[..at].chars().next_back().is_none_or(|before| {
+                                !before.is_ascii_alphanumeric() && before != '_'
+                            }) && begins.iter().any(|word| rest[at..].starts_with(word)))
+                    })
+                    .map_or(rest.len(), |(at, _)| at)
+            };
         ["update ", "delete from ", "replace into "]
             .iter()
             .any(|lead| named_after(&text, lead, table).next().is_some())
-            || named_after(&text, "insert into ", table).any(|after| {
-                text[after..]
-                    .split('"')
-                    .next()
-                    .is_some_and(|statement| statement.contains("on conflict"))
-            })
+            || named_after(&text, "insert into ", table)
+                .any(|after| text[after..after + ends_at(after)].contains("on conflict"))
     }
 
     #[test]
@@ -7179,7 +7402,7 @@ mod tests {
         for (path, text) in &sources {
             for table in ["host_events", "question_events"] {
                 assert!(
-                    !changes_a_row_of(production_part(text), table),
+                    !changes_a_row_of(&production_part(text), table),
                     "{} updates, deletes or replaces a row of {table}",
                     path.display()
                 );
@@ -7239,12 +7462,12 @@ mod tests {
         let source = "fn made() {}\n#[cfg(test)]\nmod tests {\n    const STATEMENT: &str = \
                       \"UPDATE host_events SET kind = 'x'\";\n}\n";
         assert!(
-            !changes_a_row_of(production_part(source), "host_events"),
+            !changes_a_row_of(&production_part(source), "host_events"),
             "a statement in a test module is not production"
         );
         assert!(
             changes_a_row_of(
-                production_part("fn made() { run(\"DELETE FROM host_events\"); }\n"),
+                &production_part("fn made() { run(\"DELETE FROM host_events\"); }\n"),
                 "host_events"
             ),
             "a statement before the first test module is"
