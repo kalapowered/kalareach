@@ -6256,19 +6256,24 @@ mod tests {
             .collect()
     }
 
+    /// Takes one evidence column off a table of a journal file, when it is there.
+    fn without_the_evidence_column(path: &std::path::Path, table: &str, column: &str) {
+        if evidence_columns_of(path, table)
+            .iter()
+            .any(|found| found.starts_with(column))
+        {
+            Connection::open(path)
+                .expect("the file opens")
+                .execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column};"))
+                .expect("the column is gone, as an earlier build left the table");
+        }
+    }
+
     /// Takes the evidence columns off a table of a journal file, as a release that wrote none left
     /// it.
     fn without_the_evidence_columns(path: &std::path::Path, table: &str) {
-        let connection = Connection::open(path).expect("the file opens");
         for column in ["produced_boot_epoch", "produced_boot_ms"] {
-            if evidence_columns_of(path, table)
-                .iter()
-                .any(|found| found.starts_with(column))
-            {
-                connection
-                    .execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column};"))
-                    .expect("the column is gone, as an earlier build left the table");
-            }
+            without_the_evidence_column(path, table, column);
         }
     }
 
@@ -6600,6 +6605,16 @@ mod tests {
             );
         }
 
+        without_the_evidence_column(&path, "host_events", "produced_boot_ms");
+        {
+            let closed = Journal::open_read_only(&path).expect("the closed journal opens");
+            assert_eq!(
+                as_numbers(closed.host_event_evidence(1)),
+                Ok(None),
+                "a closed journal that has the epoch column and not the reading's has none"
+            );
+        }
+
         without_the_evidence_columns(&path, "host_events");
         let closed = Journal::open_read_only(&path).expect("the closed journal opens");
         assert_eq!(
@@ -6843,6 +6858,16 @@ mod tests {
                 Ok(Some((0x0304, 11))),
                 "the control: a closed journal whose feed has the columns gives a stamped \
                  transition's evidence"
+            );
+        }
+
+        without_the_evidence_column(&path, "question_events", "produced_boot_ms");
+        {
+            let closed = Journal::open_read_only(&path).expect("the closed journal opens");
+            assert_eq!(
+                as_numbers(closed.question_event_evidence(1)),
+                Ok(None),
+                "a closed journal whose feed has the epoch column and not the reading's has none"
             );
         }
 
