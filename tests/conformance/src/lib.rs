@@ -24,6 +24,7 @@ pub mod map;
 pub mod observe;
 pub mod plan;
 pub mod plan_file;
+pub mod playwright;
 pub mod report;
 pub mod run;
 pub mod runner_copy;
