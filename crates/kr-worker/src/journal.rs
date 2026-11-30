@@ -353,13 +353,26 @@ impl StoredEvidence {
     }
 }
 
+/// The two columns that say where in the order of a boot a row was decided, each with its type.
+const PRODUCTION_EVIDENCE_COLUMNS: [(&str, &str); 2] = [
+    ("produced_boot_epoch", "BLOB"),
+    ("produced_boot_ms", "INTEGER"),
+];
+
 /// Gives a table the two nullable columns that say where in the order of a boot a row was decided,
 /// each when it is not there.
 ///
 /// A table that an earlier build of the same schema version made has neither, and
-/// `CREATE TABLE IF NOT EXISTS` leaves a table that is already there alone. Each column is added
-/// by itself, so a store that holds one of them, because a start ended between the two statements,
-/// gets the other at its next open.
+/// `CREATE TABLE IF NOT EXISTS` leaves a table that is already there alone. The checks and both
+/// additions are one write transaction, taken only when a column is missing and rolled back when a
+/// statement fails. Two openers that both find a column absent then do not both add it: the second
+/// waits for the write lock, and finds the columns there once the first has committed. A store is
+/// never left with one column because the second statement failed, and a store that holds one of
+/// them for another reason gets the other at its next open.
+///
+/// Remove this once no supported upgrade starts from a store made without the columns. The
+/// statements that create the tables define the columns, so a store made fresh, or made by the
+/// explicit importer, has them from the start.
 ///
 /// `table` is one of this build's two table names, and the columns are its own constants, which is
 /// why they are written into the statement.
@@ -369,20 +382,41 @@ pub(crate) fn add_production_evidence_columns(
 ) -> rusqlite::Result<()> {
     #[cfg(test)]
     crate::testing::evidence_add::reached(crate::testing::evidence_add::Place::Entered);
-    for (column, kind) in [
-        ("produced_boot_epoch", "BLOB"),
-        ("produced_boot_ms", "INTEGER"),
-    ] {
-        if !column_present(connection, table, column)? {
+    // Most opens find both columns, and they take no write lock to find them.
+    let mut missing = false;
+    for (column, _) in PRODUCTION_EVIDENCE_COLUMNS {
+        missing |= !column_present(connection, table, column)?;
+    }
+    if !missing {
+        return Ok(());
+    }
+    // Another opener may add them between that look and this lock, so each column is looked for
+    // again inside the transaction.
+    let transaction = begin_adding(connection)?;
+    for (column, kind) in PRODUCTION_EVIDENCE_COLUMNS {
+        if !column_present(&transaction, table, column)? {
             #[cfg(test)]
             crate::testing::evidence_add::reached(
                 crate::testing::evidence_add::Place::FoundAbsent(column),
             );
-            connection
+            transaction
                 .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind};"))?;
         }
     }
-    Ok(())
+    transaction.commit()
+}
+
+/// Starts the write transaction of the add. It asks for the write lock when it begins, so that a
+/// second opener waits here and not between two of the first one's statements.
+fn begin_adding(connection: &Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+    let begin = || {
+        rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)
+    };
+    #[cfg(test)]
+    if crate::testing::evidence_add::this_thread_is_held() {
+        return crate::testing::evidence_add::asks_for_the_write_lock(connection, begin);
+    }
+    begin()
 }
 
 /// Whether a table has a column.

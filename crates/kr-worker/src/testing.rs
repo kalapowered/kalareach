@@ -610,6 +610,38 @@ pub mod evidence_add {
         });
     }
 
+    /// Whether this thread was given a hold.
+    pub(crate) fn this_thread_is_held() -> bool {
+        HOLD.with(|hold| hold.borrow().is_some())
+    }
+
+    /// Starts the add's write transaction with the call the add itself makes, `begin`, except that
+    /// the connection does not wait inside the store for a lock that another connection holds: the
+    /// call is asked again, and each time it finds the lock taken this says so, so that a test can
+    /// tell a second opener that waits for the first from one that has gone on. The pause between
+    /// two asks is the wait the store's own busy handling makes.
+    pub(crate) fn asks_for_the_write_lock<'c>(
+        connection: &'c rusqlite::Connection,
+        begin: impl Fn() -> rusqlite::Result<rusqlite::Transaction<'c>>,
+    ) -> rusqlite::Result<rusqlite::Transaction<'c>> {
+        connection.busy_timeout(std::time::Duration::ZERO)?;
+        let mut asked = 0_u32;
+        let began = loop {
+            match begin() {
+                Err(rusqlite::Error::SqliteFailure(error, _))
+                    if error.code == rusqlite::ErrorCode::DatabaseBusy && asked < 5_000 =>
+                {
+                    asked += 1;
+                    reached(Place::WaitsForTheLock);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                other => break other,
+            }
+        };
+        connection.busy_timeout(kr_flush::release::PATIENCE)?;
+        began
+    }
+
     /// An opener that runs on a thread of its own and is held at one place of the add.
     #[derive(Debug)]
     pub struct Held<T> {
