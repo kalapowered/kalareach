@@ -1416,6 +1416,10 @@ mod tests {
         );
     }
 
+    /// KR-REQ-11.33: a rich answer to a pending approval whose interpretation no granted decoder
+    /// verified is refused at the claim, with a precondition failure that says the resource was
+    /// not interpreted. This is the claim step the broker takes under its lock; it does not show
+    /// the wire or what a page offers a person.
     #[test]
     fn an_uninterpreted_resource_is_not_an_answerable_approval() {
         let mut arbitration = Arbitration::new();
@@ -1423,7 +1427,12 @@ mod tests {
         resource.interpretation_verified = false;
         let resource_id = resource.resource_id;
         arbitration.record(resource, None, None).expect("recorded");
-        assert!(claim(&mut arbitration, resource_id, "device-1", 2).is_err());
+        let refused = claim(&mut arbitration, resource_id, "device-1", 2);
+        assert!(
+            matches!(refused, Err(BrokerError::PreconditionFailed { ref detail })
+                if detail.contains("has not been interpreted")),
+            "{refused:?}"
+        );
     }
 
     #[test]
