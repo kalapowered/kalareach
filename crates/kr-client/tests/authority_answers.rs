@@ -55,6 +55,9 @@ const FIXTURE: &str = include_str!("../../../fixtures/service/authority-answers.
 /// This script's name in the table of the keys the scripts sign with.
 const SCRIPT: &str = "authority";
 
+/// The labels this script's scenario needs, one for each actor that signs in it.
+const LABELS: [&str; 3] = ["owner", "stranger", "host"];
+
 /// A fixed identifier, so a recording and a replay of it name the same requests.
 fn fixed(byte: u8) -> Uuid {
     Uuid::from_bytes([byte; 16])
@@ -451,6 +454,20 @@ fn stand_in() -> (Arc<ServiceWeb>, GatewayOrigin) {
     let web = Arc::new(ServiceWeb::new());
     let origin = GatewayOrigin::new(web.origin()).expect("an origin");
     (web, origin)
+}
+
+/// The script asks for the keys of the actors its scenario needs, and of no other.
+#[tokio::test]
+async fn the_script_asks_for_the_keys_of_the_actors_its_scenario_needs() {
+    let (web, origin) = stand_in();
+    let http: Arc<dyn ServiceHttp> = web;
+    let journal = Journal::default();
+    let asked = recording::labels_asked(SCRIPT, run_the_script(&http, &origin, &journal)).await;
+    assert_eq!(
+        asked,
+        recording::label_set(&LABELS),
+        "the labels the script asks keys for are not the labels its scenario needs"
+    );
 }
 
 /// What the client decodes from the answers a Worker gave is what it decoded when it gave them.

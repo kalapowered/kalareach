@@ -213,6 +213,78 @@ fn a_label_or_a_script_that_the_table_lacks_has_no_key() {
     assert!(try_device_keys("nobody", "owner", ServiceRequestSigner::Installation).is_err());
 }
 
+/// What a call said when it panicked, or `None` when it returned.
+fn panic_message<T>(call: impl FnOnce() -> T) -> Option<String> {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).err()?;
+    Some(
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+            })
+            .unwrap_or_default(),
+    )
+}
+
+fn ask_keyed(script: &str, label: &str, signer: ServiceRequestSigner) {
+    let _ = keyed(script, label, signer);
+}
+
+fn ask_device_keys(script: &str, label: &str, signer: ServiceRequestSigner) {
+    let _ = recording::device_keys(script, label, signer);
+}
+
+type Ask = fn(&str, &str, ServiceRequestSigner);
+
+/// The two calls the scripts make for a key: `keyed` for the signing key and `device_keys` for all
+/// four keys of a device.
+const ENTRIES: [(&str, Ask); 2] = [("keyed", ask_keyed), ("device_keys", ask_device_keys)];
+
+/// The calls the scripts make refuse a label or a script that the table lacks, and make no key for
+/// it.
+#[test]
+fn the_calls_the_scripts_make_refuse_a_label_or_a_script_the_table_lacks() {
+    for (entry, ask) in ENTRIES {
+        for (script, label) in [("bundle", "nobody"), ("nobody", "owner")] {
+            let refused = panic_message(|| ask(script, label, ServiceRequestSigner::Installation));
+            assert!(
+                refused
+                    .as_deref()
+                    .is_some_and(|why| why.contains("is not a key of the scripts")),
+                "{entry} answered for {script}/{label}, which the table lacks: {refused:?}"
+            );
+        }
+    }
+}
+
+/// The calls the scripts make refuse a label's other signer kind, and make no key for it.
+#[test]
+fn the_calls_the_scripts_make_refuse_the_other_signer_kind() {
+    for (entry, ask) in ENTRIES {
+        for key in KEYS {
+            let own = panic_message(|| ask(key.script, key.label, key.signer));
+            assert!(
+                own.is_none(),
+                "{entry} refused {}/{} as its own kind: {own:?}",
+                key.script,
+                key.label
+            );
+            let refused = panic_message(|| ask(key.script, key.label, other_kind(key.signer)));
+            assert!(
+                refused
+                    .as_deref()
+                    .is_some_and(|why| why.contains("signs as")),
+                "{entry} answered for {}/{} as the other signer kind: {refused:?}",
+                key.script,
+                key.label
+            );
+        }
+    }
+}
+
 /// A label signs as the one signer kind the table gives it.
 #[test]
 fn a_label_has_keys_for_its_own_signer_kind_only() {

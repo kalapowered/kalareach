@@ -78,6 +78,9 @@ const FIXTURE: &str = include_str!("../../../fixtures/service/storage-answers.js
 /// This script's name in the table of the keys the scripts sign with.
 const SCRIPT: &str = "storage";
 
+/// The labels this script's scenario needs, one for each actor that signs in it.
+const LABELS: [&str; 2] = ["owner", "writer"];
+
 /// An account token, as a source hands it over.
 #[derive(Debug)]
 struct Bearer(String);
@@ -522,6 +525,22 @@ async fn the_clients_decode_what_the_worker_answered() {
         differing.is_empty(),
         "the clients no longer read the Worker's answers as they did:\n{}",
         differing.join("\n")
+    );
+}
+
+/// The script asks for the keys of the actors its scenario needs, and of no other.
+#[tokio::test]
+async fn the_script_asks_for_the_keys_of_the_actors_its_scenario_needs() {
+    let web = Arc::new(ServiceWeb::new());
+    let origin = GatewayOrigin::new(web.origin()).expect("an origin");
+    let http: Arc<dyn ServiceHttp> = web;
+    let journal = Journal::default();
+    let asked =
+        recording::labels_asked(SCRIPT, run_the_script(&http, &origin, TOKEN, &journal)).await;
+    assert_eq!(
+        asked,
+        recording::label_set(&LABELS),
+        "the labels the script asks keys for are not the labels its scenario needs"
     );
 }
 

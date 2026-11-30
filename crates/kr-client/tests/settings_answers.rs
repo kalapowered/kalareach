@@ -51,6 +51,7 @@ use kr_protocol::collection_keys::CollectionKeyRecord;
 use kr_protocol::ids::{
     DraftId, SyncCollectionId, SyncKeyEpoch, SyncKeyRecordRevision, SyncObjectId,
 };
+use kr_protocol::pairing::KeyPurpose;
 use kr_protocol::scalars::{TimestampMs, Uuid};
 use kr_protocol::service::{GatewayOrigin, ServiceRequestSigner};
 use kr_protocol::sync::{
@@ -957,19 +958,23 @@ async fn run_the_script(
 /* The runs                                                                    */
 /* -------------------------------------------------------------------------- */
 
-/// The script's two devices sign with two different keys, in each of the four purposes.
+/// The script's two devices, as the script builds them, hold two different keys in each of the four
+/// purposes, each purpose compared apart.
 #[tokio::test]
 async fn the_scripts_two_devices_hold_two_different_keys() {
     let web = Arc::new(ServiceWeb::new());
     let origin = GatewayOrigin::new(web.origin()).expect("an origin");
     let http: Arc<dyn ServiceHttp> = Arc::clone(&web) as _;
-    let first = Device::on(&http, &origin, DEVICES[0]);
-    let second = Device::on(&http, &origin, DEVICES[1]);
-    assert_ne!(
-        first.keys.public_keys(),
-        second.keys.public_keys(),
-        "the script's two devices share a key"
-    );
+    let (first, second) = device_pair(&http, &origin);
+    let (first, second) = (first.keys.public_keys(), second.keys.public_keys());
+    for purpose in KeyPurpose::ALL {
+        assert_ne!(
+            first.raw(purpose),
+            second.raw(purpose),
+            "the script's two devices share their {} key",
+            purpose.as_str()
+        );
+    }
 }
 
 /// The stand-in answers the script as the Worker did.

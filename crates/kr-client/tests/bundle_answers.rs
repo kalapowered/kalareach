@@ -59,6 +59,10 @@ const FIXTURE: &str = include_str!("../../../fixtures/service/bundle-answers.jso
 /// This script's name in the table of the keys the scripts sign with.
 const SCRIPT: &str = "bundle";
 
+/// The labels this script's scenario needs, one for each actor that signs in it. The two cases
+/// below it that are source only name `stranger` and `other-scope` besides.
+const LABELS: [&str; 5] = ["owner", "restoring", "unissued", "host", "device"];
+
 /// The token the stand-in issues for the owner's account, for the scope in hand.
 const WRITE_TOKEN: &str = "the-owner-write-token";
 /// The token the stand-in issues to a device restoring from the kit.
@@ -545,6 +549,31 @@ async fn the_client_decodes_what_the_worker_answered() {
         differing.is_empty(),
         "the client no longer reads the Worker's answers as it did:\n{}",
         differing.join("\n")
+    );
+}
+
+/// The script asks for the keys of the actors its scenario needs, and of no other.
+#[tokio::test]
+async fn the_script_asks_for_the_keys_of_the_actors_its_scenario_needs() {
+    let web = Arc::new(ServiceWeb::new());
+    web.issue_token(WRITE_TOKEN, ACCOUNT, &[BACKUP_WRITE_SCOPE]);
+    web.issue_token(RESTORE_TOKEN, ACCOUNT, &[BACKUP_RESTORE_SCOPE]);
+    let origin = GatewayOrigin::new(web.origin()).expect("an origin");
+    let http: Arc<dyn ServiceHttp> = Arc::clone(&web) as _;
+    let tokens = Tokens {
+        write: WRITE_TOKEN.to_owned(),
+        restore: RESTORE_TOKEN.to_owned(),
+    };
+    let journal = Journal::default();
+    let asked = recording::labels_asked(
+        SCRIPT,
+        run_the_script(&http, &origin, &tokens, &Setup::Place(&web), &journal),
+    )
+    .await;
+    assert_eq!(
+        asked,
+        recording::label_set(&LABELS),
+        "the labels the script asks keys for are not the labels its scenario needs"
     );
 }
 
