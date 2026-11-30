@@ -418,6 +418,14 @@ jobs:
           # batch that it passed without proving anything. Here a runner that cannot show one fails
           # it.
           KR_REQUIRE_SEGMENTATION: "1"
+          # The checks that give a document another group of this account's stand down with a
+          # printed reason where the account has no second group that the host lets a file be
+          # given to, and pass. Here a runner without one fails them.
+          KR_REQUIRE_SECOND_GROUP: "1"
+          # The checks that start a container stand down with a printed reason where there is no
+          # runtime, or where the sandbox refuses it a user namespace, and pass. Here a runner whose
+          # runtime cannot run them fails them.
+          KR_REQUIRE_CONTAINER_RUNTIME: "1"
         run: cargo test --locked --workspace
 
       # The disk once the tests are over, beside the reading before them: the difference is what the
