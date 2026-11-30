@@ -420,8 +420,9 @@ impl Closed {
                  run `kr host stop`; the daemon uses the new setting from its next start."
             }
             Reason::Conflict => {
-                "Set the proxy again in Windows Settings (Network and internet, Proxy), then run \
-                 `kr host stop`; the daemon uses the new setting from its next start."
+                "Set the proxy again in Windows Settings (Network and internet, Proxy), or name the \
+                 proxy in network.proxy_url or set network.platform_proxy to false, then run `kr \
+                 host stop`; the daemon uses the new setting from its next start."
             }
             Reason::Credentials => {
                 "Name the proxy without its login in network.proxy_url, store the login with `kr \
@@ -430,7 +431,7 @@ impl Closed {
             }
             Reason::Unreadable => {
                 "Run `kr host stop` to read the settings again; if it fails again, name the proxy \
-                 in network.proxy_url."
+                 in network.proxy_url or set network.platform_proxy to false."
             }
         }
     }
@@ -705,6 +706,49 @@ mod tests {
             .remedy()
             .contains("--proxy-login")
         );
+        // A conflict names the Windows source and both ways the settings can disagree: a proxy or a
+        // script switched on in one place and off in another, and an address that differs.
+        for from in [Source::WindowsUser, Source::WindowsMachine] {
+            let sentence = Closed {
+                reason: Reason::Conflict,
+                from,
+            }
+            .sentence();
+            assert!(sentence.starts_with(from.label()), "{from:?}: {sentence}");
+            assert!(
+                sentence.contains("set and switched on in one place and off in another"),
+                "{from:?}: {sentence}"
+            );
+            assert!(
+                sentence.contains("its address differs between two places"),
+                "{from:?}: {sentence}"
+            );
+        }
+    }
+
+    /// KR-REQ-10.02: what to do about a conflict, and about a setting that cannot be read, holds
+    /// whoever owns the settings: besides setting them again, it names the proxy in the document or
+    /// switches the platform's proxy off, which a policy that makes the settings the machine's does
+    /// not prevent.
+    #[test]
+    fn the_remedy_of_a_conflict_and_of_an_unreadable_setting_ends_in_a_way_out_a_policy_leaves() {
+        for from in [Source::WindowsUser, Source::WindowsMachine] {
+            for reason in [Reason::Conflict, Reason::Unreadable] {
+                let remedy = Closed { reason, from }.remedy();
+                assert!(
+                    remedy.contains("set network.platform_proxy to false"),
+                    "{reason:?} from {from:?}: {remedy}"
+                );
+                assert!(
+                    remedy.contains("network.proxy_url"),
+                    "{reason:?} from {from:?}: {remedy}"
+                );
+                assert!(
+                    remedy.contains("kr host stop"),
+                    "{reason:?} from {from:?}: {remedy}"
+                );
+            }
+        }
     }
 
     /// KR-REQ-10.02: the words a command line says for a refused setting are the reason's own,
@@ -734,6 +778,28 @@ mod tests {
                     first.to_uppercase()
                 ),
                 "{reason:?}"
+            );
+        }
+        // A conflict opens with the name of its source, which then takes the capital.
+        for from in [Source::WindowsUser, Source::WindowsMachine] {
+            let closed = Closed {
+                reason: Reason::Conflict,
+                from,
+            };
+            let sentence = closed.sentence();
+            let (first, rest) = sentence.split_at(1);
+            assert_eq!(
+                closed.for_a_command().as_str(),
+                format!(
+                    "{}{rest}; name the proxy in network.proxy_url or set network.platform_proxy \
+                     to false first",
+                    first.to_uppercase()
+                ),
+                "{from:?}"
+            );
+            assert!(
+                closed.for_a_command().as_str().starts_with(from.opening()),
+                "{from:?}"
             );
         }
     }
