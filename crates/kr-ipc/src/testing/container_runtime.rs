@@ -4,30 +4,40 @@
 //! down, and one that is there and fails its version, or does not answer it, is a broken install
 //! that fails the case. That finds the program, not what the program needs to start a container.
 //! A rootless runtime makes its user namespace first, and inside another user namespace that maps
-//! one id (a sandbox that runs a test program) the host refuses it. [`namespace_refusal`] makes that
-//! step on its own (`<runtime> unshare true`) and says what the host answered.
+//! one id (a sandbox that runs a test program) the host refuses it. [`namespace_refusal_in`] makes that
+//! step on its own (`<runtime> unshare true`) in such a namespace and says what the host answered.
 //!
 //! A case stands down only for what the host lacks: the program is not there, or the runtime is
 //! refused its namespace by the sandbox this process runs in. Where [`REQUIRE_VARIABLE`] is set,
 //! which a run that has to show the cases ran sets, it fails instead: a host that should have a
 //! runtime must not pass without one. Every other answer, a runtime that does not end its call, a
-//! failure that is not that refusal, and the refusal in the initial user namespace, fails the case.
+//! call that a signal ends, a failure that is not that refusal, and output that a process the call
+//! started still holds, fails the case.
 
 use std::ffi::OsStr;
-use std::io::Read as _;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Set where a container runtime must be there and usable: a host that lacks one then fails the
 /// cases that need it, rather than saying why they did not run.
 pub const REQUIRE_VARIABLE: &str = "KR_REQUIRE_CONTAINER_RUNTIME";
 
-/// What a rootless runtime says when the user namespace this process runs in does not let it make
-/// a user namespace of its own: the refusal that alone lets a case stand down.
+/// What a rootless runtime says, on a line of its own, when the user namespace this process runs
+/// in does not let it make a user namespace of its own: the refusal that alone lets a case stand
+/// down.
 pub const NAMESPACE_REFUSAL: &str = "cannot clone: Operation not permitted";
 
-/// How long the call that makes the runtime's user namespace is given.
+/// How long the call that makes the runtime's user namespace is given, from its start to the end of
+/// what it printed.
 pub const UNSHARE_BOUND: Duration = Duration::from_secs(60);
+
+/// How long a call that was ended is given to be collected.
+const END_BOUND: Duration = Duration::from_secs(5);
+
+/// How long the output of a call that has ended is given to close, at the least: it closes at once
+/// unless a process the call started holds it.
+const OUTPUT_BOUND: Duration = Duration::from_secs(2);
 
 /// What one run of the runtime's namespace step came to.
 #[derive(Debug)]
@@ -35,10 +45,18 @@ pub enum Ran {
     /// It ended with success.
     Worked,
     /// It ended with a failure, and printed this on its two streams.
-    Failed(String),
+    Failed {
+        /// Its exit code, or `None` where a signal ended it.
+        code: Option<i32>,
+        /// What it printed.
+        said: String,
+    },
     /// It did not end within its bound, and was ended.
     NotEnded,
-    /// It could not be started.
+    /// It ended with a failure, but a process it started still holds its output, which then did
+    /// not close within the bound.
+    OutputHeld,
+    /// It could not be started or waited for.
     NotStarted(String),
 }
 
@@ -65,44 +83,89 @@ pub fn map_is_identity(uid_map: &str) -> bool {
     })
 }
 
-/// The decision on what the namespace step did, in a process whose map is `uid_map` (`None` where it
-/// has no map to read, which is a host with no user namespaces and so never the refused case).
-///
-/// The runtime's refusal stands a case down only where the process is in a user namespace of its
-/// own: in the initial one the same words are a broken install.
+/// Whether the namespace step is made in a process whose map is `uid_map` (`None` where it has no
+/// map to read, which is a host with no user namespaces). Only a process in a user namespace of its
+/// own can have its runtime refused the namespace by a sandbox; in the initial one, and where there
+/// is no map, the cases run and fail for themselves if the runtime cannot work.
 #[must_use]
-pub fn judge(uid_map: Option<&str>, ran: &Ran) -> Verdict {
+pub fn step_applies(uid_map: Option<&str>) -> bool {
+    uid_map.is_some_and(|map| !map_is_identity(map))
+}
+
+/// Whether what the step printed holds the refusal as a line of its own.
+fn says_refusal(said: &str) -> bool {
+    said.lines().any(|line| line.trim() == NAMESPACE_REFUSAL)
+}
+
+/// The decision on what the namespace step did, in a process that is in a user namespace of its own.
+///
+/// The runtime's refusal stands a case down only where the step ended with an exit code and printed
+/// the refusal as a line of its own: a call that a signal ended, or that printed other words around
+/// the refusal's, is a broken install.
+#[must_use]
+pub fn judge(ran: &Ran) -> Verdict {
     match ran {
         Ran::Worked => Verdict::Usable,
-        Ran::Failed(said) if said.contains(NAMESPACE_REFUSAL) => {
-            if uid_map.is_some_and(|map| !map_is_identity(map)) {
-                Verdict::StandDown(format!(
-                    "the container runtime cannot make its user namespace inside the one this \
-                     process runs in: {NAMESPACE_REFUSAL}"
-                ))
-            } else {
-                Verdict::Broken(format!(
-                    "the container runtime refuses its user namespace in the initial one: {said}"
-                ))
-            }
-        }
-        Ran::Failed(said) => Verdict::Broken(format!(
-            "the container runtime's user namespace step failed, and not in the way a sandbox \
-             refuses it: {said}"
+        Ran::Failed {
+            code: Some(_),
+            said,
+        } if says_refusal(said) => Verdict::StandDown(format!(
+            "the container runtime cannot make its user namespace inside the one this process runs \
+             in: {NAMESPACE_REFUSAL}"
+        )),
+        Ran::Failed {
+            code: Some(code),
+            said,
+        } => Verdict::Broken(format!(
+            "the container runtime's user namespace step failed with exit code {code}, and not in \
+             the way a sandbox refuses it: {said}"
+        )),
+        Ran::Failed { code: None, said } => Verdict::Broken(format!(
+            "the container runtime's user namespace step was ended by a signal: {said}"
         )),
         Ran::NotEnded => Verdict::Broken(format!(
             "the container runtime's user namespace step did not end within {UNSHARE_BOUND:?}"
         )),
+        Ran::OutputHeld => Verdict::Broken(
+            "the container runtime's user namespace step ended, but a process it started still \
+             holds its output"
+                .to_owned(),
+        ),
         Ran::NotStarted(error) => Verdict::Broken(format!(
             "the container runtime's user namespace step could not be started: {error}"
         )),
     }
 }
 
-/// Runs `program unshare true` and says what came of it, ending it if it does not end within
-/// `bound`. What it prints is small and is read after it has ended.
+/// Reads `stream` on a thread of its own, so that the call is never held at a full pipe, and sends
+/// what it printed when the stream closes.
+fn collect<R: std::io::Read + Send + 'static>(stream: Option<R>) -> mpsc::Receiver<String> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut said = Vec::new();
+        if let Some(mut stream) = stream {
+            let _ = stream.read_to_end(&mut said);
+        }
+        let _ = sender.send(String::from_utf8_lossy(&said).into_owned());
+    });
+    receiver
+}
+
+/// Ends `child` and waits for it for at most [`END_BOUND`].
+fn end(child: &mut Child) {
+    let _ = child.kill();
+    let by = Instant::now() + END_BOUND;
+    while matches!(child.try_wait(), Ok(None)) && Instant::now() < by {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Runs `program unshare true` and says what came of it. The whole call, from its start to the end
+/// of what it printed, is given `bound` (and, at the least, two seconds for its output after it has
+/// ended); a call that does not end is ended, and what it printed is dropped.
 #[must_use]
 pub fn run_unshare(program: &OsStr, bound: Duration) -> Ran {
+    let begun = Instant::now();
     let mut child = match Command::new(program)
         .args(["unshare", "true"])
         .stdin(Stdio::null())
@@ -113,7 +176,7 @@ pub fn run_unshare(program: &OsStr, bound: Duration) -> Ran {
         Ok(child) => child,
         Err(error) => return Ran::NotStarted(error.to_string()),
     };
-    let begun = Instant::now();
+    let streams = [collect(child.stdout.take()), collect(child.stderr.take())];
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -121,36 +184,51 @@ pub fn run_unshare(program: &OsStr, bound: Duration) -> Ran {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                end(&mut child);
                 return Ran::NotEnded;
             }
-            Err(error) => return Ran::NotStarted(error.to_string()),
+            Err(error) => {
+                end(&mut child);
+                return Ran::NotStarted(error.to_string());
+            }
         }
     };
     if status.success() {
         return Ran::Worked;
     }
+    let by = Instant::now() + bound.saturating_sub(begun.elapsed()).max(OUTPUT_BOUND);
     let mut said = String::new();
-    if let Some(mut stream) = child.stdout.take() {
-        let _ = stream.read_to_string(&mut said);
+    for stream in streams {
+        match stream.recv_timeout(by.saturating_duration_since(Instant::now())) {
+            Ok(text) => said.push_str(&text),
+            Err(_) => return Ran::OutputHeld,
+        }
     }
-    if let Some(mut stream) = child.stderr.take() {
-        let _ = stream.read_to_string(&mut said);
+    Ran::Failed {
+        code: status.code(),
+        said: said.trim().to_owned(),
     }
-    Ran::Failed(format!("{status}: {}", said.trim()))
+}
+
+/// The text of this process's user-id map (`/proc/self/uid_map`), where it has one.
+#[must_use]
+pub fn own_uid_map() -> Option<String> {
+    std::fs::read_to_string("/proc/self/uid_map").ok()
 }
 
 /// Why the container runtime `program`, which has answered its `--version`, cannot make its user
-/// namespace in the sandbox this process runs in, or nothing where it can.
+/// namespace in a process whose map is `uid_map` (see [`own_uid_map`]), or nothing where it can, or
+/// where the process is not in a user namespace of its own (see [`step_applies`]).
 ///
 /// # Panics
 ///
 /// Panics where the step fails in a way that is not that refusal, or does not end.
 #[must_use]
-pub fn namespace_refusal(program: &OsStr) -> Option<String> {
-    let map = std::fs::read_to_string("/proc/self/uid_map").ok();
-    match judge(map.as_deref(), &run_unshare(program, UNSHARE_BOUND)) {
+pub fn namespace_refusal_in(program: &OsStr, uid_map: Option<&str>) -> Option<String> {
+    if !step_applies(uid_map) {
+        return None;
+    }
+    match judge(&run_unshare(program, UNSHARE_BOUND)) {
         Verdict::Usable => None,
         Verdict::StandDown(why) => Some(why),
         Verdict::Broken(message) => panic!("{message}"),

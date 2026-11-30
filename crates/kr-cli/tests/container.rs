@@ -44,11 +44,17 @@ fn runtime_available() -> bool {
 /// its `--version` is a broken install, and one that does not answer it is a stall. Both fail the
 /// case, where a skip would pass every case that needs the runtime.
 fn available_through(runtime: &str) -> bool {
-    available_within(runtime, VERSION_BOUND)
+    available_within(
+        runtime,
+        VERSION_BOUND,
+        kr_ipc::testing::container_runtime::own_uid_map().as_deref(),
+    )
 }
 
-/// [`available_through`], giving the runtime `bound` to answer `--version`.
-fn available_within(runtime: &str, bound: Duration) -> bool {
+/// [`available_through`], giving the runtime `bound` to answer `--version`, in a process whose
+/// user-id map is `uid_map`: the namespace step is made only where that is not the initial user
+/// namespace's.
+fn available_within(runtime: &str, bound: Duration, uid_map: Option<&str>) -> bool {
     match asked_its_version(runtime, bound) {
         Version::NotThere => {
             kr_ipc::testing::container_runtime::unavailable(&format!(
@@ -61,9 +67,10 @@ fn available_within(runtime: &str, bound: Duration) -> bool {
                 status.success(),
                 "{runtime} is installed and `--version` ended with {status}"
             );
-            match kr_ipc::testing::container_runtime::namespace_refusal(std::ffi::OsStr::new(
-                runtime,
-            )) {
+            match kr_ipc::testing::container_runtime::namespace_refusal_in(
+                std::ffi::OsStr::new(runtime),
+                uid_map,
+            ) {
                 None => true,
                 Some(why) => {
                     kr_ipc::testing::container_runtime::unavailable(&why);
@@ -235,8 +242,12 @@ fn only_a_runtime_that_is_not_there_is_a_reason_to_skip() {
         kr_ipc::testing::place_program(&text, &program);
         program.display().to_string()
     };
+    // The namespace step is made inside another user namespace (a sandbox that maps one id), and
+    // not in the initial one.
+    let sandbox = Some("      1000          0          1\n");
+    let initial = Some("         0          0 4294967295\n");
     let working = runtime_that("working", "exit 0");
-    assert!(available_through(&working));
+    assert!(available_within(&working, VERSION_BOUND, sandbox));
 
     let broken = runtime_that("broken", "exit 3");
     let failed = std::panic::catch_unwind(|| available_through(&broken));
@@ -249,7 +260,8 @@ fn only_a_runtime_that_is_not_there_is_a_reason_to_skip() {
 
     // One that does not answer is a stall, ended at the bound it was given, and fails the case.
     let stalled = runtime_that("stalled", "exec sleep 120");
-    let failed = std::panic::catch_unwind(|| available_within(&stalled, Duration::from_secs(2)));
+    let failed =
+        std::panic::catch_unwind(|| available_within(&stalled, Duration::from_secs(2), sandbox));
     let said = failed.expect_err("a runtime that does not answer fails the case");
     let said = said.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(
@@ -262,10 +274,13 @@ fn only_a_runtime_that_is_not_there_is_a_reason_to_skip() {
         "unshares_badly",
         "case \"$1\" in unshare) echo 'Error: the stand-in cannot' >&2; exit 125 ;; esac",
     );
-    let failed = std::panic::catch_unwind(|| available_through(&unshares_badly));
+    let failed =
+        std::panic::catch_unwind(|| available_within(&unshares_badly, VERSION_BOUND, sandbox));
     let said = failed.expect_err("a namespace step that fails otherwise fails the case");
     let said = said.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(said.contains("the stand-in cannot"), "{said}");
+    // The initial user namespace is not asked: the cases run there and fail for themselves.
+    assert!(available_within(&unshares_badly, VERSION_BOUND, initial));
     // And it does not outlast the case: a runtime left running is left on a machine others share.
     // The case reads whether the helper collected the child it ended, and no process number, which
     // the kernel may give to another process once the child is collected.

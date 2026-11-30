@@ -79,10 +79,17 @@ impl Runtime {
     /// is a stall. Both fail the case, with the call named, where a skip would pass every case that
     /// needs the runtime.
     fn why_unavailable(&self) -> Option<String> {
+        self.why_unavailable_in(container_runtime::own_uid_map().as_deref())
+    }
+
+    /// [`Runtime::why_unavailable`] for a process whose user-id map is `uid_map`: the namespace
+    /// step is made only where that is not the initial user namespace's.
+    fn why_unavailable_in(&self, uid_map: Option<&str>) -> Option<String> {
         match self.run(&["--version"], self.quick) {
-            Ok(output) if output.status.success() => {
-                container_runtime::namespace_refusal(std::ffi::OsStr::new(&self.program))
-            }
+            Ok(output) if output.status.success() => container_runtime::namespace_refusal_in(
+                std::ffi::OsStr::new(&self.program),
+                uid_map,
+            ),
             Ok(output) => panic!(
                 "{} is installed and `--version` ended with {}",
                 self.program, output.status
@@ -784,7 +791,10 @@ fn only_a_runtime_that_is_not_there_is_a_reason_to_skip() {
         working_directory.path(),
         "case \"$1\" in --version) echo 'podman version 5.0.0' ;; esac",
     );
-    assert!(working.why_unavailable().is_none());
+    // The namespace step is made inside another user namespace (a sandbox that maps one id), and
+    // not in the initial one.
+    let sandbox = Some("      1000          0          1\n");
+    assert!(working.why_unavailable_in(sandbox).is_none());
 
     let broken_directory = tempfile::tempdir().expect("a directory");
     let broken = a_runtime_that(
@@ -805,11 +815,17 @@ fn only_a_runtime_that_is_not_there_is_a_reason_to_skip() {
         "case \"$1\" in --version) echo 'podman version 5.0.0' ;; unshare) echo 'Error: the stand-in cannot' >&2; exit 125 ;; esac",
     );
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        unshares_badly.why_unavailable()
+        unshares_badly.why_unavailable_in(sandbox)
     }));
     let said =
         panic_message(failed.expect_err("a namespace step that fails otherwise fails the case"));
     assert!(said.contains("the stand-in cannot"), "{said}");
+    // The initial user namespace is not asked: the cases run there and fail for themselves.
+    assert!(
+        unshares_badly
+            .why_unavailable_in(Some("         0          0 4294967295\n"))
+            .is_none()
+    );
 }
 
 /// What a child of the case below runs: a case on a machine with no container runtime, which
