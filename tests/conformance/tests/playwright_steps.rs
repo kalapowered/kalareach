@@ -107,3 +107,26 @@ fn a_playwright_step_that_selects_the_json_reporter_and_sets_the_output_variable
         }
     );
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
+/// step that reads Playwright's report and does not select the JSON reporter, whether it names no
+/// reporter, names others, names `json` and then others (the last one counts, since a reporter on
+/// the command line replaces the configuration's), or names none after the word, is refused, and the
+/// refusal names the reporter's option.
+#[test]
+fn a_playwright_step_whose_command_does_not_select_the_json_reporter_is_refused() {
+    for words in [
+        "'--workers=1'",
+        "'--reporter=list'",
+        "'--reporter=html,list'",
+        "'--reporter=json', '--reporter=list'",
+        "'--reporter=jsonl'",
+        "'--workers=1', '--reporter'",
+    ] {
+        let refusal = steps_of(&plan(words, VARIABLE, "")).expect_err(words);
+        assert!(
+            refusal.contains("`--reporter`") && refusal.contains("json"),
+            "{words}: {refusal}"
+        );
+    }
+}
