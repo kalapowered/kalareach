@@ -1491,7 +1491,7 @@ final class PairingTests: DeviceTestCase {
         XCTAssertNotEqual(browser.state, .runningForeground, "the browser was in front before the link was tapped")
         say("PAIRING the agent's message shows its link, and nothing opened it: the application stays in front and the link's service has taken no connection")
 
-        // The pictures of the session: one drawn and named by its file, and three chips.
+        // The pictures of the session: one drawn and named by its file, and four chips.
         press("Pictures in this session")
         eventually("the list to show the picture \(drawnFile)", timeout: 90) { drawn(drawnFile).exists }
         eventually("the list to show a chip with its reason for each other file", timeout: 30) { chipReasons.keys.allSatisfy { chip($0).exists } }
