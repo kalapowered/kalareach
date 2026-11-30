@@ -495,6 +495,73 @@ pub fn plain_git_on_a_terminal(
     run_on_a_terminal(Path::new("git"), directory, &arguments, &variables)
 }
 
+/// What the restricted profile hands to Git for one request: the program, the argument vector and
+/// the environment, which are the profile's own settings without the boundary the service runs
+/// them inside.
+pub struct ProfileCommand {
+    program: PathBuf,
+    arguments: Vec<std::ffi::OsString>,
+    environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+}
+
+/// Asks the profile for the program, the arguments and the environment it would run one request
+/// with. `temporary` is the invocation's own temporary directory, which the caller has made.
+///
+/// # Panics
+///
+/// Panics when installed Git is not found or the profile cannot build its environment.
+#[must_use]
+pub fn profile_command(
+    profile: &kr_project::git::RestrictedProfile,
+    request: &kr_project::git::GitRequest<'_>,
+    temporary: &Path,
+) -> ProfileCommand {
+    ProfileCommand {
+        program: profile
+            .git()
+            .expect("installed Git is found")
+            .executable()
+            .to_owned(),
+        arguments: profile.argument_vector(request),
+        environment: profile
+            .environment(request, temporary)
+            .expect("the profile's environment is built"),
+    }
+}
+
+impl ProfileCommand {
+    /// Runs it in `directory`, with the environment it was given and nothing else, standard output
+    /// and standard error on pipes and nothing on standard input, and waits for it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the program cannot be started.
+    #[must_use]
+    pub fn output(&self, directory: &Path) -> std::process::Output {
+        let mut command = Command::new(&self.program);
+        command
+            .current_dir(directory)
+            .args(&self.arguments)
+            .env_clear()
+            .stdin(std::process::Stdio::null());
+        for (name, value) in &self.environment {
+            command.env(name, value);
+        }
+        command.output().expect("the program runs")
+    }
+
+    /// Runs it in `directory` as [`run_on_a_terminal`] does.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`run_on_a_terminal`] does.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn on_a_terminal(&self, directory: &Path) -> TerminalRun {
+        run_on_a_terminal(&self.program, directory, &self.arguments, &self.environment)
+    }
+}
+
 /// Replaces a directory by a copy of it, which is another object with the same contents.
 ///
 /// # Panics

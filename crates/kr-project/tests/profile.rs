@@ -17,7 +17,7 @@ mod support;
 
 use std::ffi::{OsStr, OsString};
 
-use kr_project::git::{ConfigurationAudit, GitOutput, GitRequest, check_arguments};
+use kr_project::git::{ConfigurationAudit, GitRequest, check_arguments};
 use kr_project::identity::OpenedRepository;
 use kr_project::workspace::{PreviewRequest, survey};
 use kr_protocol::project::{AdoptionFlow, ProjectAdoptParams, WorkspaceKind};
@@ -25,7 +25,7 @@ use kr_protocol::project::{AdoptionFlow, ProjectAdoptParams, WorkspaceKind};
 use support::{
     Fixture, action, actor, destination, empty_the_sentinels, git_raw, include_everything,
     installed_broker, ordinary_repository, pipe_nothing_writes_to, plain_git, planted_repository,
-    restricted_profile_fixture, write,
+    profile_command, restricted_profile_fixture, write,
 };
 
 /// KR-REQ-19.05: a repository's own configuration is untrusted data: every helper it plants is
@@ -115,15 +115,21 @@ fn no_planted_helper_runs_during_a_status_or_a_review_refresh() {
 /// The profile blanks an external diff program and a driver's text conversion with an empty command.
 /// A diff that has not been told to skip them therefore stops where Git would have started the
 /// program, with "cannot run" and exit status 128, and a patch is printed only by a diff told to
-/// skip both. So two of the three runs here are refusals, and the assertion on Git's words is what
+/// skip both. So two of the three diffs here are refusals, and the assertion on Git's words is what
 /// shows that each reached the point where an armed program would have started (the plain diff, the
 /// external program's; the diff told not to run an external program, the text conversion's) and did
-/// not stop for some other reason. The third run gives the real patch of the changed file, which
+/// not stop for some other reason. The third diff gives the real patch of the changed file, which
 /// shows that the repository is one the profile diffs; there the flags, not the blanks, keep the
-/// programs out. The control is in the body: without it the sentinels' absence would hold for
-/// plants that never armed, so installed Git runs the same repository and must leave both, and a
-/// third time with `GIT_EXTERNAL_DIFF` on its own command, which the profile's environment, built
-/// from nothing, never carries.
+/// programs out.
+///
+/// Each diff is run twice. The service's own run puts Git inside a boundary that lets it execute
+/// nothing but Git's own programs, so a planted program the profile failed to blank would be
+/// stopped there, and the profile's own settings would go unshown. The direct run hands the
+/// profile's argument vector and environment to the real Git with nothing else around it, which is
+/// the run that shows the settings. The control is in the body: without it the sentinels' absence
+/// would hold for plants that never armed, so installed Git runs the same repository and must leave
+/// both, and a third time with `GIT_EXTERNAL_DIFF` on its own command, which the profile's
+/// environment, built from nothing, never carries.
 #[test]
 fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_produces() {
     let fixture = Fixture::create();
@@ -141,12 +147,36 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
         "the planted diff driver is found by name: {:?}",
         audit.drivers
     );
-    let diff = |flags: &[&str]| -> GitOutput {
+    let temporary = fixture.work().join("patch-temporary");
+    std::fs::create_dir_all(&temporary).expect("the invocation's temporary directory");
+    // What one run of Git said, and how it was run.
+    struct Ran {
+        how: &'static str,
+        status: Option<i32>,
+        stdout: String,
+        stderr: String,
+    }
+    let diff = |flags: &[&str]| -> [Ran; 2] {
         let mut arguments: Vec<&OsStr> = vec![OsStr::new("diff")];
         arguments.extend(flags.iter().map(OsStr::new));
-        profile
-            .run(&GitRequest::read(&planted.path, &arguments).with_drivers(audit.drivers.clone()))
-            .expect("the profile runs the diff")
+        let request =
+            GitRequest::read(&planted.path, &arguments).with_drivers(audit.drivers.clone());
+        let direct = profile_command(profile, &request, &temporary).output(&planted.path);
+        let service = profile.run(&request).expect("the service runs the diff");
+        [
+            Ran {
+                how: "directly, with the profile's own arguments and environment",
+                status: direct.status.code(),
+                stdout: String::from_utf8_lossy(&direct.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&direct.stderr).into_owned(),
+            },
+            Ran {
+                how: "through the service's own run",
+                status: service.status,
+                stdout: String::from_utf8_lossy(&service.stdout).into_owned(),
+                stderr: service.stderr,
+            },
+        ]
     };
 
     // No `--raw` and no `--name-only`: a patch, which is what an external diff program and a text
@@ -155,28 +185,37 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
     let converting = diff(&["--no-ext-diff"]);
     let patch = diff(&["--no-ext-diff", "--no-textconv"]);
 
-    for (asked, run) in [("diff", &external), ("diff --no-ext-diff", &converting)] {
-        assert_eq!(
-            run.status,
-            Some(128),
-            "`git {asked}` through the profile stops rather than running a program: {}",
-            run.stderr
-        );
+    for (asked, runs) in [("diff", &external), ("diff --no-ext-diff", &converting)] {
+        for ran in runs {
+            assert_eq!(
+                ran.status,
+                Some(128),
+                "`git {asked}` {} stops rather than running a program: {}",
+                ran.how,
+                ran.stderr
+            );
+            assert!(
+                ran.stderr.contains("cannot run"),
+                "`git {asked}` {} reached the point where the program would have started, and \
+                 found only the empty command the profile blanked it with: {}",
+                ran.how,
+                ran.stderr
+            );
+        }
+    }
+    for ran in &patch {
         assert!(
-            run.stderr.contains("cannot run"),
-            "`git {asked}` through the profile reached the point where the program would have \
-             started, and found only the empty command the profile blanked it with: {}",
-            run.stderr
+            ran.status == Some(0)
+                && ran.stdout.contains("diff --git a/README.md b/README.md")
+                && ran.stdout.contains("+changed after the commit"),
+            "`git diff --no-ext-diff --no-textconv` {} prints the real patch of the changed file: \
+             {:?} {} {}",
+            ran.how,
+            ran.status,
+            ran.stdout,
+            ran.stderr
         );
     }
-    let printed = String::from_utf8_lossy(&patch.stdout);
-    assert!(
-        patch.success
-            && printed.contains("diff --git a/README.md b/README.md")
-            && printed.contains("+changed after the commit"),
-        "the profile prints the real patch of the changed file when both are skipped: {} {printed}",
-        patch.stderr
-    );
     assert_eq!(
         planted.escaped(),
         Vec::<String>::new(),
@@ -245,7 +284,6 @@ fn no_planted_pager_runs_when_the_profile_gives_git_a_terminal() {
     let profile = fixture.service().profile();
     let audit = ConfigurationAudit::take(profile, &planted.path, None, None, None)
         .expect("the configuration is read");
-    let git = profile.git().expect("installed Git is found");
     let temporary = fixture.work().join("terminal-temporary");
     std::fs::create_dir_all(&temporary).expect("the invocation's temporary directory");
 
@@ -255,11 +293,7 @@ fn no_planted_pager_runs_when_the_profile_gives_git_a_terminal() {
         let arguments: Vec<&OsStr> = subcommand.iter().map(OsStr::new).collect();
         let request =
             GitRequest::read(&planted.path, &arguments).with_drivers(audit.drivers.clone());
-        let argv = profile.argument_vector(&request);
-        let environment = profile
-            .environment(&request, &temporary)
-            .expect("the profile's environment is built");
-        let run = support::run_on_a_terminal(git.executable(), &planted.path, &argv, &environment);
+        let run = profile_command(profile, &request, &temporary).on_a_terminal(&planted.path);
         assert_eq!(
             run.status,
             Some(0),
