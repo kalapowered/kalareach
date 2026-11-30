@@ -71,13 +71,15 @@ jobs:
       # that is not there is a failure here rather than a skip.
       KR_REQUIRE_PLUGIN_FIXTURES: "1"
       # The checks that start a daemon through the user's service manager stand down with a
-      # printed reason where there is none, and the report would read that as a pass. Here a runner
-      # without one fails them.
+      # printed reason where there is none, and the report reads that line as Skipped, never as a
+      # pass. The risk is a run that passes these checks without their assertions having run, so
+      # here a runner without a manager fails them.
       KR_REQUIRE_SERVICE_MANAGER: "1"
       # The cases that give a document to a second group of the account, and the cases that start
       # real containers, stand down with a printed reason where the runner has no second group or
-      # no container runtime, and the report would read that as a pass. This runner has both, so
-      # here a runner without them fails those cases.
+      # no container runtime, and the report reads that line as Skipped, never as a pass. The risk
+      # is a run that passes these cases without their assertions having run. This runner has
+      # both, so here a runner without them fails those cases.
       KR_REQUIRE_SECOND_GROUP: "1"
       KR_REQUIRE_CONTAINER_RUNTIME: "1"
       # The evidence directory: inside the platform's temporary directory, new for the run.
