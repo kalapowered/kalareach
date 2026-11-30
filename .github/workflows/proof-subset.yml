@@ -1,0 +1,845 @@
+name: proof-subset
+
+# Proof workflow made from core-ci.yml at 12b6524490043bfb704fab26b2c731d8765b3735.
+# Jobs: rust (each as core-ci defines it), run on a push to this branch alone.
+# Edited: rust: the workspace test skips the_artifacts_variable_stands_only_in_the_files_the_list_names, which this file fails by holding the artifacts variable.
+on:
+  push:
+    branches: ["proof/nfbc-requirements-1"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The plugin runtime's tests run real components. A run that has not built them would skip those
+  # cases with a printed reason, which is right on a developer's machine and wrong here: the build
+  # step below is part of this job, so an absent component is a failure.
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  # Section 27 puts every test artefact in one platform-resolved directory and asks for a release
+  # run's evidence to be retained. Each performance measurement writes its host, its figure and its
+  # verdict here before it asserts anything, so a run the target failed on keeps the number.
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  # The deployment the checkpoint step reports on. It is an address and not a credential, so it is
+  # named here in the open rather than kept as a secret: the legs sign with keys they make for the
+  # run and spend nothing, so an address is the whole of what that step needs. They take back what
+  # they published, but not what each key's principal made in the service's directory: mailboxes,
+  # ledgers, sync collections and authority feeds stay, with their billing rows, and nothing
+  # removes them. So the legs run only at a push to main and at a manual run that sets
+  # `deployment_legs`. It is deliberately not KR_DEPLOYED_ORIGIN, which would turn the offline
+  # legs in every other job's test run into calls on this deployment as well.
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  # This workspace's test build is large: a debug build of every crate's test targets, and for the
+  # timed measurements an optimised one, in one directory. Debug information is the greater part of
+  # that and nothing a job here reads - a panic still names its file and its line - so the
+  # profiles the jobs build in carry none. It is set for every job rather than for some, because
+  # the settings are part of what a built crate is: jobs that differ in them cannot use one
+  # another's build output, and the caches below are made of it.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # No job has a reason to keep incremental artefacts between steps, and the cache would hold them.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  rust:
+    name: rust
+    runs-on: ubuntu-24.04
+    # Test programs without symbol tables: they are the greater part of what this job's test build
+    # keeps on the disk, and a backtrace asked for in a run names no function; to get the names back,
+    # run again without these two lines or rebuild the program where it failed.
+    env:
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+    steps:
+      # The runner arrives with toolchains, SDKs, cloud command lines and browsers this project never
+      # uses, and removing them and the container images widens the margin the build has to work in.
+      # At the test step's peak the workspace's whole test build stands on this disk beside the
+      # releases that the update suite stages, and the disk ran out there, in the update suite's
+      # cases, in a run that had 111 GB free once the image was cleared. Each path prints its size
+      # just before it goes, so that the run records what each freed; this reading and the ones the
+      # steps before and after the tests take are what the margin was.
+      #
+      # Why none of them can be needed here: Android, .NET, Haskell and CodeQL are what the step
+      # always removed. Swift (the only case that runs swiftc is for macOS), Julia, Miniconda,
+      # Homebrew (not on the path), the pipx applications and the Go, Python, PyPy and Ruby of the
+      # tool cache are languages and tools no step or test of this job starts; the job's Python is
+      # the system's /usr/bin/python3, and Node stays. The Azure, Google Cloud, AWS and AWS SAM
+      # command lines and the browsers and their drivers are not started by any step or test
+      # either: the desktop packages that the workspace links come from apt, and `pwsh` itself
+      # stays, as do the C toolchain and LLVM, Docker's program, Node and the rustup and cargo
+      # homes. Only the PowerShell modules the image adds (Az, Graph, Pester, PSScriptAnalyzer) go:
+      # the cases that start `pwsh` set their own module path.
+      - name: Free the disk the build needs
+        run: |
+          df -h /
+          for path in \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/julia* \
+            /usr/share/miniconda \
+            /home/linuxbrew \
+            /opt/pipx \
+            /opt/hostedtoolcache/go \
+            /opt/hostedtoolcache/Python \
+            /opt/hostedtoolcache/PyPy \
+            /opt/hostedtoolcache/Ruby \
+            /opt/az \
+            /usr/lib/google-cloud-sdk \
+            /usr/local/aws-cli \
+            /usr/local/aws-sam-cli \
+            /opt/google/chrome \
+            /opt/microsoft/msedge \
+            /usr/local/share/chromium \
+            /usr/local/share/chromedriver-linux64 \
+            /usr/local/share/edge_driver \
+            /usr/local/share/gecko_driver \
+            /usr/lib/firefox \
+            /usr/local/share/powershell/Modules
+          do
+            if [ -e "$path" ]; then
+              sudo du -sh "$path" || true
+              sudo rm -rf -- "$path"
+            fi
+          done
+          sudo docker image prune --all --force
+          df -h /
+
+      # Every release tag, and the history they are in: the in-level check and the public-contract
+      # report below compare this commit with the releases of its level, which a shallow checkout
+      # does not have.
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      # rust-toolchain.toml pins the exact toolchain; rustup installs it on first use.
+      # libsodium-sys-stable builds libsodium from the source archive it ships, so the native
+      # library is compiled and its length constants are checked against this wrapper on every run.
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      # The image's apt sources name a mirror that it picks by the runner's region, and one such
+      # mirror served a download at 79 kB/s on a day when the Ubuntu archive hosts served 12 to
+      # 36 MB/s. Every apt step of this job, and of the five jobs that install packages below, goes
+      # to the archive and security hosts by name. The script changes only the sources file, once
+      # (a second call changes nothing). An image that does not hold the file, or whose file names
+      # other suites or components, gets a warning in the run's annotations and no red step: the
+      # change is a speed cure, and scripts/apt-install.sh still bounds a slow mirror.
+      - name: Use the Ubuntu archive hosts
+        timeout-minutes: 2
+        run: bash scripts/ubuntu-archive-hosts.sh
+
+      # The workspace contains the companion application's backend, which links the system WebView
+      # and the window toolkit. A workspace-wide check needs them present before it can compile.
+      # The login item's cases read the autostart entry kr writes with the desktop file validator
+      # and GLib's own shell parser, which these two packages from the runner's distribution give.
+      # The packages come to 70 MB. This job's apt steps, this one and the six below, install
+      # through scripts/apt-install.sh, because apt has no rate below which it gives up on a slow
+      # mirror: the script retries the update and the download, each under a bound, until a deadline
+      # and installs from what it fetched. The deadlines are 30, 5, 5, 5, 5, 15 and 10 minutes, 75 in
+      # all, and the ssh, tmux and fuse3 steps usually run no apt at all. A run whose Test step takes
+      # its 225 minutes and whose mirror is slow in every step can reach the job's 360-minute bound
+      # before the steps after the Test step end. This step's deadline is 30 minutes. The companion
+      # job installs the same list, and the two lists stay equal so that the two jobs share one set
+      # of archives.
+      # The archives are kept in the Actions cache: a run on a runner whose mirror is slow then
+      # fetches what has changed and not the whole set. apt accepts a cached archive by its size
+      # alone, so the script copies one only when its SHA-256 matches the package index and fetches
+      # it again when it does not. The restore never has an exact hit, so it takes the newest entry
+      # of the prefix; a run on the default branch saves the entry under the digest of its manifest
+      # when that differs from the one restored or an archive was repaired. No cache step reaches
+      # release-tree.yml, which builds what the release workflow seals.
+      - name: Restore the desktop packages' archives
+        id: desktop-archives
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/desktop
+          key: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the desktop build dependencies
+        id: desktop-install
+        run: |
+          bash scripts/apt-install.sh --deadline 1800 --archive ~/.cache/kalareach/apt/desktop \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libsoup-3.0-dev libjavascriptcoregtk-4.1-dev desktop-file-utils python3-gi
+
+      - name: Save the desktop packages' archives
+        if: github.ref == 'refs/heads/main' && steps.desktop-install.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/desktop
+          key: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-${{ steps.desktop-install.outputs.entry }}
+
+      # Two suites start a private sshd of their own on a loopback port and reach it with the real
+      # ssh: a remote shell's terminal database in the worker's tests, and an SSH host's
+      # registration in the command's. The runner image carries the client and, as a rule, the
+      # server; the server is installed when it does not, and the step fails if it is still not
+      # there, so the Test step below can require it. The install's deadline is 5 minutes.
+      - name: Install the SSH server and client
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if ! command -v ssh-keygen > /dev/null || ! command -v ssh > /dev/null || [ ! -x /usr/sbin/sshd ]; then
+            bash scripts/apt-install.sh --deadline 300 openssh-server openssh-client
+          fi
+          ssh -V
+          test -x /usr/sbin/sshd
+
+      # The worker's terminfo suite runs tmux inside a managed session and reads back what tmux took
+      # from the private database. The runner image lists no tmux, so it is installed when the
+      # runner does not have one, and the step fails if there is still none, so the Test step below
+      # can require it. The install's deadline is 5 minutes.
+      - name: Install tmux
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if ! command -v tmux > /dev/null; then
+            bash scripts/apt-install.sh --deadline 300 tmux
+          fi
+          tmux -V
+
+      # The agents' end-to-end crate runs the lines it types at a shell in a real zsh, in the cases of
+      # its session-environment checks. They stand down where the host has no zsh and no managed
+      # shell package, and pass, which would let a runner without a zsh return them unrun. The runner
+      # image lists no zsh, so it is installed when the runner does not have one, and the step fails
+      # if there is still none, so the Test step below runs them. The install's deadline is 5
+      # minutes.
+      - name: Install zsh
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if ! command -v zsh > /dev/null; then
+            bash scripts/apt-install.sh --deadline 300 zsh
+          fi
+          zsh --version
+          test -x /usr/bin/zsh
+
+      # Five checks mount a user-space filesystem on a directory and look at it from the code under
+      # test: three removals and a daemon start that meet a mount whose server never answers, and a
+      # daemon start that meets one whose server has stopped. The mount is made through the setuid
+      # helper the distribution installs, which opens the control device as root. Each check stands
+      # down with a printed reason where this account cannot place a mount, which would let a runner
+      # without the helper or the device pass it without running it. The runner image carries the
+      # helper; it is installed when it does not, and the step fails if the helper is still not
+      # setuid or the device is not there, so the Test step below can require them. The install's
+      # deadline is 5 minutes.
+      - name: Install the user-space filesystem helper
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if ! command -v fusermount3 > /dev/null; then
+            bash scripts/apt-install.sh --deadline 300 fuse3
+          fi
+          ls -l "$(command -v fusermount3)" /dev/fuse
+          test -u "$(command -v fusermount3)"
+          test -c /dev/fuse
+
+      # The test components are compiled to wasm32-wasip2 and are not committed: Rust embeds build
+      # paths in a component's custom sections, so two machines produce different bytes for the same
+      # source and a committed artefact could not be checked. `kr-cli`'s retained_surface suite, which
+      # the workspace's test step runs, also builds its fixture trees for x86_64-pc-windows-gnu, and a
+      # cross check needs the standard library of its target.
+      - name: Install the component target
+        run: rustup target add wasm32-wasip2 x86_64-pc-windows-gnu
+
+      # `kr-cli`'s retained_surface suite checks the workspace for x86_64-pc-windows-gnu. The build
+      # scripts of `ring`, `aws-lc-sys`, `libsqlite3-sys` and the companion application need
+      # `x86_64-w64-mingw32-gcc` and `x86_64-w64-mingw32-windres`, which the runner image lacks, so
+      # the suite's build fails without them. The packages come to 90 MB, which a mirror at 50 kB/s
+      # takes 30 minutes to send, past the install's deadline of 15. Their archives are kept in the
+      # Actions cache in an entry of their own: the desktop packages' entry is saved by the
+      # companion job too, with a list that lacks these packages.
+      - name: Restore the Windows cross compiler's archives
+        id: mingw-archives
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/mingw
+          key: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the Windows cross compiler
+        id: mingw-install
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if ! command -v x86_64-w64-mingw32-gcc > /dev/null; then
+            bash scripts/apt-install.sh --deadline 900 --archive ~/.cache/kalareach/apt/mingw \
+              gcc-mingw-w64-x86-64
+          fi
+          x86_64-w64-mingw32-gcc --version
+          x86_64-w64-mingw32-windres --version
+
+      - name: Save the Windows cross compiler's archives
+        if: github.ref == 'refs/heads/main' && steps.mingw-install.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/mingw
+          key: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-${{ steps.mingw-install.outputs.entry }}
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: linux
+
+      # The narrower reading in `kr-cli`'s retained_surface suite resolves every target's packages
+      # offline, and this job builds for Linux alone, so the registry is filled for every target.
+      - name: Fetch the crates of every target
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      # A level is one surface: this commit has the surface of every release at its level, taken
+      # from origin's complete list of release tags, which have to be this checkout's. A commit
+      # that moves the level runs the cut's own check here too; any other commit runs
+      # scripts/check-narrower-entries.sh, which holds the rules of each entry of the narrower
+      # table to every release at the level and builds nothing while the table is empty. It lists
+      # the releases with `--level-releases`, which compares the tags with origin's once more after
+      # the comparison: a red there means that a tag landed meanwhile or that a release at the level
+      # does not hold the rule an entry names.
+      # The generator is built first, so that no tag can land between fetching the tags and
+      # comparing them with origin's while it compiles; each check then fetches first, and a tag only
+      # this checkout has is removed, so the comparison is with origin as it is now. All before
+      # anything else builds in the tree: the cut's check wants a clean one.
+      - name: Build the release checks
+        run: cargo build --locked -p kr-protocol --bin kr-protocol-gen
+
+      - name: A level is one surface
+        run: |
+          set -euo pipefail
+          git fetch --force --prune origin '+refs/tags/packages/v*:refs/tags/packages/v*'
+          target/debug/kr-protocol-gen --in-level
+
+      # Reports until public 1.0 freezes, at the first client release, and fails after.
+      - name: The public contract against the releases a client may have been built from
+        run: |
+          set -euo pipefail
+          git fetch --force --prune origin '+refs/tags/packages/v*:refs/tags/packages/v*'
+          target/debug/kr-protocol-gen --public-contract
+
+      - name: Build the test components
+        run: bash scripts/build-plugin-fixtures.sh
+
+      # The package that ships with the host, checked against the lock that names it. This
+      # recomputes every digest under bundled-plugins/ and fails on any drift. It reaches no
+      # network and needs no plugin repository: the bundle and the lock beside it are the whole
+      # input, which is what a host with nothing reachable has too.
+      - name: The bundled package matches its lock
+        run: bash scripts/sync-bundled-plugins.sh --verify
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      # `kr-cli`'s upgrade suite is two test targets that build only with its feature, so the lint
+      # asks for it: nothing else keeps them clean.
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets --features kr-cli/upgrade-suite -- -D warnings
+
+      # The disk as the tests start, every mount of it: what is left once the image is cleared and
+      # the build output of the lint and of the components stands on it, and a second disk of the
+      # runner, if there is one, shows here. It runs after a failed step too, and a reading that
+      # fails fails nothing: the three readings of this job only report, and a step that fails
+      # skips every step after it that has no condition of its own, the tests among them.
+      - name: What the disk has before the tests
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: df -h
+
+      # The step grows with the tests. It took 120 to 166 minutes in each of the last seven runs in
+      # which the job passed, and twice it ran to its limit of 110 minutes without finishing. A
+      # test that waits for something that never comes would otherwise
+      # hold the runner for the job's six hours and every branch's checks behind it, so the step is
+      # given a little over twice those 110 minutes and no more: 225, which is 1.35 times the
+      # longest of the seven. The job has no limit of its own, so it has GitHub's 360 minutes. The
+      # explicit limits of its steps add up to 315: this step's 225, the pairing leg's 30 (a push to
+      # main, or a manual run that sets `deployment_legs`), 10 for each of the fetch of the crates
+      # of every target, the advisory check and the first stub-daemon step, 20 for the second
+      # stub-daemon step, and 2 for each of the five steps that use the archive hosts or the
+      # Actions cache (the host change, and the restore and the save of the desktop packages'
+      # archives and of the cross compiler's). The steps that install packages have deadlines
+      # instead, 75 minutes in all, and some steps have neither, so the limits do not bound the
+      # job: with the deadlines they come to 390, past the 360. The release gate, whose 150 minutes
+      # were the step that the job's end cut, stands in the job of its own below, `shipped-hold`,
+      # which is what gave the job its margin. What the steps took in those seven runs: the steps
+      # before this one 12 to 21 minutes, and 42 once, 26 of them for the desktop packages'
+      # install; the steps after it, the two stub-daemon steps apart, 17 to 25 minutes; those two
+      # steps 4.4 minutes together in the one run that had them.
+      - name: Test
+        timeout-minutes: 225
+        env:
+          # The tests that start a private sshd stand down with a printed reason where there is none,
+          # which would let a runner without one pass them without running them. Here a missing
+          # sshd, ssh or ssh-keygen fails them, and so does a host where sshd cannot give a session
+          # a terminal, for a test that asks for one.
+          KR_REQUIRE_SSHD: "1"
+          # The checks that mount a user-space filesystem stand down with a printed reason where
+          # this account cannot place one. Here a mount that cannot be placed fails them.
+          KR_REQUIRE_FUSE: "1"
+          # The checks that start a daemon through the user's service manager stand down with a
+          # printed reason where there is none to start one in, and pass. Here a runner without
+          # one fails them.
+          KR_REQUIRE_SERVICE_MANAGER: "1"
+          # The terminfo checks that run tmux and tic stand down with a printed reason where the
+          # host has none, which would let a runner without them pass the checks without running
+          # them. Here a missing tmux or tic fails them.
+          KR_REQUIRE_MULTIPLEXERS: "1"
+          # The transport's segmentation check compares its connection with a control connection
+          # that keeps segmentation offload on, and says on a host that cannot show a segmented
+          # batch that it passed without proving anything. Here a runner that cannot show one fails
+          # it.
+          KR_REQUIRE_SEGMENTATION: "1"
+          # The checks that give a document another group of this account's stand down with a
+          # printed reason where the account has no second group that the host lets a file be
+          # given to, and pass. Here a runner without one fails them.
+          KR_REQUIRE_SECOND_GROUP: "1"
+          # The checks that start a container stand down with a printed reason where there is no
+          # runtime, or where the sandbox refuses it a user namespace, and pass. Here a runner whose
+          # runtime cannot run them fails them.
+          KR_REQUIRE_CONTAINER_RUNTIME: "1"
+        run: |
+          set -o pipefail
+          out=$(mktemp)
+          cargo build --locked --workspace --bins
+          {
+            cargo test --locked -p kr-ipc --test second_group --test container_runtime
+            cargo test --locked -p kr-controller --lib -- a_document_of_another_group_is_not_replaced a_new_file_gets_the_owners_the_guard_expects a_configuration_of_another_group_is_refused_before_anything_is_written
+            cargo test --locked -p kr-controller --test native_bridge -- a_document_a_replacement_would_give_another_group_is_refused a_document_given_another_group_meanwhile_is_not_replaced
+            cargo test --locked -p kr-controller --test container
+            cargo test --locked -p kr-cli --test container
+            cargo test --locked -p kr-cli --test bridged_session -- an_enrolled_container_answers_a_bridge_and_a_session_made_through_it_lives_there a_stopped_container_is_started_by_a_create_and_keeps_its_identity a_machine_without_the_runtime_says_so_in_the_form_the_conformance_report_reads
+            cargo test --locked -p kr-changeset --test apply -- a_direct_apply_carries_the_group_the_destination_belongs_to
+            cargo test --locked -p kr-worker --test terminfo
+          } 2>&1 | tee "$out"
+          if grep -a -n 'stood down ' "$out"; then
+            echo "a case stood down on a runner that has to run it"
+            exit 1
+          fi
+
+      # The disk once the tests are over, beside the reading before them: the difference is what the
+      # workspace's test build took, and what the programs' temporary folders took has gone by now.
+      - name: What the disk has after the tests
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: df -h /
+
+      # The cases that start a daemon through test trees made without a service manager are ignored
+      # in the run above, which has this runner's account and so its own user manager. Each checks
+      # that neither the account's runtime directory nor its message bus is in its environment, so
+      # these steps remove both, and no call can reach the account's manager. The first has a limit
+      # of 10 minutes, about four times the longest either took, 2.4 minutes, in the one run that
+      # had them.
+      #
+      # The second runs after a failed step too, so it does not count on the run above having built
+      # what its cases start: `kr-cli`'s startup suite looks for the held daemon and the worker
+      # beside its test program, and `cargo test -p kr-cli` builds neither, so the step builds them
+      # first. Its limit is 20 minutes, about three times the 6.4 that those builds and the suite's
+      # own took from nothing on the build box with four build jobs.
+      - name: A test tree made without a service manager calls none
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS cargo test --locked -p kr-controller --test teardown_jobs -- --nocapture --ignored --exact a_tree_without_a_service_manager_calls_none_at_its_end
+
+      - name: A standalone start says why a stub daemon ended
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: |
+          cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+          cargo build --locked -p kr-worker
+          env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS cargo test --locked -p kr-cli --test startup -- --nocapture --ignored --exact a_standalone_start_whose_daemon_ended_with_a_listen_line_says_why a_listener_that_accepts_and_stays_silent_does_not_hide_the_end_of_the_daemon a_daemon_that_ended_with_the_held_line_while_the_winner_starts_is_waited_for a_restart_whose_started_daemon_ended_with_a_listen_line_says_no_requested_daemon_may_still_start
+
+      # Documentation is built with warnings refused, so a link that resolves to nothing, or to an
+      # item its reader cannot see, fails here rather than going unnoticed. These are the crates
+      # whose documentation builds without one. The client library is built a second time without
+      # its default features, as a phone builds it. The macos and windows jobs document the same
+      # crates for their own platforms, whose code this build does not read, so a crate added here
+      # is added to both. The windows job also documents kr-cli and kr-controller, which this list
+      # does not name.
+      - name: Documentation without warnings
+        if: ${{ !cancelled() }}
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: |
+          cargo doc --locked --no-deps \
+            -p companion-platform -p companion-tauri -p kr-attention -p kr-automation \
+            -p kr-backup-integration -p kr-boundary-windows -p kr-cbor -p kr-changeset -p kr-client -p kr-conformance \
+            -p kr-crypto -p kr-delivery -p kr-describe -p kr-describe-model -p kr-e2e-agents \
+            -p kr-e2e-m1b -p kr-faults -p kr-flush -p kr-hook -p kr-ipc -p kr-keys -p kr-loopback -p kr-pairing -p kr-perf \
+            -p kr-plugin-catalogue -p kr-plugin-host -p kr-plugin-runtime -p kr-plugin-sdk \
+            -p kr-plugin-service -p kr-privacy-integration -p kr-project -p kr-protocol \
+            -p kr-shell-integration -p kr-sync-integration -p kr-term -p kr-transfer \
+            -p kr-transport -p kr-voice -p kr-worker
+          cargo doc --locked --no-deps -p kr-client --no-default-features
+
+      # The project service encloses every Git invocation in a boundary the kernel applies, and what
+      # that boundary is differs by platform. This runs its tests again on their own and prints what
+      # this runner's kernel and Git are, so a pass or a failure here names the system it happened
+      # on rather than leaving it to be inferred.
+      - name: Repository boundary
+        # Whatever the step before it did: a run that ends in an unrelated failure is still the run
+        # that says what this kernel and this Git are, and whether the boundary holds on them.
+        if: ${{ !cancelled() }}
+        run: |
+          uname -srm
+          git --version
+          cargo test --locked -p kr-project --test boundary -- --nocapture
+
+      # Twenty-one checks put a mount inside the tree they look at, from inside a mount namespace
+      # this account creates: nine put a bind mount there (three in change-set capture, one in the
+      # change-set service's filesystems, two in the transfer authority, two in project locations
+      # and one in project workspaces), and twelve mount another filesystem where a directory a
+      # service recorded was (three in the transfer service, six in the project service and three
+      # in the change-set service). Ubuntu 24.04 denies an unprivileged account that namespace
+      # unless AppArmor's restriction on it is lifted, and each check fails rather than passes
+      # where it cannot make one, so the workspace test above leaves them out. This step lifts the
+      # restriction for itself on this runner and puts it back however the step ends, shows the
+      # namespace refused before and given after, and runs the twenty-one by name, one command
+      # each. A name that matched no test would run nothing and still exit 0, so the step counts
+      # the twenty-one it saw pass. A check passed when its command exited 0 and its summary says
+      # one test passed: every check starts the test binary again inside the namespace with the
+      # same output, so the lines of several checks run side by side can run into each other, and
+      # a check's own line is not a verdict to read.
+      - name: Mount checks inside a mount namespace of this account's own
+        # Whatever the steps before it did, like the boundary step above.
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          restriction=kernel.apparmor_restrict_unprivileged_userns
+          # Each check is its package, its test target (`lib` for the unit tests) and its name.
+          checks=(
+            "kr-changeset capture a_file_mounted_inside_this_repository_s_own_data_is_not_captured_around"
+            "kr-changeset capture a_tree_reached_on_another_mount_is_not_taken_for_this_one"
+            "kr-changeset capture two_views_of_one_directory_are_both_looked_through"
+            "kr-transfer authority a_mount_placed_while_reads_resolve_never_reaches_the_other_tree"
+            "kr-transfer authority a_removal_stops_before_a_directory_mounted_into_the_tree"
+            "kr-project locations bind_mount_and_cross_device_grafts_are_refused"
+            "kr-project locations recursive_removal_refuses_a_grafted_mount"
+            "kr-transfer filesystems a_staging_directory_on_another_filesystem_is_refused_whatever_its_numbers"
+            "kr-transfer filesystems a_scope_on_another_filesystem_is_refused_whatever_its_numbers"
+            "kr-transfer filesystems a_directory_on_another_filesystem_is_not_the_recorded_one_whatever_its_numbers"
+            "kr-project workspaces a_registered_repository_on_another_filesystem_is_refused_whatever_its_numbers"
+            "kr-project workspaces a_workspace_tree_on_another_filesystem_is_not_removed_whatever_its_numbers"
+            "kr-project locations owner_cleanup_does_not_remove_a_staging_directory_on_another_filesystem"
+            "kr-project lib git::tests::a_directory_on_another_filesystem_is_not_taken_away_as_the_one_this_host_made"
+            "kr-changeset filesystems a_workspace_on_another_filesystem_is_not_opened_whatever_its_numbers"
+            "kr-changeset filesystems a_materialisation_on_another_filesystem_is_not_read_or_emptied_whatever_its_numbers"
+            "kr-changeset filesystems a_directory_bound_into_a_materialisation_from_its_own_filesystem_is_not_changed_by_its_release"
+            "kr-changeset apply a_staged_name_on_another_filesystem_is_left_where_it_is_whatever_its_numbers"
+            "kr-project workspaces a_workspace_tree_on_another_filesystem_is_not_read_whatever_its_numbers"
+            "kr-project workspaces a_filesystem_mounted_over_a_registered_subdirectory_is_not_read_as_it"
+            "kr-project workspaces a_directory_bound_over_a_registered_subdirectorys_parent_is_not_read_as_it"
+          )
+          log="$RUNNER_TEMP/mount-checks.log"
+          : >"$log"
+          before="$(sysctl -n "$restriction")"
+          echo "$restriction is $before"
+          if unshare -r -m true; then
+            echo "before the change: unshare -r -m was given"
+          else
+            echo "before the change: unshare -r -m was refused"
+          fi
+          # However the step ends from here on, the runner's own setting is put back first, and a
+          # setting that could not be put back fails the step.
+          put_back() {
+            local status=$?
+            if ! sudo sysctl -w "$restriction=$before"; then
+              echo "$restriction could not be put back to $before" >&2
+              status=1
+            fi
+            exit "$status"
+          }
+          trap put_back EXIT
+          sudo sysctl -w "$restriction=0"
+          if ! unshare -r -m true; then
+            echo "after the change: unshare -r -m was still refused" >&2
+            exit 1
+          fi
+          echo "after the change: unshare -r -m was given"
+          failed=0
+          passed=0
+          for entry in "${checks[@]}"; do
+            read -r package target check <<<"$entry"
+            selector=(--test "$target")
+            if [ "$target" = lib ]; then selector=(--lib); fi
+            : >"$log"
+            ran=0
+            cargo test --locked -p "$package" "${selector[@]}" -- --ignored --exact --color never \
+              "$check" 2>&1 | tee "$log" || ran=1
+            if [ "$ran" -eq 0 ] && grep -q -E '^test result: ok\. 1 passed; 0 failed' "$log"; then
+              passed=$((passed + 1))
+            else
+              echo "$check did not pass" >&2
+              failed=1
+            fi
+          done
+          echo "$passed of the ${#checks[@]} mount checks passed"
+          [ "$failed" -eq 0 ] && [ "$passed" -eq "${#checks[@]}" ]
+
+      # The rule that the desktop demonstrations apply to a state folder that a wrapper names
+      # (scripts/lib/e2e-state-folder.sh): a folder below the temporary directory in a chain that
+      # belongs to the caller and that no other account can write (the temporary directory itself
+      # may instead be sticky), no link on the way, no folder of another run. It does not stop a
+      # process of the caller's own account that moves the chain after the check; the library's
+      # header says why. The cases run both demonstrations as far as
+      # their own first stop on Linux and start nothing. Every folder they make lies in a scratch
+      # folder below a folder of this step's own, which `mktemp -d` makes with mode 700 under the
+      # runner's temporary folder whatever the mask, so the step needs no container and no system
+      # setting.
+      - name: State folder cases
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          cases_root="$(mktemp -d "$RUNNER_TEMP/state-folder-cases.XXXXXX")"
+          TMPDIR="$cases_root" bash scripts/e2e-state-folder-cases.sh
+
+      - name: Generated protocol schema is current
+        run: cargo run --locked -p kr-protocol --bin kr-protocol-gen -- --check
+
+      - name: Cryptography vectors are current
+        run: cargo run --locked -p kr-crypto --bin kr-crypto-vectors -- --check
+
+      - name: Generated plugin SDK schema, WIT package and fixtures are current
+        run: cargo run --locked -p kr-plugin-sdk --bin kr-plugin-sdk-gen -- --check
+
+      - name: Fixture packages validate
+        run: |
+          for package in fixtures/plugins/valid/*/; do
+            cargo run --locked -p kr-plugin-sdk --bin kr-plugin-sandbox -- "$package"
+          done
+
+      - name: Pairing vectors are current
+        run: cargo run --locked -p kr-pairing --bin kr-pairing-vectors -- --check
+
+      - name: Terminal fixtures are current
+        run: cargo run --locked -p kr-term --bin kr-term-fixtures -- --check
+
+      # Every crate that Cargo.lock takes from the registry, checked against the RustSec advisory
+      # database as it stands when this step runs. A crate from Git is not checked; docs/README.md
+      # names them. The action is the one definition of the check, which the advisories
+      # workflow also runs once a day. It runs whatever the steps before it did, and every check
+      # after it runs whatever this one does, so an advisory published since the last run fails the
+      # job without hiding any other result. The time limit is for a download or a database fetch
+      # that stops answering.
+      - name: Dependencies against the RustSec advisories
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        uses: ./.github/actions/rustsec-audit
+
+      # The legs that check a client against a live deployment rather than against something this
+      # repository wrote. The workspace test above ran them with no deployment named, where each one
+      # prints why it did nothing; this one names one, so a leg that did not run is a failure here.
+      # Every key is made when a leg starts and dropped when it ends, no account is created and
+      # nothing is bought, and each leg gives back what it published before it reports. What each
+      # key's principal made in the service's directory stays, with its billing rows, so the legs
+      # run only where their evidence is needed: at a push to main, and at a manual run that sets
+      # `deployment_legs`. A pull request and every other manual run skip them, and there the
+      # job's result does not depend on them.
+      #
+      # It sits after every check that reads only this repository, so all of those have reported by
+      # the time anything here contacts a service, and a deployment that is unreachable fails this
+      # job without taking their answers with it. Every check after it states `!cancelled()`, except
+      # the step that keeps the legs' logs, which runs whatever happened when the legs run.
+      #
+      # Each leg writes its whole output to a log of its own in a `deployment-*` directory under
+      # `KR_TEST_ARTIFACTS_DIR`, which "Keep the deployment legs' logs" below uploads, with the
+      # checkpoint's own, as the `deployment-legs` artifact, so a leg that failed is read from its
+      # log there. The logs carry no credential: a leg prints the rule it proved, what it could not give back, the failure of its
+      # own assertions and the error of a request it could not carry, which names the origin, the
+      # path and the fault. It never prints a request, a token or a key, and the keys it holds print
+      # as redacted.
+      - name: The deployment answers every leg
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deployment_legs)) }}
+        run: bash scripts/e2e-deployment.sh "$KR_CHECKPOINT_ORIGIN"
+
+      # The cross-boundary checkpoint's pairing leg, against the same deployment: a device pairs by
+      # short code through the rendezvous and by direct QR over loopback iroh, and both connect with
+      # kr-connect/1. It makes its own host and its own keys on this runner and keeps nothing: the
+      # code leg reserves one locator, which the host releases when its invitation ends, and spends
+      # one wrong code on it. The checkpoint's other legs need managed shell packages and a published
+      # catalogue release that this job does not build, so the selection names this one.
+      - name: The checkpoint's pairing leg
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deployment_legs)) }}
+        timeout-minutes: 30
+        env:
+          KR_M1B_LEGS: pairing
+        run: bash scripts/e2e-m1b.sh "$KR_CHECKPOINT_ORIGIN"
+
+      # The log of every leg the step ran, kept whatever the step did: a leg that failed, a step that
+      # stopped before the legs and a step that was cancelled all leave what they wrote. It is an
+      # artifact of its own, named for what it holds, so a run's legs are found by name and not among
+      # the performance figures. A step that stopped before it made its directory leaves nothing,
+      # which the upload says and does not count as a second failure. It is eligible at the same
+      # events as the two steps above, and at no other.
+      - name: Keep the deployment legs' logs
+        id: keep-the-deployment-legs-logs
+        if: ${{ always() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deployment_legs)) }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: deployment-legs
+          path: |
+            /tmp/kr-test-artifacts/deployment-*
+            /tmp/kr-test-artifacts/m1b-*
+          if-no-files-found: warn
+
+      # The first try failed: wait, then try once more. A second failure fails the job.
+      - name: Keep the deployment legs' logs, pause before the second try
+        if: ${{ !cancelled() && steps.keep-the-deployment-legs-logs.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo "::warning title=Evidence not kept::The first try failed. Trying once more in 60 seconds."
+          sleep 60
+
+      - name: Keep the deployment legs' logs, second try
+        if: ${{ !cancelled() && steps.keep-the-deployment-legs-logs.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: deployment-legs
+          path: |
+            /tmp/kr-test-artifacts/deployment-*
+            /tmp/kr-test-artifacts/m1b-*
+          if-no-files-found: warn
+
+      # A collection key belongs in the operating system's own credential store, and on this system
+      # that is the Secret Service. A headless runner has neither the service nor a session bus to
+      # reach it on, so the step below starts both for itself; these are the packages it needs.
+      - name: Install a credential store for this runner
+        if: ${{ !cancelled() }}
+        run: |
+          # The install goes through scripts/apt-install.sh, with a deadline of 10 minutes.
+          bash scripts/apt-install.sh --deadline 600 gnome-keyring dbus-x11
+
+      # The one test that writes to this machine's own credential store. An ordinary run leaves it
+      # out as ignored, and it fails before it writes unless the run sets the switch that says it
+      # may, because on a person's machine that store is their login keyring, so it runs here with
+      # --ignored and the switch is set here and on no other step.
+      #
+      # The store lives for this step and nowhere else. `dbus-run-session` gives the command a
+      # session bus of its own and ends it when the command returns; the keyring is made under a
+      # directory this step created, which the shell removes as it exits, whether the command
+      # succeeded, failed or stopped on its own error, so the runner's own home keeps nothing. The
+      # test refuses to run at all unless the store answered, and the item it writes is named for
+      # the run and taken away before it finishes.
+      - name: A collection key is kept in this runner's credential store
+        if: ${{ !cancelled() }}
+        env:
+          KR_TEST_PLATFORM_SECRET_STORE: "1"
+        run: |
+          # The single-quoted text is a script for the shell that dbus-run-session starts, and that
+          # shell expands its variables: the quotes keep this one from doing it first.
+          # shellcheck disable=SC2016
+          dbus-run-session -- bash -c '
+            set -euo pipefail
+            store="$(mktemp -d)"
+            # The removal is a function and the trap names it, so what is removed is read from the
+            # variable when it runs rather than parsed again as a command line.
+            take_it_away() { rm -rf -- "${store:?}"; }
+            trap take_it_away EXIT
+            export XDG_DATA_HOME="$store/data" XDG_RUNTIME_DIR="$store/run"
+            mkdir -p "$XDG_DATA_HOME/keyrings" "$XDG_RUNTIME_DIR"
+            chmod 700 "$store" "$XDG_RUNTIME_DIR"
+            echo -n "the keyring this step makes" |
+              gnome-keyring-daemon --unlock --daemonize --components=secrets
+            # The daemon takes the bus name once it is ready, and the test needs it taken before it
+            # asks for a store. Waiting for the name is what makes that ordering certain, and a wait
+            # that ran out is this step failing rather than a test deciding what it means.
+            ready=no
+            for _ in $(seq 1 30); do
+              if dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+                   /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \
+                   string:org.freedesktop.secrets | grep -q "boolean true"; then
+                ready=yes
+                break
+              fi
+              sleep 1
+            done
+            if [ "$ready" != yes ]; then
+              echo "no credential store answered on this session bus" >&2
+              exit 1
+            fi
+            cargo test --locked -p kr-client --lib -- --nocapture --ignored --exact \
+              sync::keys::tests::a_key_kept_in_the_platform_store_is_read_back_from_it_and_taken_away_again
+          '
+
+      # KR-PERF-007 is a throughput target, so the figure comes from an optimised build. Serially,
+      # because three of the tests in this file are timings and they measure each other otherwise.
+      # Each measurement step below runs whatever the one before it did, so a figure one of them
+      # could not meet does not hide the next one's result. A failure still fails the job.
+      - name: Terminal output handling
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --release -p kr-term --test perf -- --nocapture --test-threads=1
+
+      # KR-PERF-005 and KR-PERF-006 are timed targets, so their figures come from an optimised
+      # build too. The harness prints the measurement conditions section 27 states beside each
+      # figure and asserts the scheduling target where those conditions hold; a runner that cannot
+      # meet them records the figure and names the shortfall instead. The property behind the
+      # figure is asserted in the test step above, so a run that got that far has it. Serially,
+      # because the two measurements would otherwise time each other.
+      - name: Transport scheduling and reconnect
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --release -p kr-transport --test perf -- --nocapture --test-threads=1
+
+      # The figures and verdicts the two steps above wrote, kept whether or not they met their
+      # targets: a run that fell short is the evidence for how far short it fell, and on which
+      # processor. The deployment legs' logs are kept once, by their own step above.
+      - name: Keep the performance evidence
+        id: keep-the-performance-evidence
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: performance-evidence
+          path: |
+            /tmp/kr-test-artifacts
+            !/tmp/kr-test-artifacts/deployment-*
+            !/tmp/kr-test-artifacts/m1b-*
+          if-no-files-found: error
+
+      # The first try failed: wait, then try once more. A second failure fails the job.
+      - name: Keep the performance evidence, pause before the second try
+        if: ${{ !cancelled() && steps.keep-the-performance-evidence.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo "::warning title=Evidence not kept::The first try failed. Trying once more in 60 seconds."
+          sleep 60
+
+      - name: Keep the performance evidence, second try
+        if: ${{ !cancelled() && steps.keep-the-performance-evidence.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: performance-evidence
+          path: |
+            /tmp/kr-test-artifacts
+            !/tmp/kr-test-artifacts/deployment-*
+            !/tmp/kr-test-artifacts/m1b-*
+          if-no-files-found: error
+
+      # What the disk had left once the build and every check above it were done, beside the
+      # reading the first step took.
+      - name: What the disk has left
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: df -h /
+
+      - name: Save the cargo cache
+        uses: ./.github/actions/cargo-cache-save
+        with:
+          primary-key: ${{ steps.cargo-cache.outputs.primary-key }}
+          cache-hit: ${{ steps.cargo-cache.outputs.cache-hit }}
