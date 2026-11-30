@@ -972,12 +972,12 @@ described below.
 
 A local caller that holds the necessary rights can have the daemon bind a `manual_terminal_workflow` once the transfer has completed and the attachment is published, subject to the checks above. The binding needs no declaration from an integration, because nothing is put in front of an agent. The reply carries the host path of a read grant, which holds for fifteen minutes, and the person performs the native operation with that path. The path is not quoted for any shell.
 
-A `typed_submission` reaches the agent through an installed integration, so the daemon binds one only for a contribution that an admitted package declares. A package declares it when it uploads to its upstream (`upstream_upload`), its connector table says for `prompt_submit` where the files of a prompt go, and the contribution is what the package declares: the operation is `prompt_submit`; the media types are the same set of lower-case names; the largest file and the count are equal; the external destination is equal as the exact text a person is shown; and a contribution that names an image type states a model media capability. The daemon computes the admissions in force for each such binding, and reads the packages they name only after it has looked for the retained record of the action, so a binding that has its record is answered from it and no package is read. A contribution that no package declares is rejected with an error of type `UNSUPPORTED_CAPABILITY` that names the path, before the transfer service checks the draft, the attachment or the contribution, and the refusal is kept as the outcome of the action. When the admissions cannot be computed, or no package declares the path and an admitted package could not be read, whether the path is declared is not known: the daemon answers `RESOURCE_UNAVAILABLE` and keeps nothing, so the same action asked again is decided again. No package declares a `verified_composer_insertion`, so it is always rejected with `UNSUPPORTED_CAPABILITY`. Nothing is bound by a refusal and the revision of the draft does not change. The declaration meant here is an integration's, whereas the contribution described above is the caller's statement of what one operation accepts.
+A `typed_submission` reaches the agent through an installed integration, so the daemon binds one only for a contribution that an admitted package declares. A package declares it when it uploads to its upstream (`upstream_upload`), its connector table says for `prompt_submit` where the files of a prompt go, and the contribution is what the package declares: the operation is `prompt_submit`; the media types are the same set of lower-case names; the largest file and the count are equal; the external destination is equal as the exact text a person is shown; and a contribution that names an image type states a model media capability. The daemon computes the admissions in force for each such binding that reaches the transfer service (an exact repeat of a completed action is answered at the door from its record, before any of this), and reads the packages they name only after it has looked for the retained record of the action, so a binding that has its record is answered from it and no package is read. A package that the reading leaves out because another admitted package integrates the same command is known not to declare: it counts as a package that does not declare, and not as one that could not be read. A contribution that no package declares is rejected with an error of type `UNSUPPORTED_CAPABILITY` that names the path, before the transfer service checks the draft, the attachment or the contribution, and the refusal is kept as the outcome of the action. When the admissions cannot be computed, or no package declares the path and an admitted package could not be read, whether the path is declared is not known: the daemon answers `RESOURCE_UNAVAILABLE` and keeps nothing, so the same action asked again is decided again. No package declares a `verified_composer_insertion`, so it is always rejected with `UNSUPPORTED_CAPABILITY`. Nothing is bound by a refusal and the revision of the draft does not change. The declaration meant here is an integration's, whereas the contribution described above is the caller's statement of what one operation accepts.
 
 ### Offering an attachment to an agent
 
-A session's worker offers an attachment to its agent in three steps. The worker of a prompt that
-sent a draft asks the same questions in the forms given below. At each step the worker asks
+A session's worker offers an attachment to its agent in three steps, and the daemon answers one
+more question, the submission, for a draft that a prompt has sent to the worker's session. At each step the worker asks
 the daemon a question on the daemon's rendezvous endpoint. The daemon answers the question only for
 the process recorded as the worker for the session. The worker includes the name of the actor for
 which the action is to be performed. The transfer service looks for the draft among that actor's
@@ -990,9 +990,8 @@ draft is not among the drafts of the actor or if the draft's session is not the 
 session, the daemon answers that the draft is unknown. If the draft targets no session or if the
 draft has been sent to a session by a prompt, the daemon reports a conflict.
 
-The worker of the prompt that sent a draft asks the submission in place of the facts. The daemon
-answers it for the same process and the same actor, and only for a draft that a prompt has sent to
-the worker's own session: a draft that no prompt has sent, and a draft that targets no session, are
+The submission is asked in place of the facts. The daemon answers it for the same process and
+the same actor, and only for a draft that a prompt has sent to the worker's own session: a draft that no prompt has sent, and a draft that targets no session, are
 a conflict, and a draft of another session or actor is unknown. The answer holds the draft's text
 and the same facts as the offer's, read in one step of the store, so the text, the revision and the
 list of bindings belong to one revision of the draft. The text is sent as stored, within the bound
@@ -1012,10 +1011,11 @@ read grant over the one file, and increments the draft's revision. The same clai
 at the same attempt returns the same grant and the draft as it now stands, so a reply that was lost
 leaves nothing behind. No claim is made while the journal still holds sessions of an earlier build.
 
-A claim that carries `at_submission` is the claim of the prompt's own worker for a draft that the
-prompt sent. It requires that a prompt has sent the draft to this session, where the claim of an offer
-requires that none has, and every other check above holds. A claim without the member is the claim of
-an offer, and its bytes on the wire are those of a claim of a worker of the retained level.
+A claim whose `at_submission` is `true` is the claim for a draft that a prompt has sent to this
+session. It requires that a prompt has sent the draft to this session, where the claim of an offer
+requires that none has, and every other check above holds. A claim whose `at_submission` is false,
+or that carries no such member, is the claim of an offer, and its bytes on the wire are those of a
+claim of a worker of the retained level.
 
 Last, the worker reports that the attachment was `accepted_by_agent`, providing provenance and
 evidence, or that it `failed`, providing a reason, or that the attachment was `unknown`, providing a
@@ -1122,7 +1122,7 @@ untouched. Nothing invents a placeholder image to stand in for it.
 | `ATTACHMENT_INTEGRITY` | a chunk, a size or a whole-file digest did not verify |
 | `SOURCE_CHANGED` | a declaration changed, a source moved under a snapshot, or a snapshot is gone |
 | `QUOTA_EXCEEDED` | a per-file or per-environment byte limit |
-| `RESOURCE_UNAVAILABLE` | the device's concurrency ceiling, a transfer in a state that admits no more, or a binding by `typed_submission` for which the admissions could not be computed or an admitted package could not be read, so that whether an integration declared it is not known (nothing is kept, and the same action asked again is decided again) |
+| `RESOURCE_UNAVAILABLE` | the device's concurrency ceiling, a transfer in a state that admits no more, or a binding by `typed_submission` for which the admissions could not be computed or an admitted package could not be read, so that whether an integration declared it is not known (nothing is kept, and the same action asked again is decided again); a package left out because another integrates the same command is not one that could not be read |
 | `DRAFT_CONFLICT` | the draft is not as the call needs it: its revision is not the one the caller expected, an attachment of it is being offered to the agent or was accepted, a claim or a report does not match the binding it names, or a prompt names a draft written for another application or under another binding revision of the application it is for |
 | `PERMISSION_DENIED` | a name that leaves an authorised directory, or a revoked scope or grant |
 | `ENVIRONMENT_UNAVAILABLE` | the request names an environment this service does not own |
