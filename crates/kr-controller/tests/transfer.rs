@@ -1947,7 +1947,7 @@ async fn a_package_the_daemon_cannot_read_leaves_the_declaration_not_known_and_u
         )
         .await
         .expect("the call reaches the daemon");
-    let aside = declared_package::put_aside(&catalogue);
+    let aside = declared_package::put_aside(&catalogue, &declared_package::plugin());
 
     let unknown = bound_with(
         &mut control,
@@ -1977,6 +1977,111 @@ async fn a_package_the_daemon_cannot_read_leaves_the_declaration_not_known_and_u
         ),
         (None, Some(ErrorCode::ResourceUnavailable), None),
         "{listed:?} {unknown:?} {again:?}"
+    );
+}
+
+/// Starts a daemon whose environment has the package of `first` installed and enabled, and the
+/// package of `second`, which names another package, beside it.
+#[cfg(unix)]
+async fn host_declaring_beside(
+    first: &kr_worker::broker::connectors::fixture::Shape,
+    second: &kr_worker::broker::connectors::fixture::Shape,
+) -> (Host, [declared_package::Installed; 2]) {
+    let temp = kr_ipc::testing::TempHost::create();
+    let one = declared_package::install(&temp, first).await;
+    let two = declared_package::install_beside(&temp, second).await;
+    (host_on(temp).await, [one, two])
+}
+
+/// KR-REQ-12.29, KR-REQ-07.45: two admitted packages that integrate one command are both left out
+/// of what a worker reads, so neither declares a path, and that is known: it is not a package that
+/// could not be read. A typed submission that one of them declares is refused as an undeclared path
+/// with the retry that names a configuration change, and the refusal is kept: it is still the
+/// answer to the same action once the conflict is gone, and a new action for the same contribution
+/// binds then.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_packages_that_integrate_one_command_leave_the_path_undeclared_and_the_refusal_kept() {
+    use kr_protocol::error::RetryCategory;
+    use kr_protocol::transfer::InsertionMethod;
+    use kr_worker::broker::connectors::fixture::Shape;
+
+    let twin = Shape {
+        plugin_name: "codex-twin",
+        display_name: "Codex CLI twin",
+        ..Shape::codex_backend_answering()
+    };
+    let (host, _installed) = host_declaring_beside(&Shape::codex_backend_attaching(), &twin).await;
+    let mut control = client(&host).await;
+    let mut chunks = channel(&host).await;
+    let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let draft = a_draft_through_the_daemon(&host, &mut control).await;
+    let action = ActionId::new(kr_ipc::new_uuid());
+    let declared = declared_contribution(&handle, InsertionMethod::TypedSubmission);
+
+    let first = bound_with(
+        &mut control,
+        &host,
+        action,
+        &draft,
+        &handle,
+        declared.clone(),
+    )
+    .await;
+    // The conflict ends: the package that only integrates the command is disabled.
+    let disabled = control
+        .mutate(
+            Method::PluginDisable,
+            ActionId::new(kr_ipc::new_uuid()),
+            ActionTarget::environment(host.environment_id),
+            &kr_protocol::catalogue::PluginEnableParams {
+                environment_id: host.environment_id,
+                plugin_id: declared_package::plugin_of(&twin),
+            },
+        )
+        .await
+        .expect("the call reaches the daemon");
+    let repeat = bound_with(
+        &mut control,
+        &host,
+        action,
+        &draft,
+        &handle,
+        declared.clone(),
+    )
+    .await;
+    let next = bound_with(
+        &mut control,
+        &host,
+        ActionId::new(kr_ipc::new_uuid()),
+        &draft,
+        &handle,
+        declared,
+    )
+    .await;
+
+    assert_eq!(
+        (
+            first.as_ref().err().map(|error| (error.code, error.retry)),
+            disabled.as_ref().err().map(|error| error.code),
+            repeat.as_ref().err().map(|error| error.code),
+            next.as_ref().err().map(|error| error.code),
+        ),
+        (
+            Some((
+                ErrorCode::UnsupportedCapability,
+                RetryCategory::ConfigurationChange
+            )),
+            None,
+            Some(ErrorCode::UnsupportedCapability),
+            None
+        ),
+        "{first:?} {disabled:?} {repeat:?} {next:?}"
+    );
+    assert_eq!(
+        repeat.expect_err("answered from the record").message,
+        first.expect_err("refused").message,
+        "the repeat is the answer the action was given"
     );
 }
 

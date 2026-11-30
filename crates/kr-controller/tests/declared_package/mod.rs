@@ -29,10 +29,16 @@ pub struct Installed {
     _generation_home: tempfile::TempDir,
 }
 
-/// The package of every shape this module installs.
+/// The package of the Codex-shaped shapes, which every case that installs one package names.
 #[must_use]
 pub fn plugin() -> PluginId {
-    PluginId::new("kalareach/codex").expect("a plugin identifier")
+    plugin_of(&fixture::Shape::codex_backend())
+}
+
+/// The package that `shape` writes.
+#[must_use]
+pub fn plugin_of(shape: &fixture::Shape) -> PluginId {
+    PluginId::new(format!("kalareach/{}", shape.plugin_name)).expect("a plugin identifier")
 }
 
 /// Installs, grants and enables the package of `shape` in the environment of `temp`.
@@ -41,6 +47,25 @@ pub fn plugin() -> PluginId {
 ///
 /// Panics when the package cannot be published or installed.
 pub async fn install(temp: &kr_ipc::testing::TempHost, shape: &fixture::Shape) -> Installed {
+    install_in(temp, shape, "development").await
+}
+
+/// Installs, grants and enables a second package beside the one [`install`] put in place, from a
+/// repository of its own: its shape names another package, so the two do not replace each other.
+///
+/// # Panics
+///
+/// Panics when the package cannot be published or installed.
+pub async fn install_beside(temp: &kr_ipc::testing::TempHost, shape: &fixture::Shape) -> Installed {
+    install_in(temp, shape, "beside").await
+}
+
+async fn install_in(
+    temp: &kr_ipc::testing::TempHost,
+    shape: &fixture::Shape,
+    repository: &str,
+) -> Installed {
+    let plugin = plugin_of(shape);
     let environment = temp.environment();
     let environment_id = temp.environment_id();
     environment.create().expect("the environment's directories");
@@ -65,7 +90,7 @@ pub async fn install(temp: &kr_ipc::testing::TempHost, shape: &fixture::Shape) -
         )),
     )
     .expect("an openable catalogue");
-    let id = RepositoryId::new("development").expect("an identifier");
+    let id = RepositoryId::new(repository).expect("an identifier");
     catalogue
         .enrol(
             Enrolment::new(
@@ -86,14 +111,14 @@ pub async fn install(temp: &kr_ipc::testing::TempHost, shape: &fixture::Shape) -
     let digest = catalogue
         .index(&id)
         .expect("activated")
-        .find(&plugin(), &version)
+        .find(&plugin, &version)
         .expect("the package")
         .manifest_digest;
     catalogue
         .install_with(
             &id,
             environment_id,
-            &plugin(),
+            &plugin,
             &version,
             digest,
             InstallationGrant::with([
@@ -108,7 +133,7 @@ pub async fn install(temp: &kr_ipc::testing::TempHost, shape: &fixture::Shape) -
         .await
         .expect("installed");
     catalogue
-        .set_enabled(environment_id, &plugin(), true)
+        .set_enabled(environment_id, &plugin, true)
         .await
         .expect("enabled");
     Installed {
@@ -116,8 +141,8 @@ pub async fn install(temp: &kr_ipc::testing::TempHost, shape: &fixture::Shape) -
     }
 }
 
-/// The connector tables a catalogue under `catalogue` holds an extracted copy of, each moved
-/// aside, so that a read of the package cannot find its table.
+/// The connector table of one package that a catalogue under `catalogue` holds an extracted copy
+/// of, moved aside, so that a read of the package cannot find its table.
 #[derive(Debug)]
 pub struct Aside {
     moved: Vec<(PathBuf, PathBuf)>,
@@ -136,35 +161,40 @@ impl Aside {
     }
 }
 
-/// Moves aside the connector table of each package that `catalogue` holds extracted next to its
+/// Moves aside the connector table of `plugin` that `catalogue` holds extracted next to its
 /// manifest.
 ///
 /// # Panics
 ///
-/// Panics when the catalogue's directories cannot be read or a table cannot be moved.
+/// Panics when the catalogue's directories cannot be read, when it holds no table of `plugin`, or
+/// when a table cannot be moved.
 #[must_use]
-pub fn put_aside(catalogue: &Path) -> Aside {
-    fn tables(directory: &Path, found: &mut Vec<PathBuf>) {
+pub fn put_aside(catalogue: &Path, plugin: &PluginId) -> Aside {
+    fn tables(directory: &Path, plugin: &PluginId, found: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(directory).expect("a readable directory") {
             let path = entry.expect("a directory entry").path();
             if path.is_dir() {
-                tables(&path, found);
+                tables(&path, plugin, found);
             } else if path
                 .file_name()
                 .is_some_and(|name| name == "connector.json")
                 && path
                     .parent()
                     .is_some_and(|package| package.join("plugin.json").is_file())
+                && std::fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                    .is_some_and(|table| table["plugin_id"] == plugin.to_string())
             {
                 found.push(path);
             }
         }
     }
     let mut found = Vec::new();
-    tables(catalogue, &mut found);
+    tables(catalogue, plugin, &mut found);
     assert!(
         !found.is_empty(),
-        "the catalogue holds the installed package's table"
+        "the catalogue holds the table of {plugin}"
     );
     let moved = found
         .into_iter()
