@@ -366,3 +366,31 @@ fn a_test_that_passed_on_a_retry_reads_passed_flaky_and_names_its_failed_attempt
         assert_eq!(flaky, 4, "{name}: two tests in each of two projects");
     }
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// with a failed attempt and then a skip its author declared, and no pass, which Playwright 1.63.0
+/// reports as `flaky`, reads failed with no flag, since it never passed.
+#[test]
+fn a_failed_attempt_and_a_declared_skip_with_no_pass_reads_failed_and_not_flaky() {
+    for name in ["outcomes-merged", "outcomes-split"] {
+        let report = read(name);
+        for project in ["one", "two"] {
+            let retries = group(&report, "retries", project);
+            assert_eq!(
+                came_to(&retries).last().copied(),
+                Some((
+                    "fails once and then declares itself skipped",
+                    Outcome::Failed
+                )),
+                "{name} {project}"
+            );
+            let last = retries[2];
+            assert!(!last.flaky, "{name} {project}");
+            assert!(
+                text_of(last).contains("no pass"),
+                "{name} {project}: {:?}",
+                last.reason
+            );
+        }
+    }
+}
