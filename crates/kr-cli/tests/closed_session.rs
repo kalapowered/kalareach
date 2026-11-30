@@ -987,6 +987,69 @@ fn a_directory_the_sweep_cannot_judge_is_left_alone() {
     );
 }
 
+/// A link is not the directory of a run, whatever its name and whatever it points at: the sweep reads
+/// an entry without following a link, so it neither takes the link nor reaches the directory behind
+/// it, which here is that of a run that has ended.
+#[test]
+fn a_link_named_as_a_runs_directory_is_left_alone_with_what_it_points_at() {
+    let sandbox = tempfile::tempdir().expect("a directory");
+    let ours = sandbox
+        .path()
+        .join(a_runs_name("sweep", std::process::id()));
+    let _held = a_run_that_is_going(&ours);
+    let behind = sandbox.path().join("a-run-directory-elsewhere");
+    a_run_that_has_ended(&behind);
+    let link = sandbox
+        .path()
+        .join(a_runs_name("sweep-linked", a_number_nothing_holds()));
+    std::os::unix::fs::symlink(&behind, &link).expect("a link to the directory");
+
+    support::remove_what_earlier_runs_left(sandbox.path(), &ours);
+
+    assert!(
+        link.symlink_metadata().is_ok(),
+        "the link that is named as a run's directory is still there"
+    );
+    assert!(
+        behind.join(support::ALIVE).exists(),
+        "and so is the directory it points at"
+    );
+}
+
+/// A run does not take a directory that is already there. Making the directory of a run under a name
+/// that is taken is refused, and what is there keeps its own lock file and the lock on it: a make that
+/// took the directory would put its own lock file over the first run's, and the first run's lock
+/// would then guard nothing.
+#[test]
+fn a_run_does_not_take_a_directory_that_is_already_there() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let sandbox = tempfile::tempdir().expect("a directory");
+    let taken = sandbox
+        .path()
+        .join(a_runs_name("sweep-taken", std::process::id()));
+    let _first = a_run_that_is_going(&taken);
+    let alive = taken.join(support::ALIVE);
+    let before = std::fs::metadata(&alive).expect("the first run's lock file is there");
+
+    let second = support::make_directory_of_a_run_that_is_going(&taken);
+
+    assert_eq!(
+        second.as_ref().err().map(std::io::Error::kind),
+        Some(std::io::ErrorKind::AlreadyExists),
+        "making a run's directory under a name that is taken is refused"
+    );
+    let after = std::fs::metadata(&alive).expect("the first run's lock file is still there");
+    assert_eq!(
+        (after.dev(), after.ino()),
+        (before.dev(), before.ino()),
+        "and the lock file is still the first run's own"
+    );
+    let held = std::fs::File::open(&alive)
+        .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+    assert!(held, "and its lock is still held");
+}
+
 /// The run keeps the lock on its directory for as long as it goes: another opening of the file finds
 /// it held.
 #[test]
