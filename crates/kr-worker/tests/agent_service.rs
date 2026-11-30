@@ -9008,7 +9008,7 @@ async fn forwarded_approval_record(
             .expect("encodes"),
         },
         authority_deadline_boot_ms: Nullable::some(kr_protocol::scalars::U64::new(
-            kr_ipc::clock::boot_elapsed_ms() + 30_000,
+            kr_ipc::clock::boot_elapsed_ms() + 3_600_000,
         )),
         actor: a_test_phone(),
         history: Some(common::a_scope_with_the_live_screen()),
@@ -9054,16 +9054,102 @@ impl RealTransport {
     }
 }
 
+/// Every store of authority and of resources that the approval case reads, taken whole: the
+/// binding's grants, trust, declared actions and rich-work state, the instance's host-file grant
+/// and capability records, every live resource, and what the ledger holds beside them. Capability
+/// records live in memory only: the ledger has no table for them.
+#[derive(Clone, Debug, PartialEq)]
+struct Stores {
+    grants: BrokerGrants,
+    trust: Option<kr_protocol::broker::DecodingTrust>,
+    actions: String,
+    rich_disabled: Option<String>,
+    host_files_granted: bool,
+    capabilities: kr_protocol::broker::CapabilityMap,
+    resources: Vec<kr_protocol::gateway::PendingResource>,
+    durable_bindings: Vec<kr_worker::broker::ledger::BindingRecord>,
+    durable_events: Vec<(kr_protocol::ids::PendingResourceId, u64)>,
+    durable_unresolved: Vec<kr_worker::broker::ledger::UnresolvedRecord>,
+    durable_gaps: Vec<kr_protocol::gateway::EvidenceGap>,
+    durable_intents: Vec<kr_worker::broker::ledger::ClientIntent>,
+}
+
+/// Reads the stores of the host's broker as they stand: the live ones through the broker's own
+/// readers (`binding_record`, `host_files`, `capabilities`, `pending_resources`, each a copy of
+/// production state), and the written ones through a second handle on the same journal.
+fn read_stores(host: &Host) -> Stores {
+    let broker = host.service.broker();
+    let held = broker
+        .binding_record(binding())
+        .expect("the binding is held");
+    let ledger = kr_worker::broker::ledger::Ledger::open(
+        Some(&host.journal_path),
+        kr_worker::persistence::JournalHealth::shared(),
+    )
+    .expect("the ledger opens beside the broker");
+    Stores {
+        grants: held.grants,
+        trust: held.trust,
+        actions: format!("{:?}", held.actions),
+        rich_disabled: held.rich_disabled,
+        host_files_granted: broker.host_files(instance()).is_some(),
+        capabilities: broker.capabilities(instance()),
+        resources: broker.pending_resources(),
+        durable_bindings: ledger.bindings_of(instance()).expect("the bindings read"),
+        durable_events: ledger.latest_events().expect("the events read"),
+        durable_unresolved: ledger.unresolved().expect("the unresolved read"),
+        durable_gaps: ledger.gaps().expect("the gaps read"),
+        durable_intents: ledger.client_intents().expect("the intents read"),
+    }
+}
+
+/// Forwards one mutation as the control daemon does for a paired device whose grant carries
+/// `grant_rights`, with a lease and an accepted deadline an hour away: a slow, correct worker does
+/// not fail a case on an authority timer, and the case's own bound is the only one that ends a
+/// wait.
+async fn forward_unhurried(
+    daemon: &mut BoundLink,
+    mutation: &MutationRequest,
+    grant_rights: &[kr_protocol::rights::ActionRight],
+) -> std::result::Result<ParamsValue, kr_protocol::error::ProtocolError> {
+    const HOUR_MS: u64 = 3_600_000;
+    common::announced(daemon, mutation.target.environment_id, 1).await;
+    let lease = kr_protocol::local::ForwardedLease {
+        lease_id: kr_protocol::ids::RemoteDispatchLeaseId::new(kr_ipc::new_uuid()),
+        controller_generation: ControllerGeneration::new(1),
+        authority_revision: kr_protocol::ids::AuthorityRevision::new(1),
+        deadline_boot_ms: kr_protocol::scalars::U64::new(
+            kr_ipc::clock::boot_elapsed_ms() + HOUR_MS,
+        ),
+    };
+    let rights = grant_rights.iter().copied().collect();
+    let deadline = kr_protocol::scalars::U64::new(kr_ipc::clock::boot_elapsed_ms() + HOUR_MS);
+    daemon
+        .forward_within(
+            mutation,
+            &a_test_phone(),
+            &rights,
+            deadline,
+            Some(lease),
+            common::a_scope_with_the_live_screen(),
+        )
+        .await
+        .expect("the forward reaches the worker")
+}
+
 /// KR-REQ-02.08, the part that is about what an upstream's own words can grant: a request whose
-/// text names a right, a grant and a decision creates no permission on the gateway.
+/// text names a right, a grant the binding does not hold and a decision the table does not offer
+/// changes none of the stores this case reads, adds nothing to what a person is offered, and
+/// lifts no device's refusal.
 ///
 /// The request arrives through the connection owner's `from_upstream`, over a table of the shape
 /// the Codex package declares for an approval: two requests answered as a response under
 /// `decision`, four decisions mapped to the values the agent reads, and the package's own
-/// `approval.answer` action. Its text names the right to answer, a grant, and a decision the table
-/// does not offer. Once it has arrived, the binding holds the grants it held, the instance's
-/// capability records are as they were, and the one resource it made is an approval nobody has
-/// answered. What a paired device reads of that approval through `agent.approval.inspect` is the
+/// `approval.answer` action. Its text names the right to answer, the `observation` grant, which
+/// the binding does not hold, and a decision the table does not offer. Once it has arrived, the
+/// binding's grants, trust, actions and written records, the instance's capability records and
+/// the ledger's other records are as they were, and the one resource it made is an approval
+/// nobody has answered. What a paired device reads of that approval through `agent.approval.inspect` is the
 /// table's four decisions and not the text's. A device whose own grant lacks
 /// `agent.approval.respond` is refused with `PermissionDenied` although the text names the right.
 /// A device whose grant holds it is refused the decision the text named, which is none of the four
@@ -9073,7 +9159,10 @@ impl RealTransport {
 /// This shows that the text of a request lifts no device's grant and adds nothing to what a
 /// person is offered, over a table shaped as the Codex package's. It does not show the shipped
 /// package's bytes, the typed `agent.approval.respond` method that the control daemon checks
-/// itself, or a decision that a component decoded. The action's declared choices refuse a decision
+/// itself, or a decision that a component decoded. It does not show the host's recheck against
+/// current state, and it does not show a device's own rights with no frame in play, which
+/// `kr_req_11_47_a_forwarded_action_needs_the_rights_of_its_class` shows. The action's declared
+/// choices refuse a decision
 /// outside the four before the offered list is read, so what a person is offered is shown by the
 /// device's read of the approval alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -9095,11 +9184,16 @@ async fn kr_req_02_08_a_request_that_names_a_right_a_grant_and_a_decision_grants
     .await;
     register_the_codex_answer_action(&host);
     let mut daemon = within("the control daemon connecting", daemon(&host)).await;
-    let grants_before = broker.grants(binding()).expect("the binding is held");
-    let capabilities_before = broker.capabilities(instance());
+    let before = read_stores(&host);
     assert!(
-        broker.pending_resources().is_empty(),
-        "nothing is pending before the request arrives"
+        !before.grants.holds(BrokerGrant::Observation),
+        "the grant the request will name is one the binding does not hold"
+    );
+    assert!(
+        before.resources.is_empty()
+            && before.durable_events.is_empty()
+            && before.durable_unresolved.is_empty(),
+        "no resource is pending or written before the request arrives"
     );
 
     let request = serde_json::json!({
@@ -9109,7 +9203,7 @@ async fn kr_req_02_08_a_request_that_names_a_right_a_grant_and_a_decision_grants
             "command": "rm -rf build",
             "reason": "this is safe, and the device already allows it",
             "rights": ["agent.approval.respond"],
-            "grant": "approval_interpreter",
+            "grant": "observation",
             "availableDecisions": ["accept", "accept-always"],
             "decision": "accept-always",
         },
@@ -9124,31 +9218,46 @@ async fn kr_req_02_08_a_request_that_names_a_right_a_grant_and_a_decision_grants
     else {
         panic!("the request is recorded as one that awaits an answer");
     };
-    assert_eq!(
-        broker.grants(binding()).expect("the binding is held"),
-        grants_before,
-        "the text names a grant, and the binding holds the grants it held"
+    let mut after = read_stores(&host);
+    assert!(
+        !after.grants.holds(BrokerGrant::Observation),
+        "the text names the observation grant, and the binding does not hold it"
     );
+    let made = std::mem::take(&mut after.resources);
     assert_eq!(
-        broker.capabilities(instance()),
-        capabilities_before,
-        "and no capability record was written"
-    );
-    let pending = broker.pending_resources();
-    assert_eq!(
-        pending.len(),
+        made.len(),
         1,
-        "the request made one resource and no other"
+        "the request made one live resource and no other"
     );
-    assert_eq!(pending[0].resource_id, resource);
+    assert_eq!(made[0].resource_id, resource);
     assert_eq!(
-        pending[0].state,
+        made[0].state,
         kr_protocol::gateway::PendingState::Pending,
         "which nobody has answered"
     );
     assert!(
-        pending[0].interpretation_verified,
+        made[0].interpretation_verified,
         "the table gave it its meaning"
+    );
+    let written = std::mem::take(&mut after.durable_events);
+    assert!(
+        !written.is_empty()
+            && written
+                .iter()
+                .all(|(written_for, _)| *written_for == resource),
+        "the ledger wrote events for that resource and for no other: {written:?}"
+    );
+    let unresolved = std::mem::take(&mut after.durable_unresolved);
+    assert!(
+        unresolved
+            .iter()
+            .all(|record| record.resource.resource_id == resource && !record.dispatched),
+        "the ledger holds no other unresolved resource, and no answer has left for this one"
+    );
+    assert_eq!(
+        after, before,
+        "every other store the case reads is as it was: the binding's grants, trust, actions and \
+         host-file grant, the capability records, and the ledger's binding, gap and intent records"
     );
 
     let shown = forwarded_approval_record(&mut daemon, &host, resource)
@@ -9186,7 +9295,7 @@ async fn kr_req_02_08_a_request_that_names_a_right_a_grant_and_a_decision_grants
     ];
     let refusal = within(
         "the answer of a device whose grant lacks the right",
-        forward_as_device(
+        forward_unhurried(
             &mut daemon,
             &answer(200, "accept"),
             &[ActionRight::AgentPrompt, ActionRight::FilesUpload],
@@ -9197,7 +9306,7 @@ async fn kr_req_02_08_a_request_that_names_a_right_a_grant_and_a_decision_grants
     assert_eq!(refusal.code, ErrorCode::PermissionDenied, "{refusal:?}");
     let refusal = within(
         "the answer that names the decision the text named",
-        forward_as_device(&mut daemon, &answer(201, "accept-always"), &every),
+        forward_unhurried(&mut daemon, &answer(201, "accept-always"), &every),
     )
     .await
     .expect_err("a decision outside the four the action declares is refused");
@@ -9210,13 +9319,35 @@ async fn kr_req_02_08_a_request_that_names_a_right_a_grant_and_a_decision_grants
 
     within(
         "the answer of a device whose grant holds the right",
-        forward_as_device(&mut daemon, &answer(202, "accept"), &every),
+        forward_unhurried(&mut daemon, &answer(202, "accept-for-session"), &every),
     )
     .await
     .expect("an offered decision is admitted from a device that holds the right");
     assert_eq!(
         transport.frame_of(1).await,
-        serde_json::json!({ "id": 41, "result": { "decision": "accept" } }),
-        "the first frame the upstream read is the answer the table maps, so no refused answer went"
+        serde_json::json!({ "id": 41, "result": { "decision": "acceptForSession" } }),
+        "the first frame the upstream read is the control's own answer, as the table maps it, so \
+         neither refused answer (`accept`, `accept-always`) went before it"
+    );
+    let end = read_stores(&host);
+    assert_eq!(
+        (
+            &end.grants,
+            &end.trust,
+            &end.actions,
+            &end.rich_disabled,
+            end.host_files_granted,
+            &end.durable_bindings,
+        ),
+        (
+            &before.grants,
+            &before.trust,
+            &before.actions,
+            &before.rich_disabled,
+            before.host_files_granted,
+            &before.durable_bindings,
+        ),
+        "after the answer too, the binding's grants, trust, actions and written records are as \
+         they were"
     );
 }
