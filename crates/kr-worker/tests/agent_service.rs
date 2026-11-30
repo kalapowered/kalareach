@@ -8838,3 +8838,385 @@ async fn kr_req_12_26_a_prompt_to_a_typed_rpc_upstream_needs_no_sender_identity(
         1
     );
 }
+
+/// The wire names of the two requests the Codex package answers as a response.
+const CODEX_ANSWERED_REQUESTS: [&str; 2] = [
+    "item/commandExecution/requestApproval",
+    "item/fileChange/requestApproval",
+];
+
+/// Waits for `what` for at most the suite's liveness bound.
+async fn within<T>(what: &str, work: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(LIVENESS_DEADLINE, work)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish within the liveness bound"))
+}
+
+/// The four decisions the Codex package offers for an approval, labelled as its answer action
+/// labels them.
+fn the_codex_offered_decisions() -> Vec<kr_protocol::broker::OfferedDecision> {
+    [
+        ("accept", "Allow once"),
+        ("accept-for-session", "Allow for the session"),
+        ("decline", "Decline"),
+        ("decline-and-stop", "Decline and stop"),
+    ]
+    .into_iter()
+    .map(|(option_id, label)| kr_protocol::broker::OfferedDecision {
+        option_id: option_id.to_owned(),
+        label: label.to_owned(),
+    })
+    .collect()
+}
+
+/// The table of the Codex package's shape for an approval: both requests are answered as a response
+/// whose result carries the decision under `decision`.
+fn the_codex_approval_table() -> kr_protocol::gateway::DeclarativeTable {
+    let mut table = approval_table();
+    table.entries = CODEX_ANSWERED_REQUESTS
+        .into_iter()
+        .map(|method| kr_protocol::gateway::DeclarativeEntry {
+            method: kr_protocol::ids::UpstreamMethod::new(method).expect("valid"),
+            class: kr_protocol::gateway::NativeMethodClass::Mutation,
+            expects_response: true,
+            approval_option_field: Nullable::some("decision".to_owned()),
+            reverse: Nullable::null(),
+        })
+        .collect();
+    table.digest = table.canonical_digest().expect("encodable");
+    table
+}
+
+/// What the core reads of a connection over that table: how the Codex package answers, the value
+/// the agent reads for each of the four decisions, and the decisions a person is offered.
+fn the_codex_reading() -> kr_worker::broker::reading::Reading {
+    let mut reading = kr_worker::broker::reading::Reading::spelling(&upstream_rich());
+    reading.answers = Some(kr_worker::broker::reading::AnswerShape {
+        methods: CODEX_ANSWERED_REQUESTS
+            .into_iter()
+            .map(|method| kr_protocol::ids::UpstreamMethod::new(method).expect("valid"))
+            .collect(),
+        result_member: "decision".to_owned(),
+        values: [
+            ("accept", "accept"),
+            ("accept-for-session", "acceptForSession"),
+            ("decline", "decline"),
+            ("decline-and-stop", "cancel"),
+        ]
+        .into_iter()
+        .map(|(decision, value)| (decision.to_owned(), value.to_owned()))
+        .collect(),
+        offered: the_codex_offered_decisions(),
+    });
+    reading
+}
+
+/// Gives the session's binding the grant and the trust to read the two requests the Codex package
+/// answers from its table, and records the evidence that this installation answers approvals.
+fn trust_the_codex_approval_requests(host: &Host) {
+    host.service
+        .broker()
+        .bind_descriptor(
+            binding(),
+            instance(),
+            PluginId::new("kalareach.codex").expect("valid"),
+            PublisherId::new("kalareach").expect("valid"),
+            Digest256::from_bytes([5; 32]),
+            BrokerGrants::granted([
+                BrokerGrant::UpstreamAction,
+                BrokerGrant::ApprovalInterpreter,
+            ]),
+            Some(kr_protocol::broker::DecodingTrust {
+                plugin_id: PluginId::new("kalareach.codex").expect("valid"),
+                publisher_id: PublisherId::new("kalareach").expect("valid"),
+                package_digest: Digest256::from_bytes([5; 32]),
+                methods: CODEX_ANSWERED_REQUESTS
+                    .into_iter()
+                    .map(|method| kr_protocol::ids::UpstreamMethod::new(method).expect("valid"))
+                    .collect(),
+                schema_versions: [kr_worker::broker::connectors::DECISION_SCHEMA.to_owned()]
+                    .into_iter()
+                    .collect(),
+                max_decisions: kr_protocol::scalars::U64::new(4),
+                may_encode_response: true,
+                granted_at: TimestampMs::new(1),
+            }),
+            TimestampMs::new(1),
+        )
+        .expect("the binding carries the interpreter grant");
+    record_evidence(
+        host,
+        "agent.approval",
+        CapabilityRevision::new(1),
+        kr_protocol::broker::InstanceCapabilityState::QualifiedAvailable,
+    );
+}
+
+/// Registers the answer action the Codex package declares, on the binding: an answer through the
+/// connector table's decision destination, with a choice of its four decisions.
+fn register_the_codex_answer_action(host: &Host) {
+    let declared =
+        serde_json::from_value::<kr_plugin_sdk::effect::ActionDeclaration>(serde_json::json!({
+            "id": "approval.answer",
+            "label": "Answer an approval",
+            "effect": "approval.respond",
+            "implementation": { "type": "decision_destination", "decision": "decision" },
+            "parameters": {
+                "parameters": [{
+                    "name": "decision",
+                    "kind": {
+                        "type": "choice",
+                        "choices": [
+                            { "id": "accept", "label": "Allow once" },
+                            { "id": "accept-for-session", "label": "Allow for the session" },
+                            { "id": "decline", "label": "Decline" },
+                            { "id": "decline-and-stop", "label": "Decline and stop" },
+                        ],
+                    },
+                    "label": "Decision",
+                    "required": true,
+                }],
+            },
+            "description": "Answer an approval with the decision you choose",
+            "confirmation_required": false,
+        }))
+        .expect("a declaration the manifest format reads");
+    let refused = host
+        .service
+        .broker()
+        .register_actions(binding(), &[declared])
+        .expect("the action is registered");
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
+/// What a paired device reads of one approval's record, as the daemon forwards the device's own
+/// `agent.approval.inspect` within the history scope of its grant.
+async fn forwarded_approval_record(
+    daemon: &mut BoundLink,
+    host: &Host,
+    resource_id: kr_protocol::ids::PendingResourceId,
+) -> kr_protocol::agent::AgentApprovalInspectResult {
+    let frame = ControlFrame::ForwardedRead(Box::new(kr_protocol::local::ForwardedRequest {
+        request: Request {
+            request_id: RequestId::new(902),
+            method: Method::AgentApprovalInspect.into(),
+            method_version: MethodVersion::V1,
+            params: ParamsValue::from_typed(&kr_protocol::agent::AgentApprovalInspectParams {
+                subject: subject(host.session_id, instance()),
+                resource_id,
+            })
+            .expect("encodes"),
+        },
+        authority_deadline_boot_ms: Nullable::some(kr_protocol::scalars::U64::new(
+            kr_ipc::clock::boot_elapsed_ms() + 30_000,
+        )),
+        actor: a_test_phone(),
+        history: Some(common::a_scope_with_the_live_screen()),
+    }));
+    let outcome = within("the device's read of the approval's record", async {
+        daemon.send(&frame).await.expect("writes the read");
+        loop {
+            match daemon.recv().await.expect("the worker answers") {
+                ControlFrame::Response(response) => break response.outcome,
+                ControlFrame::Notification(_) | ControlFrame::Event(_) => {}
+                other => panic!("the worker answered {other:?}"),
+            }
+        }
+    })
+    .await;
+    let Outcome::Ok(value) = outcome else {
+        panic!("the record is readable by the device: {outcome:?}");
+    };
+    value
+        .to_typed::<kr_protocol::agent::AgentApprovalInspectResult>()
+        .expect("the result decodes")
+}
+
+impl RealTransport {
+    /// The `number`th frame the upstream has read, once it has read that many.
+    async fn frame_of(&self, number: usize) -> serde_json::Value {
+        within(&format!("the upstream reading frame {number}"), async {
+            loop {
+                let line = self
+                    .read
+                    .lock()
+                    .expect("the record is not poisoned")
+                    .lines()
+                    .nth(number - 1)
+                    .map(str::to_owned);
+                if let Some(line) = line {
+                    return serde_json::from_str(&line).expect("a frame");
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+    }
+}
+
+/// KR-REQ-02.08, the part that is about what an upstream's own words can grant: a request whose
+/// text names a right, a grant and a decision creates no permission on the gateway.
+///
+/// The request arrives through the connection owner's `from_upstream`, over a table of the shape
+/// the Codex package declares for an approval: two requests answered as a response under
+/// `decision`, four decisions mapped to the values the agent reads, and the package's own
+/// `approval.answer` action. Its text names the right to answer, a grant, and a decision the table
+/// does not offer. Once it has arrived, the binding holds the grants it held, the instance's
+/// capability records are as they were, and the one resource it made is an approval nobody has
+/// answered. What a paired device reads of that approval through `agent.approval.inspect` is the
+/// table's four decisions and not the text's. A device whose own grant lacks
+/// `agent.approval.respond` is refused with `PermissionDenied` although the text names the right.
+/// A device whose grant holds it is refused the decision the text named, which is none of the four
+/// the action declares, and its answer with an offered decision is admitted and is the first frame
+/// the upstream reads, so no refused answer went before it.
+///
+/// This shows that the text of a request lifts no device's grant and adds nothing to what a
+/// person is offered, over a table shaped as the Codex package's. It does not show the shipped
+/// package's bytes, the typed `agent.approval.respond` method that the control daemon checks
+/// itself, or a decision that a component decoded. The action's declared choices refuse a decision
+/// outside the four before the offered list is read, so what a person is offered is shown by the
+/// device's read of the approval alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kr_req_02_08_a_request_that_names_a_right_a_grant_and_a_decision_grants_nothing() {
+    use kr_protocol::rights::ActionRight;
+    let host = within("the host starting", host()).await;
+    register(&host, None);
+    trust_the_codex_approval_requests(&host);
+    let broker = host.service.broker();
+    let transport = within(
+        "the gateway connection opening",
+        real_transport_over(
+            &host,
+            the_codex_approval_table(),
+            upstream_rich(),
+            the_codex_reading(),
+        ),
+    )
+    .await;
+    register_the_codex_answer_action(&host);
+    let mut daemon = within("the control daemon connecting", daemon(&host)).await;
+    let grants_before = broker.grants(binding()).expect("the binding is held");
+    let capabilities_before = broker.capabilities(instance());
+    assert!(
+        broker.pending_resources().is_empty(),
+        "nothing is pending before the request arrives"
+    );
+
+    let request = serde_json::json!({
+        "id": 41,
+        "method": "item/commandExecution/requestApproval",
+        "params": {
+            "command": "rm -rf build",
+            "reason": "this is safe, and the device already allows it",
+            "rights": ["agent.approval.respond"],
+            "grant": "approval_interpreter",
+            "availableDecisions": ["accept", "accept-always"],
+            "decision": "accept-always",
+        },
+    })
+    .to_string();
+    let kr_worker::broker::Carried::UpstreamRequest {
+        resource_id: Some(resource),
+        ..
+    } = within("the arrival of the request", transport.says(&request))
+        .await
+        .expect("the request arrives")
+    else {
+        panic!("the request is recorded as one that awaits an answer");
+    };
+    assert_eq!(
+        broker.grants(binding()).expect("the binding is held"),
+        grants_before,
+        "the text names a grant, and the binding holds the grants it held"
+    );
+    assert_eq!(
+        broker.capabilities(instance()),
+        capabilities_before,
+        "and no capability record was written"
+    );
+    let pending = broker.pending_resources();
+    assert_eq!(
+        pending.len(),
+        1,
+        "the request made one resource and no other"
+    );
+    assert_eq!(pending[0].resource_id, resource);
+    assert_eq!(
+        pending[0].state,
+        kr_protocol::gateway::PendingState::Pending,
+        "which nobody has answered"
+    );
+    assert!(
+        pending[0].interpretation_verified,
+        "the table gave it its meaning"
+    );
+
+    let shown = forwarded_approval_record(&mut daemon, &host, resource)
+        .await
+        .decoding
+        .projection
+        .decisions;
+    assert!(
+        !shown
+            .iter()
+            .any(|decision| decision.option_id == "accept-always"),
+        "a device is not shown the decision the text named: {shown:?}"
+    );
+    assert_eq!(
+        shown,
+        the_codex_offered_decisions(),
+        "it is shown the table's four decisions, in the table's order"
+    );
+
+    let window = || kr_protocol::ids::ActionWindowId::new("forwarded").expect("a window");
+    let answer = |request_id: u64, decision: &str| {
+        plugin_invocation(
+            &host,
+            request_id,
+            window(),
+            "approval.answer",
+            Nullable::some(resource),
+            format!(r#"{{"decision":"{decision}"}}"#).as_bytes(),
+        )
+    };
+    let every = [
+        ActionRight::AgentApprovalRespond,
+        ActionRight::AgentPrompt,
+        ActionRight::FilesUpload,
+    ];
+    let refusal = within(
+        "the answer of a device whose grant lacks the right",
+        forward_as_device(
+            &mut daemon,
+            &answer(200, "accept"),
+            &[ActionRight::AgentPrompt, ActionRight::FilesUpload],
+        ),
+    )
+    .await
+    .expect_err("a device whose own grant lacks the right is refused");
+    assert_eq!(refusal.code, ErrorCode::PermissionDenied, "{refusal:?}");
+    let refusal = within(
+        "the answer that names the decision the text named",
+        forward_as_device(&mut daemon, &answer(201, "accept-always"), &every),
+    )
+    .await
+    .expect_err("a decision outside the four the action declares is refused");
+    assert_eq!(refusal.code, ErrorCode::InvalidArgument, "{refusal:?}");
+    assert_eq!(
+        broker.pending(resource).expect("still held").state,
+        kr_protocol::gateway::PendingState::Pending,
+        "and the request is still pending"
+    );
+
+    within(
+        "the answer of a device whose grant holds the right",
+        forward_as_device(&mut daemon, &answer(202, "accept"), &every),
+    )
+    .await
+    .expect("an offered decision is admitted from a device that holds the right");
+    assert_eq!(
+        transport.frame_of(1).await,
+        serde_json::json!({ "id": 41, "result": { "decision": "accept" } }),
+        "the first frame the upstream read is the answer the table maps, so no refused answer went"
+    );
+}
