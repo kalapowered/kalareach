@@ -7972,9 +7972,10 @@ mod tests {
             "the control: the row at the largest sequence is the one that is read"
         );
         for above in [largest + 1, u64::MAX] {
+            let read = journal.question_event(above);
             assert!(
-                journal.question_event(above).expect("reads").is_none(),
-                "sequence {above} names no transition, and not the one at the largest sequence"
+                matches!(read, Ok(None)),
+                "sequence {above} names no transition, and not the one at the largest sequence: {read:?}"
             );
         }
         drop(journal);
