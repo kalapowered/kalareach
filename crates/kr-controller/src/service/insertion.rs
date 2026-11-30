@@ -1,5 +1,5 @@
-//! A worker's questions about a draft: what it holds, a claim of one binding for an offer to the
-//! agent, and the report of the offer.
+//! A worker's questions about a draft: what it holds, what the prompt that sent it submits, a claim
+//! of one binding for an offer to the agent or for that submission, and the report of the offer.
 //!
 //! They arrive on the rendezvous endpoint, one exchange to a connection, and are answered only to
 //! the process this daemon recorded for the session they name. The worker names the actor the

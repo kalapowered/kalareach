@@ -1124,8 +1124,9 @@ impl TransferModule {
     }
 
     /// Answers one question a session's worker asks about a draft, on a blocking task that a dropped
-    /// connection cannot cancel part way: what it holds, a claim of one binding for an offer to the
-    /// agent, or the report of the offer.
+    /// connection cannot cancel part way: what it holds, what the prompt that sent it submits (its
+    /// text with what it holds), a claim of one binding for an offer to the agent or for that
+    /// submission, or the report of the offer.
     ///
     /// A refusal is the answer the service decided, under its code, and its retry category tells
     /// the worker whether asking again can help.
@@ -1466,8 +1467,9 @@ impl TransferModule {
         let params = mutation.params.clone();
         // What a binding asks of the installed integrations: a typed submission is bound only for
         // a contribution one of them declared. The admissions are computed here, where this task
-        // may wait on the catalogue, and the packages are read inside the blocking work, after the
-        // retained look-up, so a binding that has its record never waits on either.
+        // may wait on the catalogue, for every typed bind that reaches this point, and the
+        // packages are read inside the blocking work, after the retained look-up, so a binding
+        // that has its record never waits on the package read.
         let asked = (method == Method::AgentDraftAddAttachment)
             .then(|| typed::<kr_protocol::transfer::AgentDraftAddAttachmentParams>(&params).ok())
             .flatten()
