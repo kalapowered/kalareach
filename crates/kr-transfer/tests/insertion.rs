@@ -1813,3 +1813,311 @@ fn a_report_for_a_draft_that_targets_no_session_is_an_unknown_draft() {
         "{error:?}"
     );
 }
+
+/// The claim a worker of `session()` makes for the submission, at the first attempt, built by hand
+/// so that a case can change one member of it.
+fn submission_begin(draft_id: DraftId, transfer_id: TransferId, number: u8) -> InsertionBegin {
+    InsertionBegin {
+        action_id: action(number),
+        draft_id,
+        transfer_id,
+        attempt: U64::new(0),
+        max_count: U64::new(4),
+        deadline_boot_ms: U64::new(BOOT_NOW_MS + 60_000),
+        at_submission: true,
+    }
+}
+
+/// KR-REQ-12.29, KR-REQ-24.09: a file bound after the worker read the submission is none of that
+/// submission. It stays `recorded`, is held by the session the draft was sent to, shows in the
+/// facts of the next claim, is not settled by the report of the file claimed before it, and is
+/// claimed by a later submission of the draft.
+#[test]
+fn a_file_bound_after_the_read_stays_recorded_held_by_the_session_and_is_claimed_later() {
+    let harness = Harness::create();
+    let (draft, handles) = sent_draft(&harness, "look at this", &["first.png"]);
+    let submission = harness
+        .service
+        .insertion_submission(&harness.actor, session(), draft.draft_id)
+        .expect("reads the submission");
+    assert_eq!(submission.facts.bindings.len(), 1);
+
+    let (later, late) = bind(
+        &harness,
+        &read(&harness, draft.draft_id),
+        "late.png",
+        InsertionMethod::TypedSubmission,
+    );
+    let held = later
+        .attachments
+        .iter()
+        .find(|attachment| attachment.handle.transfer_id == late.transfer_id)
+        .expect("the file is bound after the read");
+    assert_eq!(held.state, InsertionState::Recorded);
+    assert!(
+        held.handle.submitted,
+        "a file bound to a draft that was sent is held by its session"
+    );
+    assert_eq!(held.handle.session_id, Nullable::some(session()));
+
+    let claimed = claim_at_submission(
+        &harness,
+        draft.draft_id,
+        handles[0].transfer_id,
+        0,
+        action(81),
+        true,
+    )
+    .expect("claims the file the read named");
+    assert_eq!(
+        claimed
+            .facts
+            .bindings
+            .iter()
+            .map(|binding| (binding.transfer_id, binding.state))
+            .collect::<Vec<_>>(),
+        vec![
+            (handles[0].transfer_id, InsertionState::Inserting),
+            (late.transfer_id, InsertionState::Recorded),
+        ],
+        "the next claim's facts show the file bound after the read"
+    );
+    let settled = harness
+        .report(
+            session(),
+            &submission_begin(draft.draft_id, handles[0].transfer_id, 81),
+            accepted("the agent took the file"),
+        )
+        .expect("records the acceptance");
+    assert_eq!(settled, InsertionState::AcceptedByAgent);
+    assert_eq!(
+        state_of(&read(&harness, draft.draft_id), late.transfer_id),
+        InsertionState::Recorded,
+        "the report of the first file does not settle the one bound after the read"
+    );
+    claim_at_submission(
+        &harness,
+        draft.draft_id,
+        late.transfer_id,
+        claimed.facts.bindings[1].attempt.get(),
+        action(82),
+        true,
+    )
+    .expect("a later submission of the draft claims the file");
+}
+
+/// KR-REQ-12.29, KR-REQ-24.09: a claim made for the submission is refused for each other reason a
+/// claim is refused: more files than the operation accepts, a binding another owner is offering or
+/// that failed, a file that is no longer published, and a draft that is not open. A refused claim
+/// changes nothing.
+#[test]
+fn a_claim_at_the_submission_is_refused_for_the_count_the_binding_the_file_and_a_closed_draft() {
+    let harness = Harness::create();
+    let (draft, handles) = sent_draft(&harness, "look", &["one.png", "two.png"]);
+    let sent = read(&harness, draft.draft_id);
+    let good = submission_begin(draft.draft_id, handles[0].transfer_id, 91);
+    let claim = |begin: &InsertionBegin| {
+        harness.service.insertion_begin(
+            &harness.actor,
+            session(),
+            begin,
+            &boot_clock_at(BOOT_NOW_MS),
+        )
+    };
+
+    let crowded = claim(&InsertionBegin {
+        max_count: U64::new(1),
+        ..good.clone()
+    })
+    .expect_err("two files for an operation that accepts one");
+    assert_eq!(crowded.code(), ErrorCode::DraftConflict, "{crowded:?}");
+    let unchanged = read(&harness, draft.draft_id);
+    assert_eq!(
+        unchanged.revision, sent.revision,
+        "a refused claim moved nothing"
+    );
+    assert_eq!(
+        state_of(&unchanged, handles[0].transfer_id),
+        InsertionState::Recorded
+    );
+
+    claim(&good).expect("the same claim with the count the draft holds is granted");
+    let taken = claim(&InsertionBegin {
+        action_id: action(92),
+        ..good.clone()
+    })
+    .expect_err("a binding another owner is offering");
+    assert_eq!(taken.code(), ErrorCode::DraftConflict, "{taken:?}");
+    harness
+        .report(session(), &good, failed("refused"))
+        .expect("records the failure");
+    let failed_before = claim(&InsertionBegin {
+        action_id: action(93),
+        ..good.clone()
+    })
+    .expect_err("a binding that failed and has not been bound again");
+    assert_eq!(
+        failed_before.code(),
+        ErrorCode::DraftConflict,
+        "{failed_before:?}"
+    );
+
+    // A file nothing submitted before the prompt expires after seven days and leaves its binding
+    // `recorded` with no file behind it, though the prompt then sends the draft.
+    let stale = draft_for(&harness, Some(session()));
+    let (stale, gone) = bind(
+        &harness,
+        &stale,
+        "gone.png",
+        InsertionMethod::TypedSubmission,
+    );
+    harness
+        .clock
+        .set(support::START_MS + UNUSED_ATTACHMENT_LIFETIME.get() + 1);
+    let swept = harness
+        .service
+        .sweep(&RetainEverything)
+        .expect("runs a sweep");
+    assert!(swept.expired_attachments >= 1, "{swept:?}");
+    harness
+        .service
+        .record_prompt(
+            &harness.actor,
+            stale.draft_id,
+            session(),
+            crate::support::an_application(),
+            crate::support::a_binding(),
+            0,
+            &Admission::none(),
+        )
+        .expect("a prompt sends the draft");
+    let missing = claim(&submission_begin(stale.draft_id, gone.transfer_id, 94))
+        .expect_err("a file that is no longer there");
+    assert_eq!(missing.code(), ErrorCode::DraftConflict, "{missing:?}");
+
+    let (closing, closing_handles) = sent_draft(&harness, "closing", &["closing.png"]);
+    harness
+        .service
+        .end_session_insertions(&std::collections::BTreeSet::from([session()]))
+        .expect("ends the session");
+    let closed = claim(&submission_begin(
+        closing.draft_id,
+        closing_handles[0].transfer_id,
+        95,
+    ))
+    .expect_err("a draft whose session has ended is not open");
+    assert_eq!(closed.code(), ErrorCode::DraftConflict, "{closed:?}");
+}
+
+/// KR-REQ-12.29, KR-REQ-24.09: while another writer edits a sent draft's text and binds files to it,
+/// every submission read is of one revision that existed: its text and the number of its bindings
+/// are the ones that revision held, and its facts name that revision.
+#[test]
+fn a_submission_read_while_the_draft_is_written_is_of_one_revision_that_existed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Says the writer has ended, also when it ends by a failure, so that the reader stops.
+    struct Ended<'a>(&'a AtomicBool);
+    impl Drop for Ended<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let harness = Harness::create();
+    let (draft, _) = sent_draft(&harness, "text 0", &[]);
+    let start = read(&harness, draft.draft_id);
+    let files = (0..6)
+        .map(|number| harness.publish(&pattern(64 + number), "image/png", &format!("{number}.png")))
+        .collect::<Vec<_>>();
+    let ended = AtomicBool::new(false);
+
+    let (history, seen) = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let _ended = Ended(&ended);
+            let mut current = start.clone();
+            let mut history = vec![(
+                current.revision.get(),
+                current.text.clone(),
+                current.attachments.len(),
+            )];
+            for (number, file) in files.iter().enumerate() {
+                current = harness
+                    .service
+                    .draft_update(
+                        &harness.actor,
+                        &DraftUpdateParams {
+                            draft_id: current.draft_id,
+                            expected_revision: current.revision,
+                            text: format!("text {}", number + 1),
+                        },
+                        None,
+                    )
+                    .expect("edits the text")
+                    .draft;
+                history.push((
+                    current.revision.get(),
+                    current.text.clone(),
+                    current.attachments.len(),
+                ));
+                current = harness
+                    .service
+                    .draft_add_attachment(
+                        &harness.actor,
+                        &AgentDraftAddAttachmentParams {
+                            draft_id: current.draft_id,
+                            expected_revision: current.revision,
+                            transfer_id: file.transfer_id,
+                            contribution: contribution(file, InsertionMethod::TypedSubmission),
+                        },
+                        None,
+                        None,
+                    )
+                    .expect("binds the file")
+                    .draft;
+                history.push((
+                    current.revision.get(),
+                    current.text.clone(),
+                    current.attachments.len(),
+                ));
+            }
+            history
+        });
+        let reader = scope.spawn(|| {
+            let mut seen = Vec::new();
+            loop {
+                let last = ended.load(Ordering::SeqCst);
+                let submission = harness
+                    .service
+                    .insertion_submission(&harness.actor, session(), draft.draft_id)
+                    .expect("reads the submission");
+                seen.push((
+                    submission.facts.revision.get(),
+                    submission.text,
+                    submission.facts.bindings.len(),
+                ));
+                if last {
+                    break;
+                }
+            }
+            seen
+        });
+        (
+            writer.join().expect("the writer ends"),
+            reader.join().expect("the reader ends"),
+        )
+    });
+
+    assert_eq!(history.len(), 1 + 2 * files.len());
+    for observed in &seen {
+        assert!(
+            history.contains(observed),
+            "a read that is of no revision that existed: {observed:?} of {history:?}"
+        );
+    }
+    assert_eq!(
+        seen.last().map(|(revision, _, _)| *revision),
+        history.last().map(|(revision, _, _)| *revision),
+        "the last read, made after the writer ended, is of the last revision"
+    );
+}
