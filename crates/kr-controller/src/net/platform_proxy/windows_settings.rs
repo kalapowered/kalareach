@@ -62,8 +62,8 @@ impl fmt::Debug for WindowsSettings {
 /// in a row from `strings_at`, each a length (a little-endian `u32`) and that many bytes of text:
 /// the proxy server, the bypass list and the script address.
 ///
-/// A layout is held only for a version that the evidence run captured in the states it needs. A
-/// detection bit that the goldens do not show is `None`: detection is then unknown for the blob.
+/// A layout is held only for a version that captured states show, with the flags and offsets they
+/// show. A detection bit that no capture shows is `None`: detection is then unknown for the blob.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BlobLayout {
     /// The `u32` at the start of the blob.
@@ -74,7 +74,7 @@ struct BlobLayout {
     manual: u32,
     /// The flag bit of a script address.
     script: u32,
-    /// The flag bit of automatic discovery, where the goldens show it.
+    /// The flag bit of automatic discovery, where a capture shows it.
     detection: Option<u32>,
     /// Where the proxy server's length stands.
     strings_at: usize,
@@ -451,25 +451,15 @@ mod tests {
         }
     }
 
-    /// The layout of the connection settings blob as it is widely reported, written from what
-    /// others have published and not from a capture of any machine: a version, a counter, the
-    /// flags (manual `0x02`, script `0x04`, detection `0x08`) and then the proxy server, the bypass
-    /// list and the script address, each a length and its text. It stands in for a layout that the
-    /// evidence run's goldens will show, so that the precedence is tested for a recognised blob
-    /// while the build holds none.
-    const REPORTED_FROM_PUBLISHED_NOTES: BlobLayout = BlobLayout {
-        version: 0x46,
-        flags_at: 8,
-        manual: 0x02,
-        script: 0x04,
-        detection: Some(0x08),
-        strings_at: 12,
-    };
+    /// The layout the build holds.
+    const HELD: BlobLayout = LAYOUTS[0];
 
-    /// The same layout with no detection bit shown.
-    const REPORTED_WITHOUT_DETECTION: BlobLayout = BlobLayout {
-        detection: None,
-        ..REPORTED_FROM_PUBLISHED_NOTES
+    /// The held layout with a detection bit named, as no capture shows one: it stands in for the
+    /// layout that a capture of the discovery states would give, so that the note is tested for a
+    /// recognised blob whose layout names the bit.
+    const WITH_A_DETECTION_BIT: BlobLayout = BlobLayout {
+        detection: Some(0x08),
+        ..HELD
     };
 
     fn blob(version: u32, flags: u32, proxy: &str, bypass: &str, script: &str) -> Vec<u8> {
@@ -491,7 +481,7 @@ mod tests {
         }
     }
 
-    /// The route for the reported layout, which the build does not hold, as if it did.
+    /// The route for the given layout, whether or not the build holds it.
     fn route_recognising(settings: &WindowsSettings, layout: BlobLayout) -> Followed {
         interpret_with(settings, &[layout])
     }
@@ -895,8 +885,8 @@ mod tests {
             route(WindowsSettings::default()),
             Followed::Direct(..)
         ));
-        // The unrecognised kinds, each with the layout that the build would hold for the reported
-        // version, so that the reason it is not recognised is its own.
+        // The unrecognised kinds, each read against the held layout, so that the reason it is not
+        // recognised is its own.
         let overrun = {
             let mut bytes = blob(0x46, 0x01, "proxy.example.com:8080", "", "");
             // The proxy string's length now says more than the data holds.
@@ -917,16 +907,13 @@ mod tests {
         ] {
             let settings = with_blob(WindowsSettings::default(), bytes.clone());
             assert_eq!(
-                reason_recognising(&settings, REPORTED_FROM_PUBLISHED_NOTES),
+                reason_recognising(&settings, HELD),
                 Reason::Unreadable,
                 "{bytes:?}"
             );
             let named = with_blob(manual("proxy.example.com:8080"), bytes);
             assert!(
-                matches!(
-                    route_recognising(&named, REPORTED_FROM_PUBLISHED_NOTES),
-                    Followed::Through(..)
-                ),
+                matches!(route_recognising(&named, HELD), Followed::Through(..)),
                 "an unrecognised blob keeps the proxy the plain values name"
             );
         }
@@ -953,11 +940,10 @@ mod tests {
     }
 
     /// KR-REQ-10.02: a recognised blob adds its flags to the plain values and never removes what
-    /// they name. The layout is the reported one (written from published notes, not captured),
-    /// standing in for a layout that the goldens will show.
+    /// they name.
     #[test]
     fn a_recognised_blob_adds_its_flags_to_the_plain_values_and_removes_nothing() {
-        let layout = REPORTED_FROM_PUBLISHED_NOTES;
+        let layout = HELD;
         let go = |settings: WindowsSettings| route_recognising(&settings, layout);
 
         // The manual flag on, the plain values agreeing: the proxy.
@@ -1026,7 +1012,7 @@ mod tests {
     /// other, and an address that differs between two places.
     #[test]
     fn a_recognised_blob_that_disagrees_with_the_plain_values_is_a_conflict() {
-        let layout = REPORTED_FROM_PUBLISHED_NOTES;
+        let layout = HELD;
         let conflict = |settings: WindowsSettings| {
             assert_eq!(reason_recognising(&settings, layout), Reason::Conflict);
         };
@@ -1099,21 +1085,15 @@ mod tests {
             }))
             .bypass_list
         );
-        // Detection on in a recognised blob that shows its bit.
+        // Detection on in a recognised blob whose layout names its bit.
         let detecting = with_blob(WindowsSettings::default(), blob(0x46, 0x09, "", "", ""));
-        assert!(notes_of(route_recognising(&detecting, REPORTED_FROM_PUBLISHED_NOTES)).discovery);
+        assert!(notes_of(route_recognising(&detecting, WITH_A_DETECTION_BIT)).discovery);
         let not_detecting = with_blob(WindowsSettings::default(), blob(0x46, 0x01, "", "", ""));
-        assert!(
-            !notes_of(route_recognising(
-                &not_detecting,
-                REPORTED_FROM_PUBLISHED_NOTES
-            ))
-            .discovery
-        );
-        // A layout with no detection bit: the bit in the data is not read, and detection is
-        // unknown, so no note is shown.
-        assert!(!notes_of(route_recognising(&detecting, REPORTED_WITHOUT_DETECTION)).discovery);
-        // Without a recognised layout detection is unknown.
+        assert!(!notes_of(route_recognising(&not_detecting, WITH_A_DETECTION_BIT)).discovery);
+        // The held layout names no detection bit: the bit in the data is not read, and detection
+        // is unknown, so no note is shown.
+        assert!(!notes_of(route_recognising(&detecting, HELD)).discovery);
+        // The same through the layouts the build holds.
         assert!(
             !notes_of(route(with_blob(
                 manual("p:80"),
