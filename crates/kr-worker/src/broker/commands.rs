@@ -2971,9 +2971,9 @@ async fn continue_launch(
         });
     }
     // The hold on the file ends with the commit. It kept the file from being renamed, deleted or
-    // written between the hash and the program's creation; the program's image is the verdict from
-    // here, which never reads a path, and a program that updates itself in place while it runs
-    // must be able to.
+    // written from before the directory was opened and the file hashed until the program's
+    // creation; the program's image is the verdict from here, which never reads a path, and a
+    // program that updates itself in place while it runs must be able to.
     drop(
         backend
             .held_image
