@@ -1013,8 +1013,12 @@ mod tests {
             CanonicalValue::text("unsupported_build"),
         );
         assert!(
-            stated.to_typed::<WorkerReady>().is_err(),
-            "a class that is not one of the six is refused"
+            matches!(
+                stated.to_typed::<WorkerReady>(),
+                Err(kr_cbor::CborError::Deserialize { .. })
+            ),
+            "a class that is not one of the six is refused as a value the type does not take: {:?}",
+            stated.to_typed::<WorkerReady>().err()
         );
     }
 

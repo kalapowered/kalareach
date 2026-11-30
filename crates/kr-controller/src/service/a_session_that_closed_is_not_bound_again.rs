@@ -747,3 +747,67 @@ async fn a_session_is_held_by_its_worker_and_then_by_its_closure() {
         "a session nobody has heard of is not held"
     );
 }
+
+/// A worker that a recovery adopts has stated its peer check to the daemon that started it, and
+/// not to this one, so the adopted entry holds none and the doctor reads the worker as not known
+/// (Ok, never a pass and never a warning). The control is the entry that the worker's own report
+/// made, which holds the class the worker stated.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_adopted_worker_is_not_known_to_have_stated_a_peer_check() {
+    use kr_protocol::hostinfo::DoctorStatus;
+    use kr_protocol::worker::GatewayPeerCheck;
+
+    let world = Served::recorded().await;
+    // The control: the entry a worker's own report made states what it found.
+    let mut stated = world
+        .controller
+        .directory
+        .lock()
+        .await
+        .get(world.session_id)
+        .cloned()
+        .expect("the worker is in the directory");
+    stated.gateway_peer_check = Some(GatewayPeerCheck::Passed);
+    world.controller.directory.lock().await.insert(stated, None);
+    let line = world
+        .controller
+        .peer_check_line(true)
+        .await
+        .expect("a Windows host with a running session has a line");
+    assert_eq!(
+        line.detail(),
+        "The check a worker makes at its start passed in 1 of the running sessions"
+    );
+
+    // The daemon starts again and adopts the worker it finds running.
+    let answered = challenged(&world).await;
+    world.forget_the_worker().await;
+    adopt(&world, answered)
+        .await
+        .expect("a worker that is not closed is adopted");
+    let adopted = world
+        .controller
+        .directory
+        .lock()
+        .await
+        .get(world.session_id)
+        .cloned()
+        .expect("the adopted worker is in the directory");
+    assert_eq!(
+        adopted.gateway_peer_check, None,
+        "an adopted entry states no check"
+    );
+    let line = world
+        .controller
+        .peer_check_line(true)
+        .await
+        .expect("a Windows host with a running session has a line");
+    assert_eq!(line.status, DoctorStatus::Ok);
+    assert!(
+        line.detail()
+            .contains("is not known in 1 of the running sessions"),
+        "{}",
+        line.detail()
+    );
+    assert!(!line.detail().contains("passed"), "{}", line.detail());
+}
