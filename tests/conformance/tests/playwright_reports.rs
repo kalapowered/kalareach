@@ -3,8 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kr_conformance::js::{self, Case, Outcome, Report};
-use kr_conformance::plan::{Reading, Step};
+use kr_conformance::js::{Case, Outcome, Report};
 use kr_conformance::playwright;
 use serde_json::{Value, json};
 
@@ -13,12 +12,14 @@ use serde_json::{Value, json};
 const OUTCOMES: &str = "outcomes/e2e/outcomes.spec.ts";
 
 /// The reports the folder holds, as their files name them.
-const REPORTS: [&str; 5] = [
+const REPORTS: [&str; 7] = [
     "outcomes-merged",
     "outcomes-split",
     "stopped",
     "broken",
     "empty",
+    "timedout",
+    "limited",
 ];
 
 fn folder() -> PathBuf {
@@ -371,13 +372,26 @@ fn each_captured_report_names_its_tool_version_and_command_and_keeps_no_path() {
     assert_eq!(field("version"), "1.63.0");
     assert!(!field("node").is_empty() && !field("date").is_empty());
     for name in REPORTS {
-        assert!(
-            field(&format!("command {name}")).contains("--reporter=json"),
-            "{name}"
-        );
         let text =
             std::fs::read_to_string(folder().join(format!("{name}.json"))).expect("a report");
         let value: Value = serde_json::from_str(&text).expect("JSON");
+        // The command that the provenance gives is the command line that the report records, with
+        // the capture's folder as `${ROOT}`, and the folder it ran in.
+        let argv: Vec<&str> = value["config"]["argv"]
+            .as_array()
+            .expect("the command line the report records")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let command = format!("command {name}");
+        assert!(
+            provenance.lines().any(|line| line.starts_with(&format!(
+                "{command}: node {}, run in ${{ROOT}}",
+                argv[1..].join(" ")
+            ))),
+            "{name}: the provenance's command is not the report's own: {argv:?}"
+        );
+        assert!(field(&command).contains("--reporter=json"), "{name}");
         assert_eq!(value["config"]["version"], "1.63.0", "{name}");
         assert!(
             value["suites"].is_array() && value["errors"].is_array(),
@@ -817,8 +831,11 @@ fn a_report_that_is_missing_not_json_or_of_the_wrong_shape_is_refused() {
 /// with the `playwright` reading is run, and what it wrote to its output is read as Playwright's
 /// report: the cases of a report that ran, an error of a run that stopped (the step has failed and the
 /// cases still count), and a report that holds no test (no cases, and the step has failed).
+#[cfg(unix)]
 #[test]
 fn a_playwright_step_that_ran_is_read_from_the_file_it_wrote() {
+    use kr_conformance::js;
+    use kr_conformance::plan::{Reading, Step};
     let run = |name: &str| {
         let root = tempfile::tempdir().expect("a root");
         let canonical = std::fs::canonicalize(root.path()).expect("its path");
@@ -866,6 +883,11 @@ fn a_playwright_step_that_ran_is_read_from_the_file_it_wrote() {
     };
     let outcomes = run("outcomes-merged");
     assert_eq!((outcomes.exit, outcomes.error.as_ref()), (Some(0), None));
+    assert!(
+        outcomes.js.is_some(),
+        "the step's output was read as a report: {:?}",
+        outcomes.error
+    );
     let report = outcomes.js.expect("the step's report");
     assert_eq!(of(&report, OUTCOMES).len(), 28, "the cases of the run");
     let stopped = run("stopped");
@@ -889,4 +911,186 @@ fn a_playwright_step_that_ran_is_read_from_the_file_it_wrote() {
         empty.error
     );
     assert!(empty.js.is_none());
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
+/// top-level error with no message is still an error of the report, so that the step has failed.
+#[test]
+fn a_top_level_error_with_no_message_is_still_an_error_of_the_report() {
+    let result = parsed("broken", |report| {
+        let error = report["errors"][0].as_object_mut().expect("an error");
+        error.remove("message");
+    });
+    assert!(result.is_ok(), "{result:?}");
+    let report = result.expect("a report");
+    assert_eq!(report.errors.len(), 1);
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
+/// project whose name is empty, which a configuration with no project gives every test, is no
+/// project, so a record names none and its command selects none.
+#[test]
+fn an_empty_project_name_is_no_project() {
+    for name in ["stopped", "timedout", "limited"] {
+        let report = read(name);
+        assert!(!report.cases.is_empty(), "{name}");
+        assert!(
+            report.cases.iter().all(|case| case.project.is_none()),
+            "{name}"
+        );
+    }
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// that expects to be skipped and has no attempt at all was not run, and is not a declared skip.
+#[test]
+fn a_declared_skip_with_no_attempt_reads_not_run() {
+    let declared = |test: &Value| {
+        test["status"] == "skipped"
+            && test["expectedStatus"] == "skipped"
+            && test["results"]
+                .as_array()
+                .is_some_and(|attempts| !attempts.is_empty())
+    };
+    let result = edited("outcomes-merged", declared, |test| {
+        test["results"] = json!([]);
+    });
+    assert!(result.is_ok(), "{result:?}");
+    let report = result.expect("a report");
+    let count = |wanted: Outcome| {
+        report
+            .cases
+            .iter()
+            .filter(|case| case.outcome == wanted)
+            .count()
+    };
+    assert_eq!(count(Outcome::NotRun), 3, "two not run and the one edited");
+    assert_eq!(
+        count(Outcome::Ignored),
+        7,
+        "eight declared skips and one edited"
+    );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
+/// reason of a test that passed on a retry names the number of the attempt that passed.
+#[test]
+fn a_test_that_passed_on_a_retry_names_the_attempt_that_passed() {
+    let report = read("outcomes-merged");
+    let retries = group(&report, "retries", "one");
+    assert!(
+        text_of(retries[0]).contains("attempt 2"),
+        "{:?}",
+        retries[0].reason
+    );
+    assert!(
+        text_of(retries[1]).contains("attempt 3"),
+        "{:?}",
+        retries[1].reason
+    );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: an
+/// attempt that ran past its time is a failed attempt: a test that did so in every attempt reads
+/// failed, and one that did so and then passed reads passed with the flag and names the attempt.
+#[test]
+fn an_attempt_that_timed_out_is_a_failed_attempt_of_its_test() {
+    let report = read("timedout");
+    assert!(report.errors.is_empty());
+    let cases: Vec<&Case> = report.cases.iter().collect();
+    assert_eq!(
+        came_to(&cases),
+        [
+            ("runs past its time in every attempt", Outcome::Failed),
+            ("runs past its time once and then passes", Outcome::Passed)
+        ]
+    );
+    assert!(!cases[0].flaky && cases[1].flaky);
+    assert!(
+        text_of(cases[1]).contains("1 (timedOut)"),
+        "{:?}",
+        cases[1].reason
+    );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a run
+/// that stops at the failure limit that its command line sets reads the failed test as failed, the
+/// tests that never ran as not run with that said, and the stop as an error of the report.
+#[test]
+fn a_run_stopped_by_its_failure_limit_reads_its_unrun_tests_not_run() {
+    let report = read("limited");
+    let cases: Vec<&Case> = report.cases.iter().collect();
+    assert_eq!(
+        came_to(&cases),
+        [
+            ("fails first", Outcome::Failed),
+            ("would pass after the failure", Outcome::NotRun),
+            ("is in the file after the failure", Outcome::NotRun)
+        ]
+    );
+    assert!(
+        text_of(cases[1]).contains("did not run") && text_of(cases[2]).contains("did not run"),
+        "{:?} {:?}",
+        cases[1].reason,
+        cases[2].reason
+    );
+    assert_eq!(report.errors.len(), 1);
+    assert!(
+        report.errors[0].contains("stopped early"),
+        "{:?}",
+        report.errors
+    );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
+/// reason of a test declared to fail that came to its failure on a retry does not call the attempts
+/// before it failed ones, since it expected the failure and they passed.
+#[test]
+fn a_test_declared_to_fail_that_failed_on_a_retry_does_not_call_its_passes_failures() {
+    let result = edited("outcomes-merged", passed_on_a_retry, |test| {
+        test["expectedStatus"] = json!("failed");
+        test["results"] = json!([
+            {"retry": 0, "status": "passed"},
+            {"retry": 1, "status": "failed"}
+        ]);
+    });
+    assert!(result.is_ok(), "{result:?}");
+    let report = result.expect("a report");
+    let edited_case = report
+        .cases
+        .iter()
+        .find(|case| text_of(case).contains("1 (passed)"))
+        .expect("the edited test names its first attempt");
+    assert!(edited_case.flaky);
+    assert!(
+        !text_of(edited_case).contains("failed attempts"),
+        "{:?}",
+        edited_case.reason
+    );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// whose `results` is missing or is not a list, or whose attempt is not an object with a retry number
+/// and a status, is refused.
+#[test]
+fn a_test_without_results_or_with_results_of_the_wrong_type_is_refused() {
+    let damage: [(fn(&mut Value), &str); 4] = [
+        (
+            |test| {
+                test.as_object_mut().expect("a test").remove("results");
+            },
+            "results",
+        ),
+        (|test| test["results"] = json!("none"), "results"),
+        (|test| test["results"] = json!([3]), "attempt"),
+        (
+            |test| test["results"][0]["retry"] = json!("first"),
+            "attempt",
+        ),
+    ];
+    for (change, words) in damage {
+        let why = edited("outcomes-merged", passed_at_once, change)
+            .expect_err("a test without usable results is refused");
+        assert!(why.contains(words), "{words}: {why}");
+    }
 }
