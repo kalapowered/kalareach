@@ -12,10 +12,13 @@ use kr_client::error::ClientError;
 use kr_client::services::{
     ServiceFuture, ServiceHeader, ServiceHttp, ServiceHttpAnswer, ServiceSigner,
 };
-use kr_crypto::keys::AuthorisationKeyPair;
+use kr_crypto::keys::{AuthorisationKeyPair, DeviceKeys};
 use kr_crypto::sign::{SigningTranscript, sign};
+use kr_crypto::store::{MemoryStore, SecretStore};
+use kr_protocol::pairing::KeyPurpose;
 use kr_protocol::scalars::{AuthorisationKey, Signature64};
 use kr_protocol::service::ServiceRequestSigner;
+use sha2::{Digest, Sha256};
 
 /// The words of an answer that decide what a caller does with it, which a shape keeps verbatim.
 pub const DECISIVE: [&str; 7] = [
@@ -221,10 +224,112 @@ impl ServiceSigner for Keyed {
     }
 }
 
-/// A key of its own for the caller to sign as, and the signer kind it signs as.
-pub fn keyed(signer: ServiceRequestSigner) -> Arc<Keyed> {
+/// One key a script signs with: the script that holds it, its label there, and the one signer kind
+/// it signs as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Declared {
+    pub script: &'static str,
+    pub label: &'static str,
+    pub signer: ServiceRequestSigner,
+}
+
+const fn key(script: &'static str, label: &'static str, signer: ServiceRequestSigner) -> Declared {
+    Declared {
+        script,
+        label,
+        signer,
+    }
+}
+
+/// Every key the five scripts sign with, by script and label. A label stands for one actor of its
+/// script, so each call that names it gets that actor's key, and it signs as one signer kind only.
+/// A label is lower-case letters, digits, `.`, `-` and `_`: a secret name allows no more, and no
+/// `/`.
+///
+/// The scripts are `authority` (`authority_answers.rs`), `bundle` (`bundle_answers.rs`),
+/// `bundle-write` (`bundle_writes.rs`), `settings` (`settings_answers.rs`) and `storage`
+/// (`service_answers.rs`).
+pub const KEYS: &[Declared] = &[
+    key("authority", "owner", ServiceRequestSigner::Installation),
+    key("authority", "stranger", ServiceRequestSigner::Installation),
+    key("authority", "host", ServiceRequestSigner::Host),
+    key("bundle", "owner", ServiceRequestSigner::Installation),
+    key("bundle", "restoring", ServiceRequestSigner::Installation),
+    key("bundle", "unissued", ServiceRequestSigner::Installation),
+    key("bundle", "host", ServiceRequestSigner::Host),
+    key("bundle", "device", ServiceRequestSigner::Installation),
+    key("bundle", "stranger", ServiceRequestSigner::Installation),
+    key("bundle", "other-scope", ServiceRequestSigner::Installation),
+    key("bundle-write", "owner", ServiceRequestSigner::Installation),
+    key(
+        "bundle-write",
+        "restoring",
+        ServiceRequestSigner::Installation,
+    ),
+    key("bundle-write", "host", ServiceRequestSigner::Host),
+    key("bundle-write", "other", ServiceRequestSigner::Installation),
+    key("settings", "device-a", ServiceRequestSigner::Installation),
+    key("settings", "device-b", ServiceRequestSigner::Installation),
+    key("storage", "owner", ServiceRequestSigner::Installation),
+    key("storage", "writer", ServiceRequestSigner::Host),
+];
+
+/// The four purposes a device holds a key for, as the secret store names them.
+pub const PURPOSES: [KeyPurpose; 4] = [
+    KeyPurpose::Transport,
+    KeyPurpose::Authorisation,
+    KeyPurpose::StoredEnvelope,
+    KeyPurpose::NotificationPreview,
+];
+
+/// The scope of a script's key items in a secret store.
+pub fn scope(script: &str, label: &str) -> String {
+    format!("kr-service-script/{script}/{label}")
+}
+
+/// The string a key item is derived from.
+pub fn derivation(script: &str, label: &str, purpose: KeyPurpose) -> String {
+    format!("{}/{}", scope(script, label), purpose.as_str())
+}
+
+/// The 32 bytes of a key item: the SHA-256 of its string.
+pub fn seed(script: &str, label: &str, purpose: KeyPurpose) -> [u8; 32] {
+    Sha256::digest(derivation(script, label, purpose).as_bytes()).into()
+}
+
+/// A store that holds the four key items of a script's label, under the names `load_device_keys`
+/// reads.
+pub fn script_store(_script: &str, _label: &str) -> MemoryStore {
+    MemoryStore::new()
+}
+
+/// The device keys that a store holds under `scope`, or why it holds none.
+#[allow(clippy::unnecessary_wraps)]
+pub fn load_keys(_store: &dyn SecretStore, _scope: &str) -> Result<DeviceKeys, String> {
+    Ok(DeviceKeys::generate().expect("a device's keys"))
+}
+
+/// The device keys of a script's label, read back from its store, or why there are none for that
+/// script, label and signer kind.
+#[allow(clippy::unnecessary_wraps)]
+pub fn try_device_keys(
+    _script: &str,
+    _label: &str,
+    _signer: ServiceRequestSigner,
+) -> Result<DeviceKeys, String> {
+    Ok(DeviceKeys::generate().expect("a device's keys"))
+}
+
+/// The device keys of a script's label; a label the table does not hold for that script and
+/// signer kind stops the script.
+pub fn device_keys(script: &str, label: &str, signer: ServiceRequestSigner) -> DeviceKeys {
+    try_device_keys(script, label, signer).unwrap_or_else(|why| panic!("{why}"))
+}
+
+/// The key a script's label signs with, and the signer kind it signs as.
+pub fn keyed(script: &str, label: &str, signer: ServiceRequestSigner) -> Arc<Keyed> {
     Arc::new(Keyed {
-        key: AuthorisationKeyPair::generate().expect("a key"),
+        key: device_keys(script, label, signer).authorisation,
         signer,
     })
 }

@@ -66,6 +66,12 @@ use recording::{
 
 const FIXTURE: &str = include_str!("../../../fixtures/service/settings-answers.json");
 
+/// This script's name in the table of the keys the scripts sign with.
+const SCRIPT: &str = "settings";
+
+/// The labels of the script's two devices, in the table of the keys the scripts sign with.
+const DEVICES: [&str; 2] = ["device-a", "device-b"];
+
 fn now_ms() -> u64 {
     u64::try_from(
         std::time::SystemTime::now()
@@ -94,8 +100,8 @@ struct Device {
 }
 
 impl Device {
-    fn on(http: &Arc<dyn ServiceHttp>, origin: &GatewayOrigin) -> Self {
-        let keys = DeviceKeys::generate().expect("a device's keys");
+    fn on(http: &Arc<dyn ServiceHttp>, origin: &GatewayOrigin, label: &str) -> Self {
+        let keys = recording::device_keys(SCRIPT, label, ServiceRequestSigner::Installation);
         let signer = Arc::new(recording::Keyed {
             key: keys.authorisation.clone(),
             signer: ServiceRequestSigner::Installation,
@@ -286,8 +292,8 @@ async fn run_the_script(
     journal: &Journal,
     spent: Spent<'_>,
 ) {
-    let a = Device::on(http, origin);
-    let b = Device::on(http, origin);
+    let a = Device::on(http, origin, DEVICES[0]);
+    let b = Device::on(http, origin, DEVICES[1]);
 
     // A device's own collection: one object, and the namespace of the device that signs.
     let object = identity();

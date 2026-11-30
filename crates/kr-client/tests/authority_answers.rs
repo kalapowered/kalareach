@@ -52,6 +52,9 @@ use recording::{
 
 const FIXTURE: &str = include_str!("../../../fixtures/service/authority-answers.json");
 
+/// This script's name in the table of the keys the scripts sign with.
+const SCRIPT: &str = "authority";
+
 /// A fixed identifier, so a recording and a replay of it name the same requests.
 fn fixed(byte: u8) -> Uuid {
     Uuid::from_bytes([byte; 16])
@@ -231,9 +234,9 @@ fn key_text<T: serde::Serialize>(key: &T) -> String {
 /// `journal`. Whatever a step expects it does not assert: what each answer was is the record's to
 /// say, and the stand-in is held to it afterwards.
 async fn run_the_script(service: &Arc<dyn ServiceHttp>, origin: &GatewayOrigin, journal: &Journal) {
-    let owner = keyed(ServiceRequestSigner::Installation);
-    let second = keyed(ServiceRequestSigner::Installation);
-    let host = keyed(ServiceRequestSigner::Host);
+    let owner = keyed(SCRIPT, "owner", ServiceRequestSigner::Installation);
+    let second = keyed(SCRIPT, "stranger", ServiceRequestSigner::Installation);
+    let host = keyed(SCRIPT, "host", ServiceRequestSigner::Host);
     let host_device = device(0x01);
     for held in [&host, &owner, &second] {
         journal.name(written(held));

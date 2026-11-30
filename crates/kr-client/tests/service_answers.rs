@@ -67,12 +67,16 @@ use kr_service_stand_in::{ServiceWeb, TOKEN};
 
 mod recording;
 
+use recording::device_keys;
 use recording::{
     Journal, Keyed, Recording, Replaying, debug, decoded, differences, held_exchanges,
     held_outcomes, keyed, recorded, written,
 };
 
 const FIXTURE: &str = include_str!("../../../fixtures/service/storage-answers.json");
+
+/// This script's name in the table of the keys the scripts sign with.
+const SCRIPT: &str = "storage";
 
 /// An account token, as a source hands it over.
 #[derive(Debug)]
@@ -160,8 +164,8 @@ async fn run_the_script(
     account_token: &str,
     journal: &Journal,
 ) {
-    let owner = keyed(ServiceRequestSigner::Installation);
-    let writer = keyed(ServiceRequestSigner::Host);
+    let owner = keyed(SCRIPT, "owner", ServiceRequestSigner::Installation);
+    let writer = keyed(SCRIPT, "writer", ServiceRequestSigner::Host);
     journal.name(written(&owner));
     journal.name(written(&writer));
     let storage = |signer: &Arc<Keyed>, token: &str| {
@@ -311,8 +315,10 @@ async fn run_the_script(
     }
 
     // The manifest.
-    let device = StoredEnvelopeKeyPair::generate().expect("a device key");
-    let sender = StoredEnvelopeKeyPair::generate().expect("a producer key");
+    // The recipient is the owner's device and the producer is the host that writes: each seals and
+    // opens with the stored-envelope key of its own label.
+    let device = device_keys(SCRIPT, "owner", ServiceRequestSigner::Installation).stored_envelope;
+    let sender = device_keys(SCRIPT, "writer", ServiceRequestSigner::Host).stored_envelope;
     let sealed = |generation: u64, plaintext: &[u8]| {
         let sealed = publication(&writer, &sender, &device, archive, generation, plaintext);
         journal.name(

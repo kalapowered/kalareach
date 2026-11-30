@@ -52,6 +52,9 @@ use recording::{
 
 const FIXTURE: &str = include_str!("../../../fixtures/service/bundle-write-answers.json");
 
+/// This script's name in the table of the keys the scripts sign with.
+const SCRIPT: &str = "bundle-write";
+
 /// The token the stand-in issues for the owner's account, for the write scope.
 const WRITE_TOKEN: &str = "the-owner-write-token";
 /// The token the stand-in issues to a device that may only read.
@@ -151,11 +154,16 @@ async fn run_the_script(
         service_origin: origin.as_str().to_owned(),
         bundle_locator: locator,
     });
-    let client = |signer: ServiceRequestSigner, token: &str, scope: &'static str| {
-        ManagedSyncService::new(origin.clone(), Arc::clone(service), keyed(signer) as _)
-            .presenting(Arc::new(Bearer(token.to_owned())), scope)
+    let client = |label: &str, signer: ServiceRequestSigner, token: &str, scope: &'static str| {
+        ManagedSyncService::new(
+            origin.clone(),
+            Arc::clone(service),
+            keyed(SCRIPT, label, signer) as _,
+        )
+        .presenting(Arc::new(Bearer(token.to_owned())), scope)
     };
     let owner = client(
+        "owner",
         ServiceRequestSigner::Installation,
         &tokens.write,
         BACKUP_WRITE_SCOPE,
@@ -196,6 +204,7 @@ async fn run_the_script(
 
     journal.step("write with the restore token");
     let answer = client(
+        "restoring",
         ServiceRequestSigner::Installation,
         &tokens.restore,
         BACKUP_RESTORE_SCOPE,
@@ -206,6 +215,7 @@ async fn run_the_script(
 
     journal.step("write signed by a host's key");
     let answer = client(
+        "host",
         ServiceRequestSigner::Host,
         &tokens.write,
         BACKUP_WRITE_SCOPE,
@@ -333,9 +343,12 @@ async fn an_account_with_no_allowance_is_refused_the_write() {
         bundle_locator: fresh_locator().expect("a locator"),
     });
     let http: Arc<dyn ServiceHttp> = Arc::clone(&web) as _;
-    let owner =
-        ManagedSyncService::new(origin, http, keyed(ServiceRequestSigner::Installation) as _)
-            .presenting(Arc::new(Bearer(WRITE_TOKEN.to_owned())), BACKUP_WRITE_SCOPE);
+    let owner = ManagedSyncService::new(
+        origin,
+        http,
+        keyed(SCRIPT, "owner", ServiceRequestSigner::Installation) as _,
+    )
+    .presenting(Arc::new(Bearer(WRITE_TOKEN.to_owned())), BACKUP_WRITE_SCOPE);
     let identity = || kr_transport::random::fresh_uuid_v4().expect("an identity");
 
     web.refuse_bundle_writes(true);
@@ -369,17 +382,17 @@ async fn an_account_that_does_not_own_the_bundle_is_told_it_is_not_there() {
         bundle_locator: fresh_locator().expect("a locator"),
     });
     let http: Arc<dyn ServiceHttp> = Arc::clone(&web) as _;
-    let service = |token: &str| {
+    let service = |label: &str, token: &str| {
         ManagedSyncService::new(
             origin.clone(),
             Arc::clone(&http),
-            keyed(ServiceRequestSigner::Installation) as _,
+            keyed(SCRIPT, label, ServiceRequestSigner::Installation) as _,
         )
         .presenting(Arc::new(Bearer(token.to_owned())), BACKUP_WRITE_SCOPE)
     };
     let identity = || kr_transport::random::fresh_uuid_v4().expect("an identity");
-    let owner = service(WRITE_TOKEN);
-    let other = service(OTHER_TOKEN);
+    let owner = service("owner", WRITE_TOKEN);
+    let other = service("other", OTHER_TOKEN);
 
     assert!(matches!(
         owner

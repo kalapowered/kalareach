@@ -56,6 +56,9 @@ use recording::{
 
 const FIXTURE: &str = include_str!("../../../fixtures/service/bundle-answers.json");
 
+/// This script's name in the table of the keys the scripts sign with.
+const SCRIPT: &str = "bundle";
+
 /// The token the stand-in issues for the owner's account, for the scope in hand.
 const WRITE_TOKEN: &str = "the-owner-write-token";
 /// The token the stand-in issues to a device restoring from the kit.
@@ -134,11 +137,16 @@ async fn run_the_read_script(
     };
     let collection = bundle_collection(&context);
     let written = stream(2048);
-    let client = |signer: ServiceRequestSigner, token: &str, scope: &'static str| {
-        ManagedSyncService::new(origin.clone(), Arc::clone(service), keyed(signer) as _)
-            .presenting(Arc::new(Bearer(token.to_owned())), scope)
+    let client = |label: &str, signer: ServiceRequestSigner, token: &str, scope: &'static str| {
+        ManagedSyncService::new(
+            origin.clone(),
+            Arc::clone(service),
+            keyed(SCRIPT, label, signer) as _,
+        )
+        .presenting(Arc::new(Bearer(token.to_owned())), scope)
     };
     let owner = client(
+        "owner",
         ServiceRequestSigner::Installation,
         &tokens.write,
         BACKUP_WRITE_SCOPE,
@@ -146,6 +154,7 @@ async fn run_the_read_script(
 
     journal.step("read a locator nobody has written, with the restore token");
     let read = client(
+        "restoring",
         ServiceRequestSigner::Installation,
         &tokens.restore,
         BACKUP_RESTORE_SCOPE,
@@ -175,6 +184,7 @@ async fn run_the_read_script(
 
     journal.step("read the bundle with a token the service did not issue");
     let answer = client(
+        "unissued",
         ServiceRequestSigner::Installation,
         "not-a-token-this-service-issued",
         BACKUP_RESTORE_SCOPE,
@@ -185,6 +195,7 @@ async fn run_the_read_script(
 
     journal.step("read the bundle signed by a host's key");
     let answer = client(
+        "host",
         ServiceRequestSigner::Host,
         &tokens.restore,
         BACKUP_RESTORE_SCOPE,
@@ -323,7 +334,7 @@ async fn run_the_exchange_script(
     restore_token: &str,
     journal: &Journal,
 ) {
-    let device = keyed(ServiceRequestSigner::Installation);
+    let device = keyed(SCRIPT, "device", ServiceRequestSigner::Installation);
     journal.name(written(&device));
     let client = |token: &str, scope: &'static str| {
         ManagedSyncService::new(
@@ -632,20 +643,20 @@ async fn another_accounts_token_is_told_what_an_absent_collection_is_told() {
         bundle_locator: locator,
     });
     let http: Arc<dyn ServiceHttp> = Arc::clone(&web) as _;
-    let read = |token: &str| {
+    let read = |label: &str, token: &str| {
         ManagedSyncService::new(
             origin.clone(),
             Arc::clone(&http),
-            keyed(ServiceRequestSigner::Installation) as _,
+            keyed(SCRIPT, label, ServiceRequestSigner::Installation) as _,
         )
         .presenting(Arc::new(Bearer(token.to_owned())), BACKUP_WRITE_SCOPE)
     };
     assert!(matches!(
-        read(WRITE_TOKEN).fetch(&collection).await,
+        read("owner", WRITE_TOKEN).fetch(&collection).await,
         Ok(SyncFetched::Held { .. })
     ));
-    let stranger = read("a-stranger").fetch(&collection).await;
-    let nobody = read("not-a-token-this-service-issued")
+    let stranger = read("stranger", "a-stranger").fetch(&collection).await;
+    let nobody = read("unissued", "not-a-token-this-service-issued")
         .fetch(&collection)
         .await;
     assert_eq!(
@@ -655,18 +666,25 @@ async fn another_accounts_token_is_told_what_an_absent_collection_is_told() {
     );
     assert!(stranger.is_err());
     // A token the account holds without a scope a read is answered for proves nothing.
-    let other_scope = read("a-token-for-another-scope").fetch(&collection).await;
+    let other_scope = read("other-scope", "a-token-for-another-scope")
+        .fetch(&collection)
+        .await;
     assert_eq!(format!("{other_scope:?}"), format!("{nobody:?}"));
     // A write, a status query and a fence of the owner's locator are turned away the same way.
     let at = now_ms();
     assert_eq!(
-        write_status_and_fence(&read("a-stranger"), &collection, at).await,
-        write_status_and_fence(&read("not-a-token-this-service-issued"), &collection, at).await,
+        write_status_and_fence(&read("stranger", "a-stranger"), &collection, at).await,
+        write_status_and_fence(
+            &read("unissued", "not-a-token-this-service-issued"),
+            &collection,
+            at
+        )
+        .await,
         "a token of another account is answered as no token is"
     );
     // Nor does one that has expired.
     web.expire_token(WRITE_TOKEN);
-    let expired = read(WRITE_TOKEN).fetch(&collection).await;
+    let expired = read("owner", WRITE_TOKEN).fetch(&collection).await;
     assert_eq!(format!("{expired:?}"), format!("{nobody:?}"));
 }
 
@@ -690,7 +708,7 @@ async fn a_collection_put_back_names_its_history_with_or_without_the_bundle() {
         let client = ManagedSyncService::new(
             origin.clone(),
             Arc::clone(&http),
-            keyed(ServiceRequestSigner::Installation) as _,
+            keyed(SCRIPT, "restoring", ServiceRequestSigner::Installation) as _,
         )
         .presenting(
             Arc::new(Bearer(RESTORE_TOKEN.to_owned())),
