@@ -2992,6 +2992,39 @@ fn stamp_events(journal: &Path, table: &str) {
         .expect("the rows take their columns");
 }
 
+/// Where the attention store has read one source of a session's journal to, through a connection
+/// that writes nothing: `None` when the store holds no position for the source.
+fn store_position_of(store: &Path, session_id: SessionId, source: &str) -> Option<u64> {
+    let connection =
+        rusqlite::Connection::open_with_flags(store, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("opens the attention store");
+    match connection.query_row(
+        "SELECT sequence FROM attention_consumed WHERE origin = ?1 AND source = ?2",
+        rusqlite::params![session_id.to_string(), source],
+        |row| row.get::<_, i64>(0),
+    ) {
+        Ok(sequence) => Some(u64::try_from(sequence).expect("a position that is not negative")),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(error) => panic!("the attention store is read: {error}"),
+    }
+}
+
+/// The sequence of the last row of a session's question feed, through a connection that writes
+/// nothing.
+fn question_feed_head(journal: &Path) -> u64 {
+    let connection =
+        rusqlite::Connection::open_with_flags(journal, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("opens the session's journal");
+    let head: i64 = connection
+        .query_row(
+            "SELECT COALESCE(MAX(sequence), 0) FROM question_events",
+            [],
+            |row| row.get(0),
+        )
+        .expect("reads the head of the question feed");
+    u64::try_from(head).expect("a head that is not negative")
+}
+
 /// Asks a question in a session's journal as a worker of this release does, through the question
 /// ledger that lives in the journal's own file, and returns what it asked.
 fn ask_in_the_journal(journal: &Path, session_id: SessionId) -> String {
@@ -5731,6 +5764,121 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
         "{inbox:?}"
     );
 
+    host.close(&updated.kr_before(), &updated.display);
+    host.worker_ended(&updated.worker).await;
+}
+
+/// KR-REQ-26.10, KR-REQ-26.08, KR-REQ-23.45: a rollback to the release before leaves a question
+/// that a worker of this release wrote while no daemon ran to the release before to read. The
+/// question is asked, and the host events and the evidence columns of both tables are written,
+/// after this release's daemon stopped and while the session's worker still runs, so that daemon
+/// never read the row: the attention store holds no position for the session's question feed.
+/// The worker then ends, the stores go back to the versions the release before reads, the
+/// rollback goes on with no daemon to hand over, and the release before's daemon starts. It reads
+/// the session's journal to its end with no gap, and the store's position for the question feed
+/// stands at the feed's head: only the release before can have moved it there.
+///
+/// The case does not show the words of the question: its session ended, and the question of a
+/// session that ended is ended with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_release_before_reads_a_question_this_release_wrote_while_no_daemon_ran() {
+    use kr_protocol::attention::AttentionRule;
+
+    let mut updated = Updated::new().await;
+
+    // A session of this release, live, and its journal.
+    let (_, session_now) = updated.host.new_session(&updated.kr_now());
+    let worker_now = updated.host.worker_process(session_now);
+    let environment = updated.host.tree.environment();
+    let journal = environment.journal_database(session_now);
+    let store = environment.state_dir().join("attention.sqlite3");
+    let endpoint = environment.controller_endpoint().expect("an endpoint");
+
+    // No daemon runs, and the session's worker does. The question, the host events and the two
+    // columns of both tables go into the journal through connections of the test's own.
+    assert!(
+        updated.host.stop_the_daemon().await,
+        "no daemon serves the host"
+    );
+    assert_eq!(
+        kr_ipc::identity::process_state(&worker_now),
+        kr_ipc::identity::ProcessState::Running,
+        "the session's worker runs while no daemon does"
+    );
+    ask_in_the_journal(&journal, session_now);
+    insert_host_events(&journal, &rows_this_release_records_of_a_session_s_work());
+    stamp_events(&journal, "host_events");
+    stamp_events(&journal, "question_events");
+    let head = question_feed_head(&journal);
+    assert!(head > 0, "the question is in the feed");
+    assert_eq!(
+        store_position_of(&store, session_now, "questions"),
+        None,
+        "the store holds no position for the question feed: the daemon of this release never read \
+         the question at sequence {head}"
+    );
+
+    // The worker ends with no daemon to hear of it, the stores go back, the rollback goes on, and
+    // the release before's daemon starts.
+    end_program(&worker_now);
+    updated.host.worker_ended(&worker_now).await;
+    updated.puts_the_stores_back_for_the_release_before();
+    let (output, said) = updated.host.kr_json(&["host", "rollback", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "kr host rollback with no daemon: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        updated.host.store.current().expect("reads"),
+        Some(updated.one.name().clone()),
+        "the rollback switched to the release before"
+    );
+    let controller = updated.host.store.stable(Program::Controller);
+    updated.host.start_daemon(&controller).await;
+    let host = &updated.host;
+    assert_eq!(
+        host.daemon_build().await,
+        format!("kr-controller/{}", updated.one.name()),
+        "the daemon is the release before's"
+    );
+
+    // The release before's daemon ends its pass over the journal: it lists what the host events
+    // hold, or it notes a gap. A gap means it could not read what this release wrote.
+    let raised = |inbox: &kr_protocol::attention::AttentionReadResult, rule: AttentionRule| {
+        inbox.items.iter().any(|item| item.rule == rule)
+    };
+    let last_read = std::cell::RefCell::new(String::from("no inbox could be read"));
+    let inbox = until_seeing(
+        "the daemon of the release before to end its pass over the journal this release wrote",
+        || last_read.borrow().clone(),
+        || async {
+            let read = read_inbox_here(&endpoint, session_now).await;
+            *last_read.borrow_mut() = format!("{read:?}");
+            let inbox = read?;
+            ((raised(&inbox, AttentionRule::ReviewReady)
+                && raised(&inbox, AttentionRule::CommandFailed))
+                || !inbox.gaps.is_empty())
+            .then_some(inbox)
+        },
+    )
+    .await;
+    assert!(
+        inbox.gaps.is_empty(),
+        "the release before read the whole journal of the session: {inbox:?}"
+    );
+    assert_eq!(
+        store_position_of(&store, session_now, "questions"),
+        Some(head),
+        "the release before read the question this release wrote: {inbox:?}"
+    );
+    assert!(
+        !raised(&inbox, AttentionRule::PendingInput),
+        "the question of a session that ended is ended: {inbox:?}"
+    );
+
+    updated.the_worker_is_as_it_was().await;
     host.close(&updated.kr_before(), &updated.display);
     host.worker_ended(&updated.worker).await;
 }
