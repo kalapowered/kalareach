@@ -525,6 +525,30 @@ pub fn session_of(pid: u32) -> ProcessSetReading {
     platform::session_of(pid)
 }
 
+/// Asks the kernel which session a process is in, with `getsid`, which opens no entry of the
+/// process.
+///
+/// [`session_of`] reads the process's own entry, and a read of an entry is a read about that
+/// process: [`processes_read_during`] counts it. This call reads nothing about the process, since
+/// the kernel answers from its own table. A walk that must not read about a process before it
+/// knows the process is in its tree asks this first, and reads the entry only of a process that
+/// answers with the session it walks. What this costs follows the number of the processes asked
+/// about, one call each, and no entry is opened.
+///
+/// The answers are the three of [`ProcessSetReading`], as [`session_of`] gives them: the kernel's
+/// `0` reads as [`ProcessSetReading::OutsideNamespace`], and a process that is gone, one the kernel
+/// refuses, a number of `0` (which `getsid` takes to mean the caller) and a number above the range
+/// of a process number read as [`ProcessSetReading::Unreadable`]. The answer is a snapshot, as
+/// [`session_of`]'s is: the process can leave the session, or end and pass its number to another
+/// process, at any time after the call.
+///
+/// Only Linux and Android have a caller that asks this, and no other platform has this function.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[must_use]
+pub fn session_by_call(pid: u32) -> ProcessSetReading {
+    crate::own_numbers::session_by_call(pid)
+}
+
 /// A process's identity together with the facts that tie it to a session, read from one reading.
 ///
 /// A process identifier is a hint. A list of the processes on a terminal, in a group or below a

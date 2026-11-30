@@ -6,7 +6,8 @@
 //! and the safe wrappers of these calls make a process number from the answer without checking it,
 //! so that a `0` is undefined behaviour in a release build. The three calls are made here,
 //! directly, and every answer is classified by the one range check of [`crate::identity`]
-//! ([`ProcessSetReading`]).
+//! ([`ProcessSetReading`]). On Linux and Android the session of another process is asked here too,
+//! by the same call as the caller's own, for a caller that must not open the process's entry.
 //!
 //! This module reads numbers and sends nothing. [`Own::read`] reads every field once and stores
 //! nothing: a later call reads again. A number is a snapshot of what the kernel answered, not
@@ -174,6 +175,35 @@ fn raw_session() -> i32 {
 fn raw_group_of(pid: i32) -> i32 {
     // SAFETY: `getpgid` takes a number and no pointer, and only reads.
     unsafe { libc::getpgid(pid) }
+}
+
+/// The session of the process `pid`, above `0`: the raw answer of `getsid`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn raw_session_of(pid: i32) -> i32 {
+    // SAFETY: `getsid` takes a number and no pointer, and only reads.
+    unsafe { libc::getsid(pid) }
+}
+
+/// The session of the process `pid`, asked of the kernel with `getsid`, which opens no entry of
+/// the process.
+///
+/// The kernel's `0` is a session outside this process namespace, and a failed call (`-1`, for a
+/// process that is gone or one the kernel refuses) is no session. A `pid` of `0` is never asked:
+/// `getsid(0)` names the caller, so it would answer with the caller's own session for a number
+/// that names no process. A `pid` above the range of a signed number names no process either. Both
+/// read as unreadable without a call.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn session_by_call(pid: u32) -> ProcessSetReading {
+    session_by_call_with(pid, raw_session_of)
+}
+
+/// [`session_by_call`] with the call put in by the caller.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn session_by_call_with(pid: u32, ask: impl FnOnce(i32) -> i32) -> ProcessSetReading {
+    match i32::try_from(pid) {
+        Ok(pid) if pid > 0 => own_read(ask(pid)),
+        _ => ProcessSetReading::Unreadable,
+    }
 }
 
 #[cfg(test)]
@@ -422,5 +452,42 @@ mod tests {
             },
             "a parent number that changed"
         );
+    }
+
+    /// The session of another process is asked only for a number that names a process: a number of
+    /// `0` would make `getsid` answer with the caller's own session, and one above the signed
+    /// maximum is no process number. Neither is asked, and both are unreadable; the maximum itself
+    /// is asked for.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_session_is_asked_only_for_a_number_that_names_a_process() {
+        for number in [0, i32::MAX.cast_unsigned() + 1, u32::MAX] {
+            let calls = Cell::new(0_u32);
+            let reading = session_by_call_with(number, |_| {
+                calls.set(calls.get() + 1);
+                18
+            });
+            assert_eq!(said(reading), Said::Unreadable, "the number {number}");
+            assert_eq!(calls.get(), 0, "no call is made for {number}");
+        }
+        let asked = Cell::new(0_i32);
+        let reading = session_by_call_with(i32::MAX.cast_unsigned(), |pid| {
+            asked.set(pid);
+            18
+        });
+        assert_eq!(said(reading), Said::Number(18));
+        assert_eq!(asked.get(), i32::MAX, "the call is made with the maximum");
+    }
+
+    /// The kernel's answer about the session of another process is classified as any other: its
+    /// `0` is outside the namespace and a failed call is no session.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn the_raw_session_of_another_process_is_classified_as_any_other() {
+        let session = |raw: i32| said(session_by_call_with(5, |_| raw));
+        assert_eq!(session(0), Said::OutsideNamespace);
+        assert_eq!(session(-1), Said::Unreadable);
+        assert_eq!(session(i32::MIN), Said::Unreadable);
+        assert_eq!(session(7), Said::Number(7));
     }
 }

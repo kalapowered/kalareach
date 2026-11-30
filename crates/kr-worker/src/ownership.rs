@@ -2362,11 +2362,13 @@ pub fn boundary_after_placement(
 
 /// Whether the process `pid` is in the session whose leader is `session`.
 ///
-/// A session that lies outside this process's namespace has no number here, so a process in one is
-/// in no session this can name.
+/// The kernel is asked, and no entry of the process is opened: the walk asks this of every child
+/// of the worker, those in other sessions included, and reads about no process that is not in the
+/// session. A session that lies outside this process's namespace has no number here, so a process
+/// in one is in no session this can name.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn in_session(pid: u32, session: u32) -> bool {
-    kr_ipc::identity::session_of(pid).number() == Some(session)
+    kr_ipc::identity::session_by_call(pid).number() == Some(session)
 }
 
 /// Makes this worker the parent of every process of its session whose own parent exits, where the

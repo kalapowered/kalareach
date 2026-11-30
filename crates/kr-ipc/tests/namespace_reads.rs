@@ -13,9 +13,9 @@
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use kr_ipc::identity::session_of;
 use kr_ipc::identity::{ProcessSetReading, process_group_of, process_lineage};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use kr_ipc::identity::{processes_read_during, session_by_call, session_of};
 
 #[test]
 fn the_group_is_the_one_the_lineage_reading_names() {
@@ -80,6 +80,30 @@ fn a_process_that_has_gone_is_in_no_group_and_no_session_that_can_be_read() {
     assert!(
         matches!(session_of(pid), ProcessSetReading::Unreadable),
         "nothing holds {pid}"
+    );
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    assert!(
+        matches!(session_by_call(pid), ProcessSetReading::Unreadable),
+        "nothing holds {pid}"
+    );
+}
+
+/// The session that the kernel is asked for is the one the entry names, and asking opens no entry:
+/// the entry read of the same process is counted and the call is not. A number of `0` is no
+/// process, so it is not asked: `getsid(0)` would give the session of the caller.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn the_session_asked_of_the_kernel_is_the_entrys_and_reads_no_entry() {
+    let own = std::process::id();
+    let named = session_of(own).number();
+    let (asked, read) = processes_read_during(|| session_by_call(own));
+    assert_eq!(asked.number(), named, "the kernel and the entry agree");
+    assert!(read.is_empty(), "no entry was opened: {read:?}");
+    let (_, read) = processes_read_during(|| session_of(own));
+    assert_eq!(read, [own], "the control: the entry read is counted");
+    assert!(
+        matches!(session_by_call(0), ProcessSetReading::Unreadable),
+        "a number of 0 names the caller to `getsid`, so it is not asked"
     );
 }
 
@@ -166,6 +190,10 @@ fn a_group_and_a_session_outside_the_namespace_are_outside_the_namespace() {
     assert!(
         matches!(session_of(1), ProcessSetReading::OutsideNamespace),
         "the kernel's 0 is outside this namespace, not a session and not unreadable"
+    );
+    assert!(
+        matches!(session_by_call(1), ProcessSetReading::OutsideNamespace),
+        "the kernel's 0 is outside this namespace, however it is asked"
     );
     let own = process_group_of(std::process::id())
         .number()
