@@ -664,6 +664,19 @@ fn a_test_word_is_playwrights_subcommand_only_after_playwright_or_its_cli() {
         ),
         "the `cli.js` of Playwright names the subcommand"
     );
+    for cli in [
+        "node_modules/playwright/cli.js",
+        "node_modules/playwright-core/cli.js",
+    ] {
+        assert_eq!(
+            on(&["node", cli, "test", "--reporter=json"]),
+            (
+                false,
+                format!("KR_E2E_BROWSERS=1 node {cli} test --project=one {pattern}")
+            ),
+            "the `cli.js` of {cli} names the subcommand"
+        );
+    }
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
