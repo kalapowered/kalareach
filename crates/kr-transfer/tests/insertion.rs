@@ -2121,3 +2121,72 @@ fn a_submission_read_while_the_draft_is_written_is_of_one_revision_that_existed(
         "the last read, made after the writer ended, is of the last revision"
     );
 }
+
+/// KR-REQ-24.09: the claim for the submission is refused as an unknown draft to the worker of
+/// another session than the one the draft targets and was sent to, and the binding stays as it was.
+#[test]
+fn a_claim_at_the_submission_is_refused_for_another_sessions_worker() {
+    let harness = Harness::create();
+    let (draft, handles) = sent_draft(&harness, "a prompt's draft", &["photo.png"]);
+    let other = SessionId::new(Uuid::from_bytes([7; 16]));
+
+    let error = harness
+        .service
+        .insertion_begin(
+            &harness.actor,
+            other,
+            &submission_begin(draft.draft_id, handles[0].transfer_id, 96),
+            &boot_clock_at(BOOT_NOW_MS),
+        )
+        .expect_err("another session's worker");
+    assert!(
+        matches!(error, TransferError::UnknownDraft { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        state_of(&read(&harness, draft.draft_id), handles[0].transfer_id),
+        InsertionState::Recorded
+    );
+}
+
+/// KR-REQ-12.29, KR-REQ-24.09: a draft that names no session is served to no worker, though a
+/// prompt sent it to a session: neither the read of its submission nor a claim for it is made.
+#[test]
+fn a_draft_that_names_no_session_is_not_served_to_the_session_a_prompt_sent_it_to() {
+    let harness = Harness::create();
+    let loose = draft_for(&harness, None);
+    let (loose, handle) = bind(
+        &harness,
+        &loose,
+        "loose.png",
+        InsertionMethod::TypedSubmission,
+    );
+    harness
+        .service
+        .record_prompt(
+            &harness.actor,
+            loose.draft_id,
+            session(),
+            crate::support::an_application(),
+            crate::support::a_binding(),
+            0,
+            &Admission::none(),
+        )
+        .expect("a prompt sends the draft to a session");
+
+    let reading = harness
+        .service
+        .insertion_submission(&harness.actor, session(), loose.draft_id)
+        .expect_err("a draft that names no session");
+    assert_eq!(reading.code(), ErrorCode::DraftConflict, "{reading:?}");
+    let claim = harness
+        .service
+        .insertion_begin(
+            &harness.actor,
+            session(),
+            &submission_begin(loose.draft_id, handle.transfer_id, 97),
+            &boot_clock_at(BOOT_NOW_MS),
+        )
+        .expect_err("a draft that names no session");
+    assert_eq!(claim.code(), ErrorCode::DraftConflict, "{claim:?}");
+}
