@@ -1906,6 +1906,39 @@ fn the_linux_runs_of_the_workspace_tests_require_a_user_service_manager() {
     );
 }
 
+/// The cases that give a document to a second group of the account, and the cases that start real
+/// containers, stand down, and pass, on a machine that lacks what they need. The Linux runs that
+/// report on the workspace's tests set `KR_REQUIRE_SECOND_GROUP` and `KR_REQUIRE_CONTAINER_RUNTIME`,
+/// which turn that standing down into a failure: the hosted Linux runner has both, so a runner that
+/// loses one does not report those cases as passed without having run them.
+#[test]
+fn the_linux_runs_of_the_workspace_tests_require_a_second_group_and_a_container_runtime() {
+    let variables = [
+        "KR_REQUIRE_SECOND_GROUP: \"1\"",
+        "KR_REQUIRE_CONTAINER_RUNTIME: \"1\"",
+    ];
+    let landing = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
+        .expect("the landing workflow");
+    let tests = steps_running(&job(&landing, "rust"), "cargo test --locked --workspace");
+    let report = fs::read_to_string(repository().join(".github/workflows/conformance.yml"))
+        .expect("the conformance workflow");
+    let report_environment = job_environment(&job(&report, "linux"));
+    for variable in variables {
+        assert!(
+            tests
+                .iter()
+                .all(|step| step.lines().any(|line| line.trim() == variable)),
+            "the step of the landing workflow's rust job that runs the workspace's tests does not \
+             set {variable}"
+        );
+        assert!(
+            report_environment.iter().any(|line| line == variable),
+            "the Linux job of the conformance workflow does not set {variable} in its own \
+             environment"
+        );
+    }
+}
+
 /// KR-REQ-21.01, the cases that run against a real squid proxy. Ten keyed cases of four targets are
 /// left out of an ordinary run, because they name a proxy in the environment, and the landing
 /// workflow runs them in a job of its own on a hosted Linux machine. The job installs squid and
