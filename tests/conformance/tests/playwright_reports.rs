@@ -446,3 +446,26 @@ fn two_projects_of_one_spec_read_the_same_whether_the_report_merges_them_or_not(
     assert_eq!(merged.len(), 28, "fourteen tests in each of two projects");
     assert_eq!(merged, split);
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a spec's
+/// `file` is relative to the report's `config.rootDir`, which the report names; the reader joins the two
+/// and gives the path from the root the report is read in.
+#[test]
+fn a_spec_file_is_joined_to_the_reports_root_dir_and_made_relative_to_the_root() {
+    let directory = tempfile::tempdir().expect("a root");
+    let base = std::fs::canonicalize(directory.path()).expect("its canonical path");
+    let value = stored("outcomes-merged", &base);
+    let whole = playwright::parse(&value, &base).expect("readable");
+    let files: Vec<&str> = whole.cases.iter().map(|case| case.file.as_str()).collect();
+    assert!(
+        !files.is_empty() && files.iter().all(|file| *file == OUTCOMES),
+        "{files:?}"
+    );
+    // Read from a root one folder below, the same report names the same files from there.
+    let below = playwright::parse(&value, &base.join("outcomes")).expect("readable");
+    let files: Vec<&str> = below.cases.iter().map(|case| case.file.as_str()).collect();
+    assert!(
+        !files.is_empty() && files.iter().all(|file| *file == "e2e/outcomes.spec.ts"),
+        "{files:?}"
+    );
+}
