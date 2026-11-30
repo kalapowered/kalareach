@@ -899,18 +899,73 @@ pub fn settle_written_input(session: &Session, batches: &[InputBatch]) {
     }
 }
 
-// What a harness that drives the descriptor receipt by hand names: the control buffer's size, what
-// the receipt answers and why it refuses, and the helper it reserves its room in. No program of the
-// product reads them through this module.
+// What a harness that drives the descriptor receipt or the helper by hand names: the control
+// buffer's size, what the receipt answers and why it refuses, and the helper with the rooms, the
+// reservations and the readings of its calls. No program of the product reads them through this
+// module.
 pub use crate::acp::receipt::{RIGHTS_ROOM, Received, Refusal};
-pub use crate::helper::Helper;
+#[cfg(feature = "testing")]
+pub use crate::helper::ThreadFault;
+pub use crate::helper::{HELPER_ROOM, Helper, Reading, Refused, Reservation, Rooms, Within};
 
-/// Makes the helper the descriptor receipt reserves its room in, for a harness that drives the
-/// receipt by hand.
+/// Makes a helper that draws on rooms of its own, for a harness that drives the descriptor receipt
+/// by hand.
 #[must_use]
 pub fn helper() -> Helper {
-    Helper
+    Helper::new(&Rooms::new(HELPER_ROOM))
 }
+
+/// A runtime that a harness owns, which ends in a bounded time however a task of its own behaves.
+///
+/// Dropping a runtime waits for every blocking task it holds, and a task that waits for something
+/// that never comes holds the drop for good. This one gives its blocking tasks [`RUNTIME_END`] and
+/// then lets the process carry them.
+#[cfg(feature = "testing")]
+#[derive(Debug)]
+pub struct OwnedRuntime {
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+#[cfg(feature = "testing")]
+impl OwnedRuntime {
+    /// Makes a runtime with one worker thread.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the runtime cannot be built.
+    #[must_use]
+    pub fn new() -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        Self {
+            runtime: Some(runtime),
+        }
+    }
+
+    /// Runs `work` on the runtime's pool of blocking threads.
+    ///
+    /// # Panics
+    ///
+    /// Panics after the runtime has been dropped, which cannot be reached through `&self`.
+    pub fn spawn_blocking(&self, work: impl FnOnce() + Send + 'static) {
+        let runtime = self.runtime.as_ref().expect("the runtime is alive");
+        drop(runtime.spawn_blocking(work));
+    }
+}
+
+#[cfg(feature = "testing")]
+impl Default for OwnedRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// How long an [`OwnedRuntime`] waits for its blocking tasks when it is dropped.
+#[cfg(feature = "testing")]
+pub const RUNTIME_END: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Receives one hand-over from `socket` as the receipt does, for a harness that drives the receipt
 /// by hand. `rights_room` is the size of the control buffer, in descriptors; [`RIGHTS_ROOM`] is the

@@ -1,0 +1,657 @@
+//! The helper: the thread that takes blocking work off the runtime, and what it promises its
+//! callers.
+//!
+//! Every case here runs in this process and starts no process, signals none and removes nothing.
+//! A "child" is a stand-in value with a drop counter, and a call that can wait is a job that waits
+//! at a gate until the case opens it. Each case begins with a job that answers, so that it cannot
+//! pass when nothing runs.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::ThreadId;
+use std::time::Duration;
+
+use kr_worker::testing::{
+    HELPER_ROOM, Helper, OwnedRuntime, RUNTIME_END, Reading, Rooms, ThreadFault,
+};
+use tokio::time::Instant;
+
+/// How long a case waits for something that has to happen before it says it did not. It decides
+/// nothing but how long a wrong product takes to be told so.
+const BOUND: Duration = Duration::from_secs(5);
+
+/// How long a job waits at a gate that is never opened, so that a failed case leaves no thread
+/// there for good.
+const GATE_LIFE: Duration = Duration::from_secs(30);
+
+/// Waits until `condition` holds, and says by `what` that it did not within `bound`.
+async fn until(mut condition: impl FnMut() -> bool, bound: Duration, what: &str) {
+    let end = std::time::Instant::now() + bound;
+    while !condition() {
+        assert!(
+            std::time::Instant::now() < end,
+            "{what}: not so after {bound:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+fn locked<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A deadline far enough off that nothing but the case decides when a caller leaves.
+fn far() -> Instant {
+    Instant::now() + GATE_LIFE
+}
+
+/// A deadline that a caller reaches while its job is held.
+fn brief() -> Instant {
+    Instant::now() + Duration::from_millis(100)
+}
+
+/// Where a job waits for the case: a stand-in for a call that can wait.
+#[derive(Default)]
+struct Gate {
+    state: Mutex<(bool, usize)>,
+    changed: Condvar,
+}
+
+impl Gate {
+    /// Called by a job, on the helper's thread: waits until the case opens the gate.
+    fn wait(&self) {
+        let mut state = locked(&self.state);
+        state.1 += 1;
+        self.changed.notify_all();
+        let _ = self
+            .changed
+            .wait_timeout_while(state, GATE_LIFE, |state| !state.0)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+
+    fn open(&self) {
+        locked(&self.state).0 = true;
+        self.changed.notify_all();
+    }
+
+    /// How many jobs have come to the gate.
+    fn arrived(&self) -> usize {
+        locked(&self.state).1
+    }
+}
+
+/// The threads that dropped probes, in the order they did.
+#[derive(Default)]
+struct Drops(Mutex<Vec<ThreadId>>);
+
+impl Drops {
+    fn count(&self) -> usize {
+        locked(&self.0).len()
+    }
+
+    /// Whether every drop so far was on a thread other than this one.
+    fn none_here(&self) -> bool {
+        let here = std::thread::current().id();
+        locked(&self.0).iter().all(|thread| *thread != here)
+    }
+}
+
+/// A stand-in for a child or a descriptor: it says on which thread it was dropped.
+struct Probe(Arc<Drops>);
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        locked(&self.0.0).push(std::thread::current().id());
+    }
+}
+
+/// A payload whose drop waits at a gate: a close that waits.
+struct Blocker {
+    gate: Arc<Gate>,
+}
+
+impl Drop for Blocker {
+    fn drop(&mut self) {
+        self.gate.wait();
+    }
+}
+
+/// A waker that says whether it was woken.
+#[derive(Default)]
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A helper that answers a job, as the first thing a case asks of it.
+async fn assert_answers(helper: &Helper) {
+    assert_eq!(
+        helper.call(far(), |_| 7_u32).await,
+        Reading::Known(7),
+        "a good job answers"
+    );
+}
+
+/// KR-REQ-11.26: a job that starts after its caller's deadline does nothing, and a disposal that
+/// is queued after a deadline still runs.
+///
+/// Red until the helper runs jobs.
+#[tokio::test]
+async fn kr_req_11_26_a_job_that_starts_after_its_callers_deadline_does_nothing() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Arc::new(Helper::new(&rooms));
+    assert_answers(&helper).await;
+
+    // The first job holds the thread, and the second job's caller leaves while it waits behind it.
+    let gate = Arc::new(Gate::default());
+    let held = tokio::spawn({
+        let helper = Arc::clone(&helper);
+        let gate = Arc::clone(&gate);
+        async move {
+            helper
+                .call(far(), move |_| {
+                    gate.wait();
+                    1_u32
+                })
+                .await
+        }
+    });
+    until(
+        || gate.arrived() == 1,
+        BOUND,
+        "the first job holds the thread",
+    )
+    .await;
+    let effects = Arc::new(AtomicUsize::new(0));
+    let second = Arc::clone(&effects);
+    let answer = helper
+        .call(brief(), move |_| {
+            second.fetch_add(1, Ordering::SeqCst);
+            2_u32
+        })
+        .await;
+    assert_eq!(answer, Reading::Unknown, "the caller left at its deadline");
+    gate.open();
+    assert_eq!(held.await.expect("the first caller"), Reading::Known(1));
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the skipped job gave its room back",
+    )
+    .await;
+    assert_eq!(
+        effects.load(Ordering::SeqCst),
+        0,
+        "a job that started after its caller's deadline did something"
+    );
+
+    // A disposal has no deadline: it runs after every phase's.
+    let drops = Arc::new(Drops::default());
+    helper
+        .reserve()
+        .expect("a room for the disposal")
+        .dispose(Box::new(Probe(Arc::clone(&drops))));
+    until(|| drops.count() == 1, BOUND, "the disposal ran").await;
+    assert!(drops.none_here(), "the disposal ran on the caller's thread");
+}
+
+/// KR-REQ-11.26: a job that takes its lock at the edge of its deadline reads the clock again and
+/// inserts nothing.
+///
+/// Red until the helper runs jobs.
+#[tokio::test]
+async fn kr_req_11_26_a_job_that_takes_its_lock_at_the_deadlines_edge_inserts_nothing() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    let inserted = Arc::new(AtomicUsize::new(0));
+
+    // A lock taken in time lets the job insert.
+    let in_time = Arc::clone(&inserted);
+    let answer = helper
+        .call(far(), move |within| {
+            if within.locked(|_left| Some(())).is_some() {
+                in_time.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .await;
+    assert_eq!(answer, Reading::Known(()), "a good job answers");
+    assert_eq!(inserted.load(Ordering::SeqCst), 1, "a lock taken in time");
+
+    // A lock that is taken only after the deadline has passed lets it insert nothing.
+    let gate = Arc::new(Gate::default());
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let late = Arc::clone(&inserted);
+    let at_lock = Arc::clone(&gate);
+    let answer = helper
+        .call(deadline, move |within| {
+            let held = within.locked(|_left| {
+                at_lock.wait();
+                Some(())
+            });
+            if held.is_some() {
+                late.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .await;
+    assert_eq!(answer, Reading::Unknown, "the caller left at its deadline");
+    until(|| gate.arrived() == 1, BOUND, "the job is at its lock").await;
+    until(
+        || Instant::now() >= deadline,
+        BOUND,
+        "the deadline has passed",
+    )
+    .await;
+    gate.open();
+    until(|| rooms.free() == HELPER_ROOM, BOUND, "the job has ended").await;
+    assert_eq!(
+        inserted.load(Ordering::SeqCst),
+        1,
+        "a lock taken after the deadline let the job insert"
+    );
+}
+
+/// KR-REQ-11.26: a call offered behind a job whose caller has left answers at once and queues
+/// nothing; work accepted after that job has ended runs after it; a call behind a note waits for
+/// the note and answers.
+///
+/// Red until the helper runs jobs.
+#[tokio::test]
+async fn kr_req_11_26_a_call_behind_a_job_whose_caller_left_answers_at_once_and_queues_nothing() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Arc::new(Helper::new(&rooms));
+    assert_answers(&helper).await;
+
+    // The first job's caller leaves while it is held.
+    let gate = Arc::new(Gate::default());
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let first = Arc::clone(&gate);
+    let first_order = Arc::clone(&order);
+    let answer = helper
+        .call(brief(), move |_| {
+            first.wait();
+            locked(&first_order).push("first");
+        })
+        .await;
+    assert_eq!(answer, Reading::Unknown, "the first caller left");
+    until(|| gate.arrived() == 1, BOUND, "the first job is held").await;
+
+    // Behind it, a call answers at once and its job is never queued.
+    let ran = Arc::new(AtomicUsize::new(0));
+    let behind = Arc::clone(&ran);
+    let answer = tokio::time::timeout(
+        BOUND,
+        helper.call(far(), move |_| {
+            behind.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .await
+    .expect("the call behind a job whose caller left answered while that job was held");
+    assert_eq!(answer, Reading::Unknown);
+    gate.open();
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the first job has ended",
+    )
+    .await;
+    assert_eq!(ran.load(Ordering::SeqCst), 0, "the refused job was queued");
+
+    // Work accepted once the first job has ended runs after it.
+    let after = Arc::clone(&order);
+    let answer = helper
+        .call(far(), move |_| locked(&after).push("after"))
+        .await;
+    assert_eq!(answer, Reading::Known(()));
+    assert_eq!(
+        *locked(&order),
+        ["first", "after"],
+        "work accepted later ran before an earlier job ended"
+    );
+
+    // A call behind a note is not refused: it waits for the note, within its own deadline.
+    let note_gate = Arc::new(Gate::default());
+    let at_note = Arc::clone(&note_gate);
+    helper.note(move || at_note.wait());
+    until(|| note_gate.arrived() == 1, BOUND, "the note is held").await;
+    let waiting = tokio::spawn({
+        let helper = Arc::clone(&helper);
+        async move { helper.call(far(), |_| 5_u32).await }
+    });
+    until(
+        || rooms.free() == HELPER_ROOM - 2,
+        BOUND,
+        "the call is queued behind the note",
+    )
+    .await;
+    note_gate.open();
+    assert_eq!(
+        waiting.await.expect("the waiting caller"),
+        Reading::Known(5),
+        "a call behind a note answers"
+    );
+}
+
+/// KR-REQ-11.26: a value that arrives after its caller has left, or whose caller was cancelled or
+/// dropped before it took the value, is dropped once, by the helper's thread, and never by the
+/// caller.
+///
+/// Red until the helper runs jobs.
+#[tokio::test]
+async fn kr_req_11_26_a_late_value_is_dropped_once_by_the_helpers_thread() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Arc::new(Helper::new(&rooms));
+    assert_answers(&helper).await;
+
+    // The caller left at its deadline, and the job's value arrives later.
+    let drops = Arc::new(Drops::default());
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let value = Arc::clone(&drops);
+    let answer = helper
+        .call(brief(), move |_| {
+            at_gate.wait();
+            Probe(value)
+        })
+        .await;
+    assert!(matches!(answer, Reading::Unknown), "the caller left");
+    gate.open();
+    until(|| drops.count() == 1, BOUND, "the late value was dropped").await;
+    assert!(drops.none_here(), "the caller dropped a late value");
+    until(|| rooms.free() == HELPER_ROOM, BOUND, "the room went back").await;
+
+    // The caller was cancelled before the value was published.
+    let drops = Arc::new(Drops::default());
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let value = Arc::clone(&drops);
+    let cancelled = tokio::spawn({
+        let helper = Arc::clone(&helper);
+        async move {
+            helper
+                .call(far(), move |_| {
+                    at_gate.wait();
+                    Probe(value)
+                })
+                .await
+        }
+    });
+    until(|| gate.arrived() == 1, BOUND, "the job is held").await;
+    cancelled.abort();
+    assert!(cancelled.await.is_err(), "the caller was cancelled");
+    gate.open();
+    until(|| drops.count() == 1, BOUND, "the value was dropped").await;
+    assert!(drops.none_here(), "a cancelled caller dropped the value");
+    until(|| rooms.free() == HELPER_ROOM, BOUND, "the room went back").await;
+
+    // The caller's future was dropped after the value was published and before it was taken.
+    let drops = Arc::new(Drops::default());
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let value = Arc::clone(&drops);
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut context = Context::from_waker(&waker);
+    let mut call = Box::pin(helper.call(far(), move |_| {
+        at_gate.wait();
+        Probe(value)
+    }));
+    assert!(matches!(call.as_mut().poll(&mut context), Poll::Pending));
+    until(|| gate.arrived() == 1, BOUND, "the job is held").await;
+    gate.open();
+    until(
+        || woken.0.load(Ordering::SeqCst),
+        BOUND,
+        "the value was published",
+    )
+    .await;
+    drop(call);
+    until(|| drops.count() == 1, BOUND, "the value was dropped").await;
+    assert!(drops.none_here(), "a dropped caller dropped the value");
+    until(|| rooms.free() == HELPER_ROOM, BOUND, "the room went back").await;
+}
+
+/// KR-REQ-11.26: a disposal whose close waits does not hold its caller, keeps its room, and makes
+/// the next call answer that it does not know at once.
+///
+/// Red until the helper runs jobs.
+#[tokio::test]
+async fn kr_req_11_26_a_disposal_that_waits_keeps_its_room_and_refuses_the_next_call() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+
+    let gate = Arc::new(Gate::default());
+    helper
+        .reserve()
+        .expect("a room for the disposal")
+        .dispose(Box::new(Blocker {
+            gate: Arc::clone(&gate),
+        }));
+    until(
+        || gate.arrived() == 1,
+        BOUND,
+        "the close is waiting on the helper's thread",
+    )
+    .await;
+    assert_eq!(
+        rooms.free(),
+        HELPER_ROOM - 1,
+        "a disposal that waits gave its room back"
+    );
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    let behind = Arc::clone(&ran);
+    let answer = tokio::time::timeout(
+        BOUND,
+        helper.call(far(), move |_| {
+            behind.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .await
+    .expect("the call behind a disposal answered while the close was waiting");
+    assert_eq!(answer, Reading::Unknown);
+    assert_eq!(ran.load(Ordering::SeqCst), 0, "the refused job was queued");
+
+    gate.open();
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the disposal ended and gave its room back",
+    )
+    .await;
+    assert_answers(&helper).await;
+}
+
+/// KR-REQ-11.26: the rooms are the worker's, not a helper's: one more call than there are rooms,
+/// across helpers, is refused at once with nothing made, abandoned jobs keep their rooms until
+/// they end, and notes beyond the rooms all land.
+///
+/// Red until the helper runs jobs.
+#[tokio::test]
+async fn kr_req_11_26_the_rooms_are_the_workers_and_a_full_helper_refuses_at_once() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helpers: Vec<Arc<Helper>> = (0..=HELPER_ROOM)
+        .map(|_| Arc::new(Helper::new(&rooms)))
+        .collect();
+    assert_answers(&helpers[HELPER_ROOM]).await;
+
+    // Every room is held by a job whose caller has left.
+    let gate = Arc::new(Gate::default());
+    for helper in &helpers[..HELPER_ROOM] {
+        let at_gate = Arc::clone(&gate);
+        let answer = helper.call(brief(), move |_| at_gate.wait()).await;
+        assert_eq!(answer, Reading::Unknown, "the caller left");
+    }
+    until(
+        || gate.arrived() == HELPER_ROOM,
+        BOUND,
+        "every room is held by a job",
+    )
+    .await;
+    assert_eq!(rooms.free(), 0, "an abandoned job gave its room back");
+
+    // One more is refused at once, before anything it would hand over is made.
+    let made = Arc::new(AtomicUsize::new(0));
+    let last = &helpers[HELPER_ROOM];
+    assert!(
+        last.reserve().is_err(),
+        "a room was found where none is free"
+    );
+    let input = Arc::clone(&made);
+    let answer = tokio::time::timeout(
+        BOUND,
+        last.call(far(), move |_| {
+            input.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .await
+    .expect("the call answered at once");
+    assert_eq!(answer, Reading::Unknown);
+    assert_eq!(
+        made.load(Ordering::SeqCst),
+        0,
+        "a refused call made something"
+    );
+    assert_eq!(rooms.free(), 0, "a refused call took or gave a room");
+
+    gate.open();
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the abandoned jobs ended and gave their rooms back",
+    )
+    .await;
+
+    // Notes offered at once, more than there are rooms, all land: they share one pending list.
+    let held = Arc::new(Gate::default());
+    let at_held = Arc::clone(&held);
+    let holder = tokio::spawn({
+        let helper = Arc::clone(&helpers[0]);
+        async move { helper.call(far(), move |_| at_held.wait()).await }
+    });
+    until(
+        || held.arrived() == 1,
+        BOUND,
+        "a job holds the thread while the notes are offered",
+    )
+    .await;
+    let landed = Arc::new(AtomicUsize::new(0));
+    for _ in 0..HELPER_ROOM + 2 {
+        let landed = Arc::clone(&landed);
+        helpers[0].note(move || {
+            landed.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+    held.open();
+    assert_eq!(holder.await.expect("the holder"), Reading::Known(()));
+    until(
+        || landed.load(Ordering::SeqCst) == HELPER_ROOM + 2,
+        BOUND,
+        "every note landed",
+    )
+    .await;
+}
+
+/// KR-REQ-11.26: a helper whose thread cannot start refuses before anything is made; a job that
+/// panics answers that it does not know, and the job behind it runs with no new offer; a disposal
+/// queued when the thread fails is never dropped on the caller's thread.
+///
+/// Red until the helper runs jobs.
+#[tokio::test]
+async fn kr_req_11_26_a_failed_thread_or_job_leaves_no_value_on_the_callers_thread() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    assert_answers(&Helper::new(&rooms)).await;
+
+    // A thread that cannot start refuses the reservation, and no room is kept.
+    let refusing = Helper::with_failing_start(&rooms);
+    assert!(refusing.reserve().is_err(), "a thread that cannot start");
+    assert_eq!(rooms.free(), HELPER_ROOM, "a refusal kept a room");
+
+    // A job that panics answers that it does not know, and the job behind it runs.
+    let helper = Arc::new(Helper::new(&rooms));
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let failing = tokio::spawn({
+        let helper = Arc::clone(&helper);
+        async move {
+            helper
+                .call(far(), move |_| {
+                    at_gate.wait();
+                    panic!("a job that fails");
+                })
+                .await
+        }
+    });
+    until(|| gate.arrived() == 1, BOUND, "the failing job is held").await;
+    let behind = tokio::spawn({
+        let helper = Arc::clone(&helper);
+        async move { helper.call(far(), |_| 9_u32).await }
+    });
+    until(
+        || rooms.free() == HELPER_ROOM - 2,
+        BOUND,
+        "the second job is queued behind it",
+    )
+    .await;
+    gate.open();
+    assert_eq!(
+        failing.await.expect("the failing caller"),
+        Reading::<()>::Unknown,
+        "a job that panicked answered"
+    );
+    assert_eq!(
+        behind.await.expect("the second caller"),
+        Reading::Known(9),
+        "the job behind a panic did not run"
+    );
+
+    // A disposal queued when the thread fails is forgotten with the helper, not dropped here.
+    let drops = Arc::new(Drops::default());
+    let fault = ThreadFault::armed();
+    let failing = Helper::with_thread_fault(&rooms, Arc::clone(&fault));
+    let reservation = failing.reserve().expect("the thread starts");
+    until(|| fault.fired(), BOUND, "the thread failed").await;
+    reservation.dispose(Box::new(Probe(Arc::clone(&drops))));
+    drop(failing);
+    assert_eq!(drops.count(), 0, "a queued disposal was dropped");
+    assert_eq!(
+        rooms.free(),
+        HELPER_ROOM - 1,
+        "the room of a descriptor that is still open went back"
+    );
+}
+
+/// KR-REQ-11.26: a fixture's runtime ends in bounded time, though a blocking task of its own
+/// never ends.
+///
+/// Red until the fixture bounds its end.
+#[tokio::test]
+async fn kr_req_11_26_a_fixtures_runtime_ends_in_bounded_time() {
+    let runtime = OwnedRuntime::new();
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    runtime.spawn_blocking(move || at_gate.wait());
+    until(
+        || gate.arrived() == 1,
+        BOUND,
+        "the blocking task holds a thread of the runtime",
+    )
+    .await;
+    let ended = Arc::new(AtomicBool::new(false));
+    let marked = Arc::clone(&ended);
+    std::thread::spawn(move || {
+        drop(runtime);
+        marked.store(true, Ordering::SeqCst);
+    });
+    until(
+        || ended.load(Ordering::SeqCst),
+        RUNTIME_END + Duration::from_secs(1),
+        "the runtime ended",
+    )
+    .await;
+    gate.open();
+}

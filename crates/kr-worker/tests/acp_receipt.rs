@@ -11,15 +11,19 @@
 
 #![cfg(unix)]
 
+use std::any::Any;
 use std::future::Future;
 use std::io::{IoSlice, IoSliceMut, Read as _};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
 use std::time::Duration;
 
-use kr_worker::testing::{Refusal, helper, receive_descriptors};
+use kr_worker::testing::{
+    HELPER_ROOM, Helper, Refusal, Rooms, ThreadFault, helper, receive_descriptors,
+};
 use rustix::io::Errno;
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
@@ -319,6 +323,8 @@ enum Witness {
     Peer(UnixStream),
     /// The write end of a pipe: a write fails once every read end is closed.
     Writer(std::io::PipeWriter),
+    /// The read end of a pipe: it reads end of file once every write end is closed.
+    Reader(std::io::PipeReader),
     /// Nothing: the process's count of descriptors is the witness.
     Count,
 }
@@ -329,6 +335,7 @@ impl Witness {
         match self {
             Self::Peer(peer) => peer.read(&mut byte).is_ok_and(|read| read == 0),
             Self::Writer(writer) => rustix::io::write(&*writer, b"x") == Err(Errno::PIPE),
+            Self::Reader(reader) => reader.read(&mut byte).is_ok_and(|read| read == 0),
             Self::Count => true,
         }
     }
@@ -351,6 +358,13 @@ fn datagram_socket() -> (OwnedFd, Witness) {
 fn pipe_read_end() -> (OwnedFd, Witness) {
     let (reader, writer) = std::io::pipe().expect("a pipe");
     (reader.into(), Witness::Writer(writer))
+}
+
+/// The write end of a pipe to hand over.
+fn pipe_write_end() -> (OwnedFd, Witness) {
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    rustix::fs::fcntl_setfl(&reader, rustix::fs::OFlags::NONBLOCK).expect("non-blocking");
+    (writer.into(), Witness::Reader(reader))
 }
 
 /// Hands `set` over in one message and closes the sender's own copies, as the launcher does, so
@@ -576,6 +590,225 @@ fn kr_req_11_26_the_descriptors_the_receipt_accepts_close_on_exec() {
                 "the {name} the receipt accepted is not marked close-on-exec"
             );
         }
+    });
+}
+
+/// A close that waits: where the helper's thread stops with a refused message's descriptors in its
+/// hands, and what it saw of them there.
+#[derive(Default)]
+struct HeldClose {
+    state: Mutex<HeldState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct HeldState {
+    arrived: bool,
+    open: bool,
+    marked: Vec<bool>,
+    thread: Option<ThreadId>,
+}
+
+impl HeldClose {
+    /// Called on the helper's thread before it closes `payload`: records what the descriptors are
+    /// like, and waits until the case lets the close go on.
+    fn hold(&self, payload: &(dyn Any + Send)) {
+        let descriptors = payload
+            .downcast_ref::<Vec<OwnedFd>>()
+            .expect("what is disposed of is the message's descriptors");
+        let marked = descriptors
+            .iter()
+            .map(|descriptor| {
+                rustix::io::fcntl_getfd(descriptor)
+                    .is_ok_and(|flags| flags.contains(rustix::io::FdFlags::CLOEXEC))
+            })
+            .collect();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.marked = marked;
+        state.thread = Some(std::thread::current().id());
+        state.arrived = true;
+        self.changed.notify_all();
+        let _ = self
+            .changed
+            .wait_timeout_while(state, Duration::from_secs(30), |state| !state.open)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+
+    fn arrived(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .arrived
+    }
+
+    fn release(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .open = true;
+        self.changed.notify_all();
+    }
+}
+
+/// KR-REQ-12.27: a refused message's descriptors are closed by the helper's thread and not by the
+/// run's task, and each was marked close-on-exec before its close began.
+///
+/// The close is held at a seam of the helper. The receipt still returns, the descriptors are all
+/// still open while it is held, and they are closed once it is let go.
+///
+/// Red until the receipt reads the message.
+#[test]
+fn kr_req_12_27_a_refused_messages_descriptors_are_closed_by_the_helpers_thread() {
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let held = Arc::new(HeldClose::default());
+        let helper = Helper::with_disposal_seam(&Rooms::new(HELPER_ROOM), {
+            let held = Arc::clone(&held);
+            move |payload| held.hold(payload)
+        });
+        let deadline = tokio::time::Instant::now() + BOUND;
+        let mut good = hand_over(&launcher, good_set());
+        let accepted =
+            receive_descriptors(&worker, &helper, deadline, kr_worker::testing::RIGHTS_ROOM)
+                .await
+                .expect("the right two descriptors are accepted");
+        drop(accepted);
+        every_end_is_seen(
+            &mut good,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+
+        let mut witnesses = hand_over(
+            &launcher,
+            vec![stream_socket(), pipe_read_end(), pipe_write_end()],
+        );
+        let refused = tokio::time::timeout(
+            BOUND,
+            receive_descriptors(&worker, &helper, deadline, kr_worker::testing::RIGHTS_ROOM),
+        )
+        .await
+        .expect("the receipt returned while the close was held");
+        assert_eq!(refused.err(), Some(Refusal::Count));
+        until(
+            || held.arrived(),
+            BOUND,
+            "the close of the refused descriptors began on the helper's thread",
+        );
+        {
+            let state = held.state.lock().unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(
+                state.marked,
+                [true, true, true],
+                "a descriptor was not marked close-on-exec"
+            );
+            assert_ne!(
+                state.thread,
+                Some(std::thread::current().id()),
+                "the close ran on the run's task"
+            );
+        }
+        assert!(
+            witnesses.iter_mut().all(|witness| !witness.ended()),
+            "a descriptor was closed before the helper's close was let go"
+        );
+        held.release();
+        every_end_is_seen(
+            &mut witnesses,
+            "every descriptor of the refused message is closed",
+        );
+    });
+}
+
+/// KR-REQ-12.27: a helper whose thread cannot start refuses the hand-over before the message is
+/// read, and the descriptors stay in the connection for the kernel to close with it.
+///
+/// Red until the receipt reads the message.
+#[test]
+fn kr_req_12_27_a_helper_whose_thread_cannot_start_refuses_before_the_message_is_read() {
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let deadline = tokio::time::Instant::now() + BOUND;
+        let mut good = hand_over(&launcher, good_set());
+        let accepted = receive_descriptors(
+            &worker,
+            &helper(),
+            deadline,
+            kr_worker::testing::RIGHTS_ROOM,
+        )
+        .await
+        .expect("the right two descriptors are accepted");
+        drop(accepted);
+        every_end_is_seen(
+            &mut good,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+
+        let rooms = Rooms::new(HELPER_ROOM);
+        let refusing = Helper::with_failing_start(&rooms);
+        let mut witnesses = hand_over(&launcher, good_set());
+        let refused = receive_descriptors(
+            &worker,
+            &refusing,
+            deadline,
+            kr_worker::testing::RIGHTS_ROOM,
+        )
+        .await;
+        assert_eq!(refused.err(), Some(Refusal::NoRoom));
+        assert_eq!(rooms.free(), HELPER_ROOM, "a refusal kept a room");
+        assert!(
+            witnesses.iter_mut().all(|witness| !witness.ended()),
+            "the descriptors were taken from the connection"
+        );
+        drop(worker);
+        every_end_is_seen(
+            &mut witnesses,
+            "the kernel closed the descriptors with the connection",
+        );
+    });
+}
+
+/// KR-REQ-12.27: a disposal queued when the helper's thread fails is never closed by the run's
+/// task: the descriptors stay open in the process.
+///
+/// Red until the receipt reads the message.
+#[test]
+fn kr_req_12_27_a_disposal_queued_when_the_thread_fails_is_not_closed_by_the_run() {
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let deadline = tokio::time::Instant::now() + BOUND;
+        let mut good = hand_over(&launcher, good_set());
+        let accepted = receive_descriptors(
+            &worker,
+            &helper(),
+            deadline,
+            kr_worker::testing::RIGHTS_ROOM,
+        )
+        .await
+        .expect("the right two descriptors are accepted");
+        drop(accepted);
+        every_end_is_seen(
+            &mut good,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+
+        let fault = ThreadFault::armed();
+        let failing = Helper::with_thread_fault(&Rooms::new(HELPER_ROOM), Arc::clone(&fault));
+        let mut witnesses = hand_over(
+            &launcher,
+            vec![stream_socket(), pipe_read_end(), pipe_write_end()],
+        );
+        let refused =
+            receive_descriptors(&worker, &failing, deadline, kr_worker::testing::RIGHTS_ROOM).await;
+        assert_eq!(refused.err(), Some(Refusal::Count));
+        until(|| fault.fired(), BOUND, "the helper's thread failed");
+        drop(failing);
+        assert!(
+            witnesses.iter_mut().all(|witness| !witness.ended()),
+            "a descriptor of the refused message was closed with no thread to close it"
+        );
     });
 }
 

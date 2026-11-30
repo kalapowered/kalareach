@@ -24,6 +24,7 @@
 //! | [`client`] | Connecting, negotiating, verifying a worker and calling a method |
 //! | [`descriptor`] | Atomic publication, reading and retirement of worker descriptors |
 //! | [`verify`] | The rendezvous, the challenge answer and the controller generation token |
+//! | [`acp_bounds`] | The waits of the launcher and the worker that hand an agent's streams from one to the other |
 //! | [`error`] | The failures above, each mapped to one stable protocol error code |
 //!
 //! The `testing` feature adds `testing::TempHost`, a disposable host tree the other host
@@ -62,6 +63,7 @@
 //! # }
 //! ```
 
+pub mod acp_bounds;
 pub mod background;
 pub mod client;
 pub mod clock;

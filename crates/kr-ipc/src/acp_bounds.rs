@@ -1,0 +1,101 @@
+//! The waits of the two programs that hand an agent's streams from one to the other.
+//!
+//! The launcher and the worker each wait for the other, and a side that waits for the other's work
+//! has to wait longer than the other's work can take, or it gives up on an answer that is on its
+//! way. So every bound stands in one struct, in the one crate both programs link, and what ties one
+//! bound to another is a relation the cases of this crate check against [`Bounds::DEFAULT`].
+
+use std::time::Duration;
+
+/// Every wait of the launcher, its gated child and the worker, and the count of jobs the worker's
+/// helper threads may hold at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    /// How long the launcher waits to connect to the worker.
+    pub connect_wait: Duration,
+    /// How long one write of the launcher to the worker may take.
+    pub write_wait: Duration,
+    /// How long the launcher's send of the descriptor message may take.
+    pub send_wait: Duration,
+    /// How often the launcher looks at its terminal and its connection.
+    pub tick: Duration,
+    /// How long the launcher waits for the worker's plan, counted from its own hello.
+    pub plan_wait: Duration,
+    /// The one deadline of the launcher from the arrival of the plan to the end of its report.
+    pub report_deadline: Duration,
+    /// How long the launcher waits for the worker's go.
+    pub go_wait: Duration,
+    /// How long the launcher waits for the agent's program to start.
+    pub exec_wait: Duration,
+    /// How long the launcher waits for the worker's request for the descriptors.
+    pub request_wait: Duration,
+    /// How long the launcher stays after the worker is gone.
+    pub orphan_wait: Duration,
+    /// How long the launcher collects a child it has ended.
+    pub short_collect: Duration,
+    /// How long the gated child waits for its release before it ends on its own.
+    pub gate_life: Duration,
+    /// How long the worker reads a connection's first frame.
+    pub hello_deadline: Duration,
+    /// How long the worker's check of an image may take.
+    pub verify_deadline: Duration,
+    /// How long the worker's copy of an image and its hash passes may take.
+    pub copy_deadline: Duration,
+    /// The one deadline of the worker's admission of a launcher.
+    pub admit_phase: Duration,
+    /// How long the worker waits for the launcher's report of the gated child.
+    pub report_frame_wait: Duration,
+    /// The one deadline of the worker's go, record included.
+    pub go_deadline: Duration,
+    /// How long the worker waits for the launcher to say the agent's program started.
+    pub executed_wait: Duration,
+    /// The one deadline of the worker's check of the launcher's image.
+    pub image_phase: Duration,
+    /// How long the worker waits for the descriptor message.
+    pub hand_over_wait: Duration,
+    /// How many jobs, in all the helpers of one worker together, may be unfinished.
+    pub helper_room: usize,
+    /// How long the worker waits for the lock that keeps a start from inheriting a descriptor.
+    pub start_lock_wait: Duration,
+    /// How long the worker waits for its session's lock in one job.
+    pub session_budget: Duration,
+    /// How long the worker waits to collect a process it has ended.
+    pub collect_wait: Duration,
+    /// How long the worker spends closing a connection and its descriptors.
+    pub cleanup_wait: Duration,
+    /// How long the worker's ending of an agent may take, from its first signal.
+    pub ending_bound: Duration,
+}
+
+impl Bounds {
+    /// The bounds both programs run with.
+    pub const DEFAULT: Self = Self {
+        connect_wait: Duration::ZERO,
+        write_wait: Duration::ZERO,
+        send_wait: Duration::ZERO,
+        tick: Duration::ZERO,
+        plan_wait: Duration::ZERO,
+        report_deadline: Duration::ZERO,
+        go_wait: Duration::ZERO,
+        exec_wait: Duration::ZERO,
+        request_wait: Duration::ZERO,
+        orphan_wait: Duration::ZERO,
+        short_collect: Duration::ZERO,
+        gate_life: Duration::ZERO,
+        hello_deadline: Duration::ZERO,
+        verify_deadline: Duration::ZERO,
+        copy_deadline: Duration::ZERO,
+        admit_phase: Duration::ZERO,
+        report_frame_wait: Duration::ZERO,
+        go_deadline: Duration::ZERO,
+        executed_wait: Duration::ZERO,
+        image_phase: Duration::ZERO,
+        hand_over_wait: Duration::ZERO,
+        helper_room: 0,
+        start_lock_wait: Duration::ZERO,
+        session_budget: Duration::ZERO,
+        collect_wait: Duration::ZERO,
+        cleanup_wait: Duration::ZERO,
+        ending_bound: Duration::ZERO,
+    };
+}
