@@ -18,7 +18,6 @@
 //! ask, so that a case without its head fails before any job loads.
 
 use std::ffi::OsStr;
-use std::io::Write as _;
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
@@ -314,30 +313,25 @@ pub fn stands_down_given(value: Option<&OsStr>, macos: bool) -> bool {
     macos && !asked_given(value)
 }
 
+/// What a case that stands down for want of the account's own launchd says: `what` is what would
+/// have loaded a job.
+fn reason_of_standing_down(what: &str) -> String {
+    format!(
+        "{what} needs the account's own launchd, and this run did not ask for it ({VARIABLE}=1 asks)"
+    )
+}
+
 /// The one line a stood-down case prints: `case` is its whole name and `what` says what would have
 /// loaded a job. It ends in one newline and holds no other.
 #[must_use]
 pub fn notice(case: &str, what: &str) -> String {
-    format!(
-        "stood down {case}: {what} needs the account's own launchd, and this run did not ask for \
-         it ({VARIABLE}=1 asks)\n"
-    )
+    super::stood_down_line(case, &reason_of_standing_down(what))
 }
 
-/// Prints [`notice`] for the case that runs on this thread, on standard error, in one write.
-///
-/// The test program does not capture a write made this way, so a run's log shows the line whether or
-/// not it shows the output of passing cases. A thread with no name, or the main thread, is
-/// `an unnamed case`, which the reader of the log refuses to tie to one case.
+/// Prints [`notice`] for the case that runs on this thread, on standard error, in one write (see
+/// [`super::stand_down`]).
 pub fn announce(what: &str) {
-    let thread = std::thread::current();
-    let case = thread
-        .name()
-        .filter(|name| *name != "main")
-        .unwrap_or("an unnamed case");
-    let line = notice(case, what);
-    // A notice that cannot be written changes nothing: the case still returns.
-    let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    super::stand_down(&reason_of_standing_down(what));
 }
 
 /// Says whether the case that calls this stands down, and when it does prints its notice. `what`

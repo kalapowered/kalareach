@@ -521,30 +521,6 @@ fn refusal_of(change: std::io::Result<()>, group: u32, owner: u32, account: u32)
     ))
 }
 
-/// Says that the case on this thread stood down for `reason`, in one line on standard error:
-/// `stood down <case>: <reason>`, which the report reads as a skip of that case.
-///
-/// The test program does not capture a write made this way, so a plain run shows the line, and so
-/// does a run that shows the output of passing cases. A thread with no name, or the main thread, is
-/// `an unnamed case`, which the reader of the log refuses to tie to one case.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the line must reach the descriptor itself: the test program captures what the print macros write"
-)]
-fn stand_down(reason: &str) {
-    use std::io::Write as _;
-
-    let thread = std::thread::current();
-    let case = thread
-        .name()
-        .filter(|name| *name != "main")
-        .unwrap_or("an unnamed case");
-    // A notice that cannot be written changes nothing: the case still returns.
-    let _ = std::io::stderr()
-        .lock()
-        .write_all(format!("stood down {case}: {reason}\n").as_bytes());
-}
-
 /// The reason the fixture of the case below stands down for.
 const FIXTURE_REASON: &str = "the fixture has no sshd that can give it a terminal";
 
@@ -552,7 +528,7 @@ const FIXTURE_REASON: &str = "the fixture has no sshd that can give it a termina
 #[test]
 #[ignore = "run by a child of the case that reads what it writes"]
 fn the_stood_down_fixture() {
-    stand_down(FIXTURE_REASON);
+    kr_ipc::testing::stand_down(FIXTURE_REASON);
 }
 
 /// A case that stands down shows its reason, with its whole name, in a plain run, which does not
@@ -1023,7 +999,7 @@ impl Sshd {
                 std::env::var_os("KR_REQUIRE_SSHD").is_none(),
                 "KR_REQUIRE_SSHD is set and {refusal}"
             );
-            stand_down(&format!(
+            kr_ipc::testing::stand_down(&format!(
                 "{refusal}, and this test reaches it with `ssh -tt`"
             ));
             return None;

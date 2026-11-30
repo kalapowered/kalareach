@@ -23,6 +23,34 @@ pub mod started_environment;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod volumes;
 
+/// The one line a case that stood down writes: `stood down <case>: <reason>`, ending in one newline
+/// and holding no other. `case` is the case's whole name and `reason` says what this host lacks.
+/// The report reads the line as a skip of that case.
+#[must_use]
+pub fn stood_down_line(case: &str, reason: &str) -> String {
+    format!("stood down {case}: {reason}\n")
+}
+
+/// Says that the case on this thread stood down for `reason`, in one line on standard error (see
+/// [`stood_down_line`]).
+///
+/// The test program does not capture a write made this way, so a plain run shows the line, and so
+/// does a run that shows the output of passing cases. A thread with no name, or the main thread, is
+/// `an unnamed case`, which the reader of the log refuses to tie to one case.
+pub fn stand_down(reason: &str) {
+    use std::io::Write as _;
+
+    let thread = std::thread::current();
+    let case = thread
+        .name()
+        .filter(|name| *name != "main")
+        .unwrap_or("an unnamed case");
+    // A notice that cannot be written changes nothing: the case still returns.
+    let _ = std::io::stderr()
+        .lock()
+        .write_all(stood_down_line(case, reason).as_bytes());
+}
+
 /// A descriptor of this process's as far up the table as the system lets one go, left open on
 /// exec, and the number it has.
 ///
