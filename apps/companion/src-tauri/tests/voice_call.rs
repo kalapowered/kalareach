@@ -7119,6 +7119,31 @@ async fn a_request_whose_proof_ran_out_while_the_writer_was_held_is_never_writte
     scene.stop_host().await;
 }
 
+/// A request that waits at the writer while its connection loses the means to write is not sent,
+/// and the cause is the path to the host, not the age of a proof that is young: the host is told
+/// nothing, and the row says that the path was lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_whose_connection_can_write_no_more_is_not_sent_for_the_lost_path() {
+    let mut scene = delegating().await;
+    calling(&scene).await;
+    scene.platform.show_progress_age(Some(0));
+    chatter(&scene).await;
+    let end = speak(&scene, 6_000, "what is the status");
+    scene.link.hold_next_request(HostMethod::VoiceDelegate);
+    ask(&scene, "d-1", end - 200).await;
+    scene.link.until_request_held().await;
+    scene.link.lose_the_write_side(true);
+    scene.link.release_request();
+
+    let row = row_reaching(&scene, "d-1", "not_sent").await;
+
+    assert_eq!(row["cause"], "host_lost", "{row}");
+    assert_eq!(at_the_host(&scene), 0, "nothing reached the host");
+    scene.link.lose_the_write_side(false);
+    let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    scene.stop_host().await;
+}
+
 /// An identifier the provider announces twice is one delegation and not two attempts, and a
 /// delegation below an earlier one's offset taints the call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

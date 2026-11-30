@@ -1546,6 +1546,9 @@ struct LinkState {
     /// Whether a connection that is let through is ended as it is made, as a network that drops it
     /// at once does.
     ending: bool,
+    /// Whether the connections that were made can write no more while they stand, as a local link
+    /// whose peer went from under a write: nothing is sent on them, and nothing tells their reader.
+    write_side_lost: bool,
     refusing: Option<kr_protocol::error::ErrorCode>,
     /// The code the host refuses the connection with after it is admitted, as an error with
     /// request identifier zero that ends the connection, as a host does that cannot take another.
@@ -1868,6 +1871,13 @@ impl LinkControl {
         self.state.lock().expect("the record").ending = ending;
     }
 
+    /// Makes every connection that was made write no more while it stands, or stops that: a frame
+    /// offered to one is withheld, none of it having gone, and `can_send` says that nothing can be
+    /// written. The connection is not closed, so nothing that reads it learns of an end.
+    pub fn lose_the_write_side(&self, lost: bool) {
+        self.state.lock().expect("the record").write_side_lost = lost;
+    }
+
     /// Makes the host refuse every connection at admission with `code`, or stops that.
     pub fn refuse(&self, code: Option<kr_protocol::error::ErrorCode>) {
         self.state.lock().expect("the record").refusing = code;
@@ -2133,6 +2143,11 @@ impl LinkControl {
             .entry(method.to_owned())
             .or_default() += 1;
         self.answers.notify_waiters();
+    }
+
+    /// Whether the connections that were made write no more while they stand.
+    fn write_side_lost(&self) -> bool {
+        self.state.lock().expect("the record").write_side_lost
     }
 
     /// Whether a request is held before it is sent now, for a wait on a thread of its own while the
@@ -2898,7 +2913,10 @@ impl Tapped {
         not_after: tokio::time::Instant,
         wanted: &(dyn Fn() -> bool + Send + Sync),
     ) -> kr_client::Result<kr_client::transport::SendOutcome> {
-        if tokio::time::Instant::now() > not_after || !wanted() {
+        if tokio::time::Instant::now() > not_after
+            || !wanted()
+            || !kr_client::transport::ControlTransport::can_send(self)
+        {
             return Ok(kr_client::transport::SendOutcome::NoneWent);
         }
         if let Some(refusal) = self.control.refusal_of(frame) {
@@ -3083,7 +3101,7 @@ impl kr_client::transport::ControlTransport for Tapped {
     }
 
     fn can_send(&self) -> bool {
-        self.inner.can_send()
+        !self.control.write_side_lost() && self.inner.can_send()
     }
 }
 

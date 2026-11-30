@@ -459,9 +459,12 @@ pub(super) async fn hand_over(handover: Handover) -> Exchange {
             }
         }
         Ok(Ok(Settled::Receipt(_))) => Delivered::Receipt,
+        // None of it went. The cause is the one that is true: what tainted the call, a path to
+        // the host that is lost (the owner has said so, or the connection can write no more), and
+        // otherwise the proof's age or the call's wish, on a connection that stands.
         Ok(Err(ClientError::Withheld)) => Delivered::Withheld(if tainted.load(Ordering::SeqCst) {
             Cause::CaptureBreak
-        } else if lost.load(Ordering::SeqCst) {
+        } else if lost.load(Ordering::SeqCst) || !host.session.can_write() {
             Cause::HostLost
         } else {
             Cause::StaleProof
