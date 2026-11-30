@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 
 use kr_plugin_sdk::capability::PluginCapability;
-use kr_plugin_sdk::catalogue::CatalogueIndex;
+use kr_plugin_sdk::catalogue::{CatalogueIndex, IndexEntry};
 use kr_plugin_sdk::connector::{FieldPath, FieldSegment};
 use kr_plugin_sdk::effect::{ActionImplementation, EffectClass};
 use kr_plugin_sdk::matching::{Architecture, DistributionMatch, MatchConfidence, OperatingSystem};
@@ -503,6 +503,24 @@ fn shipped() -> Shipped {
         "the package check refuses the shipped package: {:?}",
         checked.report.findings
     );
+    // The index entry is the one the manifest gives: the catalogue derives the payloads, the sizes,
+    // the match rules and the rest of an entry from the manifest, except the builds, the
+    // qualification and the revocation, which the manifest does not hold.
+    let package = checked
+        .package
+        .expect("the package check reads the package");
+    let manifest_length = std::fs::metadata(directory.join("plugin.json"))
+        .expect("the manifest")
+        .len();
+    let mut derived =
+        IndexEntry::from_manifest(&package.manifest, entry.manifest_digest, manifest_length);
+    derived.qualification.clone_from(&entry.qualification);
+    derived.builds.clone_from(&entry.builds);
+    derived.revocation = entry.revocation.clone();
+    assert_eq!(
+        &derived, entry,
+        "the index entry is not the one the manifest gives"
+    );
     let connector = InstalledConnector::read(ConnectorSource {
         package_digest,
         package_dir: directory,
@@ -527,16 +545,17 @@ fn shipped() -> Shipped {
     Shipped { connector, tables }
 }
 
-/// A field path as the names of its members, joined by dots.
-fn dotted(path: &FieldPath) -> String {
-    path.segments
-        .iter()
-        .map(|segment| match segment {
-            FieldSegment::Member { name } => name.clone(),
-            FieldSegment::Index { index } => format!("[{index}]"),
-        })
-        .collect::<Vec<_>>()
-        .join(".")
+/// The field path of the members named one after another, each a member of its own: a member whose
+/// name holds a dot is not two members.
+fn path(members: &[&str]) -> FieldPath {
+    FieldPath {
+        segments: members
+            .iter()
+            .map(|name| FieldSegment::Member {
+                name: (*name).to_owned(),
+            })
+            .collect(),
+    }
 }
 
 /// KR-REQ-12.12: the rich table of the Codex package the host ships is closed at a prompt, a steer
@@ -609,24 +628,43 @@ fn the_shipped_table_declares_a_prompt_a_steer_and_a_cancel_and_no_queue() {
 fn the_shipped_table_shapes_the_answer_and_names_where_the_stream_names_the_thread_and_the_turn() {
     let Shipped { tables, .. } = shipped();
 
-    let answered: Vec<&str> = tables
-        .table
-        .entries
-        .iter()
-        .filter(|entry| entry.approval_option_field.is_present())
-        .map(|entry| entry.method.as_str())
-        .collect();
-    assert_eq!(
-        answered,
-        [
-            "item/commandExecution/requestApproval",
-            "item/fileChange/requestApproval"
-        ]
-    );
     let Some(answers) = tables.reading.answers.as_ref() else {
         panic!("the table declares no decision response");
     };
     assert_eq!(answers.result_member, "decision");
+    // The decision response answers the two approvals Codex asks for, and the compiled table
+    // names the member of each answer in the same two entries and in no other.
+    let approvals = [
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+    ];
+    assert_eq!(
+        answers
+            .methods
+            .iter()
+            .map(|method| method.as_str())
+            .collect::<Vec<_>>(),
+        approvals
+    );
+    let answered: Vec<(&str, Option<&str>)> = tables
+        .table
+        .entries
+        .iter()
+        .filter(|entry| entry.approval_option_field.is_present())
+        .map(|entry| {
+            (
+                entry.method.as_str(),
+                entry.approval_option_field.as_ref().map(String::as_str),
+            )
+        })
+        .collect();
+    assert_eq!(
+        answered,
+        [
+            (approvals[0], Some("decision")),
+            (approvals[1], Some("decision"))
+        ]
+    );
     assert_eq!(
         answers
             .offered
@@ -653,34 +691,39 @@ fn the_shipped_table_shapes_the_answer_and_names_where_the_stream_names_the_thre
         );
     }
 
+    // Each place is compared as the members it names, one by one: a path of one member whose name
+    // holds a dot is not the path of two.
     let reading = &tables.reading;
-    let selecting: Vec<(&str, String)> = reading
+    let started = path(&["result", "thread", "id"]);
+    let selecting: Vec<(&str, FieldPath)> = reading
         .selections
         .iter()
-        .map(|(method, places)| (method.as_str(), dotted(&places.thread)))
+        .map(|(method, places)| (method.as_str(), places.thread.clone()))
         .collect();
     assert_eq!(
         selecting,
         [
-            ("thread/fork", "result.thread.id".to_owned()),
-            ("thread/resume", "result.thread.id".to_owned()),
-            ("thread/start", "result.thread.id".to_owned()),
+            ("thread/fork", started.clone()),
+            ("thread/resume", started.clone()),
+            ("thread/start", started),
         ]
     );
-    let leaving: Vec<(&str, String)> = reading
+    let thread = path(&["params", "threadId"]);
+    let leaving: Vec<(&str, FieldPath)> = reading
         .leaves
         .iter()
-        .map(|(method, thread)| (method.as_str(), dotted(thread)))
+        .map(|(method, places)| (method.as_str(), places.clone()))
         .collect();
     assert_eq!(
         leaving,
         [
-            ("thread/archived", "params.threadId".to_owned()),
-            ("thread/closed", "params.threadId".to_owned()),
-            ("thread/deleted", "params.threadId".to_owned()),
-            ("thread/unsubscribe", "params.threadId".to_owned()),
+            ("thread/archived", thread.clone()),
+            ("thread/closed", thread.clone()),
+            ("thread/deleted", thread.clone()),
+            ("thread/unsubscribe", thread.clone()),
         ]
     );
+    let turn = path(&["params", "turn", "id"]);
     for (declared, method) in [
         (reading.turn_started.as_ref(), "turn/started"),
         (reading.turn_ended.as_ref(), "turn/completed"),
@@ -689,24 +732,16 @@ fn the_shipped_table_shapes_the_answer_and_names_where_the_stream_names_the_thre
             panic!("the table declares no place for {method}");
         };
         assert_eq!(
-            (
-                places.method.as_str(),
-                dotted(&places.thread),
-                dotted(&places.turn)
-            ),
-            (
-                method,
-                "params.threadId".to_owned(),
-                "params.turn.id".to_owned()
-            )
+            (places.method.as_str(), &places.thread, &places.turn),
+            (method, &thread, &turn)
         );
     }
     let Some((resolved, request)) = reading.request_resolved.as_ref() else {
         panic!("the table declares no place for a resolved request");
     };
     assert_eq!(
-        (resolved.as_str(), dotted(request)),
-        ("serverRequest/resolved", "params.requestId".to_owned())
+        (resolved.as_str(), request),
+        ("serverRequest/resolved", &path(&["params", "requestId"]))
     );
 }
 
@@ -767,6 +802,7 @@ fn the_shipped_manifest_declares_the_launching_words_three_actions_and_no_compon
     for (words, named) in [
         (["codex", "resume", "thread-9"].as_slice(), Some("thread-9")),
         (["codex", "fork", "thread-9"].as_slice(), Some("thread-9")),
+        (["codex", "resume", "--last"].as_slice(), None),
         (["codex", "exec", "thread-9"].as_slice(), None),
         (["codex"].as_slice(), None),
     ] {
