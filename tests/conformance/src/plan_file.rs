@@ -75,6 +75,14 @@ pub enum ReadingKind {
     Exit,
 }
 
+impl ReadingKind {
+    /// Whether the reading is of a package's tests (`package`, `covers`), by Vitest or Playwright.
+    #[must_use]
+    pub fn reads_package(self) -> bool {
+        matches!(self, Self::Vitest | Self::Playwright)
+    }
+}
+
 /// What a step's skip list is taken from, other than the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -517,6 +525,45 @@ fn covered(definition: &StepDef) -> Vec<String> {
             format!("{directory}/**")
         }]
     })
+}
+
+/// The reporters that the last `--reporter` of a command names, as one list with commas. A reporter
+/// named on the command line replaces the configuration's, and the last such option counts. `None`
+/// when the command names none, or when the option is its last word.
+fn reporters(command: &[String]) -> Option<&str> {
+    let mut found = None;
+    let mut words = command.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        if let Some(list) = word.strip_prefix("--reporter=") {
+            found = Some(list);
+        } else if word == "--reporter" {
+            found = words.next();
+        }
+    }
+    found
+}
+
+/// Why a step that reads Playwright's JSON report cannot: its command does not select the JSON
+/// reporter, or its `env` does not point the reporter at the step's output. The variable that does
+/// is `PLAYWRIGHT_JSON_OUTPUT_FILE`: it wins over the configuration's `outputFile` and over the
+/// reporter's `PLAYWRIGHT_JSON_OUTPUT_NAME`, and a relative value is taken from the process's working
+/// folder, so a step sets it to the absolute `{output}`.
+fn playwright_refused(command: &[String], env: &BTreeMap<String, String>) -> Option<String> {
+    let variable = "PLAYWRIGHT_JSON_OUTPUT_FILE";
+    if !reporters(command).is_some_and(|list| list.split(',').any(|name| name == "json")) {
+        return Some(
+            "does not select the JSON reporter: its command needs the option `--reporter` with \
+             `json` among its reporters, as `--reporter=json` or `--reporter=list,json`"
+                .to_owned(),
+        );
+    }
+    if env.get(variable).map(String::as_str) != Some("{output}") {
+        return Some(format!(
+            "does not set `{variable}` to `{{output}}` in its `env`: only that variable \
+             makes the JSON reporter write to the step's output"
+        ));
+    }
+    None
 }
 
 /// The step's output with its placeholders given their values.
@@ -1125,12 +1172,17 @@ impl Plan {
                 None => {}
             }
             match (step.reading, &step.package, &step.lane) {
-                (ReadingKind::Vitest, Some(_), None)
+                (ReadingKind::Vitest | ReadingKind::Playwright, Some(_), None)
                 | (ReadingKind::Lane, None, Some(_))
                 | (ReadingKind::Cargo | ReadingKind::Build | ReadingKind::Exit, None, None) => {}
                 (ReadingKind::Vitest, _, _) => {
                     return refuse(format!(
                         "step `{id}` reads vitest and takes a `package` and no `lane`"
+                    ));
+                }
+                (ReadingKind::Playwright, _, _) => {
+                    return refuse(format!(
+                        "step `{id}` reads playwright and takes a `package` and no `lane`"
                     ));
                 }
                 (ReadingKind::Lane, _, _) => {
@@ -1144,12 +1196,19 @@ impl Plan {
                     ));
                 }
             }
-            if step.reading != ReadingKind::Vitest
-                && (step.config.is_some() || step.covers.is_some())
+            if (step.config.is_some() && step.reading != ReadingKind::Vitest)
+                || (step.covers.is_some() && !step.reading.reads_package())
             {
                 return refuse(format!(
-                    "step `{id}` takes no `config` or `covers`: only a vitest reading does"
+                    "step `{id}` takes no `config` or `covers` here: only a vitest reading takes a \
+                     `config` (a playwright step's command names its own), and only a vitest or \
+                     playwright reading takes `covers`"
                 ));
+            }
+            if step.reading == ReadingKind::Playwright
+                && let Some(why) = playwright_refused(&step.command, &step.env)
+            {
+                return refuse(format!("step `{id}` {why}"));
             }
             if let (Some(config), Some(package)) = (&step.config, &step.package) {
                 let path = if package == "." {
@@ -1179,7 +1238,7 @@ impl Plan {
                 }
             }
             if step.output.is_none()
-                && matches!(step.reading, ReadingKind::Vitest | ReadingKind::Lane)
+                && (step.reading.reads_package() || step.reading == ReadingKind::Lane)
             {
                 return refuse(format!(
                     "step `{id}` reads a file and names no `output`: the report reads the file the \
@@ -1747,20 +1806,19 @@ impl Plan {
     }
 
     /// Whether the selection reads TypeScript: a selected step, on any platform, reads a package's
-    /// tests with vitest.
+    /// tests with vitest or playwright.
     #[must_use]
     pub fn reads_typescript(&self, groups: &[String]) -> bool {
         self.selected(None, groups)
-            .any(|step| step.reading == ReadingKind::Vitest)
+            .any(|step| step.reading.reads_package())
     }
 
     /// Whether a TypeScript place of the package in `directory` belongs to the selection: a
     /// selected step, on any platform, reads that package's tests.
     #[must_use]
     pub fn selects_package(&self, groups: &[String], directory: &str) -> bool {
-        self.selected(None, groups).any(|step| {
-            step.reading == ReadingKind::Vitest && step.package.as_deref() == Some(directory)
-        })
+        self.selected(None, groups)
+            .any(|step| step.reading.reads_package() && step.package.as_deref() == Some(directory))
     }
 
     /// Whether a place of the lane that holds `file` belongs to the selection: the lane names a
@@ -1832,7 +1890,7 @@ impl Plan {
             .filter(|group| {
                 self.steps
                     .iter()
-                    .any(|step| step.group == **group && step.reading == ReadingKind::Vitest)
+                    .any(|step| step.group == **group && step.reading.reads_package())
             })
             .find_map(|group| {
                 self.group_absent
