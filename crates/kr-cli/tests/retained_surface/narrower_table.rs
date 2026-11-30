@@ -576,14 +576,14 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_client",
                             name: "Session::submit_written",
-                            now: "df871f8518425550c0bcc7cfdb287150103a7ad8ee18451c39726d0c18440380",
+                            now: "9bf769910cdbaaa68758f2fdeabec5c81951eb3f87783054e4ee2ae60206421a",
                             across: &[
                                 (
                                     "absent",
                                     "The release has no item of this name, so nothing of it builds or carries a request.",
                                 ),
                                 (
-                                    "df871f8518425550c0bcc7cfdb287150103a7ad8ee18451c39726d0c18440380",
+                                    "9bf769910cdbaaa68758f2fdeabec5c81951eb3f87783054e4ee2ae60206421a",
                                     "Sends a composed request as it was composed and returns once the frame is written, with the future of the host's answer; the instance and the revision are those it was composed with.",
                                 ),
                             ],
@@ -1390,7 +1390,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "hand_over",
                 kinds: &[SightKind::Target],
-                now: "2187850a80a0d1f18aca9e8e2e6e2f790c055044d8c56b53132b5b33e7166190",
+                now: "cd0a4bc1bd992612bc6702c051c41db7c065df1c7a67201ca9855c6f74c34847",
                 why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
             },
             Account {
