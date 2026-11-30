@@ -1503,3 +1503,313 @@ fn a_claim_that_waits_for_the_store_past_its_deadline_is_refused() {
         "nothing was claimed"
     );
 }
+
+/// A draft with `text` that targets `session()`, with one typed attachment bound for each of
+/// `files`, and which a prompt has then sent to the session: the draft a worker meets when it
+/// submits.
+fn sent_draft(
+    harness: &Harness,
+    text: &str,
+    files: &[&str],
+) -> (DraftRecord, Vec<AttachmentHandle>) {
+    let mut draft = harness
+        .service
+        .draft_create(
+            &harness.actor,
+            &DraftCreateParams {
+                environment_id: harness.environment_id(),
+                device_id: Nullable::some(DeviceId::new(Uuid::from_bytes([8; 16]))),
+                session_id: Nullable::some(session()),
+                application_instance_id: Nullable::some(ApplicationInstanceId::new(
+                    Uuid::from_bytes([10; 16]),
+                )),
+                text: text.to_owned(),
+            },
+            Some(crate::support::a_binding()),
+            None,
+            None,
+        )
+        .expect("creates the draft")
+        .draft;
+    let mut handles = Vec::new();
+    for name in files {
+        let (bound, handle) = bind(harness, &draft, name, InsertionMethod::TypedSubmission);
+        draft = bound;
+        handles.push(handle);
+    }
+    harness
+        .service
+        .record_prompt(
+            &harness.actor,
+            draft.draft_id,
+            session(),
+            crate::support::an_application(),
+            crate::support::a_binding(),
+            0,
+            &Admission::none(),
+        )
+        .expect("sends the draft by a prompt");
+    (draft, handles)
+}
+
+/// The claim a worker of `session()` makes while it submits: for the attempt `attempt`, with the
+/// flag that says the draft was sent by the prompt it serves.
+fn claim_at_submission(
+    harness: &Harness,
+    draft_id: DraftId,
+    transfer_id: TransferId,
+    attempt: u64,
+    owner: ActionId,
+    at_submission: bool,
+) -> Result<kr_protocol::insertion::InsertionClaim, TransferError> {
+    harness.service.insertion_begin(
+        &harness.actor,
+        session(),
+        &InsertionBegin {
+            action_id: owner,
+            draft_id,
+            transfer_id,
+            attempt: U64::new(attempt),
+            max_count: U64::new(4),
+            deadline_boot_ms: U64::new(BOOT_NOW_MS + 60_000),
+            at_submission,
+        },
+        &boot_clock_at(BOOT_NOW_MS),
+    )
+}
+
+/// KR-REQ-12.29, KR-REQ-24.09: a worker serving the prompt that sent a draft reads the draft's text
+/// and what it holds in one answer, of the one revision the facts name, and a repeat of the read
+/// changes nothing. An empty text and a long one are served as they are.
+#[test]
+fn a_worker_reads_the_text_and_the_facts_of_the_draft_its_prompt_sent_from_one_revision() {
+    let harness = Harness::create();
+    let (draft, handles) = sent_draft(&harness, "look at these", &["one.png", "two.png"]);
+    let stored = read(&harness, draft.draft_id);
+
+    let submission = harness
+        .service
+        .insertion_submission(&harness.actor, session(), draft.draft_id)
+        .expect("reads the submission of the draft the prompt sent");
+    assert_eq!(submission.text, "look at these");
+    assert_eq!(submission.facts.revision, stored.revision);
+    assert_eq!(
+        submission
+            .facts
+            .bindings
+            .iter()
+            .map(|binding| (binding.transfer_id, binding.state))
+            .collect::<Vec<_>>(),
+        handles
+            .iter()
+            .map(|handle| (handle.transfer_id, InsertionState::Recorded))
+            .collect::<Vec<_>>(),
+        "every binding, in the order it was bound"
+    );
+    let again = harness
+        .service
+        .insertion_submission(&harness.actor, session(), draft.draft_id)
+        .expect("a repeat of the read");
+    assert_eq!(again, submission);
+    assert_eq!(
+        read(&harness, draft.draft_id).revision,
+        stored.revision,
+        "a read takes no revision"
+    );
+
+    let (empty, _) = sent_draft(&harness, "", &["three.png"]);
+    let bare = harness
+        .service
+        .insertion_submission(&harness.actor, session(), empty.draft_id)
+        .expect("an empty text is served");
+    assert_eq!(bare.text, "");
+    let long = "x".repeat(700 * 1024);
+    let (big, _) = sent_draft(&harness, &long, &[]);
+    let whole = harness
+        .service
+        .insertion_submission(&harness.actor, session(), big.draft_id)
+        .expect("a text that fits the reply is served whole");
+    assert_eq!(whole.text.len(), long.len());
+}
+
+/// KR-REQ-24.09: the submission read is refused for a draft no prompt has sent, for another actor's
+/// draft, for another session's worker and for a draft that targets no session, and each refusal
+/// is the code the facts read gives for the same draft.
+#[test]
+fn the_submission_read_is_refused_unless_the_draft_was_sent_to_the_session_that_asks() {
+    let harness = Harness::create();
+    let unsent = draft_for(&harness, Some(session()));
+    let early = harness
+        .service
+        .insertion_submission(&harness.actor, session(), unsent.draft_id)
+        .expect_err("a draft no prompt has sent");
+    assert_eq!(early.code(), ErrorCode::DraftConflict, "{early:?}");
+
+    let (sent, _) = sent_draft(&harness, "a prompt's draft", &["a.png"]);
+    let stranger = kr_protocol::ids::ActorId::new("local:someone-else").expect("valid");
+    let other_actor = harness
+        .service
+        .insertion_submission(&stranger, session(), sent.draft_id)
+        .expect_err("another actor's draft");
+    assert_eq!(other_actor.code(), ErrorCode::InvalidArgument);
+    let elsewhere = harness
+        .service
+        .insertion_submission(
+            &harness.actor,
+            SessionId::new(Uuid::from_bytes([99; 16])),
+            sent.draft_id,
+        )
+        .expect_err("a draft of another session");
+    assert_eq!(elsewhere.code(), ErrorCode::InvalidArgument);
+    let sessionless = draft_for(&harness, None);
+    let none = harness
+        .service
+        .insertion_submission(&harness.actor, session(), sessionless.draft_id)
+        .expect_err("a draft that names no session");
+    assert_eq!(none.code(), ErrorCode::DraftConflict, "{none:?}");
+}
+
+/// KR-REQ-12.29, KR-REQ-24.09: a claim made for the submission is granted once the prompt has sent
+/// the draft, not before, and every other test of a claim still holds with the flag; the claim of an
+/// offer is refused for the sent draft as it was.
+#[test]
+fn a_claim_at_the_submission_follows_the_prompt_and_keeps_every_other_test_of_a_claim() {
+    let harness = Harness::create();
+    let unsent = draft_for(&harness, Some(session()));
+    let (current, early_handle) = bind(
+        &harness,
+        &unsent,
+        "early.png",
+        InsertionMethod::TypedSubmission,
+    );
+    let before = claim_at_submission(
+        &harness,
+        current.draft_id,
+        early_handle.transfer_id,
+        0,
+        action(51),
+        true,
+    )
+    .expect_err("a draft no prompt has sent is not claimed for its submission");
+    assert_eq!(before.code(), ErrorCode::DraftConflict, "{before:?}");
+
+    let (draft, handles) = sent_draft(&harness, "a prompt's draft", &["photo.png"]);
+    let sent = read(&harness, draft.draft_id);
+    let granted = claim_at_submission(
+        &harness,
+        draft.draft_id,
+        handles[0].transfer_id,
+        0,
+        action(52),
+        true,
+    )
+    .expect("a claim for the submission follows the prompt");
+    assert_eq!(granted.facts.revision.get(), sent.revision.get() + 1);
+    assert_eq!(granted.facts.bindings[0].state, InsertionState::Inserting);
+    assert_eq!(granted.grant.transfer_id, handles[0].transfer_id);
+    let again = claim_at_submission(
+        &harness,
+        draft.draft_id,
+        handles[0].transfer_id,
+        0,
+        action(52),
+        true,
+    )
+    .expect("a repeat by the owner");
+    assert_eq!(
+        again.grant, granted.grant,
+        "a lost reply allocates no second grant"
+    );
+
+    // The claim of an offer is refused for a sent draft, and so is each other test.
+    let (second, others) = sent_draft(&harness, "another", &["second.png", "third.png"]);
+    let offer = claim_at_submission(
+        &harness,
+        second.draft_id,
+        others[0].transfer_id,
+        0,
+        action(53),
+        false,
+    )
+    .expect_err("an offer's claim is not made for a draft a prompt has sent");
+    assert_eq!(offer.code(), ErrorCode::DraftConflict, "{offer:?}");
+    for (attempt, why) in [(7, "an attempt the binding is not at")] {
+        let refused = claim_at_submission(
+            &harness,
+            second.draft_id,
+            others[0].transfer_id,
+            attempt,
+            action(54),
+            true,
+        )
+        .expect_err(why);
+        assert_eq!(
+            refused.code(),
+            ErrorCode::DraftConflict,
+            "{why}: {refused:?}"
+        );
+    }
+    let past = harness
+        .service
+        .insertion_begin(
+            &harness.actor,
+            session(),
+            &InsertionBegin {
+                action_id: action(55),
+                draft_id: second.draft_id,
+                transfer_id: others[0].transfer_id,
+                attempt: U64::new(0),
+                max_count: U64::new(4),
+                deadline_boot_ms: U64::new(BOOT_NOW_MS),
+                at_submission: true,
+            },
+            &boot_clock_at(BOOT_NOW_MS),
+        )
+        .expect_err("a deadline that has passed");
+    assert_eq!(past.code(), ErrorCode::DraftConflict, "{past:?}");
+    let sessionless = draft_for(&harness, None);
+    let nowhere = harness
+        .service
+        .insertion_begin(
+            &harness.actor,
+            session(),
+            &InsertionBegin {
+                action_id: action(56),
+                draft_id: sessionless.draft_id,
+                transfer_id: others[0].transfer_id,
+                attempt: U64::new(0),
+                max_count: U64::new(4),
+                deadline_boot_ms: U64::new(BOOT_NOW_MS + 60_000),
+                at_submission: true,
+            },
+            &boot_clock_at(BOOT_NOW_MS),
+        )
+        .expect_err("a draft that names no session");
+    assert_eq!(nowhere.code(), ErrorCode::DraftConflict, "{nowhere:?}");
+}
+
+/// KR-REQ-24.09: a report for a draft that targets no session is told as an unknown draft: no claim
+/// can exist on such a draft, so nothing is settled and nothing is said of it.
+#[test]
+fn a_report_for_a_draft_that_targets_no_session_is_an_unknown_draft() {
+    let harness = Harness::create();
+    let sessionless = draft_for(&harness, None);
+    let error = harness
+        .service
+        .record_insertion_outcome(
+            &harness.actor,
+            session(),
+            &kr_protocol::insertion::InsertionReport {
+                action_id: action(61),
+                draft_id: sessionless.draft_id,
+                transfer_id: TransferId::new(Uuid::from_bytes([77; 16])),
+                attempt: U64::new(0),
+                outcome: failed("nothing was claimed"),
+            },
+        )
+        .expect_err("a draft that targets no session");
+    assert!(
+        matches!(error, TransferError::UnknownDraft { .. }),
+        "{error:?}"
+    );
+}
