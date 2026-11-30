@@ -520,7 +520,7 @@ fn operate(work: Work, answers: &mpsc::Sender<Message>) {
     // it, for as long as the system takes, so that none stays running or uncollected for the rest of
     // this process's life, and what the caller asked to be kept is not let go while it still runs.
     match process {
-        Some(process) if !ended.collected_in_bound => process.collect(),
+        Some(process) if !ended.collected_in_bound => drop(process),
         other => drop(other),
     }
     // What the caller asked to be kept is let go once the process has ended, and before the end is
