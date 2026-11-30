@@ -520,10 +520,38 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
                  declares the role to one. Nothing at this level sends it.",
         },
         Compatible {
+            at: "DraftAnswer#key:submission",
+            reason: "The answer to the question `DraftStep#key:submission`, written only to the \
+                 worker that asked it. A worker of the retained level has no route that sends a \
+                 draft's attachments with its prompt, so it never asks, and this build's daemon \
+                 never writes the answer to one. The retained level's daemon does not retain \
+                 this build's level, so it refuses a worker of this build at the hello and never \
+                 reads the answer.",
+        },
+        Compatible {
+            at: "DraftStep#key:submission",
+            reason: "A question a worker asks only to send a prompt whose draft carries \
+                 attachments on a typed route. A worker of the retained level has no such route, \
+                 so it never asks it, and this build's daemon answers a worker of that level only \
+                 what that level asks. The retained level's daemon does not retain this build's \
+                 level, so it refuses a worker of this build at the hello and never reads the \
+                 question.",
+        },
+        Compatible {
             at: "ErrorCode#const:LIBRARY_UNAVAILABLE",
             reason: "A code that only `kr --json` writes, on the standard output of its own host, \
                  for a `kr` whose security library did not start. No frame carries it, so a \
                  daemon or a worker of the retained level never decodes it.",
+        },
+        Compatible {
+            at: "InsertionBegin.at_submission",
+            reason: "A member that is absent from the wire unless the claim is made for the \
+                 submission of a prompt, which only a worker of this build makes. A worker of the \
+                 retained level never writes it, so this build's daemon reads that level's claim \
+                 as the claim of an offer, which is what that worker made, and this build writes \
+                 the claim of an offer without the member, byte for byte what that level reads. \
+                 The retained level's daemon does not retain this build's level, so it refuses a \
+                 worker of this build at the hello and never reads a claim that carries it.",
         },
         Compatible {
             at: "SessionReadResult.held",
