@@ -3448,7 +3448,9 @@ pub mod scripted {
         /// each release lets one held ask through, whenever it comes. The step is the script's at
         /// the time the ask arrives.
         Held(Box<Step>),
-        /// The ask is read and never answered.
+        /// The ask is read and never answered. As with a held ask, the host serves no later frame of
+        /// that connection: it waits for the connection to end, and another connection is served
+        /// meanwhile.
         Silent,
         /// A fault of the stand-in itself, to show that it fails the case that owns the host: the
         /// task that serves the ask panics.
@@ -4069,8 +4071,11 @@ pub mod scripted {
                 }
             }
             let Some(answer) = prepared.answer else {
+                // A host answers a frame before it serves the next: with no answer to come, the
+                // connection serves nothing more until it ends.
                 shared.note(number, device_id, Event::Withheld(method));
-                continue;
+                connection.closed().await;
+                return;
             };
             if writer.write_message(&answer).await.is_err() {
                 return;
