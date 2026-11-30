@@ -63,6 +63,10 @@ pub use unix::{ControllingTerminal, SavedModes};
 /// scrolls a strip of the screen, and one left in the graphics set draws lines where the person
 /// types letters; none of that is described by termios.
 ///
+/// It sets auto repeat (DEC mode 8), which an application may have reset: a Windows console left
+/// without it hands the reader of its input only the first character of each sequence of the next
+/// paste's markers and mouse reports, so the next program to read from it loses them.
+///
 /// It ends with the colours, for the same reason. A projection installs the session's own
 /// foreground, background, cursor, pointer and selection colours and any indexed colour an
 /// application overrode, so the last thing a cleanup does is hand each of those back to the
@@ -75,7 +79,7 @@ pub use unix::{ControllingTerminal, SavedModes};
 /// mouse reporting was already on gets it back rather than getting the default. A terminal that
 /// answers for none of them is left with these, and the attachment says so rather than implying it
 /// restored something it never read.
-pub const RESET_SEQUENCES: &[u8] = b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1007l\x1b[?1015l\x1b[?1016l\x1b[?2004l\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[?1l\x1b>\x1b[0m\x1b[?69l\x1b[r\x1b[?6l\x1b[4l\x1b[0 q\x1b(B\x1b)B\x0f\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b]113\x1b\\\x1b]114\x1b\\\x1b]117\x1b\\\x1b]119\x1b\\";
+pub const RESET_SEQUENCES: &[u8] = b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1007l\x1b[?1015l\x1b[?1016l\x1b[?2004l\x1b[?2026l\x1b[?7h\x1b[?8h\x1b[?25h\x1b[?1l\x1b>\x1b[0m\x1b[?69l\x1b[r\x1b[?6l\x1b[4l\x1b[0 q\x1b(B\x1b)B\x0f\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b]113\x1b\\\x1b]114\x1b\\\x1b]117\x1b\\\x1b]119\x1b\\";
 
 /// The sequence that puts `modifyOtherKeys` back to the value the terminal itself starts with.
 ///
@@ -1642,7 +1646,9 @@ mod tests {
     #[test]
     fn the_reset_sequences_turn_off_the_modes_an_application_may_have_left() {
         let text = String::from_utf8_lossy(RESET_SEQUENCES);
-        for sequence in ["?1049l", "?1000l", "?1006l", "?2004l", "?25h"] {
+        // Auto repeat is among them: a Windows console that an application or a session left with
+        // it off hands its reader only the first character of the next paste's markers.
+        for sequence in ["?1049l", "?1000l", "?1006l", "?2004l", "?25h", "?8h"] {
             assert!(text.contains(sequence), "{sequence} is undone");
         }
         // The keyboard protocols are not among them, because clearing one this attachment never
