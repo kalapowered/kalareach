@@ -1480,6 +1480,413 @@ async fn an_insertion_path_no_integration_declared_is_refused_and_binds_nothing(
     .expect("the draft is as it was, so the manual path binds at its first revision");
 }
 
+#[cfg(unix)]
+mod declared_package;
+
+/// Starts a daemon whose environment has the package of `shape` installed and enabled.
+#[cfg(unix)]
+async fn host_declaring(
+    shape: &kr_worker::broker::connectors::fixture::Shape,
+) -> (Host, declared_package::Installed) {
+    let temp = kr_ipc::testing::TempHost::create();
+    let installed = declared_package::install(&temp, shape).await;
+    (host_on(temp).await, installed)
+}
+
+/// What the installed package declares for the files of a prompt, offered for `handle` by
+/// `method`: the contribution a client sends, which a case changes one member of at a time.
+#[cfg(unix)]
+fn declared_contribution(
+    handle: &kr_protocol::transfer::AttachmentHandle,
+    method: kr_protocol::transfer::InsertionMethod,
+) -> kr_protocol::transfer::AttachmentContribution {
+    kr_protocol::transfer::AttachmentContribution {
+        operation_id: "prompt_submit".to_owned(),
+        accepted_media_types: vec![handle.declared_media_type.clone()],
+        max_byte_len: U64::new(1024),
+        max_count: U64::new(2),
+        insertion_method: method,
+        external_destination: Nullable::null(),
+        model_media_capability: false,
+    }
+}
+
+/// Asks the daemon to bind `handle` to `draft` under `action` with `contribution`, as a client does.
+#[cfg(unix)]
+async fn bound_with(
+    control: &mut LocalClient,
+    host: &Host,
+    action: ActionId,
+    draft: &kr_protocol::transfer::DraftRecord,
+    handle: &kr_protocol::transfer::AttachmentHandle,
+    contribution: kr_protocol::transfer::AttachmentContribution,
+) -> std::result::Result<kr_protocol::transfer::AgentDraftAddAttachmentResult, ProtocolError> {
+    control
+        .mutate(
+            Method::AgentDraftAddAttachment,
+            action,
+            ActionTarget::environment(host.environment_id),
+            &kr_protocol::transfer::AgentDraftAddAttachmentParams {
+                draft_id: draft.draft_id,
+                expected_revision: draft.revision,
+                transfer_id: handle.transfer_id,
+                contribution,
+            },
+        )
+        .await
+        .expect("the call reaches the daemon")
+        .map(|value| typed(&value))
+}
+
+/// KR-REQ-12.29, KR-REQ-23.41: a contribution that an installed integration declares for the files
+/// of a prompt binds as a typed submission, and the reply carries the grant the file can be read
+/// at.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_contribution_an_installed_integration_declared_binds_as_a_typed_submission() {
+    use kr_protocol::transfer::{InsertionMethod, InsertionState};
+
+    let (host, _installed) =
+        host_declaring(&kr_worker::broker::connectors::fixture::Shape::codex_backend_attaching())
+            .await;
+    let mut control = client(&host).await;
+    let mut chunks = channel(&host).await;
+    let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let draft = a_draft_through_the_daemon(&host, &mut control).await;
+
+    let answer = bound_with(
+        &mut control,
+        &host,
+        ActionId::new(kr_ipc::new_uuid()),
+        &draft,
+        &handle,
+        declared_contribution(&handle, InsertionMethod::TypedSubmission),
+    )
+    .await;
+
+    assert_eq!(
+        answer.as_ref().err().map(|error| error.code),
+        None,
+        "the declared contribution binds: {answer:?}"
+    );
+    let bound = answer.expect("bound");
+    assert_eq!(
+        bound.attachment.insertion_method,
+        InsertionMethod::TypedSubmission
+    );
+    assert_eq!(bound.attachment.state, InsertionState::Recorded);
+    assert!(
+        bound.attachment.read_grant.0.is_some(),
+        "the reply carries the grant the file can be read at"
+    );
+}
+
+/// KR-REQ-12.29, KR-REQ-23.41: a contribution that differs from what the installed integration
+/// declared in one member is refused as an undeclared path and binds nothing: the media types, the
+/// largest file, the count, the destination and the operation each decide. The control is the
+/// declared contribution itself, which binds at the revision the refusals were asked at.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_contribution_that_differs_from_the_declaration_is_refused_and_binds_nothing() {
+    use kr_protocol::transfer::InsertionMethod;
+
+    let (host, _installed) =
+        host_declaring(&kr_worker::broker::connectors::fixture::Shape::codex_backend_attaching())
+            .await;
+    let mut control = client(&host).await;
+    let mut chunks = channel(&host).await;
+    let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let draft = a_draft_through_the_daemon(&host, &mut control).await;
+    let declared = declared_contribution(&handle, InsertionMethod::TypedSubmission);
+    let mut more_types = declared.clone();
+    more_types
+        .accepted_media_types
+        .push("text/plain".to_owned());
+    let mut other_type = declared.clone();
+    other_type.accepted_media_types = vec!["text/plain".to_owned()];
+    let mut larger = declared.clone();
+    larger.max_byte_len = U64::new(2048);
+    let mut smaller = declared.clone();
+    smaller.max_byte_len = U64::new(512);
+    let mut more = declared.clone();
+    more.max_count = U64::new(3);
+    let mut fewer = declared.clone();
+    fewer.max_count = U64::new(1);
+    let mut elsewhere = declared.clone();
+    elsewhere.external_destination =
+        Nullable::some("a service outside this environment".to_owned());
+    let mut another_operation = declared.clone();
+    another_operation.operation_id = "attach".to_owned();
+
+    let mut answers = Vec::new();
+    for (label, contribution) in [
+        ("more types", more_types),
+        ("another type", other_type),
+        ("a larger file", larger),
+        ("a smaller file", smaller),
+        ("more files", more),
+        ("fewer files", fewer),
+        ("a destination", elsewhere),
+        ("another operation", another_operation),
+        ("the declaration", declared),
+    ] {
+        let answer = bound_with(
+            &mut control,
+            &host,
+            ActionId::new(kr_ipc::new_uuid()),
+            &draft,
+            &handle,
+            contribution,
+        )
+        .await;
+        answers.push((label, answer.err().map(|error| error.code)));
+    }
+
+    assert_eq!(
+        answers,
+        vec![
+            ("more types", Some(ErrorCode::UnsupportedCapability)),
+            ("another type", Some(ErrorCode::UnsupportedCapability)),
+            ("a larger file", Some(ErrorCode::UnsupportedCapability)),
+            ("a smaller file", Some(ErrorCode::UnsupportedCapability)),
+            ("more files", Some(ErrorCode::UnsupportedCapability)),
+            ("fewer files", Some(ErrorCode::UnsupportedCapability)),
+            ("a destination", Some(ErrorCode::UnsupportedCapability)),
+            ("another operation", Some(ErrorCode::UnsupportedCapability)),
+            ("the declaration", None),
+        ]
+    );
+}
+
+/// KR-REQ-12.29: the media types of a contribution are compared with the declaration as sets of
+/// lower-case names, so the case a client writes them in and a type it names twice change nothing.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_media_types_of_a_contribution_are_matched_as_lower_case_sets() {
+    use kr_protocol::transfer::InsertionMethod;
+
+    let (host, _installed) =
+        host_declaring(&kr_worker::broker::connectors::fixture::Shape::codex_backend_attaching())
+            .await;
+    let mut control = client(&host).await;
+    let mut chunks = channel(&host).await;
+    let upper = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let twice = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(65)).await;
+    let first = a_draft_through_the_daemon(&host, &mut control).await;
+    let second = a_draft_through_the_daemon(&host, &mut control).await;
+    let mut in_upper_case = declared_contribution(&upper, InsertionMethod::TypedSubmission);
+    in_upper_case.accepted_media_types = vec![upper.declared_media_type.to_ascii_uppercase()];
+    let mut named_twice = declared_contribution(&twice, InsertionMethod::TypedSubmission);
+    named_twice.accepted_media_types = vec![
+        twice.declared_media_type.clone(),
+        twice.declared_media_type.to_ascii_uppercase(),
+    ];
+
+    let upper_case = bound_with(
+        &mut control,
+        &host,
+        ActionId::new(kr_ipc::new_uuid()),
+        &first,
+        &upper,
+        in_upper_case,
+    )
+    .await;
+    let duplicated = bound_with(
+        &mut control,
+        &host,
+        ActionId::new(kr_ipc::new_uuid()),
+        &second,
+        &twice,
+        named_twice,
+    )
+    .await;
+
+    assert_eq!(
+        (
+            upper_case.as_ref().err().map(|error| error.code),
+            duplicated.as_ref().err().map(|error| error.code),
+        ),
+        (None, None),
+        "{upper_case:?} {duplicated:?}"
+    );
+}
+
+/// KR-REQ-12.29, KR-REQ-23.41: a package that declares the files of a prompt does not make a
+/// verified composer insertion declared, which stays refused with the path named, and a manual
+/// terminal workflow binds beside it as it does with no package. The control is the typed
+/// submission the package declares.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_declaring_package_leaves_the_composer_refused_and_the_manual_path_bound() {
+    use kr_protocol::transfer::InsertionMethod;
+
+    let (host, _installed) =
+        host_declaring(&kr_worker::broker::connectors::fixture::Shape::codex_backend_attaching())
+            .await;
+    let mut control = client(&host).await;
+    let mut chunks = channel(&host).await;
+    let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let draft = a_draft_through_the_daemon(&host, &mut control).await;
+
+    let composer = bound_with(
+        &mut control,
+        &host,
+        ActionId::new(kr_ipc::new_uuid()),
+        &draft,
+        &handle,
+        declared_contribution(&handle, InsertionMethod::VerifiedComposerInsertion),
+    )
+    .await;
+    let manual = bound_through_the_daemon(
+        &host,
+        &mut control,
+        &draft,
+        &handle,
+        InsertionMethod::ManualTerminalWorkflow,
+    )
+    .await;
+    let typed_submission = bound_with(
+        &mut control,
+        &host,
+        ActionId::new(kr_ipc::new_uuid()),
+        &draft,
+        &handle,
+        declared_contribution(&handle, InsertionMethod::TypedSubmission),
+    )
+    .await;
+
+    assert_eq!(
+        (
+            composer.as_ref().err().map(|error| error.code),
+            manual.as_ref().err().map(|error| error.code),
+            typed_submission.as_ref().err().map(|error| error.code),
+        ),
+        (Some(ErrorCode::UnsupportedCapability), None, None),
+        "{composer:?} {manual:?} {typed_submission:?}"
+    );
+    assert!(
+        composer
+            .expect_err("the composer is refused")
+            .message
+            .contains(InsertionMethod::VerifiedComposerInsertion.as_str()),
+        "the refusal names the path"
+    );
+}
+
+/// KR-REQ-12.29: an image type the package declares is bound only by a contribution that says the
+/// selected model has a media capability for it, which the daemon reads as an implication: a
+/// contribution that names an image type without the capability is refused as undeclared, and one
+/// with it is not refused by the admission (the transfer service then decides the file itself).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_image_type_is_declared_only_with_a_model_media_capability() {
+    use kr_protocol::transfer::InsertionMethod;
+
+    let shape = kr_worker::broker::connectors::fixture::Shape {
+        attachments: Some(serde_json::json!({
+            "accepted_media_types": ["image/png"],
+            "max_bytes": "1024",
+            "max_count": 2,
+            "insertion": "upstream_upload",
+            "external_destination": null
+        })),
+        ..kr_worker::broker::connectors::fixture::Shape::codex_backend_attaching()
+    };
+    let (host, _installed) = host_declaring(&shape).await;
+    let mut control = client(&host).await;
+    let mut chunks = channel(&host).await;
+    let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let draft = a_draft_through_the_daemon(&host, &mut control).await;
+    let mut without = declared_contribution(&handle, InsertionMethod::TypedSubmission);
+    without.accepted_media_types = vec!["image/png".to_owned()];
+    let mut with = without.clone();
+    with.model_media_capability = true;
+
+    let refused = bound_with(
+        &mut control,
+        &host,
+        ActionId::new(kr_ipc::new_uuid()),
+        &draft,
+        &handle,
+        without,
+    )
+    .await;
+    let admitted = bound_with(
+        &mut control,
+        &host,
+        ActionId::new(kr_ipc::new_uuid()),
+        &draft,
+        &handle,
+        with,
+    )
+    .await;
+
+    assert_eq!(
+        (
+            refused.err().map(|error| error.code),
+            admitted.err().map(|error| error.code),
+        ),
+        (
+            Some(ErrorCode::UnsupportedCapability),
+            Some(ErrorCode::InvalidArgument)
+        ),
+        "the file is not an image, so the transfer service refuses it once the admission lets it by"
+    );
+}
+
+/// KR-REQ-12.29: a package whose table the daemon cannot read leaves the declaration not known,
+/// which is a refusal of this attempt alone: it is not retained, so the same action asked again
+/// once the table can be read binds.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_package_the_daemon_cannot_read_leaves_the_declaration_not_known_and_unretained() {
+    use kr_protocol::transfer::InsertionMethod;
+
+    let temp = kr_ipc::testing::TempHost::create();
+    let _installed = declared_package::install(
+        &temp,
+        &kr_worker::broker::connectors::fixture::Shape::codex_backend_attaching(),
+    )
+    .await;
+    let catalogue = temp.environment().state_dir().join("catalogue");
+    let host = host_on(temp).await;
+    let mut control = client(&host).await;
+    let mut chunks = channel(&host).await;
+    let handle = published_through_the_daemon(&host, &mut control, &mut chunks, &pattern(64)).await;
+    let draft = a_draft_through_the_daemon(&host, &mut control).await;
+    let action = ActionId::new(kr_ipc::new_uuid());
+    let aside = declared_package::put_aside(&catalogue);
+
+    let unknown = bound_with(
+        &mut control,
+        &host,
+        action,
+        &draft,
+        &handle,
+        declared_contribution(&handle, InsertionMethod::TypedSubmission),
+    )
+    .await;
+    aside.restore();
+    let again = bound_with(
+        &mut control,
+        &host,
+        action,
+        &draft,
+        &handle,
+        declared_contribution(&handle, InsertionMethod::TypedSubmission),
+    )
+    .await;
+
+    assert_eq!(
+        (
+            unknown.as_ref().err().map(|error| error.code),
+            again.as_ref().err().map(|error| error.code),
+        ),
+        (Some(ErrorCode::ResourceUnavailable), None),
+        "{unknown:?} {again:?}"
+    );
+}
+
 /// KR-REQ-24.09: the daemon's own expiry sweep runs against the archive's view of its sessions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_daemon_sweeps_under_the_archives_view_of_its_sessions() {

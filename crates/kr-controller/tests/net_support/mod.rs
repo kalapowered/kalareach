@@ -539,6 +539,29 @@ impl Host {
         host
     }
 
+    /// Starts a daemon on `temp`, an environment the suite has already put records in, with
+    /// `owner` as its first owner.
+    pub async fn start_on_environment(owner: &DeviceKeys, temp: kr_ipc::testing::TempHost) -> Self {
+        let mut host = Self::start_on(
+            temp,
+            room::TestRoom::new(),
+            NetworkSettings {
+                endpoint: loopback(),
+                ..NetworkSettings::default()
+            },
+            AccountAt::Managed,
+            Arc::new(MemoryStore::new()),
+            Clocks::system(),
+            None,
+            Waits::default(),
+        )
+        .await;
+        let (device, record) = bootstrap_owner(&host, owner).await;
+        host.owner = Some(record);
+        host.owner_device = Some(device);
+        host
+    }
+
     /// Starts a daemon whose configuration document is `document`, which it reads once when it
     /// starts, with `owner` as its first owner.
     pub async fn start_with_document(

@@ -1227,6 +1227,10 @@ pub mod fixture {
         /// declares any: the package then states an `sdk_range` that starts at the SDK this crate
         /// implements, which admits no SDK before the member arrived.
         pub launch_variables: Option<serde_json::Value>,
+        /// The manifest's `attachments` member, where the package contributes attachments: its
+        /// table's `prompt_submit` then says where those files go, and the package states an
+        /// `sdk_range` that starts at this crate's own SDK, which carries that member.
+        pub attachments: Option<serde_json::Value>,
     }
 
     impl Shape {
@@ -1248,6 +1252,7 @@ pub mod fixture {
                 answers: false,
                 hook_events: None,
                 launch_variables: None,
+                attachments: None,
             }
         }
 
@@ -1292,6 +1297,7 @@ pub mod fixture {
                 answers: false,
                 hook_events: None,
                 launch_variables: None,
+                attachments: None,
             }
         }
 
@@ -1323,6 +1329,7 @@ pub mod fixture {
                 answers: false,
                 hook_events: None,
                 launch_variables: None,
+                attachments: None,
             }
         }
 
@@ -1334,6 +1341,24 @@ pub mod fixture {
                 answers: true,
                 hook_events: None,
                 ..Self::codex_backend()
+            }
+        }
+
+        /// The same Codex-shaped package, which contributes attachments: its manifest declares an
+        /// upload to the upstream of `application/octet-stream` files of at most 1,024 bytes, two
+        /// to a draft, that stay in this environment, and its table's `prompt_submit` appends one
+        /// `localImage` item with the file's path to the prompt's `input`.
+        #[must_use]
+        pub fn codex_backend_attaching() -> Self {
+            Self {
+                attachments: Some(serde_json::json!({
+                    "accepted_media_types": ["application/octet-stream"],
+                    "max_bytes": "1024",
+                    "max_count": 2,
+                    "insertion": "upstream_upload",
+                    "external_destination": null
+                })),
+                ..Self::codex_backend_answering()
             }
         }
 
@@ -1355,6 +1380,7 @@ pub mod fixture {
                 answers: false,
                 hook_events: None,
                 launch_variables: None,
+                attachments: None,
             }
         }
     }
@@ -1378,6 +1404,7 @@ pub mod fixture {
             answers: false,
             hook_events: None,
             launch_variables: None,
+            attachments: None,
         }
     }
 
@@ -1943,6 +1970,13 @@ pub mod fixture {
             manifest["sdk_range"] =
                 serde_json::json!(format!(">={}, <0.2.0", kr_plugin_sdk::version::SDK_VERSION));
         }
+        if let Some(declared) = &shape.attachments {
+            // The table that routes a prompt's files carries a member that arrived at this crate's
+            // own SDK, so the range starts there.
+            manifest["sdk_range"] =
+                serde_json::json!(format!(">={}, <0.2.0", kr_plugin_sdk::version::SDK_VERSION));
+            manifest["attachments"] = declared.clone();
+        }
         serde_json::to_string_pretty(&manifest).expect("a literal manifest encodes")
     }
 
@@ -2010,9 +2044,27 @@ pub mod fixture {
         } else {
             connector_json_for(&plugin_id)
         };
-        let connector = if shape.hook_events.is_some() || shape.launch_variables.is_some() {
+        let connector = if shape.hook_events.is_some()
+            || shape.launch_variables.is_some()
+            || shape.attachments.is_some()
+        {
             let mut table: serde_json::Value =
                 serde_json::from_str(&connector).expect("a literal table decodes");
+            if shape.attachments.is_some() {
+                table["operations"]["prompt_submit"]
+                    .as_object_mut()
+                    .expect("a table that contributes attachments spells a prompt")
+                    .insert(
+                        "attachments".to_owned(),
+                        serde_json::json!({
+                            "into": { "segments": [{ "type": "member", "name": "input" }] },
+                            "item": {
+                                "type": "localImage",
+                                "path": { "$": "attachment_path" }
+                            }
+                        }),
+                    );
+            }
             if let Some(events) = &shape.hook_events {
                 table["hook_events"] = events.clone();
             }
