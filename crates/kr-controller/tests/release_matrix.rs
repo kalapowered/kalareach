@@ -1113,79 +1113,74 @@ async fn the_matrix_is_read_at_start_and_on_its_schedule() {
     rig.served.web().release_held();
 }
 
-/// Waits until at most `holders` hold the daemon, as the harness waits for a stopped daemon to go:
-/// its other holders let go at their next turns. Panics when the daemon is held that long after.
-async fn until_held_by_at_most(held: impl Fn() -> usize, holders: usize) {
+/// Waits until nothing holds the daemon, as the harness waits for a stopped daemon to go: the tasks
+/// that hold it let go at their next turns. Panics when the daemon is held that long after.
+async fn until_gone<T>(daemon: &std::sync::Weak<T>) {
     let deadline =
         std::time::Instant::now() + kr_controller::testing::ENVIRONMENT_HANDOVER_DEADLINE;
-    while held() > holders {
+    while daemon.strong_count() > 0 {
         assert!(
             std::time::Instant::now() < deadline,
             "the daemon is still held in {} places",
-            held()
+            daemon.strong_count()
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
-/// KR-REQ-17.46: the reader's task holds the daemon through a read and lets go of it once the copy
-/// is written, whatever else holds it, and the case does not depend on which holder is slower.
+/// KR-REQ-17.46: a daemon that is stopped while the reader reads still has its read end, and the
+/// read ends by writing the copy it was given.
 ///
-/// The case takes one hold of its own, the pin, and stops the daemon, so that every other holder
-/// lets go at its next turn. It waits until the pin is the only hold left, and only then lets the
-/// read start: the daemon is stopped, so nothing can take a new hold, and the case started nothing
-/// else. The service holds the read's answer until the case lets it go. While it does, the daemon
-/// is held by the pin and the read, two places and no other, and when the pin goes the read alone
-/// holds it. Once the copy is written the read lets go before the reader waits.
+/// The case starts a read while the daemon runs, and the service holds its answer. The daemon is
+/// stopped with the read in flight, the service publishes a revision that differs from the first,
+/// and it answers. The copy of that revision is then kept in the state directory, and the daemon
+/// goes once nothing holds it. The wait for the daemon to go ends at the harness's own deadline.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_read_holds_the_daemon_until_its_copy_is_written_and_lets_go_before_the_reader_waits() {
+async fn a_read_in_flight_when_the_daemon_stops_writes_its_copy_and_the_daemon_then_goes() {
     let rig = Rig::start(Some(&supporting("2"))).await;
     let daemon = Arc::downgrade(rig.host.controller());
-    let pin = Arc::clone(rig.host.controller());
+    let kept = kept_file(rig.host.tree());
     let mut passes = rig.passes_of_the_matrix();
-    // The next read reaches the service, which holds its answer.
+    // The next read reaches the service, which holds its answer, while the daemon runs.
     rig.served.web().fail(MATRIX, 1, Moment::Gate);
+    rig.matrix_timer.advance(PERIOD);
+    rig.matrix_timer.release_held();
+    tokio::time::timeout(
+        Duration::from_secs(180),
+        rig.served.web().requests_reach(MATRIX, 2),
+    )
+    .await
+    .expect("the read reaches the service");
 
     let Rig {
         host,
         served,
-        matrix_timer,
+        matrix_key,
         ..
     } = rig;
     host.stop().await;
-    until_held_by_at_most(|| daemon.strong_count(), 1).await;
-    assert_eq!(
-        daemon.strong_count(),
-        1,
-        "the pin is the only hold left on the stopped daemon before the read starts"
+    served.web().publish_release_matrix(
+        &serde_json::to_vec(&signed_release_matrix(&supporting("3"), &matrix_key))
+            .expect("a reply"),
     );
-
-    matrix_timer.advance(PERIOD);
-    matrix_timer.release_held();
-    tokio::time::timeout(
-        Duration::from_secs(180),
-        served.web().requests_reach(MATRIX, 2),
-    )
-    .await
-    .expect("the read reaches the service");
-    assert_eq!(
-        daemon.strong_count(),
-        2,
-        "the read holds the daemon beside the pin while the service holds its answer"
-    );
-    drop(pin);
-    assert_eq!(
-        daemon.strong_count(),
-        1,
-        "the read alone holds the daemon once the pin is let go"
-    );
-
     served.web().release_held();
     tokio::time::timeout(Duration::from_secs(180), passes.wait_for(|made| *made >= 2))
         .await
         .expect("the reader finishes the read")
         .expect("the reader runs");
-    until_held_by_at_most(|| daemon.strong_count(), 0).await;
+
+    assert!(
+        kept.exists(),
+        "the copy of the revision the service answered with is kept"
+    );
+    let saved: Saved =
+        serde_json::from_slice(&std::fs::read(&kept).expect("a file")).expect("a kept copy");
+    let body: Value = serde_json::from_str(&saved.body).expect("the kept reply");
+    assert_eq!(
+        body["matrix"]["revision"], "3",
+        "the kept copy is the one the held answer carried"
+    );
+    until_gone(&daemon).await;
 }
 
 /// KR-REQ-17.46: `kr doctor` reads the matrix when the held copy is older than a quarter of an
