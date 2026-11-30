@@ -7130,6 +7130,21 @@ mod tests {
             "INSERT OR REPLACE INTO host_events (kind) VALUES ('a')",
             "REPLACE INTO host_events (kind) VALUES ('a')",
             "\"INSERT INTO host_events (kind) VALUES ('a')\n ON CONFLICT (sequence) DO UPDATE SET kind = 'b'\"",
+            "UPDATE OR REPLACE host_events SET kind = 'x'",
+            "update or ignore\n    host_events\n    set kind = 'x'",
+            "UPDATE OR ABORT main.host_events SET kind = 'x'",
+            "UPDATE main.host_events SET kind = 'x'",
+            "UPDATE \"main\".\"host_events\" SET kind = 'x'",
+            "UPDATE \\\"host_events\\\" SET kind = 'x'",
+            "UPDATE \"host_events\" SET kind = 'x'",
+            "UPDATE `host_events` SET kind = 'x'",
+            "UPDATE [host_events] SET kind = 'x'",
+            "DELETE FROM main.host_events WHERE sequence = 1",
+            "DELETE FROM \"host_events\" WHERE sequence = 1",
+            "INSERT OR REPLACE INTO \"host_events\" (kind) VALUES ('a')",
+            "REPLACE INTO [host_events] (kind) VALUES ('a')",
+            "\"INSERT INTO `host_events` (kind) VALUES ('a')\n ON CONFLICT (sequence) DO UPDATE SET kind = 'b'\"",
+            "\"INSERT INTO main.\\\"host_events\\\" (kind) VALUES ('a')\n ON CONFLICT (sequence) DO NOTHING\"",
         ] {
             assert!(
                 changes_a_row_of(statement, "host_events"),
@@ -7143,6 +7158,12 @@ mod tests {
             "UPDATE privacy SET host_events_head = 4",
             "DELETE FROM host_events_archive",
             "UPDATE question_events SET kind = 'x'",
+            "UPDATE \"host_events_archive\" SET kind = 'x'",
+            "UPDATE main.privacy SET host_events_head = 4",
+            "UPDATE OR REPLACE privacy SET host_events_head = 4",
+            "DELETE FROM [host_events_archive]",
+            "INSERT OR IGNORE INTO host_events (kind) VALUES ('a')",
+            "INSERT INTO main.\"host_events\" (kind) VALUES (?1)",
         ] {
             assert!(
                 !changes_a_row_of(statement, "host_events"),
@@ -7500,5 +7521,53 @@ mod tests {
         }
         drop(journal);
         std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn the_production_part_of_a_source_leaves_out_its_test_modules_and_nothing_else() {
+        let statement = |verb: &str| format!("fn run() {{ query(\"{verb} host_events\"); }}\n");
+        let module = |body: &str| format!("#[cfg(test)]\nmod tests {{\n    {body}\n}}\n");
+
+        // A test module in the middle of a file: what follows it is production.
+        let middle = format!(
+            "fn before() {{}}\n{}{}",
+            module("const S: &str = \"UPDATE host_events SET kind = 'x'\";"),
+            statement("DELETE FROM")
+        );
+        assert!(
+            changes_a_row_of(&production_part(&middle), "host_events"),
+            "a statement after a test module in the middle of a file is production"
+        );
+        assert!(
+            production_part(&middle).contains("fn before"),
+            "and so is what comes before it"
+        );
+        assert!(
+            !production_part(&middle).contains("UPDATE host_events"),
+            "while the statement inside the test module is not"
+        );
+
+        // Two test modules, each followed by production.
+        let two = format!(
+            "{}{}{}{}",
+            module("const A: &str = \"UPDATE host_events SET a = 1\";"),
+            "fn between() {}\n",
+            module("const B: &str = \"UPDATE host_events SET b = 2\";"),
+            statement("REPLACE INTO")
+        );
+        let production = production_part(&two);
+        assert!(production.contains("fn between"), "{production:?}");
+        assert!(
+            production.contains("REPLACE INTO host_events"),
+            "{production:?}"
+        );
+        assert!(!production.contains("UPDATE host_events"), "{production:?}");
+
+        // A test module that lives in a file of its own is declared, and its text is not here.
+        let declared = format!("#[cfg(test)]\nmod tests;\n{}", statement("DELETE FROM"));
+        assert!(
+            changes_a_row_of(&production_part(&declared), "host_events"),
+            "a statement after the declaration of an out-of-line test module is production"
+        );
     }
 }
