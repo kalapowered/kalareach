@@ -38,6 +38,7 @@ use crate::js;
 use crate::lane;
 use crate::libtest::{self, Binary, Recording};
 use crate::plan::{Reading, Step, Tests};
+use crate::playwright;
 use crate::tree::{self, Deadline, Waited};
 use crate::vitest;
 use crate::workspace::{Package, TargetId, TargetKind};
@@ -312,9 +313,13 @@ pub fn execute(step: &Step, number: usize, place: &Place<'_>, packages: &[Packag
                     .or_else(|| unrecorded(&records, &executed.binaries));
             }
         }
-        Reading::Build | Reading::Exit | Reading::Playwright { .. } => {}
-        Reading::Vitest { .. } => match step.output.as_deref() {
-            Some(path) => match vitest::read(Path::new(path), place.root) {
+        Reading::Build | Reading::Exit => {}
+        Reading::Vitest { .. } | Reading::Playwright { .. } => match step.output.as_deref() {
+            Some(path) => match if matches!(step.reading, Reading::Playwright { .. }) {
+                playwright::read(Path::new(path), place.root)
+            } else {
+                vitest::read(Path::new(path), place.root)
+            } {
                 Ok(report) => {
                     // A report that holds an error is read, and its step has failed all the same.
                     if !report.errors.is_empty() {
