@@ -221,6 +221,14 @@ impl Store {
                 )));
             }
         }
+        // The feed's two evidence columns, which say where in the order of a boot each transition
+        // was decided. A feed an earlier build of this version made has neither, and every row it
+        // holds is then no evidence. This runs outside the version, after it has been read, every
+        // time the ledger opens: a release that reads the ledger afterwards names the columns it
+        // reads, so two more of them do not matter to it, which a version it refuses to read would
+        // not allow. Remove it once no supported upgrade starts from a ledger written without them.
+        crate::journal::add_production_evidence_columns(&self.connection, "question_events")
+            .map_err(QuestionError::unavailable)?;
         Ok(())
     }
 
