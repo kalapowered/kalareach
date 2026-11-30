@@ -2111,6 +2111,11 @@ impl Drop for Traffic {
 /// outstanding. The worker and both programs go on, the terminal goes on being sent what it had not
 /// been sent, both bindings are the same bindings, and the daemon starts a replacement under its
 /// bound, which the worker registers both with again.
+///
+/// KR-REQ-27.05, the plugin host kill: the runtime killed here is the real plugin host that the
+/// daemon started, with the real worker, and the case shows that the host's process ended and that
+/// the session's root shell runs after it, with the worker and both programs. The suite runs on
+/// Unix only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_plugin_runtime_that_ends_with_a_registration_unanswered_takes_no_worker_with_it_and_its_bindings_come_back()
  {
@@ -2119,6 +2124,17 @@ async fn a_plugin_runtime_that_ends_with_a_registration_unanswered_takes_no_work
     };
     let world = World::start(&component).await;
     let created = world.session().await;
+    let root_shell = created
+        .session
+        .root_process
+        .0
+        .clone()
+        .expect("the session has a root shell");
+    assert_eq!(
+        kr_ipc::identity::process_state(&root_shell),
+        ProcessState::Running,
+        "the root shell runs before the plugin host is killed"
+    );
     let traffic = Traffic::watch(world.observe(&created).await);
     let (mut typing, first_agent) = world
         .run_agent_with(&created, &format!("{STAND_IN_TICKS}=1"))
@@ -2194,6 +2210,11 @@ async fn a_plugin_runtime_that_ends_with_a_registration_unanswered_takes_no_work
     .await;
     kill(&host);
     ended(&host).await;
+    assert_eq!(
+        kr_ipc::identity::process_state(&host),
+        ProcessState::Ended,
+        "the plugin host that was killed has ended"
+    );
 
     // A replacement is the daemon's doing, on the worker's asking: a process that is not the first,
     // and the same two bindings registered with it.
@@ -2214,8 +2235,13 @@ async fn a_plugin_runtime_that_ends_with_a_registration_unanswered_takes_no_work
         .collect();
     assert!(bindings.contains(&first_binding) && bindings.contains(&second_binding));
 
-    // And nothing else went with it: the worker, the programs, and the terminal, which is sent
-    // updates it had not been sent before the runtime ended.
+    // And nothing else went with it: the root shell, the worker, the programs, and the terminal,
+    // which is sent updates it had not been sent before the runtime ended.
+    assert_eq!(
+        kr_ipc::identity::process_state(&root_shell),
+        ProcessState::Running,
+        "the session's root shell runs after the plugin host was killed"
+    );
     assert_eq!(
         kr_ipc::identity::process_state(&world.worker_of(created.session.session_id)),
         ProcessState::Running

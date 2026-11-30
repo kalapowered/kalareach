@@ -1,18 +1,28 @@
 //! A package's component prepares an action's effect, and the worker carries out what it validates
 //! and nothing else.
 //!
-//! A real daemon, this test process as the worker it started (with its own journal and broker), a
-//! real plugin host started by the daemon on the worker's request, and a real component that
-//! prepares each action in the way its name says. The upstream is the one thing played: a scripted
-//! peer on the other end of the production transport, which records the frames the worker writes
-//! and answers them as a vendor's server would. Everything between a request and that peer is the
-//! product: the receipt journal, the dispatch barrier, the broker, the plugin service protocol and
-//! the engine that runs the component.
+//! A real daemon, a real plugin host started by the daemon on the worker's request, and a real
+//! component that prepares each action in the way its name says. Between a request and the
+//! upstream stand the product's receipt journal, dispatch barrier, broker, plugin service protocol
+//! and the engine that runs the component.
 //!
-//! The scripted peer stands in for a vendor's agent. A test that needs an action to wait for its
-//! component holds the worker's preparation before it asks, and one that needs a call outstanding
-//! in the component keeps the plugin host's replies back; every wait is for a condition the
-//! product reaches.
+//! What the world replaces, which a shipped worker gets another way:
+//!
+//! * the worker's program: this test process is the worker the daemon started, with its own
+//!   journal and broker;
+//! * the binding: the instance, the binding, its grants, the instance's capability records and the
+//!   declared actions are set with calls that exist only under the `testing` feature, where a
+//!   package a person installed is bound from the catalogue; a case registers the component on a
+//!   connection of its own, or lets the worker's own link do it where the case says so;
+//! * the connection: the broker takes a native connection and a dispatch over a socket pair that
+//!   the test makes, where a gateway run admits a launched program's connection and binds the
+//!   dispatch;
+//! * the upstream: a scripted peer on the other end of the production transport, which records the
+//!   frames the worker writes and answers them as a vendor's server would.
+//!
+//! A test that needs an action to wait for its component holds the worker's preparation before it
+//! asks, and one that needs a call outstanding in the component keeps the plugin host's replies
+//! back; every wait is for a condition the product reaches.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -725,14 +735,29 @@ async fn kr_req_23_30_a_connection_that_ended_while_the_component_prepared_rejec
     );
 }
 
+/// The milliseconds that a refusal says the call to the plugin host was given, when the refusal is
+/// the caller's deadline having passed.
+fn deadline_given(refusal: &kr_protocol::error::ProtocolError) -> Option<u64> {
+    let (_, after) = refusal.message.split_once("did not answer within ")?;
+    after.split_once(" ms")?.0.parse().ok()
+}
+
 /// KR-REQ-23.30, plugin timeouts: an action is answered whatever its component
 /// does. With the host's replies kept back, a call that is on its way to the plugin host (a frame
 /// passed the gate that holds the replies) and is never answered is given up on, and the action is
 /// rejected, while they are still kept back. The case does not show the component itself took the
 /// call.
+///
+/// KR-REQ-27.05, plugin timeouts: this case shows the worker's bound on a preparation, which is the
+/// shorter of five seconds and the action's accepted deadline (1.5 s here), by the refusal naming
+/// that deadline as the one the call was given. The worker's clock stays where it is, so the
+/// action's own deadline never passes and the receipt is not an expiry; not claimed: a shipped
+/// package's route (the binding is made by the test), and Windows, where an action reaches its
+/// preparation only through the gateway route, which is Unix only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_23_30_a_component_that_does_not_answer_costs_its_action_and_nothing_else() {
-    let Some(acting) = Acting::start().await else {
+    let Some(acting) = Acting::start_on(Arc::new(kr_transport::clock::ManualClock::new())).await
+    else {
         return;
     };
     let mut client = acting.client().await;
@@ -753,20 +778,24 @@ async fn kr_req_23_30_a_component_that_does_not_answer_costs_its_action_and_noth
     let Outcome::Error(refusal) = outcome else {
         panic!("an action whose component is silent was carried: {outcome:?}");
     };
-    // The replies have not been let go: the answer came from the bound on the call, and it is a
-    // rejection either way, for the call that was given up on or for the deadline that passed.
+    // The worker's bound, and no other: the refusal is the one a call gets that did not answer
+    // inside the deadline the worker gave it, and that deadline is not later than the action's
+    // own 1.5 s, so the five second ceiling did not end the call. A host that was lost, or a call
+    // that the host declined, is a different refusal.
+    assert_eq!(refusal.code, ErrorCode::ResourceUnavailable, "{refusal:?}");
+    assert!(
+        deadline_given(&refusal).is_some_and(|milliseconds| milliseconds <= 1_500),
+        "the refusal names the call's deadline, taken from the action's: {refusal:?}"
+    );
+    // The replies have not been let go, and the worker's clock has not moved: the action is
+    // rejected for the call that was given up on and not for a deadline that passed.
     let receipt = read_receipt(&mut client, action_id)
         .await
         .expect("a receipt");
     assert_eq!(receipt.state, ReceiptState::Rejected, "{refusal:?}");
-    assert!(
-        matches!(
-            receipt.reason.as_ref(),
-            Some(
-                kr_protocol::receipt::RejectionReason::Expired
-                    | kr_protocol::receipt::RejectionReason::AdmissionFailed
-            )
-        ),
+    assert_eq!(
+        receipt.reason.as_ref(),
+        Some(&kr_protocol::receipt::RejectionReason::AdmissionFailed),
         "{receipt:?}"
     );
     assert!(
@@ -835,6 +864,13 @@ async fn kr_req_11_31_the_native_terminal_goes_on_while_a_call_to_the_component_
 /// KR-REQ-23.30, the plugin host kill: a plugin runtime that ends while an
 /// action's component is being asked costs the action the code that says asking again can succeed,
 /// as one that was gone before the call does.
+///
+/// KR-REQ-27.05, the plugin host kill: the host is killed while a call to it is outstanding, and
+/// the refusal is the plugin service's unavailable error, which a connection that ended gives, and
+/// not the caller's deadline, which a call held too long gives. Not claimed: a shipped package's
+/// route (the binding is made by the test), Windows, where an action reaches its preparation only
+/// through the gateway route, which is Unix only, and what else the kill leaves running, which
+/// the plugin runtime suite shows with the real worker and a real shell.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_23_30_a_runtime_that_ends_during_the_call_costs_its_action_a_retryable_code() {
     let Some(acting) = Acting::start().await else {
@@ -863,6 +899,11 @@ async fn kr_req_23_30_a_runtime_that_ends_during_the_call_costs_its_action_a_ret
         panic!("an action whose runtime ended was carried");
     };
     assert_eq!(refusal.code, ErrorCode::ResourceUnavailable, "{refusal:?}");
+    // The runtime's end, and not the caller's deadline: the same code is given for both.
+    assert!(
+        refusal.message.contains("is unavailable") && deadline_given(&refusal).is_none(),
+        "the refusal is the plugin service's unavailable error: {refusal:?}"
+    );
     assert_eq!(
         read_receipt(&mut watcher, action_id)
             .await
@@ -955,6 +996,12 @@ async fn kr_req_23_30_an_action_whose_component_is_not_there_is_rejected_for_the
 ///
 /// Not claimed: a launch through `kr-hook launch` (the terminal here is the transport's client end,
 /// not a program in a managed shell), and Windows, where no gateway runs.
+///
+/// KR-REQ-27.05, plugin timeouts: this case shows the plugin host's own deadline, the epoch's, by
+/// the reason the binding is disabled for naming the deadline and not the fuel as what ended the
+/// component's last call; not claimed: a shipped package's route (the binding is made by the test),
+/// and Windows, where an action reaches its preparation only through the gateway route, which is
+/// Unix only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_11_31_a_component_that_faults_disables_its_binding_and_the_native_terminal_goes_on()
 {
@@ -1049,6 +1096,12 @@ async fn kr_req_11_31_a_component_that_faults_disables_its_binding_and_the_nativ
         .rich_disabled(binding())
         .expect("the binding is disabled");
     assert!(!reason.is_empty(), "and it says why");
+    // The component never returns, and the epoch runs: the deadline ends each call. Fuel is a
+    // second bound that would end it too, so the reason is read for the bound that did.
+    assert!(
+        reason.contains("used its whole deadline allowance"),
+        "the call that was the last fault was ended by the deadline: {reason}"
+    );
 
     // Rich is refused, the terminal goes on, and nothing was written for the faulted actions.
     number += 1;

@@ -2,11 +2,22 @@
 //! broker, journal and pseudo-terminal session, a real plugin host started by the daemon, and the
 //! worker's own link and pump registering and feeding the components of several bindings.
 //!
-//! Two things are played. The upstream is a scripted peer behind the production gateway
-//! transport: it records what the worker writes, answers a request of the native terminal, and
-//! sends whatever frame a case asks it to. The native terminal is the other end of that transport:
-//! it reads every frame the worker forwards to it, all the time, and writes a request on demand.
-//! Everything between them is the product.
+//! What the world replaces, which a shipped worker gets another way:
+//!
+//! * the worker's program: this test process is the worker the daemon started;
+//! * the binding: the instances, the bindings, their grants and streams, and the component each
+//!   ships are set with calls that exist only under the `testing` feature, where a package a person
+//!   installed is bound from the catalogue;
+//! * the connection: the broker takes a native connection and a dispatch over a socket pair that
+//!   the test makes, where a gateway run admits a launched program's connection and binds the
+//!   dispatch;
+//! * the upstream: a scripted peer behind the production gateway transport, which records what the
+//!   worker writes, answers a request of the native terminal, and sends whatever frame a case asks
+//!   it to; and the native terminal at the other end of that transport, which reads every frame
+//!   the worker forwards to it, all the time, and writes a request on demand.
+//!
+//! Between them stand the product's broker, the observation lane, the link and its pump, and the
+//! plugin service protocol.
 //!
 //! The components are `recording`, which keeps an account of what it was offered and returns it as
 //! its checkpoint, so that a case reads what a component received through the link's own client;

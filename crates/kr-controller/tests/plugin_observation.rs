@@ -1,14 +1,25 @@
 //! The worker offers the components of its bindings what they observe, and holds them to the
 //! runtime's budgets without ever holding the terminal or a query's answer.
 //!
-//! A real daemon, this test process as the worker it started (with its own journal, broker and
-//! pseudo-terminal session), a real plugin host started by the daemon on the worker's request, and
-//! real components. The upstream is the one thing played: a scripted peer behind the production
-//! gateway transport that sends the frames a case asks it to; the native terminal on the other end
-//! reads everything the worker forwards to it. Everything between them is the product: the broker,
-//! the observation lane, the link and its pump, the plugin service protocol, and the engine that
-//! runs the component. A case reads what a component was offered from the component itself, through
-//! its checkpoint, since nothing in the worker presents a component's document.
+//! A real daemon, a real plugin host started by the daemon on the worker's request, and real
+//! components. Between the upstream's frames and a component stand the product's broker, the
+//! observation lane, the link and its pump, the plugin service protocol, and the engine that runs
+//! the component. A case reads what a component was offered from the component itself, through its
+//! checkpoint, since nothing in the worker presents a component's document.
+//!
+//! What the world replaces, which a shipped worker gets another way:
+//!
+//! * the worker's program: this test process is the worker the daemon started, with its own
+//!   journal, broker and pseudo-terminal session;
+//! * the binding: the instance, each binding, its grants and streams, and the component it ships
+//!   are set with calls that exist only under the `testing` feature, where a package a person
+//!   installed is bound from the catalogue;
+//! * the connection: the broker takes a native connection and a dispatch over a socket pair that
+//!   the test makes, where a gateway run admits a launched program's connection and binds the
+//!   dispatch;
+//! * the upstream: a scripted peer behind the production gateway transport that sends the frames a
+//!   case asks it to, and a native terminal on the other end that reads everything the worker
+//!   forwards to it.
 
 mod plugin_world;
 
@@ -357,6 +368,11 @@ async fn kr_req_11_39_the_terminal_drains_and_is_answered_while_the_runtime_has_
 /// With the plugin host's epoch running, the 10 ms deadline is what stops it; the library's own case
 /// holds the epoch and shows the deadline alone (`kr_req_11_40_fuel_and_deadlines_are_separate_bounds`).
 /// A loaded machine can let fuel end a call first, so the report is read for either bound.
+///
+/// KR-REQ-27.05, plugin timeouts: this case shows that a component that never returns from an
+/// observation is ended by the runtime's allowance for the call, the deadline or the fuel, whichever
+/// comes first, and that the report is the runtime's allowance report and not a trap. Not claimed:
+/// which of the two ended it, and a shipped package's route (the binding is made by the test).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_11_38_an_observation_that_never_returns_is_stopped_by_its_bound_and_the_binding_goes_on()
  {
@@ -368,6 +384,11 @@ async fn kr_req_11_38_an_observation_that_never_returns_is_stopped_by_its_bound_
     world.until_ready(1).await;
     world.send(&notification("!spin-observe"));
     let reason = world.until_reason(1, "last fault, in observe").await;
+    // A call that used up its allowance, and not one that trapped: the runtime's words for it.
+    assert!(
+        reason.contains("observe used its whole"),
+        "the report says the call used its whole allowance: {reason}"
+    );
     assert!(
         reason.contains("deadline") || reason.contains("fuel"),
         "the report names the bound that stopped it: {reason}"
