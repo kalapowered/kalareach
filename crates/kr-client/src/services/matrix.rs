@@ -13,7 +13,9 @@
 //! version. A build in no tier is told so by a [`RouteError`], which is `UNSUPPORTED_CAPABILITY`
 //! with the signed alternatives in this client's own words. [`ReleaseGate`] is what the managed
 //! relay lease service asks before it sends a request that takes a new lease; [`check_release`]
-//! is the question a release asks before it is published.
+//! is the question a release asks before it is published. [`reader::MatrixReader`] reads the
+//! matrix on a schedule for a host that keeps running, and [`record::File`] keeps the newest
+//! accepted copy between runs.
 //!
 //! # What is accepted
 //!
@@ -60,6 +62,9 @@ use super::ServiceHttp;
 use crate::error::ClientError;
 use crate::retry::UserAction;
 use crate::shown::Shown;
+
+pub mod reader;
+pub mod record;
 
 /// Where the managed service publishes the matrix.
 pub const PATH: &str = "/api/release-matrix";

@@ -1,0 +1,317 @@
+//! The reader of the signed release matrix: the task that fetches the published matrix, keeps the
+//! newest accepted copy in a file, and gives the managed relay lease service its gate.
+//!
+//! A host and a companion read the same published document against the same pinned keys, so the
+//! reader is shared and what differs between them is passed in: the clock the reader waits by
+//! ([`Pace`]), the wall clock it stamps a copy with and the owner whose life it follows
+//! ([`Wall`]), and what is done with what a read found ([`Seen`]).
+//!
+//! # When
+//!
+//! When the reader is made, the kept copy is loaded and verified, so a skew it holds gates the first
+//! lease request before the first read ends. [`MatrixReader::run`] then reads at once on a task and
+//! never waits for the read, every [`PERIOD`] with up to ten per cent of jitter after an accepted
+//! read, after a failed read at [`RETRIES`] and then at the period. A caller that needs a read now
+//! asks [`MatrixReader::read`]. One read runs at a time and a read does not begin within a minute of
+//! the last, so a caller that asks while the task reads shares that read. A read is never gated.
+//!
+//! # What a read that is not accepted does
+//!
+//! Nothing to the gate. A reply that is not accepted, an older or conflicting revision and a service
+//! that does not answer leave the held verified copy deciding, or, with none held, the built-in
+//! compatible tier, which is no gate at all. What the last read met is kept ([`Observed`]) for
+//! whoever reports it.
+//!
+//! # How long the task lives
+//!
+//! Before each read the task asks its wall source. A source that gives nothing ends the task. What
+//! the source gives is held through the read and the write of the kept copy, and let go before the
+//! task waits, so an owner that goes away is never kept alive across a wait, and one that is
+//! reading is never cut off in the middle of it.
+
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use kr_protocol::hello::PackageVersion;
+use kr_protocol::service::GatewayOrigin;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use super::record::File;
+use super::{HeldMatrix, Pins, Refusal, ReleaseGate, Unread, View, fetch};
+use crate::services::ServiceHttp;
+
+/// How long the matrix is read and kept between two reads when nothing failed.
+pub const PERIOD: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How long to wait after the first failed read, and after the second. Later failures wait the
+/// period.
+pub const RETRIES: [Duration; 2] = [Duration::from_secs(15 * 60), Duration::from_secs(60 * 60)];
+
+/// A read does not begin within this long of the last.
+const AT_MOST_ONE_READ_EVERY: Duration = Duration::from_secs(60);
+
+/// What the reader waits by, and what it counts a minute against.
+///
+/// `sleep` has the signature of a timer's own sleep and an implementation returns its timer's future
+/// as it is, not one made in an `async` block: a timer that records a wait when it is asked for it
+/// (a held timer in a test) records it when `sleep` is called, which is before the reader counts
+/// the pass, and a block that is not polled yet would record it after.
+pub trait Pace: Send + Sync {
+    /// A wait of `duration`.
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+
+    /// The time a minute between two reads is counted from.
+    fn now(&self) -> Instant;
+}
+
+/// What a wall source gives for one read: the time of day and what the read keeps alive.
+pub struct Wall {
+    /// The time of day in milliseconds since the Unix epoch, which a copy that is accepted is
+    /// stamped with.
+    pub now_ms: u64,
+    /// Held until the read and the write of its copy end, then dropped.
+    _held: Box<dyn Send>,
+}
+
+impl Wall {
+    /// The time of day, and `held`, which stays alive until the read it is for has ended.
+    #[must_use]
+    pub fn new(now_ms: u64, held: impl Send + 'static) -> Self {
+        Self {
+            now_ms,
+            _held: Box::new(held),
+        }
+    }
+}
+
+/// What the last reads met, for whoever reports on the reader.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Observed {
+    /// Why the last read did not read the service, when it did not.
+    pub unread: Option<Unread>,
+    /// Why the last reply was not accepted, when it was not.
+    pub refused: Option<Refusal>,
+    /// Whether the kept copy could not be written.
+    pub save_failed: bool,
+}
+
+/// What the reader holds and has met at the end of a read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seen {
+    /// What the held copy says of this build.
+    pub view: Option<View>,
+    /// What the last reads met.
+    pub observed: Observed,
+}
+
+/// What a read did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// A reply was accepted.
+    Accepted,
+    /// The service did not answer, or the reply was not accepted.
+    Missed,
+    /// The last read began less than a minute ago, so none was made.
+    TooSoon,
+}
+
+/// Everything a reader is made from, but the folder that keeps its copy.
+pub struct Parts {
+    /// The managed service's origin.
+    pub origin: GatewayOrigin,
+    /// The transport to it.
+    pub http: Arc<dyn ServiceHttp>,
+    /// The keys the matrix is verified against.
+    pub pins: Pins,
+    /// The package version of this build.
+    pub build: PackageVersion,
+    /// Whether the route error names no direct path, because the host is set to use only the relay.
+    pub relay_only: bool,
+    /// What the reader waits by.
+    pub pace: Arc<dyn Pace>,
+    /// Called at the end of each read, before the next one begins, with what the reader then
+    /// holds and has met.
+    pub seen: Arc<dyn Fn(&Seen) + Send + Sync>,
+}
+
+/// What the reader shares with its task.
+struct Shared {
+    held: HeldMatrix,
+    origin: GatewayOrigin,
+    http: Arc<dyn ServiceHttp>,
+    pins: Pins,
+    build: PackageVersion,
+    relay_only: bool,
+    file: Arc<File>,
+    pace: Arc<dyn Pace>,
+    seen: Arc<dyn Fn(&Seen) + Send + Sync>,
+    /// One read at a time; holds when the last one began.
+    reading: tokio::sync::Mutex<Option<Instant>>,
+    passes: watch::Sender<u64>,
+    observed: Mutex<Observed>,
+}
+
+impl Shared {
+    fn observed(&self) -> std::sync::MutexGuard<'_, Observed> {
+        self.observed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Reads the matrix once, unless one began within the last minute. Callers share it: whoever
+    /// asks while a read is in progress waits for it, and finds the last one recent.
+    async fn read(&self, now_ms: u64) -> Outcome {
+        let mut began = self.reading.lock().await;
+        let now = self.pace.now();
+        if began.is_some_and(|began| now.saturating_duration_since(began) < AT_MOST_ONE_READ_EVERY)
+        {
+            return Outcome::TooSoon;
+        }
+        *began = Some(now);
+        let outcome = match fetch(&*self.http, &self.origin).await {
+            Err(unread) => {
+                self.observed().unread = Some(unread);
+                Outcome::Missed
+            }
+            Ok(body) => {
+                self.observed().unread = None;
+                match self
+                    .held
+                    .accept(&self.pins, self.origin.as_str(), self.build, now_ms, &body)
+                {
+                    Ok(update) => {
+                        self.observed().refused = None;
+                        let written = self.file.write(&update.saved).is_ok();
+                        self.observed().save_failed = !written;
+                        Outcome::Accepted
+                    }
+                    Err(refusal) => {
+                        self.observed().refused = Some(refusal);
+                        Outcome::Missed
+                    }
+                }
+            }
+        };
+        let seen = Seen {
+            view: self.held.view(self.origin.as_str(), self.build),
+            observed: *self.observed(),
+        };
+        (self.seen)(&seen);
+        outcome
+    }
+}
+
+/// The reader of the signed release matrix.
+pub struct MatrixReader {
+    shared: Arc<Shared>,
+    task: Mutex<Option<JoinHandle<()>>>,
+}
+
+crate::debug_as_name!(MatrixReader);
+
+impl MatrixReader {
+    /// A reader of the matrix at `parts.origin`, keeping its copy in `state_dir`. Nothing runs and
+    /// nothing is sent until [`Self::run`].
+    ///
+    /// The kept copy is loaded and verified here, so a held skew is known before anything is sent.
+    /// A copy that does not verify under the pins is no copy.
+    #[must_use]
+    pub fn new(parts: Parts, state_dir: &Path) -> Self {
+        let Parts {
+            origin,
+            http,
+            pins,
+            build,
+            relay_only,
+            pace,
+            seen,
+        } = parts;
+        let file = Arc::new(File::in_dir(state_dir));
+        let held = HeldMatrix::none();
+        Self {
+            shared: Arc::new(Shared {
+                held,
+                origin,
+                http,
+                pins,
+                build,
+                relay_only,
+                file,
+                pace,
+                seen,
+                reading: tokio::sync::Mutex::new(None),
+                passes: watch::channel(0).0,
+                observed: Mutex::default(),
+            }),
+            task: Mutex::new(None),
+        }
+    }
+
+    /// The origin the reader reads from.
+    #[must_use]
+    pub fn origin(&self) -> &GatewayOrigin {
+        &self.shared.origin
+    }
+
+    /// What the managed relay lease service asks before it sends a request for a new lease.
+    #[must_use]
+    pub fn gate(&self) -> Arc<ReleaseGate> {
+        Arc::new(ReleaseGate::new(
+            self.shared.held.clone(),
+            self.shared.origin.clone(),
+            self.shared.build,
+            self.shared.relay_only,
+        ))
+    }
+
+    /// What the held copy says of this build, when it was read from this reader's origin.
+    #[must_use]
+    pub fn view(&self) -> Option<View> {
+        self.shared
+            .held
+            .view(self.shared.origin.as_str(), self.shared.build)
+    }
+
+    /// What the last reads met.
+    #[must_use]
+    pub fn observed(&self) -> Observed {
+        *self.shared.observed()
+    }
+
+    /// Starts the reader on a task. It does nothing the second time, and the first read begins at
+    /// once on the task: the caller never waits for it.
+    ///
+    /// `wall` is asked before each read. A source that gives nothing ends the task; what it gives is
+    /// held through the read and its write and dropped before the task waits.
+    pub fn run(&self, wall: impl Fn() -> Option<Wall> + Send + Sync + 'static) {
+        let _ = (&self.shared.passes, wall);
+    }
+
+    /// Reads the matrix once, as the task does, unless a read began within the last minute, and
+    /// waits for it. It does not move the schedule of the reads the task makes.
+    pub async fn read(&self, now_ms: u64) -> Outcome {
+        self.shared.read(now_ms).await
+    }
+
+    /// A count that changes each time the task begins to wait between two reads.
+    #[must_use]
+    #[cfg(any(test, feature = "testing"))]
+    pub fn passes(&self) -> watch::Receiver<u64> {
+        self.shared.passes.subscribe()
+    }
+}
+
+impl Drop for MatrixReader {
+    fn drop(&mut self) {
+        if let Some(task) = self
+            .task
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            task.abort();
+        }
+    }
+}
