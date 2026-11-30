@@ -9,7 +9,12 @@
 
 import { describe, expect, it } from 'vitest'
 
-import type { AgentMutationTarget, AgentSubject, GrantCreateParams } from '@kalareach/protocol'
+import type {
+  AgentMutationTarget,
+  AgentSubject,
+  GrantCreateParams,
+  RoleSelection
+} from '@kalareach/protocol'
 import { base64UrlToBytes } from '@kalareach/protocol'
 
 import { fakeHost } from '../src/host/fake'
@@ -426,6 +431,24 @@ describe('the scripted host and attention, review and sharing', () => {
           {}
         )
       ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    })
+
+    it('takes a selection that carries the earlier-history span as null, and refuses one that omits it', async () => {
+      const { port, controls } = fakeHost()
+      const carrying = invitation({ selection: { ...invitation().selection, history_back_ms: null } })
+      await expect(port.grantCreate(carrying, {})).resolves.toMatchObject({
+        attempt: { outcome: 'happened' }
+      })
+      expect(controls.sharing.grants()).toHaveLength(1)
+
+      const selection: Record<string, unknown> = { ...carrying.selection }
+      delete selection.history_back_ms
+      const omitting = { ...carrying, selection } as unknown as GrantCreateParams
+      await expect(port.grantCreate(omitting, {})).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+      await expect(port.grantNotices(selection as unknown as RoleSelection)).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT'
+      })
+      expect(controls.sharing.grants()).toHaveLength(1)
     })
 
     it('is answered with the host’s result at once, and leaves no record of the attempt', async () => {

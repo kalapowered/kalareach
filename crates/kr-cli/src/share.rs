@@ -760,6 +760,7 @@ async fn invite(
     let selection = RoleSelection {
         role,
         history_from_cursor_ms: history,
+        history_back_ms: Nullable::null(),
         include_live_screen: arguments.live,
         include_question_respond: arguments.answer_questions,
         named_questions: CanonicalSet::new(),

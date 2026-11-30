@@ -18086,6 +18086,12 @@ export interface GrantCreateParams {
  */
 export interface RoleSelection {
   /**
+   * How far back from the moment the invitation is issued the recipient's earlier history
+   * reaches, in milliseconds of the host's order counter. Null asks for no such span, and this
+   * host refuses any other value.
+   */
+  history_back_ms?: DurationMs | null
+  /**
    * Earlier history, from this cursor. Null keeps the recipient to the live screen and what
    * follows it.
    */
@@ -29758,6 +29764,12 @@ export interface RichMethodEntry {
  * below controller, and named pre-cutoff resources are each opted into or absent.
  */
 export interface RoleSelection1 {
+  /**
+   * How far back from the moment the invitation is issued the recipient's earlier history
+   * reaches, in milliseconds of the host's order counter. Null asks for no such span, and this
+   * host refuses any other value.
+   */
+  history_back_ms?: DurationMs | null
   /**
    * Earlier history, from this cursor. Null keeps the recipient to the live screen and what
    * follows it.

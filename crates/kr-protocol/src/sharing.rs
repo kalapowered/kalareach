@@ -167,6 +167,11 @@ pub struct RoleSelection {
     /// Earlier history, from this cursor. Null keeps the recipient to the live screen and what
     /// follows it.
     pub history_from_cursor_ms: Nullable<TimestampMs>,
+    /// How far back from the moment the invitation is issued the recipient's earlier history
+    /// reaches, in milliseconds of the host's order counter. Null asks for no such span, and this
+    /// host refuses any other value.
+    #[serde(default)]
+    pub history_back_ms: Nullable<DurationMs>,
     /// Whether the currently visible screen is included, previewed to the issuer.
     ///
     /// The exception never reaches inactive screen buffers, scrollback or the backing transcript.
@@ -188,6 +193,7 @@ impl RoleSelection {
         Self {
             role,
             history_from_cursor_ms: Nullable::null(),
+            history_back_ms: Nullable::null(),
             include_live_screen: false,
             include_question_respond: false,
             named_questions: CanonicalSet::from_iter([]),
@@ -1405,6 +1411,67 @@ mod tests {
         assert!(history.lower_bound_ms.as_ref().is_none());
         assert!(history.named_questions.is_empty());
         assert!(history.named_approvals.is_empty());
+    }
+
+    /// The earlier-history span is a member that must be present and may be null: a selection
+    /// with it null or set decodes and encodes as it was, one that omits it does not decode, the
+    /// schema lists it as required, and a plain selection carries it as null.
+    #[test]
+    fn a_selection_carries_the_earlier_history_span_as_a_required_member_that_may_be_null() {
+        let selection = |span: serde_json::Value| {
+            serde_json::json!({
+                "role": "viewer",
+                "history_from_cursor_ms": null,
+                "history_back_ms": span,
+                "include_live_screen": false,
+                "include_question_respond": false,
+                "named_questions": [],
+                "named_approvals": []
+            })
+        };
+        let plain = RoleSelection::plain(SessionRole::Viewer);
+        assert!(
+            plain.history_back_ms.as_ref().is_none(),
+            "plain sets it null"
+        );
+        let decoded: RoleSelection = serde_json::from_value(selection(serde_json::Value::Null))
+            .expect("a selection with a null span decodes");
+        assert_eq!(decoded, plain);
+        assert_eq!(
+            serde_json::to_value(&plain).expect("a selection encodes"),
+            selection(serde_json::Value::Null),
+            "a null span is written, not left out"
+        );
+
+        let spanned = RoleSelection {
+            history_back_ms: Nullable::some(DurationMs::new(3_600_000)),
+            ..plain
+        };
+        let written = serde_json::to_value(&spanned).expect("a selection with a span encodes");
+        assert!(!written["history_back_ms"].is_null(), "the span is written");
+        assert_eq!(
+            serde_json::from_value::<RoleSelection>(written).expect("it decodes again"),
+            spanned
+        );
+
+        let mut omitted = selection(serde_json::Value::Null);
+        omitted
+            .as_object_mut()
+            .expect("an object")
+            .remove("history_back_ms");
+        assert!(
+            serde_json::from_value::<RoleSelection>(omitted).is_err(),
+            "a selection that omits the span does not decode"
+        );
+
+        let schema = crate::schema::protocol_schema();
+        let required = schema["$defs"]["RoleSelection"]["required"]
+            .as_array()
+            .expect("the selection lists its required members");
+        assert!(
+            required.iter().any(|member| member == "history_back_ms"),
+            "the span is a required member"
+        );
     }
 
     #[test]

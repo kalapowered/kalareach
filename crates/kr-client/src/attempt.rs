@@ -1937,6 +1937,7 @@ mod tests {
             selection: RoleSelection {
                 role: SessionRole::Viewer,
                 history_from_cursor_ms: Nullable::null(),
+                history_back_ms: Nullable::null(),
                 include_live_screen: false,
                 include_question_respond: false,
                 named_questions: CanonicalSet::new(),
@@ -2073,6 +2074,97 @@ mod tests {
         );
         let other = kept_attempt(Kind::Transfer, transfer_request(12, 4, true));
         assert!(store.keep_unless_gated(&other).expect("kept").is_none());
+    }
+
+    /// What a selection held before it carried an earlier-history span.
+    #[derive(Serialize)]
+    struct EarlierSelection {
+        role: kr_protocol::sharing::SessionRole,
+        history_from_cursor_ms: Nullable<TimestampMs>,
+        include_live_screen: bool,
+        include_question_respond: bool,
+        named_questions: Vec<()>,
+        named_approvals: Vec<()>,
+    }
+
+    /// What a share request held before its selection carried an earlier-history span.
+    #[derive(Serialize)]
+    struct EarlierShare {
+        session_id: SessionId,
+        recipient_device_id: DeviceId,
+        parent_grant_id: Nullable<GrantId>,
+        selection: EarlierSelection,
+        lifetime_ms: Nullable<DurationMs>,
+        accepted_notices: Vec<()>,
+        owner_confirmation: Nullable<GrantId>,
+    }
+
+    fn earlier_invite_request(action: u8, device: u8, session: u8) -> MutationRequest {
+        let params = EarlierShare {
+            session_id: SessionId::new(Uuid::from_bytes([session; 16])),
+            recipient_device_id: DeviceId::new(Uuid::from_bytes([device; 16])),
+            parent_grant_id: Nullable::null(),
+            selection: EarlierSelection {
+                role: kr_protocol::sharing::SessionRole::Viewer,
+                history_from_cursor_ms: Nullable::null(),
+                include_live_screen: false,
+                include_question_respond: false,
+                named_questions: Vec::new(),
+                named_approvals: Vec::new(),
+            },
+            lifetime_ms: Nullable::null(),
+            accepted_notices: Vec::new(),
+            owner_confirmation: Nullable::null(),
+        };
+        MutationRequest {
+            method: Method::GrantCreate.into(),
+            method_version: Method::GrantCreate.entry().version,
+            action_id: ActionId::new(Uuid::from_bytes([action; 16])),
+            params: ParamsValue::from_typed(&params).expect("encodes"),
+            ..request()
+        }
+    }
+
+    /// A share request that an earlier build kept has a selection without the earlier-history
+    /// span, so it no longer decodes as a share. It still holds the gate its session and device
+    /// name: a second invitation of that session to that device is refused while it is not over,
+    /// and one to another device is not.
+    #[test]
+    fn a_kept_invitation_of_the_earlier_shape_still_gates_a_second_of_its_session_and_device() {
+        let earlier = earlier_invite_request(1, 7, 8);
+        assert!(
+            earlier.params.to_typed::<GrantCreateParams>().is_err(),
+            "a share request of the earlier shape does not decode as a share"
+        );
+        let kept = kept_attempt(Kind::Invite, earlier);
+        assert_eq!(
+            kept.gate(),
+            Some(Gate::Invite {
+                recipient: DeviceId::new(Uuid::from_bytes([7; 16])),
+                session: SessionId::new(Uuid::from_bytes([8; 16])),
+            }),
+            "it holds the gate its session and device name"
+        );
+        let directory = kr_ipc::testing::PrivateTempDir::create();
+        let store = AttemptStore::open(directory.path().join("attempts")).expect("opens");
+        assert!(store.keep_unless_gated(&kept).expect("kept").is_none());
+        let second = kept_attempt(Kind::Invite, invite_request(2, 7, 8));
+        assert_eq!(
+            store
+                .keep_unless_gated(&second)
+                .expect("asked")
+                .map(|blocker| blocker.action_id),
+            Some(kept.action_id),
+            "a second invitation of the same session to the same device is refused"
+        );
+        let another_device = kept_attempt(Kind::Invite, invite_request(3, 6, 8));
+        assert!(
+            store
+                .keep_unless_gated(&another_device)
+                .expect("kept")
+                .is_none(),
+            "an invitation to another device is not"
+        );
     }
 
     const GOLDEN: &str = "\

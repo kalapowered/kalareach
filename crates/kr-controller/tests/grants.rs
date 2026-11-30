@@ -2226,6 +2226,32 @@ fn an_invitation_refuses_a_history_that_starts_after_the_moment_it_is_issued() {
     }
 }
 
+/// An invitation takes no earlier-history span: any span is refused where the invitation is
+/// compiled, a span of 0 included, and a null span compiles.
+#[test]
+fn an_invitation_refuses_an_earlier_history_span_and_compiles_without_one() {
+    use kr_controller::error::ControllerError;
+    use kr_controller::sharing::roles;
+    use kr_protocol::scalars::DurationMs;
+    use kr_protocol::sharing::{RoleSelection, SessionRole};
+
+    let asking = |span_ms: Option<u64>| RoleSelection {
+        history_back_ms: Nullable(span_ms.map(DurationMs::new)),
+        ..RoleSelection::plain(SessionRole::Viewer)
+    };
+    let compile =
+        |selection: &RoleSelection| roles::compile(selection, session_id(0xa0), None, 5_000);
+
+    compile(&asking(None)).expect("a null span compiles");
+    for span_ms in [0, 1, 3_600_000] {
+        let error = compile(&asking(Some(span_ms))).expect_err("a span is refused");
+        assert!(
+            matches!(error, ControllerError::InvalidArgument(_)),
+            "span {span_ms}: unexpected refusal: {error}"
+        );
+    }
+}
+
 #[test]
 fn the_offline_validity_policy_is_optional_and_bounded_when_it_is_chosen() {
     let owner = grant(
@@ -4589,6 +4615,101 @@ async fn a_share_whose_record_was_never_written_is_answered_from_what_it_wrote_a
         written,
         "nothing was written again"
     );
+}
+
+/// The parameters of a share as an earlier build wrote them: a selection without the
+/// earlier-history span.
+fn share_params_of_the_earlier_shape(
+    params: &kr_protocol::sharing::GrantCreateParams,
+) -> kr_protocol::envelope::ParamsValue {
+    use kr_cbor::{CanonicalMap, CanonicalValue};
+
+    let CanonicalValue::Map(whole) = kr_protocol::envelope::ParamsValue::from_typed(params)
+        .expect("the parameters encode")
+        .into_value()
+    else {
+        panic!("parameters are a map");
+    };
+    let entries =
+        whole
+            .into_entries()
+            .into_iter()
+            .map(|(key, value)| match (key.as_str(), value) {
+                ("selection", CanonicalValue::Map(selection)) => {
+                    let kept = selection
+                        .into_entries()
+                        .into_iter()
+                        .filter(|(member, _)| member != "history_back_ms");
+                    (
+                        key,
+                        CanonicalValue::Map(CanonicalMap::from_entries(kept).expect("a map")),
+                    )
+                }
+                (_, value) => (key, value),
+            });
+    CanonicalValue::Map(CanonicalMap::from_entries(entries).expect("a map")).into()
+}
+
+/// A share request that an earlier build kept has a selection without the earlier-history span.
+/// The daemon refuses it as an invalid argument and writes nothing, and the same request with the
+/// span null is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_request_whose_selection_omits_the_earlier_history_span_is_refused_and_writes_nothing()
+ {
+    let host = Serving::start().await;
+    let session = open_session(&host);
+    host.controller
+        .devices()
+        .commit(&paired_record(device_id(0xf3)))
+        .expect("the recipient is paired");
+    let grants = || {
+        host.controller
+            .sharing()
+            .grants()
+            .records()
+            .expect("readable")
+            .len()
+    };
+    let before = grants();
+    let mut client = host.client().await;
+    let params = share_params(session, device_id(0xf3), None);
+
+    let earlier = client
+        .compose(
+            Method::GrantCreate,
+            kr_protocol::ids::ActionId::new(Uuid::from_bytes([0x62; 16])),
+            shared_session(host.temp.environment_id(), session),
+            &share_params_of_the_earlier_shape(&params),
+        )
+        .await
+        .expect("the request is composed");
+    let refusal = client
+        .repeat(&earlier)
+        .await
+        .expect("the daemon answers")
+        .expect_err("a selection without the span is refused");
+    assert_eq!(
+        refusal.code,
+        kr_protocol::error::ErrorCode::InvalidArgument,
+        "{refusal:?}"
+    );
+    assert_eq!(grants(), before, "nothing was written");
+
+    let current = client
+        .compose(
+            Method::GrantCreate,
+            kr_protocol::ids::ActionId::new(Uuid::from_bytes([0x63; 16])),
+            shared_session(host.temp.environment_id(), session),
+            &params,
+        )
+        .await
+        .expect("the request is composed");
+    client
+        .repeat(&current)
+        .await
+        .expect("the daemon answers")
+        .expect("a selection with the span null is taken");
+    assert_eq!(grants(), before + 1, "the control wrote one grant");
 }
 
 /// KR-REQ-09.08: a revocation whose daemon stopped between its effect and its record is never

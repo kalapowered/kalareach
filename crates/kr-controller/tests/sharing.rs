@@ -1639,6 +1639,46 @@ fn a_delegation_narrows_what_the_issuer_holds() {
 }
 
 #[test]
+fn a_share_that_carries_an_earlier_history_span_is_refused_and_writes_nothing() {
+    use kr_controller::error::ControllerError;
+    use kr_protocol::scalars::{DurationMs, Nullable};
+
+    let service = SharingService::in_memory(device_id(0xf0)).expect("a sharing service");
+    let spanned = RoleSelection {
+        history_back_ms: Nullable::some(DurationMs::new(3_600_000)),
+        ..RoleSelection::plain(SessionRole::Viewer)
+    };
+    let asking = ShareRequest {
+        accepted_notices: AuthorityNotice::for_actions(&spanned.actions()),
+        selection: spanned,
+        ..share(SessionRole::Viewer, 7)
+    };
+    let error = service
+        .share(&asking, || Ok(()))
+        .expect_err("a span is refused");
+    assert!(
+        matches!(error, ControllerError::InvalidArgument(_)),
+        "unexpected refusal: {error}"
+    );
+    assert!(
+        service.grants().records().expect("readable").is_empty(),
+        "no grant was written"
+    );
+    assert!(
+        service
+            .invitation(asking.invitation_id)
+            .expect("readable")
+            .is_none(),
+        "no invitation was written"
+    );
+
+    service
+        .share(&share(SessionRole::Viewer, 7), || Ok(()))
+        .expect("the same share with no span is taken");
+    assert_eq!(service.grants().records().expect("readable").len(), 1);
+}
+
+#[test]
 fn transfer_of_control_hands_over_only_what_the_transferring_grant_carries() {
     let service = SharingService::in_memory(device_id(0xf0)).expect("a sharing service");
     let owner = service

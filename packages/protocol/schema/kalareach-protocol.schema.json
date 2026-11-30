@@ -37431,6 +37431,18 @@
       "additionalProperties": false,
       "description": "What the issuer chose, on top of the role, before the grant was written.\n\nEvery field here is an explicit choice. A default-constructed selection adds nothing to the\nrole, which is what section 25 requires: earlier history, the live screen, `question.respond`\nbelow controller, and named pre-cutoff resources are each opted into or absent.",
       "properties": {
+        "history_back_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DurationMs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How far back from the moment the invitation is issued the recipient's earlier history\nreaches, in milliseconds of the host's order counter. Null asks for no such span, and this\nhost refuses any other value."
+        },
         "history_from_cursor_ms": {
           "anyOf": [
             {
