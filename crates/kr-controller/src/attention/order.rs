@@ -87,18 +87,32 @@ pub fn admit(
     boots: &impl BootOrder,
 ) -> Result<(), Withheld> {
     let stamp = stamp.ok_or(Withheld::NoProductionEvidence)?;
+    judge(bound, point, stamp.boot_epoch, stamp.boot_ms, boots)
+}
+
+/// The rule itself, over the two values of a stamp: the boot it was in and the reading.
+///
+/// [`admit`] calls it for a text, and [`StartPoint::serves`] for a reading that no text carries, so
+/// the two questions have one answer and no `Stamp` is built for the second.
+fn judge(
+    bound: u64,
+    point: Option<&StartPoint>,
+    epoch: BootEpoch,
+    reading: u64,
+    boots: &impl BootOrder,
+) -> Result<(), Withheld> {
     let point = point.ok_or(Withheld::NoStartPoint)?;
     if bound > point.wall_ms {
         return Err(Withheld::NoStartPoint);
     }
     // An unknown or a spoiled boot, on either side, withholds in every row below.
     let (BootState::Known(of_stamp), BootState::Known(of_point)) =
-        (boots.state(stamp.boot_epoch), boots.state(point.boot_epoch))
+        (boots.state(epoch), boots.state(point.boot_epoch))
     else {
         return Err(Withheld::NoStartPoint);
     };
-    if stamp.boot_epoch == point.boot_epoch {
-        return if stamp.boot_ms > point.boot_ms {
+    if epoch == point.boot_epoch {
+        return if reading > point.boot_ms {
             Ok(())
         } else {
             Err(Withheld::BeforeHistoryBound)
@@ -113,19 +127,19 @@ pub fn admit(
 }
 
 impl StartPoint {
-    /// Whether a text stamped `reading` in `epoch` is served to the access that this point marks,
-    /// under the grant's own bound `bound`.
+    /// Whether a text made in `epoch` at the counter reading `reading` is served to the access
+    /// that this point marks, under the grant's own bound `bound`.
     ///
-    /// It answers as [`admit`] does for a text that carries a stamp, without building one.
-    #[must_use]
-    pub fn serves(
+    /// It decides as [`admit`] does for a text that carries that stamp, through the same function,
+    /// and builds no `Stamp`.
+    pub(crate) fn serves(
         &self,
-        _bound: u64,
-        _epoch: BootEpoch,
-        _reading: u64,
-        _boots: &impl BootOrder,
+        bound: u64,
+        epoch: BootEpoch,
+        reading: u64,
+        boots: &impl BootOrder,
     ) -> bool {
-        false
+        judge(bound, Some(self), epoch, reading, boots).is_ok()
     }
 }
 

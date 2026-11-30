@@ -2060,6 +2060,13 @@ impl GrantDirectory {
     /// `still_admitted` is as [`Self::revoke`]: run inside the transaction, after the parent is
     /// checked and before the grant and its invitation are written.
     ///
+    /// `span_ms` is how far back, in milliseconds of the host's order counter, the issuer asked the
+    /// share's start point to reach; `None` asks for none and stores the host's reading at the
+    /// issue. The counter is read once, after every check, and a share that has a span stores that
+    /// reading less the span. A share under a parent reaches no further back than the parent is
+    /// served, in the parent's own boot: the parent's reading is the floor, and a parent that is
+    /// not served the reading of the issue, or has none, or is in another boot, gives no reach.
+    ///
     /// # Errors
     ///
     /// As [`Self::issue`], plus [`ControllerError::InvalidArgument`] when the preview promises
@@ -2078,7 +2085,7 @@ impl GrantDirectory {
         issuer_device_id: DeviceId,
         now_ms: u64,
         boot: &crate::boots::BootClock,
-        _span_ms: Option<u64>,
+        span_ms: Option<u64>,
         still_admitted: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         if preview.historical_attachment_keys {
@@ -2112,7 +2119,7 @@ impl GrantDirectory {
         #[cfg(feature = "testing")]
         self.before_effect.wait();
         let issued = self.in_transaction(|connection| {
-            check_parent(connection, record, |parent, expiry, at| {
+            let parent = check_parent(connection, record, |parent, expiry, at| {
                 self.passed_at_effect(parent, expiry, at, parent_anchor, &ran_out)
             })?;
             still_admitted()?;
@@ -2139,14 +2146,42 @@ impl GrantDirectory {
                     "that invitation identity is already in use".to_owned(),
                 ));
             }
-            // Where this grant's access begins: the issue. The last statement of the transaction,
-            // so that what can still fail after the reading is the write and the commit.
-            crate::attention::order::StartPoint::take(
-                record.issued_at_ms,
-                connection,
-                boot,
-                record.grant.grant_id.get().as_bytes().as_slice(),
-            )
+            // What the reach reads of the grant this one delegates from comes before the counter,
+            // since none of it needs a reading.
+            let delegation = match (span_ms, parent) {
+                (Some(_), Some(parent)) => Delegation::Under {
+                    bound_ms: parent
+                        .grant
+                        .history
+                        .lower_bound_ms
+                        .0
+                        .map_or(0, TimestampMs::get),
+                    point: crate::attention::order::StartPoint::stored(
+                        connection,
+                        parent.grant.grant_id.get().as_bytes().as_slice(),
+                    )?,
+                },
+                _ => Delegation::Root,
+            };
+            // Where this grant's access begins: the issue. The one reading of the counter, taken
+            // after every check that can refuse, so that what can still fail after it is the write
+            // and the commit.
+            let (observed, point) =
+                crate::attention::order::StartPoint::read(record.issued_at_ms, connection, boot)?;
+            if let Some(point) = point {
+                let point = match span_ms {
+                    Some(span_ms) => match reach_floor(&delegation, &point, observed.state) {
+                        Some(floor_ms) => point.lowered(crate::boots::Reach { span_ms, floor_ms }),
+                        None => point,
+                    },
+                    None => point,
+                };
+                point.write(
+                    connection,
+                    record.grant.grant_id.get().as_bytes().as_slice(),
+                )?;
+            }
+            Ok(observed)
         });
         self.after_effect(issued, ran_out.get())?.report();
         Ok(())
@@ -3619,13 +3654,15 @@ pub struct BindingEvent {
 /// that does not exist yet into authority that does. Live is decided at the effect
 /// (`bound_at_effect`), not only at the moment the child was proposed: a parent that expired while
 /// the delegation waited for this transaction delegates nothing.
+///
+/// Returns the parent's record, as it was read, or `None` for a grant with no parent.
 fn check_parent(
     connection: &Connection,
     record: &GrantRecord,
     bound_passed: impl FnOnce(GrantId, GrantExpiry, u64) -> Result<bool>,
-) -> Result<()> {
+) -> Result<Option<GrantRecord>> {
     let Some(parent_grant_id) = record.grant.parent_grant_id.as_ref().copied() else {
-        return Ok(());
+        return Ok(None);
     };
     let parent = read_one(connection, parent_grant_id)?.ok_or_else(|| {
         ControllerError::PermissionDenied {
@@ -3654,7 +3691,68 @@ fn check_parent(
             detail: "a delegated grant narrows its parent; it never extends one".to_owned(),
         });
     }
-    Ok(())
+    Ok(Some(parent))
+}
+
+/// What a share's issue read of the grant it delegates from, before it read the counter.
+enum Delegation {
+    /// The share stands under no grant. A share that asked for no reach is not read against one.
+    Root,
+    /// The share stands under a grant with this bound and this stored point.
+    Under {
+        bound_ms: u64,
+        point: Option<crate::attention::order::StartPoint>,
+    },
+}
+
+/// The record of the one boot a reach is decided in: what the issue's own reading found of it.
+struct OneBoot {
+    epoch: kr_protocol::ids::BootEpoch,
+    state: crate::attention::order::BootState,
+}
+
+impl crate::attention::order::BootOrder for OneBoot {
+    fn state(&self, epoch: kr_protocol::ids::BootEpoch) -> crate::attention::order::BootState {
+        if epoch == self.epoch {
+            self.state
+        } else {
+            crate::attention::order::BootState::Unknown
+        }
+    }
+}
+
+/// The reading a reach may not go below, or `None` when the share gets no reach.
+///
+/// `point` is the share's own point, taken at the issue, and `state` what the issue's reading found
+/// of its boot. A share under no grant has no floor. A share under a grant reaches back no further
+/// than that grant is served, and only in the grant's own boot: the grant's reading is the floor
+/// when the grant's own rule serves the reading of the issue, and there is no reach when the grant
+/// has no point, is in another boot (which the issue's reading says nothing about), or is not
+/// served that reading, which is the case of a tie, of a bound later than the grant's point, and of
+/// a boot the host cannot place.
+fn reach_floor(
+    delegation: &Delegation,
+    point: &crate::attention::order::StartPoint,
+    state: crate::attention::order::BootState,
+) -> Option<u64> {
+    let (bound_ms, parent) = match delegation {
+        Delegation::Root => return Some(0),
+        Delegation::Under { point: None, .. } => return None,
+        Delegation::Under {
+            bound_ms,
+            point: Some(parent),
+        } => (*bound_ms, parent),
+    };
+    if parent.boot_epoch != point.boot_epoch {
+        return None;
+    }
+    let boots = OneBoot {
+        epoch: point.boot_epoch,
+        state,
+    };
+    parent
+        .serves(bound_ms, point.boot_epoch, point.boot_ms, &boots)
+        .then_some(parent.boot_ms)
 }
 
 /// How many grants of the delegation tree `member` belongs to are not revoked, or are revoked with

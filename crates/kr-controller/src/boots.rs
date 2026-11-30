@@ -352,26 +352,30 @@ impl StartPoint {
 
 /// How far back a share asked its start point to reach.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Reach {
+pub(crate) struct Reach {
     /// The span the issuer chose, in milliseconds of the order counter.
-    pub span_ms: u64,
+    pub(crate) span_ms: u64,
     /// The reading the lowered point never goes below: the point of the grant this one delegates
     /// from, or 0.
-    pub floor_ms: u64,
+    pub(crate) floor_ms: u64,
 }
 
 /// The reading a point stores when it was taken at `reading` and asked for `reach`: the reading
 /// less the span, not below the floor, and never above the reading itself.
-#[must_use]
-pub fn reach_reading(reading: u64, reach: Reach) -> u64 {
-    let _ = reach;
+///
+/// It is a function of those two values alone. A span that reaches back past the start of the
+/// boot stops at 0.
+fn reach_reading(reading: u64, reach: Reach) -> u64 {
     reading
+        .saturating_sub(reach.span_ms)
+        .max(reach.floor_ms)
+        .min(reading)
 }
 
 impl StartPoint {
     /// This point with its reading lowered by `reach`; the moment and the boot are the same.
     #[must_use]
-    pub fn lowered(self, reach: Reach) -> Self {
+    pub(crate) fn lowered(self, reach: Reach) -> Self {
         Self {
             boot_ms: reach_reading(self.boot_ms, reach),
             ..self
@@ -384,7 +388,7 @@ impl StartPoint {
     ///
     /// Returns [`ControllerError::RegistryUnavailable`] when the read fails or the row holds a boot
     /// epoch of the wrong size.
-    pub fn stored(connection: &Connection, grant_id: &[u8]) -> Result<Option<Self>> {
+    pub(crate) fn stored(connection: &Connection, grant_id: &[u8]) -> Result<Option<Self>> {
         let row: Option<(i64, Vec<u8>, i64)> = connection
             .query_row(
                 "SELECT wall_ms, boot_epoch, boot_ms FROM grant_starts WHERE grant_id = ?1",
