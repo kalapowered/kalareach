@@ -1152,7 +1152,8 @@ answer never came back.
 - A companion from before `checkpoints.json` existed does not read that file, which holds the
   checkpoints the hosts gave this computer (see [the pairing reference](../pairing/README.md#whose-checkpoint-a-paired-hosts-backup-counts-for)).
   Rolling back to one leaves the file in place, and that companion's archive list and offline copy
-  are held only to the recovery bundle's checkpoints and show the generation they find. Update again
+  are held only to the recovery bundle's checkpoints and offer the newest generation that those
+  checkpoints allow. Update again
   and the file is read as before; nothing needs to be paired again.
 - Covering the host on this computer (`recovery_cover_host`, `Recovery::cover_host`) is how the
   host's backup writer is made recovery-enabled. A kit opens the archives a host makes only if the

@@ -47,17 +47,19 @@ in `checkpoints.json`, beside `hosts.json`, when the host proves that it made th
 [the section on whose checkpoint counts](#whose-checkpoint-a-paired-hosts-backup-counts-for)
 describes. A checkpoint the device already holds is never lowered. A read that fails, or an answer
 that cannot be saved, changes nothing: the pairing still completes. While the host is in contact,
-the companion then asks again on a connection of its own, about once a minute at first and backing
-off to every ten minutes. A host that has accepted no generation is asked again every fifteen
-minutes. The companion does not ask a host again once it holds a checkpoint from it, so the
-checkpoint is the one the host had when it answered; if `checkpoints.json` is removed, the
-companion asks again within about fifteen minutes while the host is in contact. The companion's
-archive list and its offline export are held to the checkpoint, so a service's older backup of the
-archive is not offered. The offline copy carries no local pairing checkpoint; it holds the sealed
-bundle and the bundle's own checkpoints. `kr backup restore` reads no pairing checkpoint, even on a
-computer where the companion keeps one, and `--accept-older` passes only the recovery bundle's own
-checkpoint: where the bundle records none for that archive, the command refuses, saying that there
-is nothing to accept past.
+the companion then asks again on a connection of its own. It waits one minute after the first
+failed ask and doubles the wait after each further failure, up to ten minutes. A host that has
+accepted no generation is asked again every fifteen minutes. The companion does not ask a host
+again once it holds a checkpoint from it, so the checkpoint is the one the host had when it
+answered. It looks at `checkpoints.json` every fifteen minutes, so a removed file is noticed and
+the host is asked again while it is in contact. The companion's archive list and its offline export
+are held to the checkpoint for the archive that the host had then, so a service's older backup of
+that archive is not offered. An archive that the host starts later has no checkpoint (see what this
+does not stop, in the section on whose checkpoint counts). The offline copy carries no local
+pairing checkpoint; it holds the sealed bundle and the bundle's own checkpoints.
+`kr backup restore` reads no pairing checkpoint, even on a computer where the companion keeps one,
+and `--accept-older` goes past only the recovery bundle's own checkpoint: where the bundle records
+none for that archive, the command refuses, saying that there is nothing to accept past.
 
 ### Budgets
 
@@ -493,11 +495,20 @@ What this does not stop:
   no fall-back.
 - **A host whose stored-envelope secret left it**, such as a copied store or a hostile
   administrator: two endpoints can prove one secret only then. Nothing is built for it.
-- **A full file.** At 1,024 entries, or 16 for one host, a new answer is not kept. The pairing
-  stays owed, so the companion asks that host again, backing off to every ten minutes, while the
-  host is in contact, and its archive list and offline copy say that no host has given a checkpoint
-  yet. A
-  host that no longer exists keeps its 16 entries for ever, which take room only.
+- **A later archive of a host that already answered.** A checkpoint belongs to one archive, and the
+  companion does not ask a host again once it holds a checkpoint from it. When the host starts a
+  new archive, no checkpoint exists for it and none is asked for: the archive list and the offline
+  copy show no note for it, and the recovery bundle's own checkpoint alone applies. Forgetting the
+  host and pairing it again makes a new pairing. Its identity comes from the new invitation, so no
+  answer is on file for it, and the device asks the host when it commits the pairing. An archive
+  that a host publishes after it answered that it had published nothing shows no note either, until
+  the next ask, within fifteen minutes, gives its checkpoint.
+- **A full file.** At 1,024 entries, or 16 for one host, a new answer is not kept. An owed pairing
+  stays owed: the companion asks that host again, at the rates above, while the host is in contact,
+  and its archive list and offline copy say that no host has given a checkpoint yet. A pairing whose
+  host said that it had published nothing keeps that saved answer and is not owed, so it adds no
+  note, and a checkpoint that is already kept can still be raised. A host that no longer exists
+  keeps its 16 entries for ever, which take room only.
 - **Freshness.** The entries say what this device learned, not that the service holds nothing newer.
 - **One producer for the life of an archive.** Each setup draws a new archive identifier and keys
   never change in this level; a later change that continues an archive under another producer must
