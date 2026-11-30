@@ -732,7 +732,7 @@ pub fn a_fresh_probe_for_a_case() -> GatewayPeerCheck {
 /// [`gateway_socket_names_its_peers`], read from the same cell.
 #[must_use]
 pub fn gateway_peer_check() -> GatewayPeerCheck {
-    match the_probe() {
+    match probe() {
         Ok(()) => GatewayPeerCheck::Passed,
         Err(refusal) => refusal.class,
     }
