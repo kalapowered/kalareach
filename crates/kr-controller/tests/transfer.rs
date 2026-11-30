@@ -1539,8 +1539,8 @@ async fn bound_with(
 }
 
 /// KR-REQ-12.29, KR-REQ-23.41: a contribution that an installed integration declares for the files
-/// of a prompt binds as a typed submission, and the reply carries the grant the file can be read
-/// at.
+/// of a prompt binds as a typed submission. The reply carries no grant: the grant over the file is
+/// issued when a worker claims the binding.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_contribution_an_installed_integration_declared_binds_as_a_typed_submission() {
@@ -1988,9 +1988,8 @@ async fn host_declaring_beside(
     second: &kr_worker::broker::connectors::fixture::Shape,
 ) -> (Host, [declared_package::Installed; 2]) {
     let temp = kr_ipc::testing::TempHost::create();
-    let one = declared_package::install(&temp, first).await;
-    let two = declared_package::install_beside(&temp, second).await;
-    (host_on(temp).await, [one, two])
+    let installed = declared_package::install_both(&temp, first, second).await;
+    (host_on(temp).await, installed)
 }
 
 /// KR-REQ-12.29, KR-REQ-07.45: two admitted packages that integrate one command are both left out
@@ -2233,8 +2232,8 @@ async fn a_package_that_declares_the_contribution_binds_while_another_cannot_be_
         ..Shape::codex_backend_answering()
     };
     let temp = kr_ipc::testing::TempHost::create();
-    let _first = declared_package::install(&temp, &Shape::codex_backend_attaching()).await;
-    let _second = declared_package::install_beside(&temp, &spare).await;
+    let _installed =
+        declared_package::install_both(&temp, &Shape::codex_backend_attaching(), &spare).await;
     let catalogue = temp.environment().state_dir().join("catalogue");
     let host = host_on(temp).await;
     let mut control = client(&host).await;

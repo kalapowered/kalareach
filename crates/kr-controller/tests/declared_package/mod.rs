@@ -47,23 +47,33 @@ pub fn plugin_of(shape: &fixture::Shape) -> PluginId {
 ///
 /// Panics when the package cannot be published or installed.
 pub async fn install(temp: &kr_ipc::testing::TempHost, shape: &fixture::Shape) -> Installed {
-    install_in(temp, shape, "development").await
+    install_in(temp, shape, "development", &generations::KeySet::generate()).await
 }
 
-/// Installs, grants and enables a second package beside the one [`install`] put in place, from a
-/// repository of its own: its shape names another package, so the two do not replace each other.
+/// Installs, grants and enables the packages of `first` and `second`, which name two packages, each
+/// from a repository of its own. Both repositories are signed by one set of keys, as one
+/// publisher's packages are, so the catalogue does not take the second for another root's.
 ///
 /// # Panics
 ///
-/// Panics when the package cannot be published or installed.
-pub async fn install_beside(temp: &kr_ipc::testing::TempHost, shape: &fixture::Shape) -> Installed {
-    install_in(temp, shape, "beside").await
+/// Panics when a package cannot be published or installed.
+pub async fn install_both(
+    temp: &kr_ipc::testing::TempHost,
+    first: &fixture::Shape,
+    second: &fixture::Shape,
+) -> [Installed; 2] {
+    let keys = generations::KeySet::generate();
+    [
+        install_in(temp, first, "development", &keys).await,
+        install_in(temp, second, "beside", &keys).await,
+    ]
 }
 
 async fn install_in(
     temp: &kr_ipc::testing::TempHost,
     shape: &fixture::Shape,
     repository: &str,
+    keys: &generations::KeySet,
 ) -> Installed {
     let plugin = plugin_of(shape);
     let environment = temp.environment();
@@ -78,6 +88,7 @@ async fn install_in(
         generation_home.path(),
         generations::GenerationSpec {
             package: Some(source.package_dir.clone()),
+            keys: Some(keys.clone()),
             ..generations::GenerationSpec::default()
         },
     )
