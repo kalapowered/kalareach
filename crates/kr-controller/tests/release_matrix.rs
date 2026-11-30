@@ -1132,14 +1132,14 @@ async fn until_gone<T>(daemon: &std::sync::Weak<T>) {
 /// read ends by writing the copy it was given.
 ///
 /// The case starts a read while the daemon runs, and the service holds its answer. The daemon is
-/// stopped with the read in flight, the service publishes a revision that differs from the first,
-/// and it answers. The copy of that revision is then kept in the state directory, and the daemon
-/// goes once nothing holds it. The wait for the daemon to go ends at the harness's own deadline.
+/// stopped with the read in flight, and the case keeps the state directory through the stop. The
+/// service publishes a revision that differs from the first and answers. The copy of that revision
+/// is then in the state directory, and the daemon goes once nothing holds it. The wait for the
+/// daemon to go ends at the harness's own deadline.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_read_in_flight_when_the_daemon_stops_writes_its_copy_and_the_daemon_then_goes() {
     let rig = Rig::start(Some(&supporting("2"))).await;
     let daemon = Arc::downgrade(rig.host.controller());
-    let kept = kept_file(rig.host.tree());
     let mut passes = rig.passes_of_the_matrix();
     // The next read reaches the service, which holds its answer, while the daemon runs.
     rig.served.web().fail(MATRIX, 1, Moment::Gate);
@@ -1158,7 +1158,7 @@ async fn a_read_in_flight_when_the_daemon_stops_writes_its_copy_and_the_daemon_t
         matrix_key,
         ..
     } = rig;
-    host.stop().await;
+    let tree = host.stop_keeping_the_tree().await;
     served.web().publish_release_matrix(
         &serde_json::to_vec(&signed_release_matrix(&supporting("3"), &matrix_key))
             .expect("a reply"),
@@ -1169,6 +1169,7 @@ async fn a_read_in_flight_when_the_daemon_stops_writes_its_copy_and_the_daemon_t
         .expect("the reader finishes the read")
         .expect("the reader runs");
 
+    let kept = kept_file(&tree);
     assert!(
         kept.exists(),
         "the copy of the revision the service answered with is kept"
@@ -1181,6 +1182,7 @@ async fn a_read_in_flight_when_the_daemon_stops_writes_its_copy_and_the_daemon_t
         "the kept copy is the one the held answer carried"
     );
     until_gone(&daemon).await;
+    drop(tree);
 }
 
 /// KR-REQ-17.46: `kr doctor` reads the matrix when the held copy is older than a quarter of an

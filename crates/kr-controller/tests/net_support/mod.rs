@@ -1712,10 +1712,25 @@ impl Host {
     /// another daemon on the tree does that through [`Self::restart`], which waits for them, and
     /// one that ends here leaves nothing that reads what they still write.
     pub async fn stop(self) {
-        self.clients.abort();
-        let _ = self.clients.await;
-        self.network.shutdown().await;
-        drop(self.controller);
+        drop(self.stop_keeping_the_tree().await);
+    }
+
+    /// Stops the daemon as [`Self::stop`] does, and hands back the environment tree it ran on, which
+    /// is removed when the caller drops it. A suite that looks at what a task of the stopped daemon
+    /// still writes holds the tree until it has looked.
+    pub async fn stop_keeping_the_tree(self) -> kr_ipc::testing::TempHost {
+        let Self {
+            clients,
+            network,
+            controller,
+            temp,
+            ..
+        } = self;
+        clients.abort();
+        let _ = clients.await;
+        network.shutdown().await;
+        drop(controller);
+        temp
     }
 
     /// Stops the daemon as a host that only lets it go does: the loop that serves its clients is
