@@ -3470,7 +3470,11 @@ pub mod scripted {
         /// The challenges the host holds, oldest first.
         Lists,
         /// The refusal a host gives a caller that is not its owner, while every other method is
-        /// answered as the script says.
+        /// answered as the script says. A host does not answer so: it refuses a caller that is not
+        /// its owner `backup.checkpoint` as well, since both methods need the right to manage the
+        /// host, which is also what makes a caller its owner. A case may use the combination to show
+        /// that no `backup.checkpoint` request follows a refused `pending`, and must not take the
+        /// script's answer to a refused caller for what a host does.
         PermissionDenied,
     }
 
@@ -3482,7 +3486,10 @@ pub mod scripted {
         /// A request or a mutation arrived, named by its method.
         Asked(String),
         /// The host holds back the answer to the request of that method that it logged last on the
-        /// connection: it waits for a release, or it never answers.
+        /// connection: it waits for a release, or it never answers. A line is one point where the
+        /// answer is held back, not one ask. A held `Silent` step and a held step inside a held
+        /// step log two lines for the one ask, and a release that comes before the host reads the
+        /// ask lets it through and logs none.
         Withheld(String),
         /// The connection ended, whoever ended it.
         Ended,
@@ -4095,10 +4102,25 @@ pub mod scripted {
     /// what it answers when it reads the frame, before its log shows the frame. It checks a
     /// completion as the host's own confirmation check does (see `Shared::mutate`), and does not
     /// spend a challenge: an answered one stays listed for good, where a host drops it once spent.
-    /// It does not sweep challenges that ran out. A connection that it accepted for an identity
-    /// that `pair` replaced is no owner's: it is refused `owner.confirmation.pending`, and a proof
-    /// carried on it is refused. A panic of one of its tasks fails the case that owns it, at the
-    /// case's next look at the host (`until`, `log`, `asked`) or at `stop`.
+    /// It does not sweep challenges that ran out.
+    ///
+    /// What it does with a replaced identity differs from a host's. A host pairs an endpoint again
+    /// only after the earlier record ended and its withdrawal was fenced; it checks the connection's
+    /// registration before it reads, dispatches or writes each frame, refuses a withdrawn
+    /// connection `PERMISSION_DENIED` and closes it, and the close stops writes that had begun. This
+    /// host keeps a connection that it accepted for an identity that `pair` replaced open and
+    /// serves it as scripted: it answers `host.info` and `backup.checkpoint` there, refuses
+    /// `owner.confirmation.pending` with the code a host gives a caller that is not its owner, and
+    /// refuses a proof carried on it with `OWNER_CONFIRMATION_REQUIRED`, where a host gives the
+    /// withdrawn refusal or no answer. A case that releases a held answer after `pair` gets an
+    /// answer that only this host sends.
+    ///
+    /// It differs for a caller that is not its owner too: a host refuses such a caller
+    /// `backup.checkpoint` as well as `owner.confirmation.pending` (see `Pending::PermissionDenied`),
+    /// and this host refuses the second only.
+    ///
+    /// A panic of one of its tasks fails the case that owns it, at the case's next look at the host
+    /// (`until`, `log`, `asked`) or at `stop`.
     pub struct ScriptedHost {
         /// This computer's record of it, as the device it was started for.
         pub record: PairedHost,
@@ -4193,8 +4215,10 @@ pub mod scripted {
 
         /// From now on the host takes the device holding `device_keys` for `device_id`, which
         /// replaces the identity it had for those keys, as a host does that pairs the device again.
-        /// Returns this computer's record of that pairing, which a connection made with it is
-        /// authenticated as.
+        /// A connection made before the call stays open and is served as the doc of
+        /// [`ScriptedHost`] says, which a host does not do: it withdraws such a connection. Returns
+        /// this computer's record of that pairing, which a connection made with it is authenticated
+        /// as.
         pub fn pair(&self, device_keys: &DeviceKeys, device_id: DeviceId) -> PairedHost {
             self.shared.pair(device_keys, device_id);
             PairedHost {
@@ -4328,8 +4352,10 @@ pub mod scripted {
             .await;
         }
 
-        /// Waits until the host has held back `count` answers: asks it holds for a release and asks
-        /// it never answers, each at the point where it holds the answer back.
+        /// Waits until the log holds `count` [`Event::Withheld`] lines: the points where the host
+        /// holds an answer back, for a release or for good. It counts lines and not asks, so a case
+        /// that waits for the n-th ask counts the lines that the earlier asks log (see
+        /// [`Event::Withheld`]).
         pub async fn until_withheld(&self, count: usize) {
             self.until(&format!("{count} withheld answers"), |log| {
                 log.iter()
