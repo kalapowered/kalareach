@@ -1415,6 +1415,7 @@ impl Owner {
             let link = Arc::new(SessionLink::new(
                 Arc::clone(&host.session),
                 host.environment_id,
+                timings.host_silent,
             ));
             self.link = Some(Arc::clone(&link));
             let (control, events) = HostControl::open(
@@ -3554,7 +3555,7 @@ pub(super) async fn stop_and_read(
         && evidence.get().is_none()
         && let Some(session) = session
     {
-        let link = SessionLink::new(session, host.environment_id);
+        let link = SessionLink::new(session, host.environment_id, timings.host_within);
         final_close_word(
             &link,
             voice_session_id,

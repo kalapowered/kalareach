@@ -66,7 +66,11 @@ async fn stop(scene: &Scene, timings: Timings) -> Stopped {
 /// A heartbeat written to `session` on a task of its own, which a time-out drops in the owner's
 /// control.
 fn beat(scene: &Scene, session: &Arc<Session>) -> JoinHandle<()> {
-    let link = SessionLink::new(Arc::clone(session), scene.host.environment_id);
+    let link = SessionLink::new(
+        Arc::clone(session),
+        scene.host.environment_id,
+        Timings::default().host_silent,
+    );
     let params = VoiceControlParams {
         voice_session_id: VoiceSessionId::new(kr_ipc::new_uuid()),
         arm: VoiceControlArm::Heartbeat {

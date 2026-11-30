@@ -134,13 +134,21 @@ impl Drop for Settling {
 pub(super) struct SessionLink {
     session: std::sync::Mutex<Arc<Session>>,
     environment_id: EnvironmentId,
+    /// How long a write is given, once composed, to be written and settled. A write that is not
+    /// over by then is dropped, which for a frame that stands half written closes the connection.
+    deadline: Duration,
 }
 
 impl SessionLink {
-    pub(super) fn new(session: Arc<Session>, environment_id: EnvironmentId) -> Self {
+    pub(super) fn new(
+        session: Arc<Session>,
+        environment_id: EnvironmentId,
+        deadline: Duration,
+    ) -> Self {
         Self {
             session: std::sync::Mutex::new(session),
             environment_id,
+            deadline,
         }
     }
 
@@ -184,8 +192,14 @@ impl SessionLink {
         // unsettled is counted against it: it is settled whatever the host answered, and also
         // when a time-out drops this write before the host answers.
         let mut settling = Settling::new(Arc::clone(&session), action_id);
-        let sent = session.send(&composed).await;
-        settling.settle().await;
+        let sent = tokio::time::timeout(self.deadline, async {
+            let sent = session.send(&composed).await;
+            settling.settle().await;
+            sent
+        })
+        .await
+        // Dropped at its deadline: the request may have been written, and no answer came.
+        .map_err(|_| WriteError::Unknown)?;
         match sent {
             Ok(Settled::Result(value)) => value.to_typed::<T>().map_err(|_| WriteError::Unknown),
             // A receipt shows that the host holds the action, never what became of it.

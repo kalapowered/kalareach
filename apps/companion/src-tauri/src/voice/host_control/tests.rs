@@ -696,7 +696,7 @@ async fn a_refusal_of_the_connection_is_told_as_a_lost_connection_and_a_refusal_
         },
     };
     for code in [ErrorCode::PermissionDenied, ErrorCode::ResourceUnavailable] {
-        let link = SessionLink::new(refused_session(code).await, environment);
+        let link = SessionLink::new(refused_session(code).await, environment, SILENT);
         let written = link
             .control(ActionId::new(kr_ipc::new_uuid()), &params)
             .await;
@@ -705,7 +705,7 @@ async fn a_refusal_of_the_connection_is_told_as_a_lost_connection_and_a_refusal_
             "the host refused the connection with {code:?}: {:?}",
             written.as_ref().err()
         );
-        let link = SessionLink::new(answering_session(code), environment);
+        let link = SessionLink::new(answering_session(code), environment, SILENT);
         let written = link
             .control(ActionId::new(kr_ipc::new_uuid()), &params)
             .await;
