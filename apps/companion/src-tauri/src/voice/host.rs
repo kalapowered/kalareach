@@ -112,6 +112,17 @@ pub(super) async fn has_ended(session: &Session) -> bool {
         .is_ok()
 }
 
+/// Whether a call may hand its request to `current`, a connection to its host: it is not the one
+/// that is avoided, and a frame can still be written on it.
+///
+/// A connection can have lost its writing side before it has ended: the host closed it, or a frame
+/// that was cut short ended it here, and the reader has not read to its end yet. A request given to
+/// such a connection is refused as not sent, so it is not handed back for one.
+#[cfg(test)]
+pub(super) fn reusable(current: &Arc<Session>, avoiding: Option<&Arc<Session>>) -> bool {
+    avoiding.is_none_or(|avoided| !Arc::ptr_eq(avoided, current)) && current.can_write()
+}
+
 impl<R: Runtime> HostReach for AppReach<R> {
     fn in_use(&self) -> Result<CallHost> {
         let connection = self.app.state::<AppState>().connection()?;
@@ -525,4 +536,46 @@ pub(super) async fn ask_again(
     }
     host.session.settle(action_id).await;
     found
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+    use crate::contact::tests::connection_of_an_account;
+
+    /// A connection that can write no more while it stands, which has not ended, is not handed back
+    /// for the host; the one that is avoided is not either; a connection that can write is.
+    #[tokio::test]
+    async fn a_connection_that_can_write_no_more_is_not_handed_back_as_one_that_reaches_the_host() {
+        let (held, closed, _) = connection_of_an_account(1);
+        let (other, _, _) = connection_of_an_account(2);
+        let (held, other) = (held.session(), other.session());
+
+        assert!(reusable(&held, None), "a connection that can write");
+        assert!(
+            !reusable(&held, Some(&held)),
+            "the connection that is avoided"
+        );
+        assert!(
+            reusable(&held, Some(&other)),
+            "a connection that can write, when another is avoided"
+        );
+
+        // Its transport can take no frame, and the session has not read to its end.
+        closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            tokio::time::timeout(Duration::ZERO, held.closed())
+                .await
+                .is_err(),
+            "the connection has not ended"
+        );
+        assert!(
+            !reusable(&held, None),
+            "a connection that has not ended and can write no more"
+        );
+        assert!(
+            !reusable(&held, Some(&other)),
+            "a connection that can write no more, when another is avoided"
+        );
+    }
 }
