@@ -181,11 +181,12 @@ export function scriptedHostDrafts(): ScriptedHostDrafts {
         insertion_method: params.contribution.insertion_method
       })
       if (binds) refused(binds)
-      // The host binds the manual path with no declaration, and no other: none can be declared.
+      // The host binds the manual path with no declaration. This fake host has no installed
+      // integration, so it declares no other path.
       if (params.contribution.insertion_method !== 'manual_terminal_workflow') {
         refused({
           code: 'UNSUPPORTED_CAPABILITY',
-          message: `no integration declared ${params.contribution.insertion_method} for this operation; only a manual_terminal_workflow can be bound`
+          message: `no installed integration declared ${params.contribution.insertion_method} for this contribution`
         })
       }
       // As the host decides them: what the caller names, then the session, the count, and last the
