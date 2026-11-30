@@ -320,8 +320,8 @@ pub struct PrivacyRecord {
 /// A row carries it in two nullable columns, `produced_boot_epoch` (eight bytes, big-endian) and
 /// `produced_boot_ms`. A row that an earlier release wrote has neither, and a row with only one of
 /// the two is no evidence either, so a reader that finds one without the other has none to give.
-/// The fields are private and [`Self::from_columns`] is the only function that fills them, so a
-/// value of this type is a reading of those two columns and nothing else.
+/// The fields are private and `from_columns` is the only function that fills them, so a value of
+/// this type is a reading of those two columns and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoredEvidence {
     boot_epoch: u64,
