@@ -10,7 +10,9 @@
 //!
 //! A worker states its answer once, so a daemon that starts again, which is never sent a report,
 //! reads every worker it adopts as not known until that worker's session ends and a new one
-//! starts. That reads as Ok and never as a warning, so a restart raises nothing.
+//! starts. A worker whose check did not end within its bound, did not start or stopped without an
+//! answer states nothing either, to the daemon that started it too. Not known reads as Ok and
+//! never as a warning, so a restart raises nothing.
 //!
 //! The doctor names the check and its class only. It carries nothing a worker wrote: the class is
 //! a closed set of the protocol, and every word here is a literal of this source.
@@ -54,11 +56,10 @@ const REFUSALS: [(GatewayPeerCheck, &str); 5] = [
 ];
 
 /// What a refusal asks of the host, where one is stated.
-const REMEDY: &str = "A command integration that needs a gateway runs as typed until a session's \
-                      check passes: update Windows to a build that names the process at the other \
-                      end of a Unix-domain socket, or, where the check could not set up its socket, \
-                      give the account a short temporary folder it can write in. A new session \
-                      asks again.";
+const REMEDY: &str = "A gateway is served only in a session whose check passed: update Windows to a \
+                      build that names the process at the other end of a Unix-domain socket, or, \
+                      where the check could not set up its socket, give the account a short \
+                      temporary folder it can write in. A new session asks again.";
 
 /// The doctor's check of the peer check the workers stated, or none where there is nothing to say:
 /// a host that is not a Windows host, or one with no running session.
@@ -116,7 +117,8 @@ pub fn check(windows: bool, workers: &[Option<GatewayPeerCheck>]) -> Option<Doct
             .number(unknown)
             .stated(
                 " of the running sessions, since a worker states it once, to the daemon that \
-                 started it",
+                 started it, and states nothing when its check did not end within its bound, \
+                 did not start or stopped without an answer",
             );
     }
     Some(DoctorCheck::new(
