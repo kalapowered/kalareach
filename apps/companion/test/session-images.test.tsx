@@ -5,9 +5,10 @@
  * list over the fake host, which lists pages the way the host does.
  */
 
+import { crc32, inflateSync } from 'node:zlib'
 import { useState, type ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { AppProvider } from '../src/app/state'
@@ -25,10 +26,11 @@ import {
   begin,
   clear,
   settle,
+  undraw,
   type Listing,
   type PageReply
 } from '../src/model/session-images'
-import { OTHER_ENVIRONMENT, OTHER_SESSION, listed, png } from './fixtures/png'
+import { OTHER_ENVIRONMENT, OTHER_SESSION, base64url, cut, flip, listed, png, where } from './fixtures/png'
 
 const S = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const ENV = '3f1a2c40-11aa-4b2c-9d3e-000000000001'
@@ -49,6 +51,19 @@ function read(numbers: readonly number[], next: typeof CURSOR | null = null): Li
   return settle(started, askFor(started, 'g', null), { generation: 'g' }, served(numbers, next), FROM)
 }
 
+/** One bad file beside a good one: the good one is drawn and the bad one is its name. */
+function beside(bad: Parameters<typeof listed>[3]): Listing {
+  const started = begin(NO_LISTING)
+  const reply: PageReply = {
+    state: 'served',
+    list: { images: [listed(ENV, S, 1), listed(ENV, S, 2, { name: 'bad.png', ...bad })], next: null }
+  }
+  return settle(started, askFor(started, 'g', null), { generation: 'g' }, reply, FROM)
+}
+
+const reasonOf = (bad: Parameters<typeof listed>[3]) => beside(bad).entries[1]?.reason
+const drawnOf = (bad: Parameters<typeof listed>[3]) => beside(bad).entries[1]?.picture !== null
+
 describe("the page's own check of a listed thumbnail", () => {
   it('draws a picture from a thumbnail the host made, and holds its bytes whole', () => {
     const bytes = png(8, 8)
@@ -57,16 +72,6 @@ describe("the page's own check of a listed thumbnail", () => {
     expect(listing.entries[0]?.picture?.address).toBe(`data:image/png;base64,${btoa(String.fromCharCode(...bytes))}`)
     expect(listing.entries[0]?.picture?.bytes).toBe(bytes.length)
   })
-
-  /** One bad file beside a good one: the good one is drawn and the bad one is its name. */
-  function beside(bad: Parameters<typeof listed>[3]): Listing {
-    const started = begin(NO_LISTING)
-    const reply: PageReply = {
-      state: 'served',
-      list: { images: [listed(ENV, S, 1), listed(ENV, S, 2, { name: 'bad.png', ...bad })], next: null }
-    }
-    return settle(started, askFor(started, 'g', null), { generation: 'g' }, reply, FROM)
-  }
 
   it("shows another environment's handle as a chip, beside a picture", () => {
     const listing = beside({ environment: OTHER_ENVIRONMENT })
@@ -143,6 +148,168 @@ describe("the page's own check of a listed thumbnail", () => {
     expect(flat.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
     const thin = beside({ preview: { bytes: png(8, 0), width: '8', height: '0' } })
     expect(thin.entries.map((entry) => entry.picture !== null)).toEqual([true, false])
+  })
+})
+
+describe('the fixtures are the files a decoder takes', () => {
+  it('has the image data of every scanline, the real Adler-32 and the real CRC-32 of every chunk', () => {
+    for (const [width, height] of [[1, 1], [8, 8], [64, 33], [512, 512]] as const) {
+      const bytes = png(width, height)
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      const data: number[] = []
+      let at = 8
+      let last = ''
+      while (at < bytes.length) {
+        const length = view.getUint32(at)
+        const typed = bytes.subarray(at + 4, at + 8 + length)
+        expect(view.getUint32(at + 8 + length)).toBe(crc32(typed))
+        last = String.fromCharCode(...typed.subarray(0, 4))
+        if (last === 'IDAT') data.push(...typed.subarray(4))
+        at += 12 + length
+      }
+      expect(last).toBe('IEND')
+      // Inflating checks the stream and its Adler-32; the raw bytes are the claimed size's.
+      expect(inflateSync(Uint8Array.from(data)).length).toBe(height * (1 + 3 * width))
+    }
+  })
+
+  it('cuts and changes a whole file so that a decoder does not take it', () => {
+    const good = png(8, 8)
+    const at = where(good, 'IDAT')
+    const view = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const length = view(good).getUint32(at - 8)
+    expect(inflateSync(good.subarray(at, at + length))).toHaveLength(8 * (1 + 3 * 8))
+    expect(() => inflateSync(good.subarray(at, at + length - 4))).toThrow()
+    const changed = flip(good, at + 2)
+    expect(crc32(good.subarray(at - 4, at + length))).toBe(view(good).getUint32(at + length))
+    expect(crc32(changed.subarray(at - 4, at + length))).not.toBe(view(changed).getUint32(at + length))
+  })
+})
+
+describe('why a file is shown as its name', () => {
+  it('says so for each file the page does not draw', () => {
+    expect(beside({}).entries.map((entry) => entry.reason)).toEqual([null, null])
+    expect(reasonOf({ environment: OTHER_ENVIRONMENT })).toBe('another-session')
+    expect(reasonOf({ session: OTHER_SESSION })).toBe('another-session')
+    expect(reasonOf({ presented: false })).toBe('not-an-image')
+    expect(reasonOf({ preview: null })).toBe('no-preview')
+    expect(reasonOf({ preview: { bytes: Uint8Array.from({ length: 64 }, () => 7) } })).toBe('not-a-png')
+    expect(reasonOf({ preview: { bytes: png(8, 8).subarray(0, 20) } })).toBe('not-a-png')
+    expect(reasonOf({ preview: { bytes: png(8, 8, { chunkName: 'IHDX' }) } })).toBe('not-a-png')
+    expect(reasonOf({ preview: { bytes: png(0, 8), width: '0', height: '8' } })).toBe('not-a-png')
+    expect(reasonOf({ preview: { bytes: png(8, 8, { size: 48 * 1024 + 1 }) } })).toBe('too-large')
+    expect(reasonOf({ preview: { bytes: png(513, 64), width: '513', height: '64' } })).toBe('too-large')
+    expect(reasonOf({ preview: { bytes: png(8, 8), width: '16', height: '16' } })).toBe('size-differs')
+  })
+})
+
+describe('a thumbnail whose file is not whole', () => {
+  const good = png(8, 8)
+  const data = where(good, 'IDAT')
+
+  it('draws a whole file, however its image data is split and whatever chunk is added to it', () => {
+    expect(drawnOf({ preview: { bytes: good } })).toBe(true)
+    expect(drawnOf({ preview: { bytes: png(8, 8, { split: true }) } })).toBe(true)
+    expect(drawnOf({ preview: { bytes: png(8, 8, { size: 400, fill: 7 }) } })).toBe(true)
+    expect(drawnOf({ preview: { bytes: png(1, 1), width: '1', height: '1' } })).toBe(true)
+  })
+
+  it('shows a file that is cut short as a chip that could not be shown', () => {
+    for (const length of [33, data + 3, good.length - 12, good.length - 1]) {
+      const bytes = cut(good, length)
+      expect(drawnOf({ preview: { bytes } })).toBe(false)
+      expect(reasonOf({ preview: { bytes } })).toBe('not-shown')
+    }
+  })
+
+  it('shows a file with a changed byte as a chip, in its header, its image data or its end', () => {
+    for (const at of [24, data + 2, good.length - 1]) {
+      const bytes = flip(good, at)
+      expect(drawnOf({ preview: { bytes } })).toBe(false)
+      expect(reasonOf({ preview: { bytes } })).toBe('not-shown')
+    }
+  })
+
+  it('shows a file whose chunk says it is longer than the file as a chip', () => {
+    const bytes = flip(good, data - 8)
+    expect(drawnOf({ preview: { bytes } })).toBe(false)
+    expect(reasonOf({ preview: { bytes } })).toBe('not-shown')
+  })
+
+  it('shows a file with no image data as a chip', () => {
+    expect(reasonOf({ preview: { bytes: png(8, 8, { data: false }) } })).toBe('not-shown')
+  })
+
+  it('shows a file with bytes after its end chunk as a chip', () => {
+    expect(reasonOf({ preview: { bytes: Uint8Array.from([...good, 0]) } })).toBe('not-shown')
+  })
+})
+
+describe('the text a thumbnail is sent as', () => {
+  const bytes = png(8, 8, { size: 401, fill: 0xfb })
+  const url = base64url(bytes)
+  const standard = btoa(String.fromCharCode(...bytes)).replace(/=+$/, '')
+
+  it('is unpadded base64url, and a file whose text uses both of its own characters is drawn', () => {
+    expect(url).toMatch(/-/)
+    expect(url).toMatch(/_/)
+    expect(drawnOf({ preview: { thumbnail: url } })).toBe(true)
+  })
+
+  it('is not the standard alphabet, whatever the bytes are', () => {
+    expect(standard).toMatch(/\+/)
+    expect(standard).toMatch(/\//)
+    expect(drawnOf({ preview: { thumbnail: standard } })).toBe(false)
+    expect(reasonOf({ preview: { thumbnail: standard } })).toBe('not-a-png')
+  })
+
+  it('is not padded', () => {
+    const padded = url + '='.repeat((4 - (url.length % 4)) % 4)
+    expect(padded).not.toBe(url)
+    expect(drawnOf({ preview: { thumbnail: padded } })).toBe(false)
+    expect(reasonOf({ preview: { thumbnail: padded } })).toBe('not-a-png')
+  })
+
+  it('is not empty, and holds no other character', () => {
+    for (const thumbnail of ['', `${url}\n`, ` ${url}`, `${url.slice(0, 40)}$${url.slice(41)}`]) {
+      expect(reasonOf({ preview: { thumbnail } })).toBe('not-a-png')
+    }
+  })
+})
+
+describe('a picture the platform could not decode', () => {
+  const asDrawn = (listing: Listing) => ({ generation: 'g', attempt: listing.attempt })
+
+  it('becomes its name with the reason, frees its bytes and leaves the others where they are', () => {
+    const listing = read([1, 2, 3])
+    const key = listing.entries[1]?.key ?? ''
+    const after = undraw(listing, asDrawn(listing), { generation: 'g' }, key)
+    expect(after.entries.map((entry) => entry.picture !== null)).toEqual([true, false, true])
+    expect(after.entries[1]?.reason).toBe('not-shown')
+    expect(names(after)).toEqual(names(listing))
+    expect(after.bytes).toBe(listing.bytes - png(8, 8).length)
+    expect(after.attempt).toBe(listing.attempt)
+    expect(after.status).toBe('listed')
+  })
+
+  it('is dropped when the picture was drawn under an earlier attempt, so a newer listing keeps its picture', () => {
+    const first = read([1])
+    const drawn = asDrawn(first)
+    const started = begin(first)
+    const newer = settle(started, askFor(started, 'g', null), { generation: 'g' }, served([1]), FROM)
+    expect(undraw(newer, drawn, { generation: 'g' }, newer.entries[0]?.key ?? '')).toBe(newer)
+  })
+
+  it('is dropped when the picture was drawn under another connection or opening', () => {
+    const listing = read([1])
+    const key = listing.entries[0]?.key ?? ''
+    expect(undraw(listing, { generation: 'old', attempt: listing.attempt }, { generation: 'g' }, key)).toBe(listing)
+  })
+
+  it('changes nothing for a key it does not hold, or a file that is a chip already', () => {
+    const listing = beside({ presented: false })
+    expect(undraw(listing, asDrawn(listing), { generation: 'g' }, 'no-such-key')).toBe(listing)
+    expect(undraw(listing, asDrawn(listing), { generation: 'g' }, listing.entries[1]?.key ?? '')).toBe(listing)
   })
 })
 
@@ -374,7 +541,63 @@ describe("the phone's list of a session's pictures", () => {
       listed(env, S, 2, { name: 'foreign.png', environment: OTHER_ENVIRONMENT })
     ])
     expect(pictures()).toHaveLength(1)
-    expect(screen.getAllByTestId('session-image-chip').map((chip) => chip.textContent)).toEqual(['foreign.png'])
+    expect(screen.getAllByTestId('session-image-chip').map((chip) => chip.textContent)).toEqual([
+      'foreign.png, not from this session'
+    ])
+  })
+
+  it('says in each chip why the file is a chip', async () => {
+    const w = await world()
+    await opened(w, (env) => [
+      listed(env, S, 1, { name: 'other.png', environment: OTHER_ENVIRONMENT }),
+      listed(env, S, 2, { name: 'report.pdf', presented: false }),
+      listed(env, S, 3, { name: 'blank.png', preview: null }),
+      listed(env, S, 4, { name: 'notpng.png', preview: { bytes: Uint8Array.from({ length: 64 }, () => 7) } }),
+      listed(env, S, 5, { name: 'big.png', preview: { bytes: png(8, 8, { size: 48 * 1024 + 1 }) } }),
+      listed(env, S, 6, { name: 'size.png', preview: { bytes: png(8, 8), width: '16', height: '16' } }),
+      listed(env, S, 7, { name: 'cut.png', preview: { bytes: cut(png(8, 8), 40) } })
+    ])
+    expect(pictures()).toHaveLength(0)
+    expect(screen.getAllByTestId('session-image-chip').map((chip) => chip.textContent)).toEqual([
+      'other.png, not from this session',
+      'report.pdf, not an image',
+      'blank.png, no preview',
+      'notpng.png, not a PNG',
+      'big.png, too large',
+      'size.png, size differs from its claim',
+      'cut.png, could not be shown'
+    ])
+  })
+
+  it('shows a file whose body is cut as a chip beside the picture that is whole', async () => {
+    const w = await world()
+    await opened(w, (env) => [
+      listed(env, S, 1, { name: 'whole.png' }),
+      listed(env, S, 2, { name: 'cut.png', preview: { bytes: cut(png(8, 8), 40) } })
+    ])
+    expect(pictures()).toHaveLength(1)
+    expect(pictures()[0]).toHaveAccessibleName('whole.png')
+    expect(screen.getAllByTestId('session-image-chip')[0]).toHaveTextContent('cut.png, could not be shown')
+  })
+
+  it('turns a picture the platform cannot decode into its name and reason, and draws it again when it is read again', async () => {
+    const w = await world()
+    await opened(w, (env) => [listed(env, S, 1, { name: 'first.png' }), listed(env, S, 2, { name: 'second.png' })])
+    expect(pictures()).toHaveLength(2)
+    fireEvent.error(pictures()[0])
+    await waitFor(() => {
+      expect(pictures()).toHaveLength(1)
+    })
+    expect(screen.getAllByTestId('session-image-chip').map((chip) => chip.textContent)).toEqual([
+      'first.png, could not be shown'
+    ])
+    expect(pictures()[0]).toHaveAccessibleName('second.png')
+    expect(held()).toBe('2')
+    await userEvent.click(screen.getByTestId('session-images-again'))
+    await waitFor(() => {
+      expect(pictures()).toHaveLength(2)
+    })
+    expect(screen.queryAllByTestId('session-image-chip')).toHaveLength(0)
   })
 
   it('names each drawn picture by its file, and the caption beside it is not read a second time', async () => {

@@ -65,6 +65,16 @@ export interface ListedFrom {
   readonly sessionId: string
 }
 
+/** Why a file is shown as its name alone. */
+export type ChipReason =
+  | 'another-session'
+  | 'not-an-image'
+  | 'no-preview'
+  | 'not-a-png'
+  | 'too-large'
+  | 'size-differs'
+  | 'not-shown'
+
 /** One file of the list as the phone holds it. */
 export interface ListedImage {
   /** The transfer the file was uploaded by, which is its identity. */
@@ -73,6 +83,8 @@ export interface ListedImage {
   readonly name: string
   /** The picture, or null where the file is a chip. */
   readonly picture: Picture | null
+  /** Why the file is a chip, or null where it is a picture. */
+  readonly reason: ChipReason | null
 }
 
 /** Unpadded base64url as the padded base64 an address and `atob` take. */
@@ -135,11 +147,11 @@ export function entryOf(image: SessionImage, from: ListedFrom): ListedImage {
   const key = handle.transfer_id
   const name = handle.original_file_name
   if (from.environmentId === null || handle.environment_id !== from.environmentId) {
-    return { key, name, picture: null }
+    return { key, name, picture: null, reason: null }
   }
-  if (handle.session_id !== from.sessionId) return { key, name, picture: null }
-  if (!handle.presented_as_image) return { key, name, picture: null }
-  return { key, name, picture: pictureOf(handle.preview) }
+  if (handle.session_id !== from.sessionId) return { key, name, picture: null, reason: null }
+  if (!handle.presented_as_image) return { key, name, picture: null, reason: null }
+  return { key, name, picture: pictureOf(handle.preview), reason: null }
 }
 
 /** Where the list stands. */
@@ -231,6 +243,20 @@ export function askFor(
 /** Takes everything away: the session closed, the connection ended, or the host refused. */
 export function clear(listing: Listing): Listing {
   return { ...NO_LISTING, attempt: listing.attempt + 1 }
+}
+
+/** Where a picture was drawn: what a decoding failure is held against. */
+export interface Drawn {
+  readonly generation: string
+  readonly attempt: number
+}
+
+/** The picture of `key` could not be decoded: it is its name alone from here on. */
+export function undraw(listing: Listing, drawn: Drawn, now: Standing, key: string): Listing {
+  void drawn
+  void now
+  void key
+  return listing
 }
 
 /** Puts a refusal in the place of the set. */

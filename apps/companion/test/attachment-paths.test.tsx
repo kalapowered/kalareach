@@ -8,7 +8,7 @@
  * anything into an agent, and the only insertion method the page declares is the manual one.
  */
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useEffect } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -20,6 +20,7 @@ import { AttachmentThumb } from '../src/components/AttachmentThumb'
 import { fakeHost } from '../src/host/fake'
 import type { AttachmentHandle } from '../src/host/port'
 import { ManualPaths } from '../src/model/manual-paths'
+import { base64url, cut, flip, png, where } from './fixtures/png'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 /** The subject of a session's mutation: the session with its epoch, as native code requires. */
@@ -212,29 +213,54 @@ describe('what the chip and the path say of a file', () => {
     expect(thumb.closest('.attachment-chip')).toHaveTextContent('diagram.png')
   })
 
-  it('writes a thumbnail’s bytes as the address of a picture, whatever alphabet and padding the protocol gave them', () => {
-    const base = {
-      localId: 'file-1',
-      transferId: 't',
-      name: 'a.png',
-      byteLen: 1,
-      mediaType: 'image/png',
-      presentedAsImage: true,
-      upload: 'uploaded' as const,
-      acceptedUpstream: false
-    }
-    const handle = (thumbnail: string) =>
-      ({
-        preview: { thumbnail }
-      }) as unknown as AttachmentHandle
-    // Unpadded base64url with both of its own characters, two bytes short of a whole group.
-    render(<AttachmentThumb attachment={{ ...base, handle: handle('ab-_cd') }} />)
-    expect(screen.getByTestId('attachment-thumb').getAttribute('src')).toBe(
-      'data:image/png;base64,ab+/cd=='
-    )
+  const thumbBase = {
+    localId: 'file-1',
+    transferId: 't',
+    name: 'a.png',
+    byteLen: 1,
+    mediaType: 'image/png',
+    presentedAsImage: true,
+    upload: 'uploaded' as const,
+    acceptedUpstream: false
+  }
+  /** A handle whose preview carries `thumbnail` and the size the preview claims. */
+  const thumbHandle = (thumbnail: string, width = '8', height = '8') =>
+    ({ preview: { thumbnail, width, height } }) as unknown as AttachmentHandle
+
+  it('writes a thumbnail’s bytes as the address of a picture, whatever characters of the alphabet they use', () => {
+    // Unpadded base64url with both of its own characters, and a length that is not a whole group.
+    const bytes = png(8, 8, { size: 401, fill: 0xfb })
+    const url = base64url(bytes)
+    expect(url).toMatch(/-/)
+    expect(url).toMatch(/_/)
+    render(<AttachmentThumb attachment={{ ...thumbBase, handle: thumbHandle(url) }} />)
+    const standard = btoa(String.fromCharCode(...bytes))
+    expect(screen.getByTestId('attachment-thumb').getAttribute('src')).toBe(`data:image/png;base64,${standard}`)
     cleanup()
     // No preview, no picture.
-    render(<AttachmentThumb attachment={{ ...base, handle: { preview: null } as unknown as AttachmentHandle }} />)
+    render(<AttachmentThumb attachment={{ ...thumbBase, handle: { preview: null } as unknown as AttachmentHandle }} />)
+    expect(screen.queryByTestId('attachment-thumb')).toBeNull()
+  })
+
+  it('draws no picture from a thumbnail that is not a whole PNG of the size the preview claims', () => {
+    const good = png(8, 8)
+    const refused = [
+      thumbHandle('ab-_cd'),
+      thumbHandle(base64url(good), '16', '16'),
+      thumbHandle(base64url(cut(good, good.length - 12))),
+      thumbHandle(base64url(flip(good, where(good, 'IDAT') + 2))),
+      thumbHandle(btoa(String.fromCharCode(...png(8, 8, { size: 401, fill: 0xfb }))))
+    ]
+    for (const handle of refused) {
+      render(<AttachmentThumb attachment={{ ...thumbBase, handle }} />)
+      expect(screen.queryByTestId('attachment-thumb')).toBeNull()
+      cleanup()
+    }
+  })
+
+  it('draws no picture once the platform cannot decode the one it drew', () => {
+    render(<AttachmentThumb attachment={{ ...thumbBase, handle: thumbHandle(base64url(png(8, 8))) }} />)
+    fireEvent.error(screen.getByTestId('attachment-thumb'))
     expect(screen.queryByTestId('attachment-thumb')).toBeNull()
   })
 
