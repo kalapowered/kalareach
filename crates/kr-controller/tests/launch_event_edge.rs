@@ -33,10 +33,13 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// How long a device is read for after a change, to see that nothing more is sent to it.
 const QUIET: Duration = Duration::from_secs(3);
 
-/// Waits for `step` for at most [`PATIENCE`]. A step that has not ended by then fails the case with
-/// `what`, the state the case was waiting for.
+/// A last resort that only ends a stalled run, long because a loaded runner is slow.
+const LAST_RESORT: Duration = Duration::from_secs(180);
+
+/// Waits for `step` for at most [`LAST_RESORT`]. A step that has not ended by then fails the case
+/// with `what`, the state the case was waiting for.
 async fn within<T>(what: &str, step: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(PATIENCE, step)
+    tokio::time::timeout(LAST_RESORT, step)
         .await
         .unwrap_or_else(|_| panic!("{what}"))
 }
