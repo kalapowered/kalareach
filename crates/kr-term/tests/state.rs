@@ -897,10 +897,9 @@ fn the_palette_source_is_recorded_and_survives_a_snapshot() {
 /// KR-REQ-08.11, the part about the pinned terminfo database: every output sequence the database
 /// advertises has a supported class. Each output capability's own value, expanded with its
 /// representative arguments, lexes into classes the canonical grid knows and the policy does not
-/// refuse. Not shown here: the 142 input, 2 report and 1 data entries, which `coverage` marks
-/// supported without examining them, so no claim of coverage for every input or every argument
-/// value follows from this case; and the capability manifest's signature, which the release tree's
-/// cases show.
+/// refuse. Not shown here: the input, report and data entries, which the cases below examine
+/// against the code that owns their bytes; any argument value other than an entry's representative
+/// one; and the capability manifest's signature, which the release tree's cases show.
 #[test]
 fn every_advertised_capability_has_a_class() {
     let coverage = terminfo::coverage();
@@ -917,6 +916,275 @@ fn every_advertised_capability_has_a_class() {
             entry.name, entry.classes
         );
     }
+}
+
+/// KR-REQ-08.11: every entry of the pinned database has a class, whatever its kind, and is examined
+/// and equal to what owns its bytes. An output entry's class is the sequence classes its expansion
+/// lexes into; an input, report or data entry's class is the kind of its owner (key, reply or
+/// table). One assertion names every entry that fails.
+#[test]
+fn every_entry_of_the_database_has_a_class_and_is_examined() {
+    let strings = terminfo::strings();
+    let coverage = terminfo::coverage();
+    assert_eq!(coverage.len(), strings.len(), "one record for each entry");
+    let mut failing: Vec<&str> = Vec::new();
+    for (cap, entry) in strings.iter().zip(&coverage) {
+        let has_class = match (cap.direction, &entry.owner) {
+            (Direction::Output, None) => !entry.classes.is_empty(),
+            (Direction::Input, Some(owner)) => owner.class() == "key",
+            (Direction::Report, Some(owner)) => owner.class() == "reply",
+            (Direction::Data, Some(owner)) => owner.class() == "table",
+            _ => false,
+        };
+        if entry.name != cap.name || !entry.checked || !has_class || !entry.supported {
+            failing.push(cap.name);
+        }
+    }
+    assert!(
+        failing.is_empty(),
+        "{} entries are not examined, have no class or differ from their owner: {failing:?}",
+        failing.len()
+    );
+}
+
+/// KR-REQ-08.11: an input entry is the bytes the client's key encoder sends for the key it names,
+/// under the ordinary encoding with application cursor keys, the mode the database's own `smkx`
+/// sets. The spellings below are written by hand from xterm's control-sequence document, not read
+/// from the encoder or from the database, because a vector made from the encoder's own output
+/// would compare it with itself. The case names each entry that disagrees.
+#[test]
+fn every_input_entry_equals_the_clients_key_spelling() {
+    let by_hand: [(&str, &[u8]); 30] = [
+        ("kcuu1", b"\x1bOA"),
+        ("kcud1", b"\x1bOB"),
+        ("kcuf1", b"\x1bOC"),
+        ("kcub1", b"\x1bOD"),
+        ("khome", b"\x1bOH"),
+        ("kend", b"\x1bOF"),
+        ("kb2", b"\x1bOE"),
+        ("kUP", b"\x1b[1;2A"),
+        ("kRIT5", b"\x1b[1;5C"),
+        ("kLFT3", b"\x1b[1;3D"),
+        ("kHOM3", b"\x1b[1;3H"),
+        ("kDC5", b"\x1b[3;5~"),
+        ("kind", b"\x1b[1;2B"),
+        ("kri", b"\x1b[1;2A"),
+        ("kf1", b"\x1bOP"),
+        ("kf4", b"\x1bOS"),
+        ("kf5", b"\x1b[15~"),
+        ("kf12", b"\x1b[24~"),
+        ("kf13", b"\x1b[1;2P"),
+        ("kf17", b"\x1b[15;2~"),
+        ("kf25", b"\x1b[1;5P"),
+        ("kf49", b"\x1b[1;3P"),
+        ("kf61", b"\x1b[1;4P"),
+        ("kdch1", b"\x1b[3~"),
+        ("kich1", b"\x1b[2~"),
+        ("kcbt", b"\x1b[Z"),
+        ("kbs", b"\x7f"),
+        ("kmous", b"\x1b[M"),
+        ("PS", b"\x1b[200~"),
+        ("PE", b"\x1b[201~"),
+    ];
+    let strings = terminfo::strings();
+    let coverage = terminfo::coverage();
+    let mut disagree: Vec<String> = Vec::new();
+    let mut inputs = 0;
+    for (cap, entry) in strings.iter().zip(&coverage) {
+        if cap.direction != Direction::Input {
+            continue;
+        }
+        inputs += 1;
+        let own = terminfo::Owner::Key(cap.value.as_bytes().to_vec());
+        if !entry.checked || !entry.supported || entry.owner.as_ref() != Some(&own) {
+            disagree.push(format!(
+                "{}: entry {:02x?}, encoder {:02x?}",
+                cap.name,
+                cap.value.as_bytes(),
+                entry.owner
+            ));
+        }
+    }
+    assert!(inputs > 100, "the database advertises the whole key set");
+    for (name, spelling) in by_hand {
+        let cap = strings
+            .iter()
+            .find(|cap| cap.name == name)
+            .unwrap_or_else(|| panic!("{name} is advertised"));
+        let entry = coverage.iter().find(|entry| entry.name == name);
+        let owner = entry.and_then(|entry| entry.owner.as_ref());
+        if cap.value.as_bytes() != spelling
+            || owner != Some(&terminfo::Owner::Key(spelling.to_vec()))
+        {
+            disagree.push(format!(
+                "{name}: by hand {spelling:02x?}, entry {:02x?}, encoder {owner:02x?}",
+                cap.value.as_bytes()
+            ));
+        }
+    }
+    assert!(
+        disagree.is_empty(),
+        "{} input entries differ from the key spelling: {disagree:#?}",
+        disagree.len()
+    );
+}
+
+/// The one reply the engine writes to `query` after `setup`.
+fn reply_after(setup: &[u8], query: &[u8]) -> Vec<u8> {
+    let mut engine = engine();
+    engine.feed(setup, 0);
+    engine.feed(query, 0);
+    let replies = engine
+        .lane_mut()
+        .drain(kr_term::lane::LaneGate::default(), 4096, 0);
+    assert_eq!(replies.len(), 1, "one reply to {query:02x?}");
+    replies[0].bytes().to_vec()
+}
+
+/// KR-REQ-08.11: the two report entries are what the engine answers. `u8` is the reply to the query
+/// `u9` expands to; `u6` is the reply to the query `u7` expands to, at the cursor position the
+/// record names, and its own pattern filled in for that position gives the same bytes.
+#[test]
+fn the_report_entries_equal_the_engines_replies() {
+    let strings = terminfo::strings();
+    let coverage = terminfo::coverage();
+    let value = |name: &str| -> &'static str {
+        strings
+            .iter()
+            .find(|cap| cap.name == name)
+            .unwrap_or_else(|| panic!("{name} is advertised"))
+            .value
+    };
+    let record = |name: &str| coverage.iter().find(|entry| entry.name == name);
+    let mut disagree: Vec<String> = Vec::new();
+
+    let da1 = reply_after(b"", value("u9").as_bytes());
+    let u8_record = record("u8");
+    if !u8_record.is_some_and(|entry| entry.checked && entry.supported)
+        || u8_record.and_then(|entry| entry.owner.as_ref())
+            != Some(&terminfo::Owner::Reply(da1.clone()))
+        || value("u8").as_bytes() != da1
+    {
+        disagree.push(format!("u8: engine {da1:02x?}, record {u8_record:?}"));
+    }
+
+    let u6_record = record("u6");
+    let owner = u6_record.and_then(|entry| entry.owner.as_ref());
+    let position = match owner {
+        Some(terminfo::Owner::Reply(bytes)) => std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| text.strip_prefix("\x1b[")?.strip_suffix('R'))
+            .and_then(|text| text.split_once(';'))
+            .and_then(|(row, column)| {
+                Some((row.parse::<i32>().ok()?, column.parse::<i32>().ok()?))
+            }),
+        _ => None,
+    };
+    match (owner, position) {
+        (Some(terminfo::Owner::Reply(bytes)), Some((row, column))) => {
+            let engine_reply = reply_after(
+                format!("\x1b[{row};{column}H").as_bytes(),
+                value("u7").as_bytes(),
+            );
+            // The entry's own pattern with its number slots filled by hand. Terminfo never pushes a
+            // parameter for this entry, so `expand` would print zeros: `%i%d;%d` stands for the
+            // row and the column, counted from one as the reply counts.
+            let pattern = value("u6")
+                .replace("%i%d;%d", &format!("{row};{column}"))
+                .into_bytes();
+            if !u6_record.is_some_and(|entry| entry.checked && entry.supported)
+                || row <= 1
+                || column <= 1
+                || row == column
+                || &engine_reply != bytes
+                || &pattern != bytes
+            {
+                disagree.push(format!(
+                    "u6: record {bytes:02x?}, engine {engine_reply:02x?}, pattern {pattern:02x?}"
+                ));
+            }
+        }
+        _ => disagree.push(format!("u6: no reply recorded, record {u6_record:?}")),
+    }
+    assert!(
+        disagree.is_empty(),
+        "report entries that differ from the engine's reply: {disagree:#?}"
+    );
+}
+
+/// KR-REQ-08.11: the data entry `acsc` is the line-drawing set the engine draws once `smacs` has
+/// designated it. The table below is written by hand from xterm's control-sequence document, the
+/// DEC special graphics set that `ESC ( 0` designates (the VT100 table of it), not read from the
+/// engine or from the examination. The case names each pair that differs and asserts that the
+/// record holds a glyph for every pair of the entry.
+#[test]
+fn the_line_drawing_entry_equals_the_engines_set() {
+    let by_hand: [(char, char); 26] = [
+        ('`', '\u{25c6}'),
+        ('a', '\u{2592}'),
+        ('f', '\u{00b0}'),
+        ('g', '\u{00b1}'),
+        ('i', '\u{240b}'),
+        ('j', '\u{2518}'),
+        ('k', '\u{2510}'),
+        ('l', '\u{250c}'),
+        ('m', '\u{2514}'),
+        ('n', '\u{253c}'),
+        ('o', '\u{23ba}'),
+        ('p', '\u{23bb}'),
+        ('q', '\u{2500}'),
+        ('r', '\u{23bc}'),
+        ('s', '\u{23bd}'),
+        ('t', '\u{251c}'),
+        ('u', '\u{2524}'),
+        ('v', '\u{2534}'),
+        ('w', '\u{252c}'),
+        ('x', '\u{2502}'),
+        ('y', '\u{2264}'),
+        ('z', '\u{2265}'),
+        ('{', '\u{03c0}'),
+        ('|', '\u{2260}'),
+        ('}', '\u{00a3}'),
+        ('~', '\u{00b7}'),
+    ];
+    let entry = terminfo::coverage()
+        .into_iter()
+        .find(|entry| entry.name == "acsc")
+        .expect("acsc is advertised");
+    assert!(entry.checked, "acsc is examined");
+    assert!(entry.supported, "every pair of acsc is drawn");
+    let Some(terminfo::Owner::Table(glyphs)) = entry.owner else {
+        panic!("acsc has no table of glyphs in its record");
+    };
+    let acsc = terminfo::strings()
+        .iter()
+        .find(|cap| cap.name == "acsc")
+        .expect("acsc is advertised")
+        .value;
+    assert_eq!(
+        glyphs.len(),
+        acsc.chars().count() / 2,
+        "a glyph for every pair"
+    );
+    let mut disagree: Vec<String> = Vec::new();
+    for pair in acsc.chars().collect::<Vec<_>>().chunks(2) {
+        if !by_hand.iter().any(|(sent, _)| *sent == pair[1]) {
+            disagree.push(format!("{}: not in the hand-written set", pair[1]));
+        }
+    }
+    for (sent, drawn) in by_hand {
+        let recorded = glyphs
+            .iter()
+            .find(|(character, _)| *character == sent)
+            .map(|(_, glyph)| glyph.as_str());
+        if recorded != Some(drawn.to_string().as_str()) {
+            disagree.push(format!("{sent}: by hand {drawn:?}, recorded {recorded:?}"));
+        }
+    }
+    assert!(
+        disagree.is_empty(),
+        "pairs that differ from the line-drawing set: {disagree:#?}"
+    );
 }
 
 /// The database matches the responder: `u8` states the reply `u9` actually produces.

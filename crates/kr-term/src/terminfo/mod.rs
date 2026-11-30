@@ -16,9 +16,11 @@ mod compile;
 mod data;
 mod expand;
 mod names;
+mod owner;
 
 pub use compile::{CompileError, Description, TERMINAL_NAMES, compiled, write_database};
 pub use expand::{Param, expand};
+pub use owner::Owner;
 
 use crate::class::SequenceClass;
 use crate::event::Event;
@@ -273,6 +275,8 @@ pub struct Coverage {
     pub refused: bool,
     /// Whether the capability lexes into supported classes and actions the canonical grid knows.
     pub supported: bool,
+    /// What the owner of an input, report or data entry produced, which also names its kind.
+    pub owner: Option<Owner>,
 }
 
 /// Lexes every advertised output capability and reports what the engine does with it.
@@ -292,15 +296,7 @@ pub fn coverage() -> Vec<Coverage> {
         .iter()
         .map(|cap| {
             if cap.direction != Direction::Output {
-                return Coverage {
-                    name: cap.name,
-                    direction: cap.direction,
-                    expansion: Vec::new(),
-                    classes: Vec::new(),
-                    checked: false,
-                    refused: false,
-                    supported: true,
-                };
+                return owner::examine(cap);
             }
             let expansion = expand::expand(cap.value, cap.arguments);
             let mut lexer = Lexer::new();
@@ -331,6 +327,7 @@ pub fn coverage() -> Vec<Coverage> {
                 checked: true,
                 refused,
                 supported,
+                owner: None,
             }
         })
         .collect()
