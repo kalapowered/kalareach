@@ -231,11 +231,21 @@ mod tests {
     impl Scratch {
         fn new() -> Self {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let path = format!(
+            Self::at(format!(
                 r"Software\KalaReachTests\{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            );
+            ))
+        }
+
+        /// A scratch key at `path`, made empty: a key that a run killed before its guard was
+        /// dropped left under the same name is removed first, so that a case starts from nothing.
+        fn at(path: String) -> Self {
+            if CURRENT_USER.open(&path).is_ok() {
+                CURRENT_USER
+                    .remove_tree(&path)
+                    .expect("removes the key an earlier run left");
+            }
             CURRENT_USER.create(&path).expect("a scratch key");
             Self { path }
         }
@@ -298,8 +308,8 @@ mod tests {
         user.set_string("ProxyServer", "proxy.example.com:8080")
             .expect("sets");
         user.set_string("ProxyOverride", "<local>").expect("sets");
-        // A key that holds neither the manual proxy's switch nor its server reads as the plain
-        // values say, whatever else the machine holds elsewhere.
+        // A key that holds the manual proxy's switch and its server reads as the plain values say,
+        // whatever else the machine holds elsewhere.
         match route(&locations) {
             Followed::Through(proxy, notes, Source::WindowsUser) => {
                 assert_eq!(proxy.to_string(), "http://proxy.example.com:8080/");
@@ -472,19 +482,129 @@ mod tests {
         ));
     }
 
-    /// KR-REQ-10.02: a value longer than the reader accepts is an unreadable setting, so a key
-    /// that holds one closes the route and is never read as naming nothing.
+    /// KR-REQ-10.02: a value is read up to 64 KiB, 65,536 bytes, and a value of one byte more (two
+    /// for a string, whose bytes come in pairs) is an unreadable setting: a key that holds one
+    /// closes the route although the plain values name a proxy, and is never read as naming
+    /// nothing. A blob at the bound is read, and as no layout holds it, it says nothing, so the
+    /// proxy that the plain values name is the route; a string at the bound is read, whole.
     #[test]
-    fn a_value_longer_than_a_setting_can_be_is_not_read() {
+    fn a_value_up_to_the_bound_is_read_and_a_value_over_it_is_not() {
         let scratch = Scratch::new();
         let locations = scratch.locations();
         let user = scratch.key("user");
+        let connections = scratch.key(r"user\Connections");
         user.set_u32("ProxyEnable", 1).expect("sets");
-        user.set_string("ProxyServer", "a".repeat(VALUE_LIMIT))
+        user.set_string("ProxyServer", "proxy.example.com:8080")
             .expect("sets");
+        let unreadable = |followed: &Followed| matches!(followed, Followed::Closed(closed) if closed.reason == Reason::Unreadable);
+        let proxy = |followed: &Followed| {
+            matches!(followed, Followed::Through(proxy, ..)
+                if proxy.to_string() == "http://proxy.example.com:8080/")
+        };
+        for (length, kept) in [(65_536, true), (65_537, false), (200_000, false)] {
+            connections
+                .set_bytes("DefaultConnectionSettings", Type::Bytes, &vec![0; length])
+                .expect("sets");
+            let followed = route(&locations);
+            assert!(
+                if kept {
+                    proxy(&followed)
+                } else {
+                    unreadable(&followed)
+                },
+                "a blob of {length} bytes: {followed:?}"
+            );
+        }
+        connections
+            .remove_value("DefaultConnectionSettings")
+            .expect("removes");
+        // A string of 32,767 characters and its NUL is 65,536 bytes; one character more is over.
+        for (characters, kept) in [(32_767, true), (32_768, false), (65_536, false)] {
+            user.set_string("ProxyOverride", "a".repeat(characters))
+                .expect("sets");
+            let followed = route(&locations);
+            assert!(
+                if kept {
+                    matches!(&followed, Followed::Through(_, notes, _) if notes.bypass_list)
+                } else {
+                    unreadable(&followed)
+                },
+                "a bypass list of {characters} characters: {followed:?}"
+            );
+        }
+        user.remove_value("ProxyOverride").expect("removes");
+        for (characters, kept) in [(32_767, true), (32_768, false)] {
+            user.set_string("AutoConfigURL", "a".repeat(characters))
+                .expect("sets");
+            let followed = route(&locations);
+            assert!(
+                if kept {
+                    matches!(&followed, Followed::Closed(closed) if closed.reason == Reason::Pac)
+                } else {
+                    unreadable(&followed)
+                },
+                "a script address of {characters} characters: {followed:?}"
+            );
+        }
+    }
+
+    /// KR-REQ-10.02: the scratch key of a case is gone when its guard is dropped, whatever the case
+    /// wrote below it, and a key that a killed run left under the same name is removed when the
+    /// name is taken again, so that no case reads what an earlier run left.
+    #[test]
+    fn a_scratch_key_is_removed_when_its_guard_is_dropped_and_a_left_one_when_its_name_is_taken() {
+        let path = {
+            let scratch = Scratch::new();
+            scratch.key("user").set_u32("ProxyEnable", 1).expect("sets");
+            scratch.key(r"user\Connections");
+            assert!(CURRENT_USER.open(&scratch.path).is_ok());
+            scratch.path.clone()
+        };
+        assert!(
+            CURRENT_USER.open(&path).is_err(),
+            "the key {path} is left behind"
+        );
+        // A key that an earlier run left, with a value and a subkey of its own.
+        let left = format!(r"{path}-left");
+        CURRENT_USER
+            .create(format!(r"{left}\stale"))
+            .expect("makes the key a killed run would leave");
+        CURRENT_USER
+            .create(&left)
+            .expect("opens it")
+            .set_u32("ProxyEnable", 1)
+            .expect("sets");
+        let scratch = Scratch::at(left.clone());
+        assert!(
+            CURRENT_USER.open(format!(r"{left}\stale")).is_err(),
+            "the key that an earlier run left was not removed"
+        );
+        assert!(
+            scratch.key("user").get_u32("ProxyEnable").is_err(),
+            "the value that an earlier run left was not removed"
+        );
+        drop(scratch);
+        assert!(CURRENT_USER.open(&left).is_err());
+    }
+
+    /// KR-REQ-10.02: the reader's own places on this machine. A read of them gives the Windows
+    /// form, not an unreadable store, and the user's Internet settings key opens. It reads only,
+    /// and asserts nothing about what the places hold: a machine with a proxy set, or none, gives
+    /// the same.
+    #[test]
+    fn this_machines_own_places_are_read_in_the_windows_form() {
+        let locations = Locations::of_this_machine();
+        assert!(
+            matches!(read(&locations), Raw::Windows(_)),
+            "the machine's own places were not read as Windows settings"
+        );
+        assert!(
+            matches!(open(&locations.user), Ok(Some(_))),
+            "the user's Internet settings key does not open"
+        );
         assert!(matches!(
-            route(&locations),
-            Followed::Closed(closed) if closed.reason == Reason::Unreadable
+            Registry::at(locations).read(),
+            Reading::Read(Raw::Windows(_))
         ));
     }
 }
