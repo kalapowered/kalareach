@@ -1,0 +1,78 @@
+name: Proof of groups
+# A one-job proof for the hosted runners that core-ci uses (ubuntu-24.04 for the rust job, macos-15 for the macos job). It changes nothing and prints what a test that
+# moves a file into a second group of the account would find: the account's groups, a chown to each of them in a folder of its own, and on Linux whether podman can make
+# the user namespace of its first rootless call. It runs only on a push to the proof branch.
+on:
+  push:
+    branches: ["proof/nfr2-groups-1"]
+
+permissions:
+  contents: read
+
+jobs:
+  groups:
+    name: groups on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - name: The account's groups
+        run: |
+          echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          id
+          echo "id -G: $(id -G)"
+          echo "id -Gn: $(id -Gn)"
+          echo "primary group: $(id -g)"
+      - name: A chown to each second group, in a folder of its own
+        run: |
+          python3 -I - << 'PY'
+          import grp
+          import os
+          import tempfile
+
+          folder = tempfile.mkdtemp(prefix="proof-groups-")
+          path = os.path.join(folder, "probe")
+          open(path, "w").close()
+          own = os.stat(path).st_gid
+          groups = sorted(set(os.getgroups()))
+          print("folder", folder)
+          print("getgroups():", groups)
+          print("primary group", os.getgid(), "and the group a new file gets", own)
+          usable = []
+          for gid in groups:
+              if gid == own:
+                  continue
+              try:
+                  name = grp.getgrgid(gid).gr_name
+              except KeyError:
+                  name = "?"
+              try:
+                  os.chown(path, -1, gid)
+                  print("chown to", gid, name, "ok; the file's group is now", os.stat(path).st_gid)
+                  usable.append(gid)
+                  os.chown(path, -1, own)
+              except OSError as error:
+                  print("chown to", gid, name, "FAILED: errno", error.errno, error.strerror)
+          print("a second group the account may give a file:", usable if usable else "none")
+          PY
+      - name: The Linux user namespace and podman
+        if: runner.os == 'Linux'
+        run: |
+          echo "uid_map: $(cat /proc/self/uid_map)"
+          echo "gid_map: $(cat /proc/self/gid_map)"
+          echo "apparmor_restrict_unprivileged_userns: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>&1)"
+          echo "max_user_namespaces: $(cat /proc/sys/user/max_user_namespaces 2>&1)"
+          echo "unshare -U true:"
+          unshare -U true; echo "exit $?"
+          if command -v podman > /dev/null; then
+            podman --version
+            echo "podman unshare true:"
+            podman unshare true; echo "exit $?"
+            echo "podman info (rootless lines):"
+            podman info 2>&1 | grep -E 'rootless:|runRoot:|graphRoot:|cgroupManager:' || true
+          else
+            echo "no podman on this runner"
+          fi
