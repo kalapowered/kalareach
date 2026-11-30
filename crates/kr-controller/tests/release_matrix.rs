@@ -1129,32 +1129,55 @@ async fn until_held_by_at_most(held: impl Fn() -> usize, holders: usize) {
 }
 
 /// KR-REQ-17.46: the reader's task holds the daemon through a read and lets go of it once the copy
-/// is written, whatever else holds it. The daemon is stopped while the service holds a read: the
-/// read alone keeps the daemon until the answer is given, and the daemon goes when the read ends.
+/// is written, whatever else holds it, and the case does not depend on which holder is slower.
+///
+/// The case takes one hold of its own, the pin, and stops the daemon, so that every other holder
+/// lets go at its next turn. It waits until the pin is the only hold left, and only then lets the
+/// read start: the daemon is stopped, so nothing can take a new hold, and the case started nothing
+/// else. The service holds the read's answer until the case lets it go. While it does, the daemon
+/// is held by the pin and the read, two places and no other, and when the pin goes the read alone
+/// holds it. Once the copy is written the read lets go before the reader waits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_read_holds_the_daemon_until_its_copy_is_written_and_lets_go_before_the_reader_waits() {
     let rig = Rig::start(Some(&supporting("2"))).await;
     let daemon = Arc::downgrade(rig.host.controller());
+    let pin = Arc::clone(rig.host.controller());
     let mut passes = rig.passes_of_the_matrix();
-
     // The next read reaches the service, which holds its answer.
     rig.served.web().fail(MATRIX, 1, Moment::Gate);
-    rig.matrix_timer.advance(PERIOD);
-    rig.matrix_timer.release_held();
-    tokio::time::timeout(
-        Duration::from_secs(180),
-        rig.served.web().requests_reach(MATRIX, 2),
-    )
-    .await
-    .expect("the read reaches the service");
 
-    let Rig { host, served, .. } = rig;
+    let Rig {
+        host,
+        served,
+        matrix_timer,
+        ..
+    } = rig;
     host.stop().await;
     until_held_by_at_most(|| daemon.strong_count(), 1).await;
     assert_eq!(
         daemon.strong_count(),
         1,
-        "the read holds the daemon after everything else has let it go"
+        "the pin is the only hold left on the stopped daemon before the read starts"
+    );
+
+    matrix_timer.advance(PERIOD);
+    matrix_timer.release_held();
+    tokio::time::timeout(
+        Duration::from_secs(180),
+        served.web().requests_reach(MATRIX, 2),
+    )
+    .await
+    .expect("the read reaches the service");
+    assert_eq!(
+        daemon.strong_count(),
+        2,
+        "the read holds the daemon beside the pin while the service holds its answer"
+    );
+    drop(pin);
+    assert_eq!(
+        daemon.strong_count(),
+        1,
+        "the read alone holds the daemon once the pin is let go"
     );
 
     served.web().release_held();
