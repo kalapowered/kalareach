@@ -24,8 +24,9 @@
 //! * The turn is the host's and the entry is the pairing's. The host is told by its device
 //!   identity alone, as `hosts.json` and the page's contact state tell it, so two pairings of one
 //!   host share a turn and keep their own due times.
-//! * [`Schedule::prune`] removes entries and nothing else, and only on a list of hosts that was
-//!   read: a failed read says nothing about the pairings.
+//! * Call [`Schedule::prune`] only with a list of hosts that was read: a failed read says nothing
+//!   about the pairings, and an empty list drops every entry. It removes entries and nothing
+//!   else.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -481,9 +482,12 @@ fn ended_by_read(id: PairingId, failure: &ReadFailure) -> Ended {
 /// What a settle's result ends the attempt as. The match names every value and has no wildcard
 /// arm: a value that the settle gains later must be decided here, not backed off by default.
 ///
-/// An answer that was settled counts as settled whether or not the directory was confirmed: the
-/// file is the old one or the new one, whole. If the old one stands, the next look finds the
-/// pairing owed, and the same task asks again.
+/// An answer that was settled counts as settled whether or not the directory was confirmed. A
+/// settle gives `confirmed: false` only when the file, read again after the failed flush, is the
+/// new one, so a process that runs on holds the new file. The old file can stand only after a
+/// crash, and then the restarted schedule is empty and asks at once. No state is kept for the
+/// flag: after the delay the next look reads the file as it is, which can say that the pairing
+/// holds a checkpoint, owes one, or has a host that published nothing.
 fn into_ended(settled: Result<Settled, Unsettled>) -> Ended {
     match settled {
         Ok(Settled {
