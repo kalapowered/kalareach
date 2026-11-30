@@ -26,7 +26,7 @@ the agent mutations through the dispatch path :: cargo test --locked -p kr-worke
 which handles a started process holds :: cargo test --locked -p kr-worker --test windows_inheritance --test windows_environment --test windows_pipes -- --show-output
 the connector the worker reads from an installed package :: cargo test --locked -p kr-worker --test connectors -- --show-output
 what a launch reads of its application's mode :: cargo test --locked -p kr-worker --test launch_probe -- --show-output
-the command backends :: cargo test --locked -p kr-worker --test command_backends -- --show-output
+the command backends :: cargo test --locked -p kr-worker --test command_backends --test gateway_peer_check_cache -- --show-output
 the forwarder's placeholder :: cargo test --locked -p kr-plugin-sdk --lib forwarder -- --show-output
 the command a typed name is looked up by :: cargo test --locked -p kr-shell-integration --lib host::command -- --show-output
 the terminal a session opens in :: cargo test --locked -p kr-shell-integration --lib host::terminal::tests::native_windows:: -- --nocapture

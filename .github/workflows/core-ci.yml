@@ -1324,7 +1324,7 @@ jobs:
       # The second leg runs:
       #   - the worker over its own pipe and the launch endpoint: `windows_endpoint`, `listener`,
       #     `transport`, `broker`, `gateway`, `live_ownership`, `agent_service`, `windows_inheritance`,
-      #     `windows_environment`, `windows_pipes`, `connectors`, `launch_probe`, `command_backends`, `windows` (a real pseudo-console, a real PowerShell
+      #     `windows_environment`, `windows_pipes`, `connectors`, `launch_probe`, `command_backends`, `gateway_peer_check_cache`, `windows` (a real pseudo-console, a real PowerShell
       #     and a real job object), `question_bindings`, `questions_answer`, `authority`,
       #     `persistence`, `snapshot`, `terminal`, `session`, `local_owner`, `external_resources`,
       #     `input_lease`, `fence`,
@@ -1639,10 +1639,13 @@ jobs:
       # The backends an integrated invocation is given before it runs, on this platform: a launch's
       # endpoint and credential exist before the answer, a bypass creates nothing, and each session
       # has a root of its own. The launcher against them is run by the forwarder's suite, above, and
-      # by a fixture that plays it in a few cases here.
+      # by a fixture that plays it in a few cases here. The same step runs the one answer a process
+      # keeps of whether the system names a socket's peer (`gateway_peer_check_cache`): a worker's
+      # report, a gateway's bind and route and an establish all read it, and its one case changes the
+      # process's temporary folder, so it is a program of its own.
       - name: Test the command backends
         if: ${{ !cancelled() && matrix.part == 'second' }}
-        run: cargo test --locked -p kr-worker --test command_backends
+        run: cargo test --locked -p kr-worker --test command_backends --test gateway_peer_check_cache
 
       # What a package writes where it runs the forwarder, and the host replaces with the installed
       # forwarder's full path: written as the text of a JSON string and as one quoted word of a
