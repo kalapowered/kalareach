@@ -63,7 +63,7 @@ impl fmt::Debug for WindowsSettings {
 /// the proxy server, the bypass list and the script address.
 ///
 /// A layout is held only for a version that captured states show, with the flags and offsets they
-/// show. A detection bit that no capture shows is `None`: detection is then unknown for the blob.
+/// show. A flag bit that no capture shows has no field here and is never read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BlobLayout {
     /// The `u32` at the start of the blob.
@@ -74,8 +74,6 @@ struct BlobLayout {
     manual: u32,
     /// The flag bit of a script address.
     script: u32,
-    /// The flag bit of automatic discovery, where a capture shows it.
-    detection: Option<u32>,
     /// Where the proxy server's length stands.
     strings_at: usize,
 }
@@ -93,14 +91,16 @@ struct BlobLayout {
 /// the `AutoConfigURL` value, so a script address beside a script flag that is off was not left by
 /// Windows.
 ///
-/// No capture shows the bit of automatic discovery, so no layout names one, and no other bit of the
-/// flags is read. A blob of any other version is not recognised, whatever its flags say.
+/// The bytes after the script address are not read: a blob is recognised by its version and its
+/// three strings, whatever follows them, so a blob that ends there, or holds other bytes there, is
+/// recognised as the six captures are, which hold zeros. The bit of automatic discovery is not
+/// read, because no capture shows it, and no other bit of the flags is read. A blob of any other
+/// version is not recognised, whatever its flags say.
 const LAYOUTS: &[BlobLayout] = &[BlobLayout {
     version: 0x46,
     flags_at: 8,
     manual: 0x02,
     script: 0x04,
-    detection: None,
     strings_at: 12,
 }];
 
@@ -108,7 +108,6 @@ const LAYOUTS: &[BlobLayout] = &[BlobLayout {
 struct ReadBlob {
     manual: bool,
     script: bool,
-    detection: Option<bool>,
     proxy: String,
     script_url: String,
 }
@@ -116,7 +115,7 @@ struct ReadBlob {
 impl BlobLayout {
     /// What `bytes` say when they are a blob of this layout: the version equal, the flags and the
     /// strings inside the data. A blob that is short, or whose lengths overrun the data, or whose
-    /// text is not ASCII, is not this layout.
+    /// text is not ASCII, is not this layout. What follows the script address is not read.
     fn read(&self, bytes: &[u8]) -> Option<ReadBlob> {
         if u32_at(bytes, 0)? != self.version {
             return None;
@@ -128,7 +127,6 @@ impl BlobLayout {
         Some(ReadBlob {
             manual: flags & self.manual != 0,
             script: flags & self.script != 0,
-            detection: self.detection.map(|bit| flags & bit != 0),
             proxy,
             script_url,
         })
@@ -198,9 +196,10 @@ fn interpret_with(settings: &WindowsSettings, layouts: &[BlobLayout]) -> Followe
         // Something is there, and this host applies none of it.
         Setting::WrongType => true,
     };
-    let notes = |discovery| Notes {
+    // Automatic discovery is not read: no capture shows its bit, so it is never noted.
+    let notes = Notes {
         bypass_list,
-        discovery,
+        discovery: false,
     };
     let blob = match &settings.connections_blob {
         Setting::Absent => Blob::Absent,
@@ -222,7 +221,6 @@ fn interpret_with(settings: &WindowsSettings, layouts: &[BlobLayout]) -> Followe
             if conflict {
                 return closed(Reason::Conflict);
             }
-            let notes = notes(blob.detection == Some(true));
             if blob.script {
                 return closed(if script_named {
                     Reason::Pac
@@ -245,12 +243,12 @@ fn interpret_with(settings: &WindowsSettings, layouts: &[BlobLayout]) -> Followe
                 return closed(Reason::Pac);
             }
             if enabled {
-                return through_server(server, notes(false), from);
+                return through_server(server, notes, from);
             }
             if matches!(blob, Blob::Unrecognised) {
                 return closed(Reason::Unreadable);
             }
-            Followed::Direct(notes(false), from)
+            Followed::Direct(notes, from)
         }
     }
 }
@@ -459,14 +457,6 @@ mod tests {
 
     /// The layout the build holds.
     const HELD: BlobLayout = LAYOUTS[0];
-
-    /// The held layout with a detection bit named, as no capture shows one: it stands in for the
-    /// layout that a capture of the discovery states would give, so that the note is tested for a
-    /// recognised blob whose layout names the bit.
-    const WITH_A_DETECTION_BIT: BlobLayout = BlobLayout {
-        detection: Some(0x08),
-        ..HELD
-    };
 
     fn blob(version: u32, flags: u32, proxy: &str, bypass: &str, script: &str) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -809,6 +799,37 @@ mod tests {
         }
     }
 
+    /// KR-REQ-10.02: the bytes after the script address are not read. A blob that ends there, one
+    /// whose bytes there are other than the zeros of the captures, and one that goes on for longer
+    /// are each recognised by the version and the three strings, and give the route their state
+    /// names.
+    #[test]
+    fn the_bytes_after_the_script_address_are_not_read() {
+        for state in windows_goldens::all() {
+            let whole = state.blob();
+            // The captured blobs end in 32 bytes of zeros after the script address.
+            let end = whole.len() - 32;
+            let mut other = whole.clone();
+            other[end..].fill(0xff);
+            let mut longer = whole.clone();
+            longer.extend_from_slice(&[7; 100]);
+            for (what, bytes) in [
+                ("ending at the script address", whole[..end].to_vec()),
+                ("other bytes after it", other),
+                ("more bytes after it", longer),
+            ] {
+                let mut settings = state.settings();
+                settings.connections_blob = Setting::Set(bytes);
+                let followed = route(settings);
+                assert!(
+                    state.route.is(&followed),
+                    "{} with {what}: {followed:?}",
+                    state.name
+                );
+            }
+        }
+    }
+
     /// KR-REQ-10.02: the flags are read by the two bits whose meaning the captures show, manual and
     /// script. A bit that no capture shows is not read, whichever bit it is: beside the word of each
     /// captured state (`0x09` beside the state with nothing set, `0x0b` beside the manual state, and
@@ -1087,9 +1108,10 @@ mod tests {
     }
 
     /// KR-REQ-10.02: the notes. The bypass list is noted wherever `ProxyOverride` holds one, and
-    /// automatic discovery only where a recognised blob's layout shows the bit and the bit is on.
+    /// automatic discovery is never noted: no capture shows its bit, so the bit is not read, whatever
+    /// the flags of a recognised blob hold.
     #[test]
-    fn the_bypass_list_and_discovery_are_noted_and_discovery_only_where_it_is_known() {
+    fn the_bypass_list_is_noted_and_discovery_never() {
         let notes_of = |followed: Followed| match followed {
             Followed::Through(_, notes, _) | Followed::Direct(notes, _) => notes,
             other => panic!("expected an open route: {other:?}"),
@@ -1119,13 +1141,9 @@ mod tests {
             }))
             .bypass_list
         );
-        // Detection on in a recognised blob whose layout names its bit.
+        // The bit that widely reported notes give to automatic discovery, in a blob the held layout
+        // recognises: it is not read, so no note is shown.
         let detecting = with_blob(WindowsSettings::default(), blob(0x46, 0x09, "", "", ""));
-        assert!(notes_of(route_recognising(&detecting, WITH_A_DETECTION_BIT)).discovery);
-        let not_detecting = with_blob(WindowsSettings::default(), blob(0x46, 0x01, "", "", ""));
-        assert!(!notes_of(route_recognising(&not_detecting, WITH_A_DETECTION_BIT)).discovery);
-        // The held layout names no detection bit: the bit in the data is not read, and detection
-        // is unknown, so no note is shown.
         assert!(!notes_of(route_recognising(&detecting, HELD)).discovery);
         // The same through the layouts the build holds.
         assert!(
