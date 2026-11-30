@@ -3373,23 +3373,35 @@ pub mod scripted {
     use companion_tauri::device::Device;
     use kr_client::pairing::paired::PairedHost;
     use kr_crypto::connect::PairedPeer;
-    use kr_crypto::keys::DeviceKeys;
+    use kr_crypto::keys::{DeviceKeys, StoredEnvelopeKeyPair};
+    use kr_crypto::sealed::seal_stored_envelope;
+    use kr_crypto::sign::SigningTranscript;
     use kr_crypto::store::{MemoryStore, SecretStore, store_device_keys};
-    use kr_protocol::backup_checkpoint::HostCheckpoint;
-    use kr_protocol::confirmation::{
-        ConfirmationDisplay, OwnerConfirmationCompleteResult, PendingConfirmation,
+    use kr_protocol::backup_checkpoint::{
+        BackupCheckpointParams, BackupCheckpointResult, HOST_CHECKPOINT_PROOF_DOMAIN,
+        HostCheckpoint, HostCheckpointProof, SealedCheckpointProof,
     };
-    use kr_protocol::envelope::{ControlFrame, MutationRequest, Outcome, Request, Response};
+    use kr_protocol::confirmation::{
+        ConfirmationDisplay, OwnerConfirmationCompleteParams, OwnerConfirmationCompleteResult,
+        OwnerConfirmationPendingResult, PendingConfirmation,
+    };
+    use kr_protocol::envelope::{
+        ControlFrame, MutationRequest, Outcome, ParamsValue, Request, Response,
+    };
     use kr_protocol::error::{ErrorCode, ProtocolError};
+    use kr_protocol::hostinfo::HostInfoResult;
     use kr_protocol::ids::{
-        ArchiveId, BackupGeneration, BootEpoch, BuildId, ClockEpoch, ConfirmationId, DeviceId,
-        DeviceKeyRevision, EnvironmentId, GrantId,
+        ArchiveId, BackupGeneration, BootEpoch, BuildId, ClockEpoch, ConfirmationId,
+        ControllerGeneration, DeviceId, DeviceKeyRevision, EnvironmentId, GrantId,
     };
     use kr_protocol::invitation::{InviteGrantKind, InviteModeKind, issuance_digest};
     use kr_protocol::method::Method;
     use kr_protocol::pairing::{OwnerConfirmationRequest, SensitiveAction};
     use kr_protocol::rights::ActionRight;
-    use kr_protocol::scalars::{Digest256, EndpointKey, Nullable, TimestampMs, Uuid};
+    use kr_protocol::scalars::{
+        Bytes, Digest256, EndpointKey, Nonce256, Nullable, StoredEnvelopeKey, TimestampMs, U64,
+        Uuid,
+    };
     use kr_protocol::service::GatewayOrigin;
     use kr_transport::handshake::{
         Admitted, HostEpochs, LocalIdentity, PairedDirectory, accept as accept_handshake,
@@ -3506,6 +3518,8 @@ pub mod scripted {
     struct Shared {
         host_device_id: DeviceId,
         endpoint_id: EndpointKey,
+        /// The host's stored-envelope pair, which makes each box.
+        envelope: StoredEnvelopeKeyPair,
         environment_id: EnvironmentId,
         directory: Directory,
         script: Mutex<Step>,
@@ -3549,14 +3563,183 @@ pub mod scripted {
             directory.push(peer);
         }
 
-        /// The answer to a read, or none when the host never answers it.
-        async fn read(&self, _request: &Request) -> Option<Outcome> {
-            Some(refused())
+        /// What `host.info` answers: the host's environment and nothing a case reads.
+        fn host_info(&self) -> HostInfoResult {
+            HostInfoResult {
+                build_id: BuildId::new("kr-test/0").expect("a build"),
+                protocol_version: kr_protocol::hello::PROTOCOL_VERSION,
+                environment_id: self.environment_id,
+                generation: ControllerGeneration::new(1),
+                boot_identity: kr_protocol::identity::BootIdentity {
+                    source: kr_protocol::identity::BootIdentitySource::BootTime,
+                    value: Bytes::new(Vec::new()),
+                },
+                started_at_ms: TimestampMs::new(kr_ipc::now_ms().get()),
+                live_sessions: U64::new(0),
+                session_limit: U64::new(8),
+                default_worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+                power: kr_protocol::desktop::SleepInhibitionState {
+                    holder: Nullable::null(),
+                    withheld_reason: Nullable::null(),
+                    ..kr_protocol::desktop::SleepInhibitionState::off(
+                        kr_protocol::desktop::InhibitionMechanism::None,
+                        kr_protocol::desktop::PowerSource::Unknown,
+                    )
+                },
+                machine: None,
+                privacy: None,
+                default_shell_mode: None,
+                worker_program: None,
+            }
         }
 
-        /// The answer to a mutation.
-        fn mutate(&self, _mutation: &MutationRequest) -> Outcome {
-            refused()
+        /// The answer to a read, or none when the host never answers it.
+        async fn read(&self, request: &Request) -> Option<Outcome> {
+            let method = request.method.as_str();
+            if method == Method::HostInfo.entry().name {
+                return Some(ok(&self.host_info()));
+            }
+            if method == Method::OwnerConfirmationPending.entry().name {
+                return Some(ok(&OwnerConfirmationPendingResult {
+                    pending: self.book().pending.clone(),
+                }));
+            }
+            if method == Method::BackupCheckpoint.entry().name {
+                return self.checkpoint(request).await;
+            }
+            Some(Outcome::Error(ProtocolError::new(
+                ErrorCode::PermissionDenied,
+                "this host does not serve the method",
+            )))
+        }
+
+        /// The answer to `backup.checkpoint`, as the script says: a box made from the functions the
+        /// host's handler makes its own with, the signing transcript of the proof's object and the
+        /// sealing of a stored envelope, never a second copy of the format.
+        async fn checkpoint(&self, request: &Request) -> Option<Outcome> {
+            let Ok(ask) = request.params.to_typed::<BackupCheckpointParams>() else {
+                return Some(Outcome::Error(ProtocolError::new(
+                    ErrorCode::InvalidArgument,
+                    "the ask names no challenge and no reply key",
+                )));
+            };
+            let mut step = self.script.lock().expect("the script").clone();
+            while let Step::Held(held) = step {
+                self.holds
+                    .acquire()
+                    .await
+                    .expect("the holds stay open")
+                    .forget();
+                step = *held;
+            }
+            let proven = |held: Option<HostCheckpoint>| {
+                ok(&BackupCheckpointResult {
+                    checkpoint: Nullable(held.clone()),
+                    proof: boxed(
+                        &self.envelope,
+                        &ask.reply_key,
+                        ask.challenge,
+                        self.endpoint_id,
+                        held,
+                    ),
+                })
+            };
+            Some(match step {
+                Step::Checkpoint(held) => proven(Some(held)),
+                Step::NothingPublished => proven(None),
+                Step::Unproven(form, named) => {
+                    let stranger = StoredEnvelopeKeyPair::generate().expect("a key pair");
+                    let (sealer, challenge, endpoint, holds) = match form {
+                        Form::AnotherChallenge => (
+                            &self.envelope,
+                            Nonce256::from_bytes([0x5A; 32]),
+                            self.endpoint_id,
+                            named.clone(),
+                        ),
+                        Form::AnotherEndpoint => (
+                            &self.envelope,
+                            ask.challenge,
+                            EndpointKey::from_bytes([0x5B; 32]),
+                            named.clone(),
+                        ),
+                        Form::AnotherCheckpoint => (
+                            &self.envelope,
+                            ask.challenge,
+                            self.endpoint_id,
+                            HostCheckpoint {
+                                backup_generation: BackupGeneration::new(
+                                    named.backup_generation.get() + 1,
+                                ),
+                                ..named.clone()
+                            },
+                        ),
+                        Form::AnotherKey => {
+                            (&stranger, ask.challenge, self.endpoint_id, named.clone())
+                        }
+                    };
+                    ok(&BackupCheckpointResult {
+                        checkpoint: Nullable(Some(named)),
+                        proof: boxed(sealer, &ask.reply_key, challenge, endpoint, Some(holds)),
+                    })
+                }
+                Step::PermissionDenied => Outcome::Error(ProtocolError::new(
+                    ErrorCode::PermissionDenied,
+                    "this host does not serve the method",
+                )),
+                Step::Malformed => proven(Some(HostCheckpoint {
+                    backup_generation: BackupGeneration::new(0),
+                    ..a_checkpoint(1, 1)
+                })),
+                Step::Held(_) => unreachable!("every hold was passed above"),
+                Step::Silent => return None,
+            })
+        }
+
+        /// The answer to a mutation: the completion of a challenge is answered with the method's own
+        /// result in one frame, and the challenge stays listed, answered.
+        fn mutate(&self, mutation: &MutationRequest) -> Outcome {
+            if mutation.method.as_str() != Method::OwnerConfirmationComplete.entry().name {
+                return Outcome::Error(ProtocolError::new(
+                    ErrorCode::PermissionDenied,
+                    "this host does not serve the method",
+                ));
+            }
+            let Ok(params) = mutation
+                .params
+                .to_typed::<OwnerConfirmationCompleteParams>()
+            else {
+                return Outcome::Error(ProtocolError::new(
+                    ErrorCode::InvalidArgument,
+                    "the completion names no proof",
+                ));
+            };
+            let id = params.proof.request.confirmation_id;
+            let mut book = self.book();
+            let Some(listed) = book
+                .pending
+                .iter_mut()
+                .find(|listed| listed.request.confirmation_id == id)
+            else {
+                return Outcome::Error(ProtocolError::new(
+                    ErrorCode::OwnerConfirmationRequired,
+                    "the proof answers no outstanding challenge",
+                ));
+            };
+            listed.answered = true;
+            let existing = book
+                .completed
+                .iter()
+                .find(|done| done.confirmation_id == id)
+                .cloned();
+            let result = existing.unwrap_or_else(|| OwnerConfirmationCompleteResult {
+                confirmation_id: id,
+                channel: params.proof.channel,
+                answered_at_ms: TimestampMs::new(kr_ipc::now_ms().get()),
+            });
+            if !book.completed.contains(&result) {
+                book.completed.push(result.clone());
+            }
+            ok(&result)
         }
 
         /// The frame that answers `frame`, if the host answers it.
@@ -3578,12 +3761,36 @@ pub mod scripted {
         }
     }
 
-    /// A refusal: the host serves no method.
-    fn refused() -> Outcome {
-        Outcome::Error(ProtocolError::new(
-            ErrorCode::HostNotConfigured,
-            "this host serves no method",
-        ))
+    /// A result as the host answers a request with it.
+    fn ok(result: &impl serde::Serialize) -> Outcome {
+        Outcome::Ok(ParamsValue::from_typed(result).expect("a value"))
+    }
+
+    /// The box `sender` makes to `reply_key`, holding exactly these four things: the plaintext is
+    /// the signing transcript of the proof's object under its domain, as the host's handler writes
+    /// it, and the box is the sealing of a stored envelope.
+    fn boxed(
+        sender: &StoredEnvelopeKeyPair,
+        reply_key: &StoredEnvelopeKey,
+        challenge: Nonce256,
+        endpoint: EndpointKey,
+        holds: Option<HostCheckpoint>,
+    ) -> SealedCheckpointProof {
+        let plaintext = SigningTranscript::from_object(
+            HOST_CHECKPOINT_PROOF_DOMAIN,
+            &HostCheckpointProof {
+                challenge,
+                host_endpoint_id: endpoint,
+                checkpoint: Nullable(holds),
+            },
+        )
+        .expect("the bytes");
+        let (nonce, ciphertext) =
+            seal_stored_envelope(sender, reply_key, plaintext.as_bytes()).expect("a box");
+        SealedCheckpointProof {
+            nonce,
+            ciphertext: Bytes::new(ciphertext),
+        }
     }
 
     /// Logs the end of a connection, however its serving ends, and forgets the connection.
@@ -3722,6 +3929,7 @@ pub mod scripted {
             let shared = Arc::new(Shared {
                 host_device_id,
                 endpoint_id: *host_keys.transport.public(),
+                envelope: host_keys.stored_envelope.clone(),
                 environment_id: EnvironmentId::new(kr_ipc::new_uuid()),
                 directory: Directory::default(),
                 script: Mutex::new(Step::NothingPublished),
