@@ -1422,4 +1422,86 @@ final class PairingTests: DeviceTestCase {
         hostRecorded("h1s1=1 h1s2=1 h2s1=0 target=h1s2 text=\(priming)", kept: "final", "after the draft was sent")
         say("PAIRING the draft was bound again once the host was reachable, sent once, and Applied came only after the host answered detail=\(bound); the host's answer was held \(heldSeconds) s (limit \(Int(PairingTests.heldLimit)) s) with no Applied and then released")
     }
+
+    // MARK: The images leg
+
+    /// The file the host lists that the page draws, and the three it can only name: a thumbnail that is
+    /// not a picture, one whose header names another size than the host claims, and one over the byte
+    /// limit of a thumbnail.
+    private let drawnFile = "sunrise.png"
+    private let namedFiles = ["notpng.png", "wrongsize.png", "toolarge.png"]
+
+    /// A picture the page drew, named by its file: an image of the page's accessibility tree.
+    private func drawn(_ name: String) -> XCUIElement {
+        app.images.matching(NSPredicate(format: "label == %@", name)).firstMatch
+    }
+
+    /// A file the page only names: a chip is text, and no image of that name is on the page.
+    private func chip(_ name: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
+    }
+
+    /// The system's browser, which a link of a message opens when it is tapped.
+    private var browser: XCUIApplication { XCUIApplication(bundleIdentifier: "com.apple.mobilesafari") }
+
+    /// The phone is paired with a host whose first session was sent four files and whose agent said a
+    /// message with a link. It opens that session: the link is there and has opened nothing, the list of
+    /// the session's pictures shows the one picture the page could verify as a picture named by its file,
+    /// and each of the other three as a chip of its file's name; and the link opens the browser only once
+    /// it is tapped. Run only when the script asks for the images leg (`KR_PAIRING_LEG=images`), which has
+    /// the host hold what this needs.
+    func testZImagesList() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["KR_PAIRING_LEG"] == "images", "the images leg is not asked for")
+        pairWith("direct", valueFile: "host-value.txt", approve: "approve", shot: "first")
+        say("PAIRING the phone is paired with the host as an owner device")
+
+        // The host is given the files and the message, and says what it lists for the session.
+        askAbout("pictures", "seed")
+        XCTAssertNotNil(
+            read("pictures-seed.txt").range(of: "^good=sunrise\\.png chips=notpng\\.png,wrongsize\\.png,toolarge\\.png link=https://127\\.0\\.0\\.1:[0-9]+/guide$", options: .regularExpression),
+            "the host did not say it was given the files: \(read("pictures-seed.txt"))")
+        askAbout("pictures", "listed")
+        XCTAssertEqual(
+            read("pictures-listed.txt"), "names=notpng.png,sunrise.png,toolarge.png,wrongsize.png presented=4 previews=4 next=none",
+            "the host lists other files than it was given")
+
+        // The session, and the message of its agent, whose link has opened nothing.
+        openShell("Sessions")
+        rowsListed([1, 2], "the host's two sessions")
+        openSession(1)
+        let link = app.buttons.matching(NSPredicate(format: "label CONTAINS 'the release guide'")).firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 90), "the agent's message with its link is not in the conversation")
+        screenshot("images-message-with-link")
+        askAbout("pictures", "link")
+        keep("pictures-link.txt", as: "pictures-link-before.txt")
+        XCTAssertEqual(read("pictures-link-before.txt"), "connections=0", "the link's service was reached before the link was tapped")
+        XCTAssertEqual(app.state, .runningForeground, "the application was not in front before the link was tapped")
+        XCTAssertNotEqual(browser.state, .runningForeground, "the browser was in front before the link was tapped")
+        say("PAIRING the agent's message shows its link, and nothing opened it: the application stays in front and the link's service has taken no connection")
+
+        // The pictures of the session: one drawn and named by its file, and three chips.
+        press("Pictures in this session")
+        eventually("the list to show the picture \(drawnFile)", timeout: 90) { drawn(drawnFile).exists }
+        eventually("the list to show a chip for each other file", timeout: 30) { namedFiles.allSatisfy { chip($0).exists } }
+        screenshot("images-list")
+        XCTAssertTrue(drawn(drawnFile).exists, "the verified thumbnail is not drawn as a picture named by its file")
+        XCTAssertFalse(chip(drawnFile).exists, "the drawn picture's caption is read as text of its own as well as the picture's name")
+        for name in namedFiles {
+            XCTAssertFalse(drawn(name).exists, "\(name) is drawn as a picture, though its thumbnail is not one the page may draw")
+        }
+        let images = app.images.matching(NSPredicate(format: "label IN %@", [drawnFile] + namedFiles)).count
+        XCTAssertEqual(images, 1, "the list shows \(images) pictures of the four files, not one")
+        say("PAIRING the list of the session's pictures draws the thumbnail it could verify, named by its file and read once")
+        say("PAIRING each thumbnail the page could not verify as a picture is a chip of its file's name and is not drawn")
+
+        // The link opens only once it is tapped.
+        link.tap()
+        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 60), "the browser did not open when the link was tapped")
+        screenshot("images-link-opened")
+        eventually("the link's service to take the browser's connection", timeout: 60) {
+            askAbout("pictures", "link")
+            return read("pictures-link.txt").range(of: "^connections=[1-9][0-9]*$", options: .regularExpression) != nil
+        }
+        say("PAIRING the link opened the browser once it was tapped, and reached the link's service")
+    }
 }

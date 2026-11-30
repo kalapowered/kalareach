@@ -49,6 +49,19 @@
 //! | `chosen` | `want-chosen.txt` names a host | `chosen-<host>.txt`: how many connections of the phone each host is serving |
 //! | `uploaded` | `want-uploaded.txt` names the first host (`1`) | `uploaded-1.txt`: one line for each file the phone sent that host (`upload`: its name, size, the digest the host verified and the one the phone declared, media type, state, the session it belongs to and, last, its transfer identifier as `id=`) and one for each file the host's drafts of the phone hold (`draft`: the session the draft is for, the draft's state, the file's name, the binding's state and, last, the identifier of the upload it holds as `id=`), each read from the host's own transfer journal; the leg's script compares them with the file it made and finds a file's draft by that identifier |
 //!
+//! With `KR_PAIRING_LEG=images` the host is the sessions leg's, and one more phase answers that leg's steps
+//! (`scripts/e2e-pairing-device.sh`). The phone lists the pictures sent in the first host's first session,
+//! so the host holds four files there, each sent in a prompt that carried it: one good picture, and three
+//! whose thumbnails the host's journal holds in a form the phone must not draw (not a picture, a picture
+//! whose header names another size than the host claims, and a picture over the byte limit of a thumbnail).
+//! The bad thumbnails are written into this suite's own journal, which no phone or daemon reaches but
+//! through its reads. The agent of that session also says one message that holds a link. The phase is
+//! asked for by `want-pictures.txt` and then `go-pictures`, and can be asked again.
+//!
+//! | Phase | What the script asks | The suite writes |
+//! | --- | --- | --- |
+//! | `pictures` | `want-pictures.txt` is `seed`, `listed` or `link` | `seed`: `pictures-seed.txt`, the file names the host was given and the link its agent said; `listed`: `pictures-listed.txt`, the file names the host lists for the session to a second owner device of its own, how many it presented as images and how many hold a thumbnail; `link`: `pictures-link.txt`, how many connections the link's service has taken |
+//!
 //! `KR_HARNESS_PEER` is the name the phone reaches this machine by: `127.0.0.1` for a simulator,
 //! which shares the machine's network, and `10.0.2.2` for an emulator. `KR_HARNESS_SERVICE_PEER` is
 //! the name it reaches the other service of the `code` phase by, which is `KR_HARNESS_PEER` unless
@@ -75,7 +88,8 @@ use kr_protocol::confirmation::{ConfirmationSubject, TransferControlSubject};
 use kr_protocol::grant::HistoryScope;
 use kr_protocol::hostinfo::HostInfoResult;
 use kr_protocol::ids::{
-    ActionId, ConfirmationId, DeviceId, EnvironmentId, InvitationId, SessionId,
+    ActionId, ActorId, AgentBindingRevision, ApplicationInstanceId, ConfirmationId, DeviceId,
+    EnvironmentId, InvitationId, SessionId, TransferId,
 };
 use kr_protocol::invitation::{
     InviteEntry, InviteGrantKind, InviteMode, InviteModeKind, PairConfirmParams, PairConfirmResult,
@@ -86,13 +100,21 @@ use kr_protocol::pairing::{
     CodeQrPayload, NetworkHint, ProposedGrant, QrPayload, RendezvousOrigin,
     group_verification_value,
 };
-use kr_protocol::scalars::{CanonicalSet, DurationMs, Nullable, SecretBytes32, U64};
+use kr_protocol::privacy::{PrivacyReport, PrivacyStatusParams};
+use kr_protocol::scalars::{
+    Bytes, CanonicalSet, Digest256, DurationMs, Nullable, SecretBytes32, U64,
+};
 use kr_protocol::session::{
     SessionListParams, SessionListResult, SessionOpenParams, SessionOpenResult,
 };
 use kr_protocol::sharing::{
     GrantTransferParams, GrantTransferResult, OfflineValidityPolicy, SessionRole,
     SessionScreenPreviewParams, SessionScreenPreviewResult,
+};
+use kr_protocol::transfer::{
+    AgentDraftAddAttachmentParams, AttachmentContribution, AttachmentPreview, ChunkDescriptor,
+    DraftCreateParams, InsertionMethod, PreviewFormat, SessionImagesParams, UploadBeginParams,
+    UploadChunkParams, UploadFinishParams,
 };
 use net_support::pairing::{self as calls, Signer};
 use net_support::worker::{Adopted, HeldUpstream, Upstream, Worker};
@@ -371,6 +393,14 @@ struct Run {
     second_host: Box<Adopted>,
     /// What the sessions leg adds; none in any other leg.
     sessions: Option<SessionsLeg>,
+    /// What the images leg adds to the sessions leg; none in any other leg.
+    pictures: Option<PicturesLeg>,
+}
+
+/// What the images leg adds to the sessions leg: the agent in the first host's first session, whose
+/// history the message with a link is put into.
+struct PicturesLeg {
+    agent: ApplicationInstanceId,
 }
 
 /// An agent's record of the prompts it was sent, whether it answers each at once or holds its answer.
@@ -430,6 +460,67 @@ async fn lines_holding(worker: &Worker, text: &str) -> usize {
             .filter(|line| line.contains(text))
             .count()
     })
+}
+
+/// The file names of the images leg: the good picture, and the three files whose thumbnails the
+/// phone must not draw. Each is sent to the first host's first session in a prompt of its own.
+const PICTURE_GOOD: &str = "sunrise.png";
+const PICTURE_NOT_A_PICTURE: &str = "notpng.png";
+const PICTURE_OTHER_SIZE: &str = "wrongsize.png";
+const PICTURE_OVER_THE_LIMIT: &str = "toolarge.png";
+
+/// The words of the link in the message the agent of the images leg says.
+const LINK_WORDS: &str = "the release guide";
+
+/// `picture` as the bytes of a PNG file.
+fn png_of(picture: image::DynamicImage) -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    picture
+        .write_to(&mut out, ImageFormat::Png)
+        .expect("a picture");
+    out.into_inner()
+}
+
+/// A PNG of `width` by `height` pixels that shades from one corner to the opposite one.
+fn gradient_png(width: u32, height: u32) -> Vec<u8> {
+    let mut picture = image::RgbaImage::new(width, height);
+    for (x, y, pixel) in picture.enumerate_pixels_mut() {
+        let across = u8::try_from(x * 255 / width).unwrap_or(u8::MAX);
+        let down = u8::try_from(y * 255 / height).unwrap_or(u8::MAX);
+        *pixel = image::Rgba([across, down, 255 - across / 2, 255]);
+    }
+    png_of(image::DynamicImage::ImageRgba8(picture))
+}
+
+/// A PNG of `edge` by `edge` pixels that does not compress: its bytes are the same on every run, and
+/// a picture of 200 pixels to a side is far over the 48 KiB a thumbnail may have.
+fn noise_png(edge: u32) -> Vec<u8> {
+    let mut state: u32 = 0x9e37_79b9;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        u8::try_from(state & 0xff).unwrap_or(0)
+    };
+    let mut picture = image::RgbImage::new(edge, edge);
+    for pixel in picture.pixels_mut() {
+        *pixel = image::Rgb([next(), next(), next()]);
+    }
+    png_of(image::DynamicImage::ImageRgb8(picture))
+}
+
+/// The preview a host's journal holds for a file whose thumbnail is `thumbnail` and which claims to
+/// be `width` by `height` pixels.
+fn preview_of(thumbnail: Vec<u8>, width: u64, height: u64) -> Vec<u8> {
+    kr_cbor::to_canonical_vec(&AttachmentPreview {
+        source_format: PreviewFormat::Png,
+        source_width: U64::new(width),
+        source_height: U64::new(height),
+        width: U64::new(width),
+        height: U64::new(height),
+        thumbnail: Bytes::new(thumbnail),
+    })
+    .expect("a preview encodes")
 }
 
 impl Run {
@@ -1051,6 +1142,268 @@ impl Run {
         }
     }
 
+    /// The images leg's fixtures. A phase of that leg that another leg asks for is a fault.
+    fn pictures_leg(&self) -> &PicturesLeg {
+        self.pictures
+            .as_ref()
+            .expect("a phase of the images leg runs in the images leg alone")
+    }
+
+    /// What the script asked this phase for, in `want-pictures.txt`: to seed the first host's first
+    /// session with the files and the message, to say what the host lists for it, or to say how many
+    /// connections the service the message's link names has taken.
+    async fn pictures(&self, connections: &Arc<AtomicUsize>, port: u16) {
+        match self.wanted("pictures").as_str() {
+            "seed" => self.seed_pictures(port).await,
+            "listed" => self.pictures_listed().await,
+            "link" => self.say(
+                "pictures-link.txt",
+                &format!("connections={}\n", connections.load(Ordering::SeqCst)),
+            ),
+            other => panic!("the script asked about pictures: {other}"),
+        }
+    }
+
+    /// The first host's first session is sent four files, each in a prompt of its own, and its agent
+    /// says a message that holds a link to the other service of this suite.
+    ///
+    /// The host makes each file's preview itself, as it does for a person's upload. The three files
+    /// the phone must not draw then have their previews replaced in this suite's own copy of the
+    /// transfer journal, which is where the host reads them from: a thumbnail that is not a picture,
+    /// one whose header names another size than the file claims, and one over the byte limit of a
+    /// thumbnail, which is a picture in every other respect. No daemon code is involved in the change.
+    async fn seed_pictures(&self, port: u16) {
+        let host = self.host().await;
+        let service = host.controller().transfer().service();
+        let session_id = self.workers[0].session_id;
+        let application = self.pictures_leg().agent;
+        let actor = ActorId::new("local:test").expect("a principal");
+        let report: PrivacyReport = host
+            .client()
+            .await
+            .request(Method::PrivacyStatus, &PrivacyStatusParams {})
+            .await
+            .expect("the call reaches the host")
+            .expect("privacy mode's report")
+            .to_typed()
+            .expect("decodes");
+        let generation = report.generation.get();
+        let journal = rusqlite::Connection::open(kr_transfer::StagingArea::store_path(
+            host.controller().paths(),
+        ))
+        .expect("opens the transfer journal");
+        journal
+            .busy_timeout(STEP)
+            .expect("the journal is waited for");
+
+        let sent = |name: &str, bytes: Vec<u8>| -> TransferId {
+            let length = U64::new(bytes.len() as u64);
+            let digest = Digest256::from_bytes(kr_cbor::sha256(&bytes));
+            let begun = service
+                .upload_begin(
+                    &actor,
+                    &UploadBeginParams {
+                        environment_id: self.environment,
+                        session_id: Nullable::null(),
+                        device_id: Nullable::null(),
+                        declared_byte_len: length,
+                        declared_digest: digest,
+                        declared_media_type: "image/png".to_owned(),
+                        original_file_name: name.to_owned(),
+                    },
+                    None,
+                    None,
+                )
+                .expect("reserves the upload");
+            service
+                .upload_chunk(
+                    &actor,
+                    &UploadChunkParams {
+                        transfer_id: begun.transfer_id,
+                        chunk: ChunkDescriptor {
+                            index: U64::new(0),
+                            byte_len: length,
+                            digest,
+                        },
+                        bytes: Bytes::new(bytes),
+                    },
+                    None,
+                )
+                .expect("takes the chunk");
+            let transfer_id = service
+                .upload_finish(
+                    &actor,
+                    &UploadFinishParams {
+                        transfer_id: begun.transfer_id,
+                        declared_byte_len: length,
+                        declared_digest: digest,
+                    },
+                    None,
+                )
+                .expect("publishes the picture")
+                .handle
+                .transfer_id;
+            let draft = service
+                .draft_create(
+                    &actor,
+                    &DraftCreateParams {
+                        environment_id: self.environment,
+                        device_id: Nullable::null(),
+                        session_id: Nullable::some(session_id),
+                        application_instance_id: Nullable::some(application),
+                        text: "have a look at this".to_owned(),
+                    },
+                    Some(AgentBindingRevision::new(1)),
+                    None,
+                    None,
+                )
+                .expect("creates the draft")
+                .draft;
+            let draft = service
+                .draft_add_attachment(
+                    &actor,
+                    &AgentDraftAddAttachmentParams {
+                        draft_id: draft.draft_id,
+                        expected_revision: draft.revision,
+                        transfer_id,
+                        contribution: AttachmentContribution {
+                            operation_id: "attach".to_owned(),
+                            accepted_media_types: vec!["image/png".to_owned()],
+                            max_byte_len: U64::new(1024 * 1024),
+                            max_count: U64::new(64),
+                            insertion_method: InsertionMethod::TypedSubmission,
+                            external_destination: Nullable::null(),
+                            model_media_capability: false,
+                        },
+                    },
+                    None,
+                    None,
+                )
+                .expect("binds the picture")
+                .draft;
+            service
+                .record_prompt(
+                    &actor,
+                    draft.draft_id,
+                    session_id,
+                    application,
+                    AgentBindingRevision::new(1),
+                    generation,
+                    &kr_transfer::service::Admission::none(),
+                )
+                .expect("records the prompt");
+            transfer_id
+        };
+        let replace_preview = |transfer_id: TransferId, preview: Vec<u8>| {
+            let changed = journal
+                .execute(
+                    "UPDATE uploads SET preview = ?2 WHERE transfer_id = ?1",
+                    rusqlite::params![transfer_id.get().as_bytes().to_vec(), preview],
+                )
+                .expect("replaces the preview");
+            assert_eq!(changed, 1, "the journal holds the upload");
+        };
+
+        sent(PICTURE_GOOD, gradient_png(64, 40));
+        replace_preview(
+            sent(PICTURE_NOT_A_PICTURE, gradient_png(32, 32)),
+            preview_of(b"this is not a picture".to_vec(), 32, 32),
+        );
+        replace_preview(
+            sent(PICTURE_OTHER_SIZE, gradient_png(48, 30)),
+            preview_of(gradient_png(48, 30), 96, 30),
+        );
+        replace_preview(
+            sent(PICTURE_OVER_THE_LIMIT, gradient_png(40, 40)),
+            preview_of(noise_png(200), 200, 200),
+        );
+
+        let link = format!("https://{}:{port}/guide", self.service_peer);
+        self.workers[0]
+            .service
+            .broker()
+            .observe(
+                application,
+                "message",
+                &format!("The guide is ready: [{LINK_WORDS}]({link})"),
+                kr_ipc::now_ms(),
+            )
+            .expect("the agent said it");
+        self.say(
+            "pictures-seed.txt",
+            &format!(
+                "good={PICTURE_GOOD} chips={PICTURE_NOT_A_PICTURE},{PICTURE_OTHER_SIZE},{PICTURE_OVER_THE_LIMIT} link={link}\n"
+            ),
+        );
+    }
+
+    /// What the first host lists for its first session, read as the host's own client reads it: a
+    /// second owner device of the host, paired here, asks with the client library's read. The names
+    /// are sorted, since the files are sent within one moment of each other and the list's order is
+    /// the phone's to show and not this record's.
+    async fn pictures_listed(&self) {
+        let host = self.host().await;
+        let mut client = host.client().await;
+        let invited = self.invite(&mut client).await;
+        let control = Device::create().await;
+        let (connection, _candidate, _value) = calls::redeem(&control.candidate(), &invited).await;
+        self.candidate_value(&mut client, invited.invitation_id)
+            .await
+            .expect(
+                "the control device had no candidate before the wait ended or the run finished",
+            );
+        let confirmed = calls::confirm_candidate(
+            self.environment,
+            &mut client,
+            invited.invitation_id,
+            &Signer::OwnerDevice(&self.owner),
+        )
+        .await
+        .expect("the owner approves the control device");
+        connection.close(0u32.into(), b"paired");
+        let record = host.record_of(confirmed.device_id);
+        let served = connect(&host, &control, &record).await;
+        let read = served
+            .read_session_images(&SessionImagesParams {
+                session_id: self.workers[0].session_id,
+                after: Nullable::null(),
+            })
+            .await;
+        served.close();
+        let text = match read {
+            Ok(kr_client::session::SessionImagesRead::Served(page)) => {
+                let mut names: Vec<&str> = page
+                    .images
+                    .iter()
+                    .map(|image| image.handle.original_file_name.as_str())
+                    .collect();
+                names.sort_unstable();
+                let presented = page
+                    .images
+                    .iter()
+                    .filter(|image| image.handle.presented_as_image)
+                    .count();
+                let previews = page
+                    .images
+                    .iter()
+                    .filter(|image| image.handle.preview.0.is_some())
+                    .count();
+                format!(
+                    "names={} presented={presented} previews={previews} next={}\n",
+                    names.join(","),
+                    if page.next.0.is_some() {
+                        "more"
+                    } else {
+                        "none"
+                    }
+                )
+            }
+            Ok(kr_client::session::SessionImagesRead::NotServed) => "not served\n".to_owned(),
+            Err(failure) => format!("failed {failure}\n"),
+        };
+        self.say("pictures-listed.txt", &text);
+    }
+
     /// A code QR that names another service: a listener of this suite, which counts what reaches it.
     async fn code(&self, connections: &Arc<AtomicUsize>, port: u16) {
         let fixture: serde_json::Value = serde_json::from_str(FIXTURES).expect("the fixtures");
@@ -1554,12 +1907,15 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
     // attachment picker is on that screen. The worker is kept until the run ends.
     // In the sessions leg the host holds two, so that a phone has a list to choose from.
     // The reconnection leg runs against the sessions leg's host, and its first agent holds its answer.
-    let (sessions_leg, reconnect_leg) = match std::env::var("KR_PAIRING_LEG").as_deref() {
-        Ok("sessions" | "files") => (true, false),
-        Ok("reconnect") => (true, true),
-        Ok("") | Err(_) => (false, false),
-        Ok(other) => panic!("KR_PAIRING_LEG names no leg: {other}"),
-    };
+    // The images leg is the sessions leg with the pictures of the first session listed besides.
+    let (sessions_leg, reconnect_leg, pictures_leg) =
+        match std::env::var("KR_PAIRING_LEG").as_deref() {
+            Ok("sessions" | "files") => (true, false, false),
+            Ok("reconnect") => (true, true, false),
+            Ok("images") => (true, false, true),
+            Ok("") | Err(_) => (false, false, false),
+            Ok(other) => panic!("KR_PAIRING_LEG names no leg: {other}"),
+        };
     let Adopted {
         host,
         owner,
@@ -1573,14 +1929,18 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
     let second = Box::new(Adopted::start(u64::from(sessions_leg)).await);
     // An agent is in the first session, so that a prompt written on the phone has a conversation to
     // be written for and to be sent to.
-    let (upstream, held): (Arc<dyn Prompted>, Option<Arc<HeldUpstream>>) = if reconnect_leg {
+    let (upstream, held, agent): (
+        Arc<dyn Prompted>,
+        Option<Arc<HeldUpstream>>,
+        ApplicationInstanceId,
+    ) = if reconnect_leg {
         let held = Arc::new(HeldUpstream::default());
-        workers[0].register_agent_on(Arc::clone(&held) as _);
-        (Arc::clone(&held) as _, Some(held))
+        let agent = workers[0].register_agent_on(Arc::clone(&held) as _);
+        (Arc::clone(&held) as _, Some(held), agent)
     } else {
         let upstream = Arc::new(Upstream::default());
-        workers[0].register_agent(Arc::clone(&upstream));
-        (upstream, None)
+        let agent = workers[0].register_agent(Arc::clone(&upstream));
+        (upstream, None, agent)
     };
     let sessions = sessions_leg.then(|| {
         // The phone offers a prompt only to an agent that a package recognised. The agents of the
@@ -1625,6 +1985,7 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
         second_host: second,
         phone_of_second: std::sync::Mutex::new(None),
         sessions,
+        pictures: pictures_leg.then_some(PicturesLeg { agent }),
     };
     run.say(
         "ready.json",
@@ -1643,12 +2004,16 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
             // asks again.
             let again = matches!(
                 name,
-                "down" | "up" | "listed" | "received" | "chosen" | "uploaded"
+                "down" | "up" | "listed" | "received" | "chosen" | "uploaded" | "pictures"
             );
-            // The phases of the sessions leg are waited for in that leg alone.
+            // The phases of the sessions leg are waited for in that leg alone, and the images leg's in
+            // that leg alone.
             if matches!(name, "listed" | "received" | "chosen" | "uploaded")
                 && run.sessions.is_none()
             {
+                return;
+            }
+            if name == "pictures" && run.pictures.is_none() {
                 return;
             }
             loop {
@@ -1675,6 +2040,7 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
                     "received" => run.received().await,
                     "chosen" => run.chosen().await,
                     "uploaded" => run.uploaded().await,
+                    "pictures" => run.pictures(connections, port).await,
                     "bound" => run.bound().await,
                     _ => run.device().await,
                 }
@@ -1705,6 +2071,7 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
         phase("received"),
         phase("chosen"),
         phase("uploaded"),
+        phase("pictures"),
         run.watch_connections(end)
     );
     accepting.abort();

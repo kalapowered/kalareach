@@ -97,6 +97,14 @@
 # mode the leg switches are put back in this script's exit trap, whatever the result.
 # KR_PAIRING_FAULT=path-stays-down (emulator) or host-stays-down (simulator) leaves the path or the host away at
 # the return step, to show the leg stopping on a phone that never gets its host back.
+# KR_PAIRING_LEG=images (the iOS Simulator only) runs the images leg: the host holds the first session's four
+# files and its agent says a message with a link, and the phone, paired with that host as an owner device, lists
+# the session's pictures. The host's journal gives one file a thumbnail the phone can verify and three others a
+# thumbnail it cannot (not a picture, a header that names another size than the host claims, and a picture over a
+# thumbnail's byte limit): the phone draws the first as a picture named by its file and shows each of the others
+# as a chip of its file's name. The link opens nothing until it is tapped; tapped, it opens the browser, which
+# reaches the host's other service on the loopback interface. What the host lists for the session and how many
+# connections that service has taken are read beside what the phone shows.
 # KR_PAIRING_SHOTS is where the screenshots go (default screenshots/pairing-phone in the artefact directory); KR_PAIRING_GRPC_PORT is the
 # port of the Android emulator's controller (default 8754), which must be free: the camera is moved
 # through it, so a port that already answers would move another emulator's.
@@ -123,11 +131,11 @@ case "$platform" in
     ios | android) ;;
     *) printf 'usage: %s ios|android\n' "$0" >&2; exit 2 ;;
 esac
-# The leg: the default one, the sessions leg, the files leg or the reconnection leg.
+# The leg: the default one, the sessions leg, the files leg, the reconnection leg or the images leg.
 leg="${KR_PAIRING_LEG:-}"
 case "$leg" in
-    "" | sessions | files | reconnect) ;;
-    *) printf 'KR_PAIRING_LEG names no leg (it is empty, sessions, files or reconnect): %s\n' "$leg" >&2; exit 2 ;;
+    "" | sessions | files | reconnect | images) ;;
+    *) printf 'KR_PAIRING_LEG names no leg (it is empty, sessions, files, reconnect or images): %s\n' "$leg" >&2; exit 2 ;;
 esac
 # What KR_PAIRING_FAULT may name: a hook of the reconnection leg, for the platform it names.
 fault="${KR_PAIRING_FAULT:-}"
@@ -140,6 +148,10 @@ case "$fault" in
 esac
 if [ -n "$fault" ] && { [ "$leg" != reconnect ] || [ "$fault_platform" != "$platform" ]; }; then
     printf 'KR_PAIRING_FAULT=%s is a hook of the %s reconnection leg and this is %s, leg "%s"\n' "$fault" "$fault_platform" "$platform" "$leg" >&2
+    exit 2
+fi
+if [ "$leg" = images ] && [ "$platform" != ios ]; then
+    printf 'the images leg runs on the iOS Simulator only\n' >&2
     exit 2
 fi
 
@@ -663,12 +675,51 @@ judge_reconnect() { # <driver output>
     return "$bad"
 }
 
+# The checks of the images leg: what the phone's driver reported, beside what the host recorded of the files it
+# lists and of the link's service.
+judge_images() { # <driver output>
+    local bad=0 check
+    for check in \
+        "the phone is paired with the host as an owner device" \
+        "the agent's message shows its link, and nothing opened it: the application stays in front and the link's service has taken no connection" \
+        "the list of the session's pictures draws the thumbnail it could verify, named by its file and read once" \
+        "each thumbnail the page could not verify as a picture is a chip of its file's name and is not drawn" \
+        "the link opened the browser once it was tapped, and reached the link's service"; do
+        if grep -q -F "PAIRING $check" "$1"; then
+            say "check=$check ok=1"
+        else
+            say "check=$check ok=0 detail=the driver did not report it"
+            bad=1
+        fi
+    done
+    if [ -s "$harness/host-value.txt" ] && [ -s "$harness/paired.txt" ]; then
+        say "check=the host showed its value and approved the phone as an owner device ok=1 detail=value $(host_file host-value.txt)"
+    else
+        say "check=the host showed its value and approved the phone as an owner device ok=0 detail=no record"
+        bad=1
+    fi
+    host_matches "the host was given the good file and the three whose thumbnails the phone must not draw, and its agent said the message with the link" pictures-seed.txt \
+        '^good=sunrise\.png chips=notpng\.png,wrongsize\.png,toolarge\.png link=https://127\.0\.0\.1:[0-9]+/guide$'
+    host_equals "the host lists all four files for the session to its owner, each presented as an image with a thumbnail, so each chip is the phone's decision" pictures-listed.txt \
+        "names=notpng.png,sunrise.png,toolarge.png,wrongsize.png presented=4 previews=4 next=none"
+    host_equals "the link's service had taken no connection before the link was tapped" pictures-link-before.txt "connections=0"
+    host_matches "the link's service took a connection once the link was tapped" pictures-link.txt '^connections=[1-9][0-9]*$'
+    if [ "$logs_searched" -ge 1 ] && [ "$logs_found" = 0 ] && [ -z "$log_problem" ]; then
+        say "check=no log holds an invitation's text or secret ok=1 detail=$logs_searched log read whole"
+    else
+        say "check=no log holds an invitation's text or secret ok=0 detail=searched $logs_searched, found $logs_found${log_problem:+, $log_problem}${logs_kept:+; the log that held one is kept whole, for the person to read, at${logs_kept} (the folder and its files are for the account that ran this alone): remove it when read}"
+        bad=1
+    fi
+    return "$bad"
+}
+
 # Judges the run by its leg.
 judge_run() { # <driver output>
     case "$leg" in
         sessions) judge_sessions "$1" ;;
         files) judge_files "$1" ;;
         reconnect) judge_reconnect "$1" ;;
+        images) judge_images "$1" ;;
         *) judge "$1" ;;
     esac
 }
@@ -840,17 +891,20 @@ run_ios() {
     local out="$artefacts/xcodebuild.log" status=0 result_bundle="$artefacts/driving-test.xcresult"
     # xcodebuild refuses a result bundle that is already there.
     /bin/rm -rf "${result_bundle:?}"
-    # The sessions leg, the files leg and the reconnection leg are one case each of the class, and the default leg does not run them.
+    # The sessions leg, the files leg, the reconnection leg and the images leg are one case each of the class, and the default leg does not run them.
     local selection=(-only-testing:KalaReachUITests/PairingTests
         -skip-testing:KalaReachUITests/PairingTests/testZSessionsHostChoiceAndCommands
         -skip-testing:KalaReachUITests/PairingTests/testZZFilesAPictureAndAFileFromTheSystemsPickers
-        -skip-testing:KalaReachUITests/PairingTests/testZReconnectionAfterSuspensionAndAHostThatComesBack)
+        -skip-testing:KalaReachUITests/PairingTests/testZReconnectionAfterSuspensionAndAHostThatComesBack
+        -skip-testing:KalaReachUITests/PairingTests/testZImagesList)
     if [ "$leg" = sessions ]; then
         selection=(-only-testing:KalaReachUITests/PairingTests/testZSessionsHostChoiceAndCommands)
     elif [ "$leg" = files ]; then
         selection=(-only-testing:KalaReachUITests/PairingTests/testZZFilesAPictureAndAFileFromTheSystemsPickers)
     elif [ "$leg" = reconnect ]; then
         selection=(-only-testing:KalaReachUITests/PairingTests/testZReconnectionAfterSuspensionAndAHostThatComesBack)
+    elif [ "$leg" = images ]; then
+        selection=(-only-testing:KalaReachUITests/PairingTests/testZImagesList)
     fi
     TEST_RUNNER_KR_PAIRING_DIR="$harness" TEST_RUNNER_KR_PAIRING_SHOTS="$shots" TEST_RUNNER_KR_PAIRING_MARKER="$run_marker" \
         TEST_RUNNER_KR_PAIRING_LEG="$leg" TEST_RUNNER_KR_PAIRING_PHONE_NAME="$phone_name" \

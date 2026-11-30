@@ -521,6 +521,12 @@ code QR; a log that could not be read, or that shows nothing of the application,
 and is never counted as clean. It also checks the development package: the network security
 configuration the verifier's library merges in keeps cleartext off, and the development build
 names its own configuration so its development server, which speaks plain HTTP, stays in reach.
+With `KR_PAIRING_LEG=images` the same script runs one more leg, on the iOS Simulator only. The
+host's first session has been sent four files: the phone draws the one whose thumbnail it can verify
+as a picture named by its file, and shows each of the other three as a chip of its file's name,
+because their thumbnails are not a picture, give another size in the header than the host claims, or
+are over 48 KiB. A link in the agent's message opens the browser only when it is tapped, and the run
+reads what the host lists for the session beside what the phone shows.
 
 `scripts/e2e-android-release.sh` shows that the minified Android release build checks who it is
 talking to, and that it can reach the deployed service. The build is signed with the debug key,
