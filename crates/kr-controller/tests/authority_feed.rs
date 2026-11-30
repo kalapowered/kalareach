@@ -9100,6 +9100,16 @@ async fn before_this_run_has_compared_its_feed_the_route_that_keeps_an_owner_is_
             && !refused.message.contains(&file.display().to_string()),
         "the refusal names the owner device and the closed route and gives no route to the record: {refused:?}"
     );
+    assert!(
+        refused.message.contains(
+            "the steps that keep an owner device are given once this host has started again \
+             with its route open, a scan of that run has read the authority feed through and \
+             the host has caught up with it"
+        ) && !refused
+            .message
+            .contains("once this host has caught up with its feed"),
+        "the refusal says that the steps wait for a start with the route open: {refused:?}"
+    );
     let check = rig
         .the_restored_policy_check()
         .await
@@ -9158,6 +9168,16 @@ async fn before_this_run_has_compared_its_feed_the_route_that_keeps_an_owner_is_
                 .contains("do not remove the record of the restore yet")
             && !refused.message.contains(&file.display().to_string()),
         "the refusal names the owner device and the document and gives no route to the record: {refused:?}"
+    );
+    assert!(
+        refused.message.contains(
+            "the steps that keep an owner device are given once this host has started again \
+             over a configuration document it can use, a scan of that run has read the \
+             authority feed through and the host has caught up with it"
+        ) && !refused
+            .message
+            .contains("once this host has caught up with its feed"),
+        "the refusal says that the steps wait for a start over a usable document: {refused:?}"
     );
     let check = rig
         .the_restored_policy_check()

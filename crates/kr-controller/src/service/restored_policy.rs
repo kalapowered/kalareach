@@ -345,6 +345,24 @@ impl FeedUnread {
         }
     }
 
+    /// The clause of the refusal that says when the steps that keep an owner device are given, for
+    /// a list that names every owner device: no scan reads a feed in this run, so the steps wait
+    /// for the start after the cause is put right.
+    const fn when_the_steps_that_keep_an_owner_are_given(&self) -> &'static str {
+        match self {
+            Self::ClosedRoute(_) => {
+                "the steps that keep an owner device are given once this host has started again \
+                 with its route open, a scan of that run has read the authority feed through and \
+                 the host has caught up with it"
+            }
+            Self::NotKnown => {
+                "the steps that keep an owner device are given once this host has started again \
+                 over a configuration document it can use, a scan of that run has read the \
+                 authority feed through and the host has caught up with it"
+            }
+        }
+    }
+
     /// The remedy of the check for it.
     const fn the_remedy(&self) -> &'static str {
         match self {
@@ -484,10 +502,10 @@ fn the_refusal_while_the_wait_is_owed(
                          them, and do not remove the record of the restore yet: {}, and a record \
                          removed before it has read the feed through ends the wait at the next \
                          start, after which a host that cannot reach its feed serves every device \
-                         an owner revoked through it. {}{rest}; the steps that keep an owner \
-                         device are given once this host has caught up with its feed",
+                         an owner revoked through it. {}{rest}; {}",
                         cause.why_none_was_read(),
-                        first.to_uppercase()
+                        first.to_uppercase(),
+                        cause.when_the_steps_that_keep_an_owner_are_given()
                     ));
                 } else {
                     said.push_str(&format!(
