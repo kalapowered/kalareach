@@ -597,12 +597,15 @@ fn kr_req_11_36_a_server_that_ends_under_an_unanswered_turn_is_not_replaced_or_a
     );
 }
 
-/// KR-REQ-11.32, KR-REQ-12.07 and KR-REQ-11.44: only the process the launch registered reaches the
-/// gateway, and an upgrade a browser could have sent does not use the admission: another process
-/// that speaks a plain upgrade to the socket, while the program has become the terminal and not yet
-/// connected, is closed without a word, and the program whose first upgrade is refused for its
-/// `Origin` header connects again and runs its whole session. The gateway's socket is bound before
-/// the launcher is told of the committed launch, so before the program runs.
+/// KR-REQ-11.32, KR-REQ-12.07, KR-REQ-11.44 and KR-REQ-12.14: only the process the launch
+/// registered reaches the gateway, and an upgrade a browser could have sent does not use the
+/// admission: another process that speaks a plain upgrade to the socket, while the program has
+/// become the terminal and not yet connected, is closed without a word, and the program whose first
+/// upgrade is refused for its `Origin` header connects again and runs its whole session. The
+/// gateway's socket is bound before the launcher is told of the committed launch, so before the
+/// program runs. The part of KR-REQ-12.14 about a browser's origin is the refused first upgrade,
+/// which goes through the gateway socket's own accept and the check of its headers; the program
+/// that then connects without the header is the control.
 #[test]
 fn kr_req_11_32_only_the_registered_process_reaches_the_gateway() {
     let shell = Gateway::new();
