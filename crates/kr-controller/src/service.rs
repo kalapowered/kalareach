@@ -2039,6 +2039,11 @@ pub(crate) fn error_reply(
 #[cfg(test)]
 mod tests;
 
+/// A step that a test holds on its thread, in a runtime that has no other thread to run on: the
+/// runtime's timers go on firing.
+#[cfg(test)]
+mod a_step_held_on_a_thread;
+
 /// A create the host refuses before it launches anything.
 ///
 /// The windows these cover cannot be reached from outside the daemon: a create passes the

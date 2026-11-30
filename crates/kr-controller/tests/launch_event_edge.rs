@@ -33,6 +33,14 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// How long a device is read for after a change, to see that nothing more is sent to it.
 const QUIET: Duration = Duration::from_secs(3);
 
+/// Waits for `step` for at most [`PATIENCE`]. A step that has not ended by then fails the case with
+/// `what`, the state the case was waiting for.
+async fn within<T>(what: &str, step: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(PATIENCE, step)
+        .await
+        .unwrap_or_else(|_| panic!("{what}"))
+}
+
 /// Waits until the worker's reader is at its prompt, which a managed session needs before any hold
 /// of the input.
 async fn at_the_prompt(worker: &Worker) {
@@ -211,10 +219,18 @@ async fn the_ceiling_leaves_out_the_subscribe_right(adopted: &Adopted) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_host_ceiling_that_removes_the_subscribe_right_refuses_a_queued_write_and_ends_the_connection()
  {
-    let adopted = Adopted::start_managed().await;
+    let adopted = within(
+        "the daemon did not adopt its managed worker",
+        Adopted::start_managed(),
+    )
+    .await;
     let worker = &adopted.workers[0];
     at_the_prompt(worker).await;
-    let (_device, watcher) = a_device_that_watches(&adopted, worker.session_id).await;
+    let (_device, watcher) = within(
+        "the device did not pair, open its session and subscribe to its output",
+        a_device_that_watches(&adopted, worker.session_id),
+    )
+    .await;
     launch_event_where(
         &watcher,
         |event| event.input == LaunchInput::Free,
@@ -223,12 +239,20 @@ async fn a_host_ceiling_that_removes_the_subscribe_right_refuses_a_queued_write_
     .await;
 
     let (arrived, go) = adopted.host.controller().pause_after_the_feed_is_read();
-    let _holder = the_worker_changes_its_view(&adopted).await;
+    let _holder = within(
+        "the worker did not hand the input to a second connection",
+        the_worker_changes_its_view(&adopted),
+    )
+    .await;
     tokio::task::spawn_blocking(move || arrived.recv_timeout(PATIENCE))
         .await
         .expect("the wait ends")
         .expect("no write waited in the relay after the worker changed its view");
-    the_ceiling_leaves_out_the_subscribe_right(&adopted).await;
+    within(
+        "the ceiling that leaves out the subscribe right was not accepted",
+        the_ceiling_leaves_out_the_subscribe_right(&adopted),
+    )
+    .await;
     go.send(()).expect("the write waits");
 
     while let Some(frame) = watcher.next_frame(QUIET).await {
@@ -248,7 +272,7 @@ async fn a_host_ceiling_that_removes_the_subscribe_right_refuses_a_queued_write_
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    adopted.stop().await;
+    within("the daemon did not stop", adopted.stop()).await;
 }
 
 /// After the host's ceiling removes the right a device's stream needs, a change of the worker's view
@@ -258,10 +282,18 @@ async fn a_host_ceiling_that_removes_the_subscribe_right_refuses_a_queued_write_
 /// delivery is refused; the case allows both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn after_a_host_ceiling_removes_the_subscribe_right_no_event_reaches_the_device() {
-    let adopted = Adopted::start_managed().await;
+    let adopted = within(
+        "the daemon did not adopt its managed worker",
+        Adopted::start_managed(),
+    )
+    .await;
     let worker = &adopted.workers[0];
     at_the_prompt(worker).await;
-    let (_device, watcher) = a_device_that_watches(&adopted, worker.session_id).await;
+    let (_device, watcher) = within(
+        "the device did not pair, open its session and subscribe to its output",
+        a_device_that_watches(&adopted, worker.session_id),
+    )
+    .await;
     launch_event_where(
         &watcher,
         |event| event.input == LaunchInput::Free,
@@ -269,8 +301,16 @@ async fn after_a_host_ceiling_removes_the_subscribe_right_no_event_reaches_the_d
     )
     .await;
 
-    the_ceiling_leaves_out_the_subscribe_right(&adopted).await;
-    let _holder = the_worker_changes_its_view(&adopted).await;
+    within(
+        "the ceiling that leaves out the subscribe right was not accepted",
+        the_ceiling_leaves_out_the_subscribe_right(&adopted),
+    )
+    .await;
+    let _holder = within(
+        "the worker did not hand the input to a second connection",
+        the_worker_changes_its_view(&adopted),
+    )
+    .await;
 
     while let Some(frame) = watcher.next_frame(QUIET).await {
         if let ControlFrame::Notification(notification) = frame {
@@ -281,5 +321,5 @@ async fn after_a_host_ceiling_removes_the_subscribe_right_no_event_reaches_the_d
             );
         }
     }
-    adopted.stop().await;
+    within("the daemon did not stop", adopted.stop()).await;
 }
