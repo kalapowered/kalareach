@@ -96,7 +96,8 @@ pub enum DescriptionPause {
     SignalUnqualified,
     /// An owner turned descriptions off.
     Disabled,
-    /// This environment runs no model: its daemon has no description host running.
+    /// This environment runs no model: its daemon has no description host running, or the host
+    /// that runs found no profile it can run on this target and processor.
     NoModelHere,
     /// The selected profile's files are not on this host, or are not the files the profile
     /// records. Nothing is fetched until an owner asks.

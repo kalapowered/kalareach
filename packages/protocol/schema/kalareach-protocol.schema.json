@@ -12923,7 +12923,7 @@
         },
         {
           "const": "no_model_here",
-          "description": "This environment runs no model: its daemon has no description host running.",
+          "description": "This environment runs no model: its daemon has no description host running, or the host\nthat runs found no profile it can run on this target and processor.",
           "type": "string"
         },
         {
