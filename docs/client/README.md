@@ -471,6 +471,20 @@ A chunk the host answers `OUTCOME_UNKNOWN` is neither sent nor unsent. The drive
 refused stream, such as one for an upload that has expired, ends the same way: the status read says
 what became of the upload, and the header is not sent again blindly.
 
+### A session's pictures
+
+`Session::read_session_images` reads one page of the pictures a host lists for a session
+(`session.images`). It takes the session and the cursor of the page before, or none for the first
+page, and answers `SessionImagesRead::Served` with the host's page. The read is not signalled, so a
+refusal of it does not start the review of the connection's rights. A host of an earlier build
+refuses the method as one it does not list, `PERMISSION_DENIED` with "the method is not available",
+and that one refusal answers `SessionImagesRead::NotServed`, so a caller can tell the person that
+the host needs an update. Any other refusal comes back as the host's own, `PERMISSION_DENIED` in
+other words included, since that is a right the connection lost; so does any other failure of the
+connection. The host decides every page again for the session the request names, so a cursor taken
+from another session's list discloses nothing there, and a caller that wants the list read afresh
+asks for the first page again.
+
 ## Settings sync
 
 `sync` is the other half of what a synchronisation service carries. Drafts travel through
