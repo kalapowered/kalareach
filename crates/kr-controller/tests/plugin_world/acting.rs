@@ -1,10 +1,21 @@
-//! The world the plugin-action suites share: a real daemon, this test process as the worker it
-//! started, a real plugin host with the preparing component registered for one binding, and a
-//! scripted upstream behind the production transport.
+//! The world the plugin-action suites share: a real daemon, a real plugin host with the preparing
+//! component registered for one binding, and a scripted upstream behind the production transport.
+//! Between a request and that peer stand the product's receipt journal, dispatch barrier, broker,
+//! plugin service protocol and the engine that runs the component.
 //!
-//! The upstream is the one thing played: a scripted peer that records the frames the worker writes
-//! and answers them as a vendor's server would. Everything between a request and that peer is the
-//! product.
+//! What the world replaces, which a shipped worker gets another way:
+//!
+//! * the worker's program: this test process is the worker the daemon started;
+//! * the binding: the instance, the binding, its grants, the instance's capability records, the
+//!   readings the connector spells and the declared actions are set with calls that exist only
+//!   under the `testing` feature, where a package a person installed is bound from the catalogue;
+//!   the component is registered on a connection of the test's own, or by the worker's own link
+//!   where a start says so;
+//! * the connection: the broker takes a native connection and a dispatch over a socket pair that
+//!   the test makes, where a gateway run admits a launched program's connection and binds the
+//!   dispatch;
+//! * the upstream: a scripted peer that records the frames the worker writes and answers them as a
+//!   vendor's server would.
 
 #![allow(
     dead_code,
