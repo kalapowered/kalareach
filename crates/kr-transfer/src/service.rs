@@ -2953,7 +2953,7 @@ impl TransferService {
         // journal rows it checks them against are read together.
         let store = self.locked()?;
         let read = store.read_prompt_markers().map_err(TransferError::store)?;
-        let mut images: Vec<SessionImage> = Vec::new();
+        let mut page = Page::default();
         let mut next = Nullable::null();
         let mut at = after.map(|cursor| (cursor.sent_at_ms.get(), cursor.transfer_id.get()));
         // The listed file the page has not taken yet. A file is placed once the one after it is
@@ -2978,7 +2978,7 @@ impl TransferService {
                     sent_at_ms: TimestampMs::new(candidate.carried_at_ms),
                 };
                 if let Some(taken) = held.replace(listed)
-                    && place(&mut images, taken, true, size_budget)? == Placed::PageFull
+                    && place(&mut page, taken, true, size_budget)? == Placed::PageFull
                 {
                     ended = true;
                     break 'scan;
@@ -2990,16 +2990,19 @@ impl TransferService {
         }
         if !ended
             && let Some(last) = held
-            && place(&mut images, last, false, size_budget)? == Placed::PageFull
+            && place(&mut page, last, false, size_budget)? == Placed::PageFull
         {
             ended = true;
         }
-        if ended && let Some(kept) = images.last() {
+        if ended && let Some(kept) = page.images.last() {
             // The page ends at the first file that does not fit, and the cursor is the position
             // of the file before it: a page is never left with a cursor and no file after it.
             next = Nullable::some(cursor_of(kept));
         }
-        Ok(SessionImagesResult { images, next })
+        Ok(SessionImagesResult {
+            images: page.images,
+            next,
+        })
     }
 
     /// Returns where the journal stands with the sessions whose agents may be sent a prompt that
@@ -4317,38 +4320,70 @@ enum Placed {
     PageFull,
 }
 
-/// Puts `image` at the end of `images` when the page then fits `size_budget` bytes in its whole
+/// What the canonical encoding of a page takes besides its images and its cursor: the map of its
+/// two members and their keys, `next` and `images`.
+const PAGE_FRAME_LEN: u64 = 1 + (1 + 4) + (1 + 6);
+
+/// What a page that ends the list carries as its cursor: a canonical null.
+const NULL_LEN: u64 = 1;
+
+/// How many bytes the head of a canonical array of `count` items takes: the count itself below 24,
+/// then one, two, four or eight bytes of it.
+const fn array_head_len(count: u64) -> u64 {
+    match count {
+        0..24 => 1,
+        24..256 => 2,
+        256..65_536 => 3,
+        65_536..=0xFFFF_FFFF => 5,
+        _ => 9,
+    }
+}
+
+/// The length of the canonical encoding of a page of `count` images that take `images_len` bytes
+/// together and end with a cursor of `next_len` bytes ([`NULL_LEN`] for none).
+fn page_len(count: u64, images_len: u64, next_len: u64) -> u64 {
+    PAGE_FRAME_LEN + array_head_len(count) + images_len + next_len
+}
+
+/// The length of the canonical encoding of `value`, counted without writing the bytes.
+fn encoded_len_of<T: serde::Serialize>(value: &T) -> Result<u64> {
+    let canonical = kr_cbor::to_canonical_value(value).map_err(TransferError::store)?;
+    Ok(kr_cbor::encoded_len(&canonical) as u64)
+}
+
+/// The page of the session image list being filled, with the length that its images' canonical
+/// encodings add up to, so that a file is encoded once and the page never again.
+#[derive(Clone, Default)]
+struct Page {
+    images: Vec<SessionImage>,
+    images_len: u64,
+}
+
+/// Puts `image` at the end of `page` when the page then fits `size_budget` bytes in its whole
 /// canonical encoding. `more` is whether a listed file follows `image`: the page is measured with
 /// the cursor that names `image` when one does, and with no cursor when `image` ends the list.
-fn place(
-    images: &mut Vec<SessionImage>,
-    image: SessionImage,
-    more: bool,
-    size_budget: u64,
-) -> Result<Placed> {
-    let ending = cursor_of(&image);
-    images.push(image);
-    let measured = SessionImagesResult {
-        images: std::mem::take(images),
-        next: if more {
-            Nullable::some(ending)
-        } else {
-            Nullable::null()
-        },
-    };
-    let len = kr_cbor::to_canonical_vec(&measured)
-        .map_err(TransferError::store)?
-        .len() as u64;
-    *images = measured.images;
-    if len <= size_budget {
-        return Ok(Placed::Kept);
-    }
-    images.pop();
-    Ok(if images.is_empty() {
-        Placed::TooLarge
+///
+/// The measure is the page's exact length, kept as a running sum: the images' lengths added up,
+/// the head of the array they stand in, and the cursor. The page is not encoded for any of it.
+fn place(page: &mut Page, image: SessionImage, more: bool, size_budget: u64) -> Result<Placed> {
+    let image_len = encoded_len_of(&image)?;
+    let next_len = if more {
+        encoded_len_of(&cursor_of(&image))?
     } else {
-        Placed::PageFull
-    })
+        NULL_LEN
+    };
+    let count = page.images.len() as u64 + 1;
+    let images_len = page.images_len + image_len;
+    if page_len(count, images_len, next_len) > size_budget {
+        return Ok(if page.images.is_empty() {
+            Placed::TooLarge
+        } else {
+            Placed::PageFull
+        });
+    }
+    page.images.push(image);
+    page.images_len = images_len;
+    Ok(Placed::Kept)
 }
 
 /// The position of `image` in the session image list: where the page after it begins.
@@ -4557,4 +4592,130 @@ pub(crate) fn snapshot_name(transfer_id: TransferId, stored_name: &str) -> Resul
 /// The expiry a new snapshot is given.
 pub(crate) fn snapshot_expiry(now: TimestampMs) -> TimestampMs {
     TimestampMs::new(now.get().saturating_add(DOWNLOAD_SNAPSHOT_LIFETIME.get()))
+}
+
+#[cfg(test)]
+mod session_image_pages {
+    use super::*;
+
+    /// A listed file sent at `sent_at_ms`, whose encoding is longer the longer its `padding`.
+    fn an_image(number: u32, padding: usize, sent_at_ms: u64) -> SessionImage {
+        let mut id = [0_u8; 16];
+        id[12..].copy_from_slice(&number.to_be_bytes());
+        SessionImage {
+            handle: AttachmentHandle {
+                environment_id: EnvironmentId::new(Uuid::from_bytes([1; 16])),
+                transfer_id: TransferId::new(Uuid::from_bytes(id)),
+                session_id: Nullable::null(),
+                byte_len: U64::new(u64::from(number) * 1_000),
+                content_digest: Digest256::from_bytes([7; 32]),
+                declared_media_type: "image/png".to_owned(),
+                original_file_name: "p".repeat(padding),
+                preview: Nullable::null(),
+                presented_as_image: true,
+                published_at_ms: TimestampMs::new(sent_at_ms),
+                expires_at_ms: TimestampMs::new(sent_at_ms),
+                submitted: true,
+            },
+            sent_at_ms: TimestampMs::new(sent_at_ms),
+        }
+    }
+
+    /// `count` files of many lengths, sent at a moment of today's width.
+    fn files(count: u32) -> Vec<SessionImage> {
+        (0..count)
+            .map(|number| an_image(number, (number % 11) as usize * 5, 1_700_000_000_000))
+            .collect()
+    }
+
+    /// The length of the canonical encoding of the page that holds `images` and ends with `next`,
+    /// encoded whole.
+    fn whole_encoding(images: &[SessionImage], next: Option<SessionImagesCursor>) -> u64 {
+        kr_cbor::to_canonical_vec(&SessionImagesResult {
+            images: images.to_vec(),
+            next: Nullable(next),
+        })
+        .expect("a page encodes")
+        .len() as u64
+    }
+
+    /// The running sum of a page is the length of its canonical encoding, with the cursor that
+    /// ends it and with none, as the head of its array takes one byte, then two, three and five.
+    #[test]
+    fn the_running_sum_is_the_length_of_the_page_where_the_head_of_its_array_grows() {
+        for count in [0_u32, 1, 22, 23, 24, 25, 254, 255, 256, 257, 65_535, 65_536] {
+            let mut page = Page::default();
+            for image in files(count) {
+                let placed = place(&mut page, image, false, u64::MAX).expect("places");
+                assert_eq!(placed, Placed::Kept);
+            }
+            assert_eq!(page.images.len() as u64, u64::from(count));
+            assert_eq!(
+                page_len(u64::from(count), page.images_len, NULL_LEN),
+                whole_encoding(&page.images, None),
+                "{count} files and no cursor"
+            );
+            if let Some(last) = page.images.last() {
+                let cursor = cursor_of(last);
+                let cursor_len = kr_cbor::to_canonical_vec(&cursor)
+                    .expect("a cursor encodes")
+                    .len() as u64;
+                assert_eq!(
+                    page_len(u64::from(count), page.images_len, cursor_len),
+                    whole_encoding(&page.images, Some(cursor)),
+                    "{count} files and a cursor"
+                );
+            }
+        }
+    }
+
+    /// A file that takes the page's whole encoding to the bound is kept, and a bound one byte
+    /// short refuses it: with no cursor and with a cursor of every width its moment can take, and
+    /// where the head of the page's array grows with the file (the 24th and the 256th).
+    #[test]
+    fn a_file_that_takes_the_page_to_the_bound_is_kept_and_one_byte_less_room_refuses_it() {
+        let ends = [
+            (false, 1_u64),
+            (true, 0),
+            (true, 24),
+            (true, 256),
+            (true, 65_536),
+            (true, u64::from(u32::MAX) + 1),
+            (true, u64::MAX),
+        ];
+        for count in [1_u32, 2, 23, 24, 25, 255, 256, 257] {
+            for (more, moment) in ends {
+                let last = an_image(count, 9, moment);
+                let mut before = Page::default();
+                for image in files(count - 1) {
+                    let placed = place(&mut before, image, true, u64::MAX).expect("places");
+                    assert_eq!(placed, Placed::Kept);
+                }
+                let mut whole = before.images.clone();
+                whole.push(last.clone());
+                let next = more.then(|| cursor_of(&last));
+                let exact = whole_encoding(&whole, next);
+
+                let mut fits = before.clone();
+                let placed = place(&mut fits, last.clone(), more, exact).expect("measures");
+                assert_eq!(
+                    placed,
+                    Placed::Kept,
+                    "{count} files, cursor {more} at {moment}"
+                );
+                assert_eq!(fits.images, whole);
+
+                let mut over = before.clone();
+                let refused = place(&mut over, last, more, exact - 1).expect("measures");
+                let wanted = if count == 1 {
+                    Placed::TooLarge
+                } else {
+                    Placed::PageFull
+                };
+                assert_eq!(refused, wanted, "{count} files, cursor {more} at {moment}");
+                assert_eq!(over.images, before.images, "a file refused is not added");
+                assert_eq!(over.images_len, before.images_len);
+            }
+        }
+    }
 }

@@ -255,6 +255,54 @@ fn pages_within(harness: &Harness, size_budget: u64) -> Vec<SessionImagesResult>
     }
 }
 
+/// The pages `list` splits into under `size_budget` when each file is placed by encoding the whole
+/// page that holds it, with the cursor that names it when a file follows it: how a page was
+/// measured before its size was kept as a running sum. Every file fits a page of its own.
+fn split_by_whole_encoding(list: &[SessionImage], size_budget: u64) -> Vec<SessionImagesResult> {
+    let mut pages = Vec::new();
+    let mut start = 0;
+    while start < list.len() {
+        let mut end = start;
+        while end < list.len() {
+            let next = (end + 1 < list.len()).then(|| cursor_of(&list[end]));
+            if encoded(&list[start..=end], next) > size_budget {
+                break;
+            }
+            end += 1;
+        }
+        assert!(end > start, "a file fits a page of its own");
+        let next = (end < list.len()).then(|| cursor_of(&list[end - 1]));
+        pages.push(SessionImagesResult {
+            images: list[start..end].to_vec(),
+            next: Nullable(next),
+        });
+        start = end;
+    }
+    pages
+}
+
+/// Every budget, from the one that holds any one file of `list` up, that is one byte short of,
+/// exactly, or one byte over the whole encoding of a page of `windows`, a pair of positions in
+/// `list` where a page begins and where it ends.
+fn budgets_around(list: &[SessionImage], windows: &[(usize, usize)]) -> BTreeSet<u64> {
+    let each = |at: usize| {
+        let next = (at + 1 < list.len()).then(|| cursor_of(&list[at]));
+        encoded(&list[at..=at], next)
+    };
+    let floor = (0..list.len()).map(each).max().expect("a list");
+    let mut budgets = BTreeSet::new();
+    for &(start, end) in windows {
+        let next = (end < list.len()).then(|| cursor_of(&list[end - 1]));
+        let exact = encoded(&list[start..end], next);
+        budgets.extend(
+            [exact - 1, exact, exact + 1]
+                .into_iter()
+                .filter(|b| *b >= floor),
+        );
+    }
+    budgets
+}
+
 /// A copy of one picture, bound to a draft of its own and prompted to the session at the clock's
 /// moment: every file made this way takes the same room in a page, whatever ran before it.
 fn prompted_copy(harness: &Harness) -> TransferId {
@@ -1428,4 +1476,54 @@ fn a_page_with_a_successor_is_filled_to_the_exact_budget() {
     assert_eq!(pages[0].next, Nullable::some(cursor_of(&whole.images[0])));
     let seen: Vec<_> = pages.iter().flat_map(|page| ids(&page.images)).collect();
     assert_eq!(seen, files, "every file once, in order");
+}
+
+/// KR-REQ-13.22: a list is split into the pages that measuring each page whole splits it into: at
+/// every budget around the length of a page of any run of its files, the pages are the same files
+/// with the same cursors, and each is within the budget.
+#[test]
+fn a_list_is_split_where_measuring_each_page_whole_splits_it() {
+    let harness = Harness::create();
+    // Files of different lengths: the pictures and the names differ.
+    for number in 0..6_u64 {
+        harness.clock.set(moment(100 + number));
+        a_served_file(&harness, &"n".repeat(1 + number as usize * 13));
+    }
+    let list = page_of(&harness, session(), 2, 0).expect("reads").images;
+    assert_eq!(list.len(), 6);
+    let windows: Vec<_> = (0..list.len())
+        .flat_map(|start| (start + 1..=list.len()).map(move |end| (start, end)))
+        .collect();
+    let mut split = 0;
+    for budget in budgets_around(&list, &windows) {
+        let pages = pages_within(&harness, budget);
+        assert!(
+            pages.iter().all(|page| encoded_page(page) <= budget),
+            "every page is within the budget {budget}"
+        );
+        assert_eq!(pages, split_by_whole_encoding(&list, budget), "{budget}");
+        split += usize::from(pages.len() > 1);
+    }
+    assert!(split > 20, "the budgets split the list: {split}");
+}
+
+/// KR-REQ-13.22: a page whose array head grows with its 24th file is filled to the byte too: the
+/// pages are those that measuring each page whole gives, around 23, 24 and 25 files.
+#[test]
+fn a_page_of_twenty_four_files_is_filled_to_the_byte() {
+    let harness = Harness::create();
+    served_files(&harness, 25);
+    let list = page_of(&harness, session(), 2, 0).expect("reads").images;
+    assert_eq!(list.len(), 25);
+    let mut split = 0;
+    for budget in budgets_around(&list, &[(0, 23), (0, 24), (0, 25)]) {
+        let pages = pages_within(&harness, budget);
+        assert!(
+            pages.iter().all(|page| encoded_page(page) <= budget),
+            "every page is within the budget {budget}"
+        );
+        assert_eq!(pages, split_by_whole_encoding(&list, budget), "{budget}");
+        split += usize::from(pages.len() > 1);
+    }
+    assert!(split >= 4, "the budgets split the list: {split}");
 }
