@@ -4621,6 +4621,7 @@ mod tests {
                     given.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Ok(())
                 },
+                || Ok(()),
             );
             let mut fallback = super::super::Fallback::default();
             // Held until the loop has ended: a wire the case let go of reads as a connection lost,
