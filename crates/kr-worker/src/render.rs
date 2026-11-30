@@ -167,12 +167,24 @@ impl Carried {
 }
 
 /// One rendered restoration.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Restoration {
     /// The bytes that put a terminal into the state the operations described.
     pub bytes: Vec<u8>,
     /// What the translation could not carry.
     pub carried: Carried,
+}
+
+impl std::fmt::Debug for Restoration {
+    /// How many bytes it holds and what it could not carry, never the bytes: they are the
+    /// application's screen.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Restoration")
+            .field("bytes", &self.bytes.len())
+            .field("carried", &self.carried)
+            .finish()
+    }
 }
 
 /// Whether a restoration may change the terminal's keyboard protocols.

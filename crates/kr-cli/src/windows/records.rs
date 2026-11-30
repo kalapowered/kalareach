@@ -479,7 +479,7 @@ impl std::fmt::Debug for ReadEvent {
 /// One stream rather than a list of keys beside a list of everything else, because the order is
 /// part of what happened: a key, a click and another key mean something different in any other
 /// order, and two lists cannot say which came first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleEvent {
     /// A key went down or came up.
     Key(KeyRecord),
@@ -497,6 +497,22 @@ pub enum ConsoleEvent {
         /// The event type the console reported.
         kind: u32,
     },
+}
+
+impl std::fmt::Debug for ConsoleEvent {
+    /// Which event it is, never the key a person typed nor where the pointer was.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Key(_) => formatter.debug_struct("Key").finish_non_exhaustive(),
+            Self::Resize { columns, rows } => formatter
+                .debug_struct("Resize")
+                .field("columns", columns)
+                .field("rows", rows)
+                .finish(),
+            Self::Mouse(_) => formatter.debug_struct("Mouse").finish_non_exhaustive(),
+            Self::Other { kind } => formatter.debug_struct("Other").field("kind", kind).finish(),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -657,11 +657,12 @@ pub enum Part {
 }
 
 impl std::fmt::Debug for Part {
-    /// Which part it is and how much text it holds, never the text: it is text that arrived.
+    /// Which part it is and how much text it holds, never the text, which arrived, nor where the
+    /// pointer was.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Text(text) => formatter.debug_tuple("Text").field(&text.len()).finish(),
-            Self::Report(event) => formatter.debug_tuple("Report").field(event).finish(),
+            Self::Report(_) => formatter.debug_struct("Report").finish_non_exhaustive(),
         }
     }
 }
