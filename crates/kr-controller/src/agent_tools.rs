@@ -4079,10 +4079,8 @@ mod tests {
         use std::os::unix::fs::MetadataExt as _;
 
         let tree = Tree::create();
-        let Some(group) = crate::catalogue::files::another_group(&tree.home()) else {
-            println!(
-                "skipped: this user belongs to one group only, so the group case runs as a decision here"
-            );
+        let Some(group) = kr_ipc::testing::second_group::another_group_where_possible(&tree.home())
+        else {
             return;
         };
         let document = tree.home().join(".claude.json");

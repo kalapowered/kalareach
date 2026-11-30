@@ -532,29 +532,12 @@ pub(crate) fn home_directory() -> Option<PathBuf> {
         .filter(|path| !path.as_os_str().is_empty())
 }
 
-/// Another group this process's user belongs to than the one a file written in `directory` is
-/// given, when there is one.
-///
-/// A new file takes its directory's group on macOS and this process's on Linux, so a test finds out
-/// which by writing one.
-#[cfg(all(test, unix))]
-pub(crate) fn another_group(directory: &Path) -> Option<u32> {
-    use std::os::unix::fs::MetadataExt as _;
-
-    let probe = directory.join(".group-probe");
-    std::fs::write(&probe, b"").expect("a probe");
-    let given = std::fs::metadata(&probe).expect("the probe").gid();
-    std::fs::remove_file(&probe).expect("the probe goes");
-    rustix::process::getgroups()
-        .expect("this process's groups")
-        .into_iter()
-        .map(rustix::process::Gid::as_raw)
-        .find(|group| *group != given)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    use kr_ipc::testing::second_group::another_group_where_possible;
 
     /// Opens `file` with a handle that shares reading and writing but not its deletion, as a
     /// program that reads each file as it is written holds it.
@@ -765,10 +748,7 @@ pub(crate) mod tests {
         use std::os::unix::fs::MetadataExt as _;
 
         let directory = tempfile::tempdir().expect("a directory");
-        let Some(group) = another_group(directory.path()) else {
-            println!(
-                "skipped: this user belongs to one group only, so the group case runs as a decision here"
-            );
+        let Some(group) = another_group_where_possible(directory.path()) else {
             return;
         };
         let document = directory.path().join("settings.json");
@@ -855,10 +835,7 @@ pub(crate) mod tests {
             Owners::of_new_file_in(directory.path()).expect("reads"),
             made(directory.path())
         );
-        let Some(group) = another_group(directory.path()) else {
-            println!(
-                "not exercised: this user belongs to one group only, so no directory passes another on here"
-            );
+        let Some(group) = another_group_where_possible(directory.path()) else {
             return;
         };
         let passing = directory.path().join("passing");

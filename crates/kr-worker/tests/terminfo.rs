@@ -511,7 +511,7 @@ fn refusal_of(change: std::io::Result<()>, group: u32, owner: u32, account: u32)
     let refused = change.err().filter(|refused| {
         refused.kind() != std::io::ErrorKind::ReadOnlyFilesystem || (owner != account && owner != 0)
     })?;
-    let why = if group_is_unmapped(group) {
+    let why = if kr_ipc::testing::second_group::group_is_unmapped(group) {
         "this user namespace does not map that group"
     } else {
         "the host refuses the change"
@@ -637,24 +637,6 @@ fn the_probe_judges_a_refusal_by_the_terminals_owner_and_the_account_in_that_ord
         },
     );
     assert_eq!((said, asked.get()), (None, false));
-}
-
-/// Whether this process's user namespace leaves `group` out of its group map, so that no file can
-/// be given to it from inside. A host that has no map to read, or whose map names the group,
-/// answers `false`.
-fn group_is_unmapped(group: u32) -> bool {
-    let Ok(map) = std::fs::read_to_string("/proc/self/gid_map") else {
-        return false;
-    };
-    let group = u64::from(group);
-    !map.lines().any(|line| {
-        let mut fields = line.split_whitespace().map(|field| field.parse::<u64>());
-        matches!(
-            (fields.next(), fields.next(), fields.next()),
-            (Some(Ok(first)), Some(Ok(_)), Some(Ok(count)))
-                if (first..first.saturating_add(count)).contains(&group)
-        )
-    })
 }
 
 /// The private database a session's environment names, and the database directory its creator
