@@ -26,13 +26,14 @@ pub const TEARDOWN_BOUND: Duration = Duration::from_secs(60);
 /// them, rather than saying why they did not run.
 pub const REQUIRE_SERVICE_MANAGER: &str = "KR_REQUIRE_SERVICE_MANAGER";
 
-/// Says why a service-start test did not run, or fails it where it has to run.
+/// Says why a service-start test did not run, or fails it where it has to run. The line is the one
+/// every stood-down case writes, which a plain run shows without the output of passing cases.
 pub fn not_tested_here(why: &str) {
     assert!(
         std::env::var_os(REQUIRE_SERVICE_MANAGER).is_none(),
         "{REQUIRE_SERVICE_MANAGER} is set and the service start cannot be tested here: {why}"
     );
-    eprintln!("skipped: the service start is not tested here: {why}");
+    kr_ipc::testing::stand_down(&format!("the service start is not tested here: {why}"));
 }
 
 /// How long a user manager of a test's own is given to come up.
