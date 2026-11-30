@@ -2,11 +2,11 @@
 //!
 //! `release-matrix.json` has no version and nothing but the reader loads it: it is a re-fetchable
 //! copy of a public document, verified again against the pinned key every time it is loaded. A file
-//! that cannot be read, does not parse, lacks a member or fails verification is no copy, and the
-//! next accepted read writes it again; a member this build does not know is ignored. A damaged file
-//! therefore never refuses anything: it costs one read.
+//! that cannot be read, does not parse, names a member twice, lacks a member or fails verification
+//! is no copy, and the next accepted read writes it again; a member this build does not know is
+//! ignored. A damaged file therefore never refuses anything: it costs one read.
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use super::{MAX_ANSWER_BYTES, Saved};
@@ -36,14 +36,17 @@ impl File {
     }
 
     /// The copy an earlier run kept, or nothing when the file is absent, too large, unreadable, not
-    /// JSON, or lacks a member. Whether the copy verifies is the loader's to decide.
+    /// JSON, names a member twice in any object, or lacks a member. Whether the copy verifies is the
+    /// loader's to decide.
     #[must_use]
     pub fn load(&self) -> Option<Saved> {
         let file = std::fs::File::open(&self.path).ok()?;
-        if file.metadata().ok()?.len() > MAX_FILE_BYTES {
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        if u64::try_from(bytes.len()).is_ok_and(|length| length > MAX_FILE_BYTES) {
             return None;
         }
-        serde_json::from_reader(std::io::BufReader::new(file)).ok()
+        crate::services::json::read(&bytes).ok()
     }
 
     /// Keeps `saved`, through a temporary name in the same directory and a rename, so that a failure

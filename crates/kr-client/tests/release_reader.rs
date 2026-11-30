@@ -469,3 +469,36 @@ fn the_largest_reply_the_transport_reads_is_kept_and_read_back() {
     file.write(&saved).expect("the copy is written");
     assert!(file.load().is_some_and(|loaded| loaded == saved));
 }
+
+/// KR-REQ-04.19: the kept copy is read by the one reader of what a service said, so a text that
+/// names one member twice, in any object of it, is no copy, and a member this build does not know
+/// is still ignored.
+#[test]
+fn a_kept_copy_that_names_a_member_twice_is_no_copy() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let file = record::File::in_dir(directory.path());
+    let kept = |unknown: &str| {
+        format!(
+            r#"{{"origin":"https://reach.kala.to","read_by":"1.0.0","fetched_at_ms":7,"body":"x","later":{unknown}}}"#
+        )
+    };
+    std::fs::write(
+        directory.path().join(record::FILE_NAME),
+        kept(r#"{"a":1,"b":[{"c":2}]}"#),
+    )
+    .expect("a file");
+    assert!(
+        file.load().is_some_and(|loaded| loaded.fetched_at_ms == 7),
+        "a member this build does not know is ignored"
+    );
+
+    std::fs::write(
+        directory.path().join(record::FILE_NAME),
+        kept(r#"{"a":1,"b":[{"c":2,"c":3}]}"#),
+    )
+    .expect("a file");
+    assert!(
+        file.load().is_none(),
+        "an object inside a member this build does not know names one member twice"
+    );
+}
