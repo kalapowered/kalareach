@@ -1813,16 +1813,13 @@ impl Plan {
             .any(|step| step.reading.reads_package())
     }
 
-    /// The readings of the selected steps, on any platform, that cover `file` of the package in
-    /// `directory`: the runners that a test of that file may be run by.
+    /// The readings of the plan's steps, in every group and on any platform, that cover `file` of
+    /// the package in `directory`: the runners that a test of that file may be run by, whichever of
+    /// them a run selects.
     #[must_use]
-    pub fn readings_covering(
-        &self,
-        groups: &[String],
-        directory: &str,
-        file: &str,
-    ) -> Vec<ReadingKind> {
-        self.selected(None, groups)
+    pub fn readings_covering(&self, directory: &str, file: &str) -> Vec<ReadingKind> {
+        self.steps
+            .iter()
             .filter(|step| {
                 step.reading.reads_package()
                     && step.package.as_deref() == Some(directory)

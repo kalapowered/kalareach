@@ -1890,12 +1890,10 @@ impl<'a> Resolver<'a> {
                 _ => vitest(None, pattern),
             }
         };
-        // The runners that the plan's selected steps, on any platform, run this file with: a test that
-        // no report holds never gets the command of another runner than the one that covers it.
-        let readings = self
-            .options
-            .plan
-            .readings_covering(self.groups, package, file);
+        // The runners that the plan's steps, in every group and on any platform, run this file with: a
+        // test that no report holds never gets the command of another runner than the one that
+        // covers it.
+        let readings = self.options.plan.readings_covering(package, file);
         let planned = |wanted: ReadingKind| readings.contains(&wanted);
         if let Some(lane) = self
             .options

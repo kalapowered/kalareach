@@ -98,7 +98,8 @@ pub fn parse(value: &Value, root: &Path) -> Result<Report, String> {
     report.non_empty()
 }
 
-/// Whether the report was written by a version of a line that the reader reads.
+/// Whether the report was written by a version of a line that the reader reads: the line, a dot and
+/// a patch number, and nothing after it.
 fn check_version(value: &Value) -> Result<(), String> {
     let Some(version) = value["config"]["version"].as_str() else {
         return Err(format!(
@@ -109,13 +110,16 @@ fn check_version(value: &Value) -> Result<(), String> {
     let reads = VERSIONS.iter().any(|line| {
         version
             .strip_prefix(line)
-            .is_some_and(|rest| rest.starts_with('.'))
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|patch| {
+                !patch.is_empty() && patch.bytes().all(|digit| digit.is_ascii_digit())
+            })
     });
     if reads {
         Ok(())
     } else {
         Err(format!(
-            "the report was written by Playwright {version}, and the reader reads the lines {}",
+            "the report was written by Playwright {version:?}, and the reader reads the lines {}",
             VERSIONS.join(", ")
         ))
     }
@@ -200,7 +204,7 @@ impl Reader<'_> {
             .ok_or_else(|| format!("the spec {title:?} has no `tests` list with a test in it"))?;
         for test in tests {
             let (outcome, reason, flaky) =
-                came_to(test).map_err(|why| format!("{relative}:{line}: {why}"))?;
+                came_to(test).map_err(|why| format!("{relative:?}:{line}: {why}"))?;
             let mut titles = titles.to_vec();
             titles.push(title.to_owned());
             report.cases.push(Case {
@@ -520,15 +524,45 @@ enum Next {
     Projects,
 }
 
-/// The words of a step's command that stay in the command of one test, and whether the command is
-/// a wrapper that names no `test` subcommand, whose own words cannot be read. Out go the reporter's
-/// options, the words that hold a placeholder, the `--project` and `--shard` words, and, after the
-/// `test` subcommand, every word that is no option and no option's value, which is a file filter:
-/// Playwright adds filters and projects together, so each would widen the run, and a shard can leave
-/// the test out. Words after `--` are the tests' own and stay.
-fn kept_words(step: &plan::Step) -> (Vec<String>, bool) {
-    let test_at = step.command.iter().position(|word| word == "test");
+/// What stays of a step's command in the command of one test.
+struct Kept {
+    /// The words that stay.
+    words: Vec<String>,
+    /// Whether the command is a wrapper that names no `test` subcommand, whose own words cannot be
+    /// read.
+    wrapper: bool,
+    /// Where the test's own words go in `words`: right after the `test` subcommand, so that no option
+    /// of the step takes them as its value and no `--` comes before them; in a wrapper's command,
+    /// before its first `--`, or at its end.
+    selection: usize,
+}
+
+/// Whether `word` names Playwright: its `playwright` command, or the `cli.js` of its package.
+fn names_playwright(word: &str) -> bool {
+    let parts: Vec<&str> = word.split(['/', '\\']).collect();
+    matches!(
+        parts.as_slice(),
+        [.., "playwright"]
+            | [.., "playwright" | "playwright-core", "cli.js"]
+            | [.., "@playwright", "test", "cli.js"]
+    )
+}
+
+/// The words of a step's command that stay in the command of one test. The `test` subcommand is a
+/// `test` word right after a word that names Playwright (see [`names_playwright`]); a command with
+/// none is a wrapper's, and keeps every word. Out go the reporter's options, the words that hold a
+/// placeholder, the `--project` and `--shard` words, and, after the `test` subcommand, every word
+/// that is no option and no option's value, which is a file filter: Playwright adds filters and
+/// projects together, so each would widen the run, and a shard can leave the test out. Words after
+/// `--` are the tests' own and stay.
+fn kept_words(step: &plan::Step) -> Kept {
+    let test_at = step
+        .command
+        .windows(2)
+        .position(|pair| pair[1] == "test" && names_playwright(&pair[0]))
+        .map(|before| before + 1);
     let mut kept = Vec::new();
+    let mut selection = None;
     let mut next = Next::Any;
     let mut after_dashes = false;
     for (index, word) in step.command.iter().enumerate() {
@@ -561,6 +595,7 @@ fn kept_words(step: &plan::Step) -> (Vec<String>, bool) {
                 .any(|prefix| word.starts_with(prefix)) => {}
             "--" => {
                 after_dashes = true;
+                selection.get_or_insert(kept.len());
                 kept.push(word.clone());
             }
             _ if after_test && VALUE_OPTIONS.contains(&word.as_str()) => {
@@ -570,17 +605,25 @@ fn kept_words(step: &plan::Step) -> (Vec<String>, bool) {
             _ if after_test && !word.starts_with('-') => {}
             _ => kept.push(word.clone()),
         }
+        if test_at == Some(index) {
+            selection = Some(kept.len());
+        }
     }
-    (kept, test_at.is_none())
+    Kept {
+        selection: selection.unwrap_or(kept.len()),
+        words: kept,
+        wrapper: test_at.is_none(),
+    }
 }
 
 /// The command that runs one Playwright test with the step that reported it: `cd <directory> && `
 /// where the step runs in a directory, then the step's variables that hold no placeholder, then its
-/// words that stay (see [`kept_words`]), and then the test's project and its file and line. The
-/// project is one word with `=`, since `--project` takes every word after it as a project's name. The
-/// file is `pattern`, the file's path relative to the package with the characters of a regular
-/// expression escaped, made a pattern that starts at a folder and ends at the file's end, since
-/// Playwright reads a filter as an unanchored expression. A command that can run more than the test,
+/// words that stay (see [`kept_words`]) with the test's project and its file and line among them, at
+/// the place that [`Kept::selection`] names. The project is one word with `=`, since `--project`
+/// takes every word after it as a project's name. The file is `pattern`, the file's path relative to
+/// the package with the characters of a regular expression escaped, made a pattern that starts at a
+/// folder and ends at the file's end, since Playwright reads a filter as an unanchored expression. A
+/// command that can run more than the test,
 /// `shared` for tests that one call declares at one line, a wildcard in the project's name, or a
 /// wrapper's own words, says so in a note in front of it that every shell runs as nothing.
 pub(crate) fn command(
@@ -599,11 +642,19 @@ pub(crate) fn command(
             text.push_str(&format!("{variable}={} ", plan::quote(value)));
         }
     }
-    let (mut words, wrapper) = kept_words(step);
+    let Kept {
+        mut words,
+        wrapper,
+        selection,
+    } = kept_words(step);
+    let mut chosen = Vec::new();
     if let Some(project) = project {
-        words.push(format!("--project={project}"));
+        chosen.push(format!("--project={project}"));
     }
-    words.push(format!("(^|/){pattern}$:{line}"));
+    chosen.push(format!("(^|/){pattern}$:{line}"));
+    for (offset, word) in chosen.into_iter().enumerate() {
+        words.insert(selection + offset, word);
+    }
     text.push_str(
         &words
             .iter()
