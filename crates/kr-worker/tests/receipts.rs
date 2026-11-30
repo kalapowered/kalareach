@@ -5772,6 +5772,95 @@ fn rejected(host: &Host, caller: &ActorId, action_id: ActionId) {
     assert!(!receipt.state.has_dispatch_marker());
 }
 
+/// KR-REQ-23.46, the part about an action past its dispatch marker: `action.cancel`, sent over a
+/// local connection to the worker's own mutation handler, refuses the caller's own action once it
+/// is dispatching or applied, and leaves that action's receipt as it was.
+///
+/// The refusal is the handler's and is decided before the cancellation's own dispatch marker, so
+/// the cancellation's receipt reads `rejected`. The case does not claim whose intent a caller may
+/// cancel, which the owner-authority cases above show, and it does not claim that a dispatched
+/// action can be cancelled at all: that is a separate upstream action with its own receipt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn action_cancel_refuses_the_callers_own_action_once_it_is_past_its_dispatch_marker() {
+    let host = host().await;
+    let mut client = cli(&host).await;
+    let caller = actor(&format!("local:{}", kr_ipc::paths::current_uid()));
+
+    // Two of the caller's own actions: one holds a dispatch marker, and one is applied.
+    {
+        let mut session = host.service.runtime().session();
+        let journal = session.journal_mut().expect("a journal");
+        for byte in [80, 81] {
+            let mut submission = fresh(byte, byte, byte);
+            submission.actor_id = caller.clone();
+            journal.accept(&submission).expect("an admitted intent");
+            journal
+                .mark_dispatching(caller.clone(), action(byte), kr_ipc::now_ms())
+                .expect("the marker is committed");
+        }
+        journal
+            .settle(
+                caller.clone(),
+                action(81),
+                ReceiptState::Applied,
+                Some(&[0xa0]),
+                None,
+                kr_ipc::now_ms(),
+            )
+            .expect("the outcome is recorded");
+    }
+    let read = |id: ActionId| {
+        let mut session = host.service.runtime().session();
+        let journal = session.journal_mut().expect("a journal");
+        journal
+            .read(caller.clone(), id)
+            .expect("reads")
+            .expect("a receipt")
+    };
+
+    for (past_the_marker, state) in [
+        (action(80), ReceiptState::Dispatching),
+        (action(81), ReceiptState::Applied),
+    ] {
+        let before = read(past_the_marker);
+        assert_eq!(before.state, state);
+        let cancel = MutationRequest {
+            method: Method::ActionCancel.into(),
+            params: ParamsValue::from_typed(&kr_protocol::receipt::ActionCancelParams {
+                action_id: past_the_marker,
+            })
+            .expect("encodes"),
+            ..close_mutation(
+                &client,
+                &host,
+                DEFAULT_MUTATION_TTL.get(),
+                ParamsValue::empty(),
+            )
+        };
+        let named = cancel.action_id;
+        let Outcome::Error(error) = send_mutation(&mut client, cancel).await else {
+            panic!("an action in state {state} is not a pending action, so it is not cancelled");
+        };
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{state}");
+        let own = read(named);
+        assert_eq!(
+            own.state,
+            ReceiptState::Rejected,
+            "{state}: the host decided the refusal, so it never wrote a marker for the cancellation"
+        );
+        assert_eq!(
+            own.reason.as_ref(),
+            Some(&RejectionReason::StalePreconditions),
+            "{state}"
+        );
+        assert!(!own.state.has_dispatch_marker(), "{state}");
+
+        let after = read(past_the_marker);
+        assert_eq!(after.state, before.state, "{state}");
+        assert_eq!(after.revision.get(), before.revision.get(), "{state}");
+    }
+}
+
 /// KR-REQ-09.16, KR-REQ-23.24: a forwarded retry whose accepted deadline has passed is still
 /// answered from the journal, because a receipt outlives the freshness that admitted it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
