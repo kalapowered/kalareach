@@ -19,7 +19,10 @@ use super::host::{CallHost, HostReach};
 use super::host_control::{CloseEvidence, HostLink, SessionLink};
 use super::owner::{Stopped, stop_and_read};
 use super::view::HostEnd;
-use super::writer_stand_in::{Fate, ReachStandIn, WriterStandIn, call_host};
+use super::writer_stand_in::{
+    Fate, ReachStandIn, WriterStandIn, call_host, let_the_tasks_run, the_book_is_empty,
+    until_it_holds,
+};
 
 /// The connection a call was started on, and the connections that are opened for it after.
 struct Scene {
@@ -82,36 +85,6 @@ fn beat(scene: &Scene, session: &Arc<Session>) -> JoinHandle<()> {
             .control(ActionId::new(kr_ipc::new_uuid()), &params)
             .await;
     })
-}
-
-/// Lets every task that can run do so, with the clock where it is.
-async fn let_the_tasks_run() {
-    for _ in 0..50 {
-        tokio::task::yield_now().await;
-    }
-}
-
-/// Lets the tasks run, with the clock where it is, until `holds`; whether it did.
-async fn until_it_holds(holds: impl Fn() -> bool) -> bool {
-    for _ in 0..50 {
-        if holds() {
-            return true;
-        }
-        tokio::task::yield_now().await;
-    }
-    holds()
-}
-
-/// Whether a connection's book of actions is empty, after the tasks that settle what a cut write
-/// left have run.
-async fn the_book_is_empty(session: &Session) -> bool {
-    for _ in 0..50 {
-        if session.submitted_actions().await.is_empty() {
-            return true;
-        }
-        tokio::task::yield_now().await;
-    }
-    false
 }
 
 /// A stop that goes to a connection whose writer is held by a heartbeat that is then cut: the

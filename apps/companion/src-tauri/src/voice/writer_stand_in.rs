@@ -11,6 +11,10 @@
 //! A case says what becomes of each frame it sends by the method's name: it goes whole and is
 //! answered, it stops half written until the case lets it go, it is cut, it goes whole and the
 //! connection ends before an answer, or it goes whole and nothing answers.
+//!
+//! The host answers a heartbeat with the news it holds. A case gives the host news, and a heartbeat
+//! that acknowledges an item makes the host forget it, so an item that was not acknowledged comes
+//! again in the answer to the next heartbeat.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,15 +24,17 @@ use kr_client::pairing::paired::PairedHost;
 use kr_client::transport::{ControlTransport, SendOutcome, TransportFuture};
 use kr_client::{ClientError, Session};
 use kr_crypto::keys::AuthorisationKeyPair;
-use kr_protocol::envelope::{ControlFrame, Outcome, ParamsValue, Response};
+use kr_protocol::envelope::{ControlFrame, MutationRequest, Outcome, ParamsValue, Response};
 use kr_protocol::hello::{ActionWindow, ReceiveLimits};
 use kr_protocol::ids::{
     ActionWindowId, BootEpoch, ConnectionId, DeviceId, DeviceKeyRevision, EnvironmentId, GrantId,
 };
 use kr_protocol::method::Method;
-use kr_protocol::scalars::{CanonicalSet, DurationMs, Nullable, TimestampMs, Uuid};
+use kr_protocol::scalars::{CanonicalSet, DurationMs, Nullable, TimestampMs, U64, Uuid};
 use kr_protocol::voice::{VoiceStopParams, VoiceStopResult};
-use kr_protocol::voice_host::{VoiceControlAnswer, VoiceHostCallState};
+use kr_protocol::voice_host::{
+    VoiceControlAnswer, VoiceControlArm, VoiceControlParams, VoiceHostCallState, VoiceNews,
+};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, watch};
 use tokio::time::Instant;
 
@@ -72,12 +78,18 @@ struct Wire {
 struct Book {
     script: BTreeMap<String, VecDeque<Fate>>,
     counts: BTreeMap<String, Counts>,
+    /// The news the host holds, which a heartbeat that acknowledges an item makes it forget.
+    news: Vec<VoiceNews>,
+    /// What each heartbeat that was answered acknowledged, in the order the host read them.
+    acknowledged: Vec<u64>,
 }
 
 /// A connection to a host whose writer the case governs.
 #[derive(Debug)]
 pub(super) struct WriterStandIn {
     id: ConnectionId,
+    /// How many mutations the connection allows to be outstanding.
+    places: U64,
     wire: AsyncMutex<Wire>,
     book: Mutex<Book>,
     replies: mpsc::UnboundedSender<ControlFrame>,
@@ -111,9 +123,18 @@ fn method_of(frame: &ControlFrame) -> String {
 impl WriterStandIn {
     /// A session over a connection of its own, and the connection.
     pub(super) fn session(byte: u8) -> (Arc<Session>, Arc<Self>) {
+        Self::session_with_places(
+            byte,
+            ReceiveLimits::default().max_outstanding_mutations.get(),
+        )
+    }
+
+    /// As [`Self::session`], over a connection that allows `places` mutations to be outstanding.
+    pub(super) fn session_with_places(byte: u8, places: u64) -> (Arc<Session>, Arc<Self>) {
         let (replies, received) = mpsc::unbounded_channel();
         let connection = Arc::new(Self {
             id: ConnectionId::new(Uuid::from_bytes([byte; 16])),
+            places: U64::new(places),
             wire: AsyncMutex::new(Wire { mid_frame: false }),
             book: Mutex::new(Book::default()),
             replies,
@@ -143,6 +164,16 @@ impl WriterStandIn {
     /// this.
     pub(super) fn release_parked(&self) {
         self.released.send_replace(true);
+    }
+
+    /// Gives the host news that it holds until a heartbeat acknowledges it.
+    pub(super) fn host_holds(&self, news: impl IntoIterator<Item = VoiceNews>) {
+        self.book.lock().expect("the book").news.extend(news);
+    }
+
+    /// What each heartbeat the host answered acknowledged, in the order the host read them.
+    pub(super) fn acknowledged(&self) -> Vec<u64> {
+        self.book.lock().expect("the book").acknowledged.clone()
     }
 
     /// What became of the frames of `method` so far.
@@ -191,6 +222,21 @@ impl WriterStandIn {
             .unwrap_or(Fate::Whole)
     }
 
+    /// The news the host answers a heartbeat with. The heartbeat acknowledges the items it has read,
+    /// and the host forgets those.
+    fn news_for(&self, request: &MutationRequest) -> Vec<VoiceNews> {
+        let mut book = self.book.lock().expect("the book");
+        if let Ok(VoiceControlParams {
+            arm: VoiceControlArm::Heartbeat { after_seq },
+            ..
+        }) = request.params.to_typed::<VoiceControlParams>()
+        {
+            book.acknowledged.push(after_seq.get());
+            book.news.retain(|item| item.seq.get() > after_seq.get());
+        }
+        book.news.clone()
+    }
+
     /// The host's answer to a frame that went whole, when the method is one it answers.
     fn answer_to(&self, frame: &ControlFrame) {
         let ControlFrame::Mutation(request) = frame else {
@@ -214,7 +260,7 @@ impl WriterStandIn {
                 ParamsValue::from_typed(&VoiceControlAnswer::Heartbeat {
                     state: VoiceHostCallState::Open,
                     remaining_seconds: 1_700,
-                    news: Vec::new(),
+                    news: self.news_for(request),
                     dropped: false,
                     provider_close: Nullable::null(),
                 })
@@ -333,7 +379,10 @@ impl ControlTransport for WriterStandIn {
     }
 
     fn limits(&self) -> ReceiveLimits {
-        ReceiveLimits::default()
+        ReceiveLimits {
+            max_outstanding_mutations: self.places,
+            ..ReceiveLimits::default()
+        }
     }
 
     fn initial_action_window(&self) -> ActionWindow {
@@ -434,6 +483,42 @@ impl ControlTransport for WriterStandIn {
     fn is_closed(&self) -> bool {
         *self.ended.borrow()
     }
+}
+
+/// Lets every task that can run do so, with the clock where it is.
+pub(super) async fn let_the_tasks_run() {
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Lets the tasks run, with the clock where it is, until `holds`; whether it did.
+pub(super) async fn until_it_holds(holds: impl Fn() -> bool) -> bool {
+    for _ in 0..50 {
+        if holds() {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    holds()
+}
+
+/// Whether a connection's book of actions comes to hold `count` of them, after the tasks that
+/// settle what a cut or a given-up write left have run.
+pub(super) async fn the_book_holds(session: &Session, count: usize) -> bool {
+    for _ in 0..50 {
+        if session.submitted_actions().await.len() == count {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
+/// Whether a connection's book of actions is empty, after the tasks that settle what a cut write
+/// left have run.
+pub(super) async fn the_book_is_empty(session: &Session) -> bool {
+    the_book_holds(session, 0).await
 }
 
 /// The reach to a host that a case governs: the connection a call was started on, and the

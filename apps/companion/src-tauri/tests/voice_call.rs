@@ -10077,8 +10077,10 @@ async fn an_answer_after_two_misses_before_any_attachment_takes_back_the_notice(
     scene.stop_host().await;
 }
 
-/// A write the phone gave up on before the host answered leaves nothing unresolved on the
-/// connection: the next writes still go, however many were given up.
+/// A heartbeat held at the writer is not given up on: it stays on the connection's book, and no
+/// other heartbeat is written beside it while it is held, though the phone counts a miss for each
+/// period. Once it is let go its action leaves the book, whoever waited for it, and the next
+/// heartbeat goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_write_the_phone_gave_up_on_is_settled_in_the_connections_book() {
     let timings = Timings {
@@ -10103,9 +10105,10 @@ async fn a_write_the_phone_gave_up_on_is_settled_in_the_connections_book() {
         .connection()
         .expect("the phone is connected")
         .session();
-    // The next heartbeat is held, and the phone gives up on it after its bound.
+    // The next heartbeat is held at the writer, before any of it is written.
     scene.link.hold_next_request(HostMethod::VoiceControl);
     scene.link.until_request_held().await;
+    let written = scene.link.sent(HostMethod::VoiceControl);
     let held: Vec<_> = session
         .submitted_actions()
         .await
@@ -10116,24 +10119,55 @@ async fn a_write_the_phone_gave_up_on_is_settled_in_the_connections_book() {
         !held.is_empty(),
         "the held write is on the connection's book"
     );
-    // The phone gives up on the held write and goes on with the next beat.
-    assert!(
-        until_more_heartbeats(&scene, 1).await,
-        "the phone goes on writing after it gave up on the held write"
+    // Its time is out and the next period's beat finds the writer taken: two misses, which the
+    // phone tells as the notice of two beats unanswered. The wait ends at that notice, or at a
+    // heartbeat written beside the held one, which is what the phone must not do.
+    let two_beats_unanswered = |state: &serde_json::Value| {
+        state["problems"]
+            .as_array()
+            .is_some_and(|problems| problems.iter().any(|each| each["kind"] == "host_path"))
+    };
+    let told = tokio::time::timeout(Duration::from_secs(10), async {
+        while scene.link.sent(HostMethod::VoiceControl) == written
+            && !two_beats_unanswered(&scene.state())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        scene.link.sent(HostMethod::VoiceControl),
+        written,
+        "a heartbeat was written beside the held one"
     );
-    // A write the phone gave up on is not left on the book.
+    assert!(
+        told.is_ok(),
+        "the notice of two beats unanswered was not told: {}",
+        scene.state()
+    );
+    let book: Vec<_> = session
+        .submitted_actions()
+        .await
+        .iter()
+        .map(|action| action.action_id)
+        .collect();
+    assert!(
+        held.iter().all(|action| book.contains(action)),
+        "the held write left the book while it was held: {held:?} in {book:?}"
+    );
+    // Let go, the write ends and its action leaves the book, though nobody waits for its answer.
+    scene.link.release_request();
     let book = until_the_book(&session, |book| {
         held.iter().all(|action| !book.contains(action))
     })
     .await;
     assert!(
         held.iter().all(|action| !book.contains(action)),
-        "the write the phone gave up on is still on the book: {held:?} in {book:?}"
+        "the write that was held is still on the book: {held:?} in {book:?}"
     );
-    scene.link.release_request();
     assert!(
         until_more_heartbeats(&scene, 2).await,
-        "the phone goes on writing to the host"
+        "the phone does not go on writing to the host after the held write ended"
     );
     scene.stop_host().await;
 }

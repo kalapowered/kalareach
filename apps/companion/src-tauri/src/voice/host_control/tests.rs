@@ -5,11 +5,16 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use kr_client::transport::ControlTransport;
 use kr_protocol::scalars::U64;
 use kr_protocol::voice::VoiceDelegationId;
 use kr_protocol::voice_host::{VoiceNews, VoiceNewsItem, VoiceProviderClose};
 
 use super::*;
+use crate::voice::writer_stand_in::{
+    Counts, Fate, WriterStandIn, let_the_tasks_run, the_book_holds, the_book_is_empty,
+    until_it_holds,
+};
 
 const BEAT: Duration = Duration::from_secs(20);
 const MISS: Duration = Duration::from_secs(10);
@@ -748,5 +753,333 @@ async fn a_stop_is_not_told_as_refused_when_the_host_refused_the_connection() {
     assert!(
         matches!(asked.end, HostEnd::Refused { .. }),
         "the host refused the stop"
+    );
+}
+
+// The write of a heartbeat, over a connection whose writer a case governs: the real link and the
+// real session, with the clock paused and every wait bounded.
+
+/// How long a case waits, on the paused clock, for what it expects to be told or written. No
+/// timing of a control comes near it.
+const BOUND: Duration = Duration::from_secs(600);
+
+fn host_environment() -> EnvironmentId {
+    EnvironmentId::new(kr_protocol::scalars::Uuid::from_bytes([7; 16]))
+}
+
+/// A host control over a link to a connection whose writer the case governs.
+struct Held {
+    connection: Arc<WriterStandIn>,
+    session: Arc<Session>,
+    control: HostControl,
+    events: HostEvents,
+    /// Where the clock stood when the control opened.
+    began: Instant,
+}
+
+impl Held {
+    /// Opens a control whose link gives a write `deadline`, over a connection that allows `places`
+    /// mutations to be outstanding and writes the heartbeats as `fates` say.
+    fn open(deadline: Duration, places: u64, fates: impl IntoIterator<Item = Fate>) -> Self {
+        let (session, connection) = WriterStandIn::session_with_places(1, places);
+        connection.script(Method::VoiceControl, fates);
+        let link = Arc::new(SessionLink::new(
+            Arc::clone(&session),
+            host_environment(),
+            deadline,
+        ));
+        let began = Instant::now();
+        let (control, events) = HostControl::open(link, voice_session(), limits());
+        Self {
+            connection,
+            session,
+            control,
+            events,
+            began,
+        }
+    }
+
+    /// What the connection counted of the frames of `voice.control`.
+    fn beats(&self) -> Counts {
+        self.connection.counts(Method::VoiceControl)
+    }
+
+    /// Moves the paused clock to `after` from the control's start, through everything the control
+    /// does on the way, and lets the tasks run.
+    async fn at(&self, after: Duration) {
+        tokio::time::sleep_until(self.began + after).await;
+        let_the_tasks_run().await;
+    }
+
+    /// Whether the connection was offered `count` frames of `voice.control` within the bound.
+    async fn until_offered(&self, count: usize) -> bool {
+        tokio::time::timeout(
+            BOUND,
+            self.connection.until_started(Method::VoiceControl, count),
+        )
+        .await
+        .is_ok()
+    }
+}
+
+/// The next piece of news within the bound, or none.
+async fn told(events: &mut HostEvents) -> Option<HostNews> {
+    tokio::time::timeout(BOUND, events.next())
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Whether every one of the connection's `places` for outstanding mutations is free: that many
+/// frames are each given one. A connection that ended takes no frame; there a place that is still
+/// held shows as a refusal for want of room, where a free one shows as the connection's end.
+async fn places_are_free(session: &Session, places: usize) -> bool {
+    let params = VoiceControlParams {
+        voice_session_id: voice_session(),
+        arm: VoiceControlArm::Mute { muted: true },
+    };
+    let mut taken = Vec::new();
+    for _ in 0..places {
+        let action_id = ActionId::new(kr_ipc::new_uuid());
+        let composed = session
+            .compose(
+                Method::VoiceControl,
+                action_id,
+                ActionTarget::environment(host_environment()),
+                None,
+                &NoPreconditions {},
+                &params,
+                MUTATION_TTL,
+            )
+            .await
+            .expect("a frame is composed");
+        match session.send_whole(&composed).await {
+            Ok(answering) => taken.push((action_id, answering)),
+            Err(ClientError::TooManyOutstandingMutations { .. }) => return false,
+            Err(_) => {}
+        }
+    }
+    for (action_id, answering) in taken {
+        drop(answering);
+        session.settle(action_id).await;
+    }
+    true
+}
+
+/// A heartbeat whose time is out while its frame stands half written is a miss and nothing more:
+/// the frame is not cut, so the connection stands, and the next heartbeat that can be written is,
+/// and is answered.
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_that_is_missed_while_its_frame_is_written_is_not_cut() {
+    let mut held = Held::open(SILENT, 8, [Fate::Park]);
+    assert!(held.until_offered(1).await, "no heartbeat was written");
+
+    // The first beat is a miss at `miss_after`, and the beat after it, which finds the writer
+    // taken, is the second: told once.
+    assert_eq!(told(&mut held.events).await, Some(HostNews::Detached));
+    let beats = held.beats();
+    assert_eq!(
+        beats.cut, 0,
+        "the heartbeat's frame was cut when its time was out"
+    );
+    assert!(
+        !held.connection.is_closed(),
+        "the connection ended with the heartbeat's frame"
+    );
+    assert_eq!(
+        beats.started, 1,
+        "a second frame was offered to the writer while the first stood half written"
+    );
+
+    // The frame goes on to its end, and the next heartbeat goes over the same connection.
+    held.connection.release_parked();
+    assert_eq!(
+        told(&mut held.events).await,
+        Some(HostNews::Attached { reattached: false }),
+        "the connection took no heartbeat after the held one"
+    );
+    assert_eq!(held.beats().cut, 0);
+    held.control.stop();
+}
+
+/// While one heartbeat's frame is being written no second one is: across three more periods one
+/// frame is offered to the writer and one action is on the connection's book, and each period is a
+/// miss.
+#[tokio::test(start_paused = true)]
+async fn no_second_heartbeat_is_written_while_the_one_before_it_is_still_being_written() {
+    let mut held = Held::open(SILENT, 8, [Fate::Park]);
+    assert!(held.until_offered(1).await, "no heartbeat was written");
+
+    held.at(3 * BEAT + Duration::from_secs(1)).await;
+
+    assert_eq!(
+        held.beats().started,
+        1,
+        "a heartbeat was offered to the writer while an earlier one stood half written"
+    );
+    let one_action = the_book_holds(&held.session, 1).await;
+    assert!(
+        one_action,
+        "the connection's book does not hold the one heartbeat that is being written"
+    );
+    assert_eq!(held.events.news.try_recv(), Ok(HostNews::Detached));
+    assert!(
+        held.events.news.try_recv().is_err(),
+        "the same outage was told twice"
+    );
+    held.connection.release_parked();
+    held.control.stop();
+}
+
+/// A heartbeat that was written whole and is not answered does not stop the next one: each is
+/// written at its period, each is given up at `miss_after`, and each leaves the book as it is
+/// given up, so the book never holds more than the beat that is being written.
+#[tokio::test(start_paused = true)]
+async fn a_beat_whose_answer_is_pending_does_not_stop_the_next_one() {
+    let held = Held::open(SILENT, 8, [Fate::WholeUnanswered; 4]);
+    assert!(held.until_offered(1).await, "no heartbeat was written");
+
+    for (beat, after) in [(1, 1), (2, 21), (3, 41)] {
+        held.at(Duration::from_secs(after)).await;
+        assert_eq!(
+            held.beats().started,
+            beat,
+            "heartbeat {beat} was not written at its period"
+        );
+        let own_action_only = the_book_holds(&held.session, 1).await;
+        assert!(
+            own_action_only,
+            "heartbeat {beat} found the book holding more than its own action"
+        );
+    }
+    held.control.stop();
+}
+
+/// A write the host does not take by the link's deadline is ended at it, and a frame that stands
+/// half written closes the connection: no cut before the deadline and one at it. What the write
+/// held is given back.
+#[tokio::test(start_paused = true)]
+async fn a_write_the_host_does_not_take_by_its_deadline_is_ended_with_the_connection() {
+    let deadline = Duration::from_secs(30);
+    let held = Held::open(deadline, 1, [Fate::Park]);
+    assert!(held.until_offered(1).await, "no heartbeat was written");
+
+    held.at(deadline - Duration::from_secs(1)).await;
+    assert_eq!(held.beats().cut, 0, "the write was cut before its deadline");
+    assert!(!held.connection.is_closed());
+
+    held.at(deadline + Duration::from_secs(1)).await;
+    let cut_at_the_deadline = until_it_holds(|| held.beats().cut == 1).await;
+    assert!(
+        cut_at_the_deadline,
+        "the write was not cut at its deadline: {:?}",
+        held.beats()
+    );
+    assert!(
+        held.connection.is_closed(),
+        "the connection stands after the cut"
+    );
+    let book_is_empty = the_book_is_empty(&held.session).await;
+    assert!(book_is_empty, "the write left an action on the book");
+    let places_are_back = places_are_free(&held.session, 1).await;
+    assert!(places_are_back, "the write kept its place");
+    held.control.stop();
+}
+
+/// The answer to a heartbeat that comes after its time was out is read by nobody, and the next
+/// heartbeat, which carries the same acknowledgement, is answered with the same news: told once,
+/// and acknowledged by the third. What the held write took is given back when it ends.
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_comes_after_its_heartbeat_was_missed_is_read_by_the_next_one_and_told_once()
+{
+    let mut held = Held::open(SILENT, 2, [Fate::Park]);
+    held.connection.host_holds([heard(1, "d-1", 400)]);
+    assert!(held.until_offered(1).await, "no heartbeat was written");
+
+    // The first beat's time is out with its frame half written: a single miss tells nothing and
+    // cuts nothing.
+    held.at(MISS + Duration::from_secs(1)).await;
+    assert_eq!(
+        held.beats().cut,
+        0,
+        "the heartbeat's frame was cut when its time was out"
+    );
+    assert!(
+        held.events.news.try_recv().is_err(),
+        "a single miss was told"
+    );
+
+    // The frame goes on to its end and the host answers it, to no one: the write settles its own
+    // action.
+    held.connection.release_parked();
+    let book_is_empty = the_book_is_empty(&held.session).await;
+    assert!(book_is_empty, "the late answer left an action on the book");
+
+    // The second beat is written with the old acknowledgement and is answered with the item
+    // again.
+    assert_eq!(
+        told(&mut held.events).await,
+        Some(HostNews::Attached { reattached: false }),
+        "the heartbeat after the late answer was not written"
+    );
+    assert_eq!(
+        told(&mut held.events).await,
+        Some(HostNews::Delegation {
+            delegation_id: "d-1".to_owned(),
+            offset_ms: 400,
+        })
+    );
+
+    // The third acknowledges it, and the host forgets it: it was told once.
+    held.at(2 * BEAT + Duration::from_secs(1)).await;
+    assert_eq!(held.connection.acknowledged(), [0, 0, 1]);
+    assert!(
+        held.events.news.try_recv().is_err(),
+        "the item was told twice"
+    );
+    let book_is_empty = the_book_is_empty(&held.session).await;
+    assert!(book_is_empty, "the beats left an action on the book");
+    let places_are_back = places_are_free(&held.session, 2).await;
+    assert!(places_are_back, "the beats kept their places");
+    held.control.stop();
+}
+
+/// A write that is still held when the control ends is ended with it, though another clone of the
+/// control holds the link too: the frame is cut and the connection closes, what the write held is
+/// given back, and a write through the clone is not sent.
+#[tokio::test(start_paused = true)]
+async fn a_write_still_held_when_the_control_ends_is_ended_with_it() {
+    let held = Held::open(SILENT, 1, [Fate::Park]);
+    let clone = held.control.clone();
+    assert!(held.until_offered(1).await, "no heartbeat was written");
+
+    held.at(MISS + Duration::from_secs(1)).await;
+    assert_eq!(
+        held.beats().cut,
+        0,
+        "the write was cut before the control ended"
+    );
+
+    held.control.stop();
+
+    assert_eq!(
+        held.beats().cut,
+        1,
+        "the write that was held when the control ended was not ended with it"
+    );
+    assert!(held.connection.is_closed());
+    let book_is_empty = the_book_is_empty(&held.session).await;
+    assert!(book_is_empty, "the write left an action on the book");
+    let places_are_back = places_are_free(&held.session, 1).await;
+    assert!(places_are_back, "the write kept its place");
+    assert_eq!(
+        clone.mute(true).await,
+        Err(HostSendError::NotSent),
+        "a write through the clone was sent after the control ended"
+    );
+    assert_eq!(
+        held.beats().started,
+        1,
+        "the clone put a frame on the writer"
     );
 }
