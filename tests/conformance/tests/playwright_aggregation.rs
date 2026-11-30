@@ -196,3 +196,64 @@ fn each_project_of_one_spec_is_a_record_of_its_own_naming_its_project() {
     assert!(identifier.tests[1].test.ends_with("(project two)"));
     assert_eq!((identifier.counts.passed, identifier.counts.failed), (1, 1));
 }
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
+/// command of a Playwright test is the command of the step that reported it, in its directory and
+/// with its variables that hold no placeholder, without the reporter's words (in either spelling) and
+/// the words that hold a placeholder, and with the test's project and its file and line at the end;
+/// a test with no project names none.
+#[test]
+fn the_command_of_a_playwright_test_is_the_steps_with_its_project_and_the_file_and_line() {
+    use js::Outcome::Passed;
+    let on = |step: Step, project: Option<&str>| {
+        let document = assembled(
+            12,
+            "submits",
+            &[ran(
+                step,
+                report_of(vec![case(12, "submits", project, Passed)]),
+            )],
+        );
+        document.identifiers[ROW]
+            .tests
+            .iter()
+            .map(|test| test.command.clone())
+            .collect::<Vec<_>>()
+    };
+    let covers = ["apps/companion/e2e/**"];
+    assert_eq!(
+        on(playwright_step(&WRAPPER, &covers), Some("one")),
+        [Some(
+            "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --project=one 'e2e/forms\\.spec\\.ts:12'"
+                .to_owned()
+        )]
+    );
+    let spelled = [
+        "pnpm",
+        "-C",
+        "apps/companion",
+        "e2e",
+        "--reporter",
+        "json",
+        "--workers=1",
+    ];
+    assert_eq!(
+        on(playwright_step(&spelled, &covers), Some("two")),
+        [Some(
+            "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --workers=1 --project=two 'e2e/forms\\.spec\\.ts:12'"
+                .to_owned()
+        )]
+    );
+    let mut placed = playwright_step(
+        &["pnpm", "e2e", "--reporter=json", "--output=/tmp/e/pw"],
+        &covers,
+    );
+    placed.directory = PACKAGE.to_owned();
+    placed.placeholder_words = vec![3];
+    assert_eq!(
+        on(placed, None),
+        [Some(
+            "cd apps/companion && KR_E2E_BROWSERS=1 pnpm e2e 'e2e/forms\\.spec\\.ts:12'".to_owned()
+        )]
+    );
+}
