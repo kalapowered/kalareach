@@ -4314,7 +4314,17 @@ async fn install_plugin(host: &Host, stores: &[ReleaseStore]) {
 }
 
 /// Waits for `check` to give something, and fails with `what` when it never does.
-async fn until<T, F, Fut>(what: &str, mut check: F) -> T
+async fn until<T, F, Fut>(what: &str, check: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<T>>,
+{
+    until_seeing(what, String::new, check).await
+}
+
+/// As [`until`], and the failure also says what `seen` returns when the wait ends: the last thing
+/// `check` saw, so that a wait that never ends shows what it waited on.
+async fn until_seeing<T, F, Fut>(what: &str, seen: impl Fn() -> String, mut check: F) -> T
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Option<T>>,
@@ -4324,11 +4334,15 @@ where
         if let Some(found) = check().await {
             return found;
         }
-        assert!(
-            started.elapsed() < LIVENESS_DEADLINE,
-            "waited {:?} for {what}",
-            started.elapsed()
-        );
+        if started.elapsed() >= LIVENESS_DEADLINE {
+            let seen = seen();
+            let seen = if seen.is_empty() {
+                String::new()
+            } else {
+                format!(", which last held: {seen}")
+            };
+            panic!("waited {:?} for {what}{seen}", started.elapsed());
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -5561,10 +5575,14 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
 
     // The release before's daemon lists what this release raised from the rows, with no gap, and
     // serves the words of each, which follow the line of identifiers the row carries.
-    let inbox = until(
+    let last_read = std::cell::RefCell::new(String::from("no inbox could be read"));
+    let inbox = until_seeing(
         "the daemon of the release before to list the work this release raised",
+        || last_read.borrow().clone(),
         || async {
-            let inbox = read_inbox_here(&endpoint, session_now).await?;
+            let read = read_inbox_here(&endpoint, session_now).await;
+            *last_read.borrow_mut() = format!("{read:?}");
+            let inbox = read?;
             (raised(&inbox, kr_protocol::attention::AttentionRule::ReviewReady)
                 && raised(&inbox, kr_protocol::attention::AttentionRule::CommandFailed)
                 && raised(&inbox, kr_protocol::attention::AttentionRule::PendingInput)
