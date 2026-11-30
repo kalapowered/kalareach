@@ -37,9 +37,10 @@
 //!   the answer came through can still be reported as the host's owner after it went meanwhile,
 //!   and the `told` entry of a pairing that went meanwhile is kept until a later settle. No
 //!   checkpoint is lowered or dropped by that.
-//! * A settle never retries, and nothing asks the host again. After [`Unsettled::Changed`] or
-//!   `Busy` the answer is not kept: its checkpoint reaches the file only when a later read of the
-//!   host is settled.
+//! * A settle never retries. The application that keeps the pairing asks the host again, at its own
+//!   rate, until the pairing holds a checkpoint (a host that published nothing is asked again at a
+//!   slower rate); after [`Unsettled::Changed`] or `Busy` the answer is not kept, and a later read
+//!   of the host settles it.
 //! * A file this release cannot read is a refusal, never an empty set.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -392,8 +393,8 @@ pub enum Unsettled {
     Busy,
     /// The file read again, before the temporary file was made, differed from the snapshot: it was
     /// changed, replaced or removed meanwhile, and an absent file reads as empty. Nothing was
-    /// written. The answer was derived from a file that no longer stands, and nothing asks the host
-    /// again: its checkpoint reaches the file only when a later read of the host is settled.
+    /// written. The answer was derived from a file that no longer stands, and the host is asked
+    /// again after a delay.
     Changed,
     /// The file could not be written. Either a second read showed the old file, or that read
     /// failed too; in the second case the replacement may have landed, since a failed read after a
@@ -627,7 +628,7 @@ impl PairedCheckpoints {
             (self.before_compare)(&path);
             // The last look before the replacement: the result was derived from the snapshot, so a
             // file that is no longer the snapshot belongs to another writer, whose checkpoints
-            // this result would drop. A refusal, never a retry, and nothing asks the host again.
+            // this result would drop. A refusal, never a retry: the host is asked again after a delay.
             // The look comes before the temporary file is made, written and flushed, and on
             // Windows the rename can try again for some seconds after it: it narrows the gap and
             // does not close it. A read that fails is a refusal too, and nothing is written.
