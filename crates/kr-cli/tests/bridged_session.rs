@@ -4733,7 +4733,12 @@ fn as_a_process_of_a_case() -> bool {
 /// `PATH` of its own, which a thread of this one cannot give it.
 fn this_binary_with(arguments: &[&str], path: Option<&Path>) -> std::process::Output {
     let mut command = std::process::Command::new(std::env::current_exe().expect("this binary"));
-    command.args(arguments).env(AS_A_PROCESS_OF_A_CASE, "1");
+    // A run that requires a container runtime fails a case that has none; the case this process
+    // is asked about decides what a machine without one does, whatever this run requires.
+    command
+        .args(arguments)
+        .env(AS_A_PROCESS_OF_A_CASE, "1")
+        .env_remove(kr_ipc::testing::container_runtime::REQUIRE_VARIABLE);
     if let Some(path) = path {
         command.env("PATH", path);
     }
@@ -5074,7 +5079,8 @@ fn a_runtime_is_found_on_the_path_it_is_looked_for_on_and_nowhere_else() {
 }
 
 /// A machine with no runtime says so on the line the conformance report reads as a case that did
-/// not run, for each of the two real-container cases, so that it never counts them as passed.
+/// not run (`stood down <case>: <reason>`), for each of the two real-container cases, so that it
+/// never counts them as passed.
 #[test]
 fn a_machine_without_the_runtime_says_so_in_the_form_the_conformance_report_reads() {
     let empty = tempfile::tempdir().expect("a directory");
@@ -5089,11 +5095,16 @@ fn a_machine_without_the_runtime_says_so_in_the_form_the_conformance_report_read
     );
     assert!(ran.status.success(), "{}", ran.status);
     let said = String::from_utf8_lossy(&ran.stderr);
-    let lines = said
-        .lines()
-        .filter(|line| line.starts_with("bridged_session: skipped, because "))
-        .count();
-    assert_eq!(lines, 2, "one line for each case: {said}");
+    for case in [
+        "an_enrolled_container_answers_a_bridge_and_a_session_made_through_it_lives_there",
+        "a_stopped_container_is_started_by_a_create_and_keeps_its_identity",
+    ] {
+        let lines = said
+            .lines()
+            .filter(|line| line.starts_with(&format!("stood down {case}: ")))
+            .count();
+        assert_eq!(lines, 1, "one line for {case}: {said}");
+    }
 }
 
 /// A runtime image check that stalls fails every case that asks, each with the call named: the
