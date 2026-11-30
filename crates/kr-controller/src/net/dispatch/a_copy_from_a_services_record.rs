@@ -844,7 +844,9 @@ async fn the_project_service_gives_a_refusal_another_copy_recorded_first_as_a_co
                     Method::ProjectInit,
                     move || {
                         let _ = arrived_tx.send(());
-                        let _ = go_rx.recv();
+                        crate::service::hold_this_thread(|| {
+                            let _ = go_rx.recv();
+                        });
                         Ok(())
                     },
                     || Ok(()),

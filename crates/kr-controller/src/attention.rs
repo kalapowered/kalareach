@@ -795,7 +795,9 @@ impl Pause {
             .take();
         if let Some((arrived, go)) = armed {
             let _ = arrived.send(());
-            let _ = go.recv_timeout(Self::HOLDS_AT_MOST);
+            crate::service::hold_this_thread(|| {
+                let _ = go.recv_timeout(Self::HOLDS_AT_MOST);
+            });
         }
     }
 

@@ -239,10 +239,32 @@ impl ReadPause {
     }
 }
 
+/// Runs `wait`, which blocks this thread on a standard-library channel, without stopping the
+/// runtime the thread belongs to.
+///
+/// A worker thread of a multi-thread runtime that only blocked would take with it what only a
+/// worker does: the runtime stops firing its own timers and the case that waits on one waits for
+/// good. The thread hands its core to another thread before it blocks, which is what
+/// `tokio::task::block_in_place` does. A thread outside a runtime, and a thread of a
+/// current-thread runtime, which has no other thread to hand it to, only block.
+///
+/// Only this host's own tests reach it: it is compiled with the `testing` feature or under
+/// `cfg(test)`, and no shipped build contains it.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn hold_this_thread<R>(wait: impl FnOnce() -> R) -> R {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) if runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(wait)
+        }
+        _ => wait(),
+    }
+}
+
 /// A point in a step that blocks its thread, which this host's own tests can stop it at: the step
 /// says it has arrived and waits there, on its thread, until the test lets it go. Armed once, it
 /// fires once. The wait uses the standard library's channels, so it can stop a step that runs
-/// inside a task.
+/// inside a task, and it holds the thread through [`hold_this_thread`], so that the runtime goes
+/// on meanwhile.
 #[cfg(feature = "testing")]
 #[derive(Debug, Default)]
 pub(crate) struct ThreadPause(
@@ -272,7 +294,9 @@ impl ThreadPause {
             .take();
         if let Some((arrived, go)) = armed {
             let _ = arrived.send(());
-            let _ = go.recv();
+            hold_this_thread(|| {
+                let _ = go.recv();
+            });
         }
     }
 }
@@ -360,7 +384,9 @@ impl BlockingPause {
             .take();
         if let Some((arrived, go)) = armed {
             let _ = arrived.send(());
-            let _ = go.recv();
+            hold_this_thread(|| {
+                let _ = go.recv();
+            });
         }
     }
 }
