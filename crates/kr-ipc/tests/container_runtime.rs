@@ -340,13 +340,23 @@ fn what_a_descendant_prints_after_the_probe_has_returned_is_not_read() {
             told = told.display()
         ),
     );
+    // The named pipe is read from before the call starts, so that the descendant's last word never
+    // waits for a reader: whatever the probe does, the descendant ends within its minute, and the
+    // case ends with it.
+    let listener = std::thread::spawn({
+        let told = told.clone();
+        move || std::fs::read_to_string(told)
+    });
     assert!(matches!(
         run_unshare(program.as_os_str(), Duration::from_secs(1)),
         Ran::OutputHeld
     ));
-    // A read of a named pipe waits for the descendant's word. A shell that failed to write keeps the
-    // unwritten byte and puts it in front of the next thing it writes, so the word may follow it.
-    let word = std::fs::read_to_string(&told).expect("the descendant's word");
+    // A shell that failed to write keeps the unwritten byte and puts it in front of the next thing
+    // it writes, so the word may follow it.
+    let word = listener
+        .join()
+        .expect("the listener ends")
+        .expect("the descendant's word");
     assert!(
         word.trim().ends_with("closed"),
         "the probe went on reading after it returned: {word:?}"
