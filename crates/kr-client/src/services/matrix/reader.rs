@@ -138,6 +138,9 @@ pub struct Parts {
     pub seen: Arc<dyn Fn(&Seen) + Send + Sync>,
 }
 
+/// What the task asks before each read.
+type WallSource = Box<dyn Fn() -> Option<Wall> + Send + Sync>;
+
 /// What the reader shares with its task.
 struct Shared {
     held: HeldMatrix,
@@ -153,6 +156,9 @@ struct Shared {
     reading: tokio::sync::Mutex<Option<Instant>>,
     passes: watch::Sender<u64>,
     observed: Mutex<Observed>,
+    /// Given by [`MatrixReader::run`] and taken by the task when it starts, so that the source lives
+    /// and ends with the task.
+    wall: Mutex<Option<WallSource>>,
 }
 
 impl Shared {
@@ -183,7 +189,11 @@ impl Shared {
                 {
                     Ok(update) => {
                         self.observed().refused = None;
-                        let written = self.file.write(&update.saved).is_ok();
+                        let file = Arc::clone(&self.file);
+                        let saved = update.saved;
+                        let written = tokio::task::spawn_blocking(move || file.write(&saved))
+                            .await
+                            .is_ok_and(|written| written.is_ok());
                         self.observed().save_failed = !written;
                         Outcome::Accepted
                     }
@@ -230,6 +240,9 @@ impl MatrixReader {
         } = parts;
         let file = Arc::new(File::in_dir(state_dir));
         let held = HeldMatrix::none();
+        if let Some(saved) = file.load() {
+            let _ = held.restore(&pins, &saved);
+        }
         Self {
             shared: Arc::new(Shared {
                 held,
@@ -244,6 +257,7 @@ impl MatrixReader {
                 reading: tokio::sync::Mutex::new(None),
                 passes: watch::channel(0).0,
                 observed: Mutex::default(),
+                wall: Mutex::new(None),
             }),
             task: Mutex::new(None),
         }
@@ -286,7 +300,16 @@ impl MatrixReader {
     /// `wall` is asked before each read. A source that gives nothing ends the task; what it gives is
     /// held through the read and its write and dropped before the task waits.
     pub fn run(&self, wall: impl Fn() -> Option<Wall> + Send + Sync + 'static) {
-        let _ = (&self.shared.passes, wall);
+        let mut task = self.task.lock().unwrap_or_else(PoisonError::into_inner);
+        if task.is_some() {
+            return;
+        }
+        *self
+            .shared
+            .wall
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(wall));
+        *task = Some(tokio::spawn(drive(Arc::clone(&self.shared))));
     }
 
     /// Reads the matrix once, as the task does, unless a read began within the last minute, and
@@ -314,4 +337,52 @@ impl Drop for MatrixReader {
             task.abort();
         }
     }
+}
+
+/// What the task does for as long as its wall source gives something.
+async fn drive(shared: Arc<Shared>) {
+    let source = shared
+        .wall
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    let Some(source) = source else {
+        return;
+    };
+    let mut missed = 0_usize;
+    loop {
+        let Some(wall) = source() else {
+            return;
+        };
+        let wait = match shared.read(wall.now_ms).await {
+            Outcome::Accepted => {
+                missed = 0;
+                jittered(PERIOD)
+            }
+            Outcome::TooSoon => AT_MOST_ONE_READ_EVERY,
+            Outcome::Missed => {
+                let wait = RETRIES
+                    .get(missed)
+                    .copied()
+                    .unwrap_or_else(|| jittered(PERIOD));
+                missed += 1;
+                wait
+            }
+        };
+        drop(wall);
+        // The wait is asked for before the pass is counted, so whoever sees the count change finds
+        // the reader waiting.
+        let sleeping = shared.pace.sleep(wait);
+        shared.passes.send_modify(|passes| *passes += 1);
+        sleeping.await;
+    }
+}
+
+/// `period` and up to ten per cent more, so that hosts started together do not read together.
+fn jittered(period: Duration) -> Duration {
+    let span = u64::try_from(period.as_millis() / 10)
+        .unwrap_or(0)
+        .saturating_add(1);
+    let extra = kr_transport::random::fresh_u64().map_or(0, |value| value % span);
+    period.saturating_add(Duration::from_millis(extra))
 }

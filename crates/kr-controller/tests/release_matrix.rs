@@ -21,9 +21,10 @@ use std::time::Duration;
 
 use kr_client::services::AccountToken;
 use kr_client::services::account::{IssuedGrant, RefreshToken};
-use kr_client::services::matrix::{Pins, Saved};
+use kr_client::services::matrix::reader::{PERIOD, RETRIES};
+use kr_client::services::matrix::{Pins, Saved, record};
 use kr_controller::relay_leases::{LEASE_SECONDS, REFILL_WHEN_LEFT, STANDING_RETRY};
-use kr_controller::release_matrix::{DOCTOR_READ_BOUND, PERIOD, RETRIES, STALE_AFTER};
+use kr_controller::release_matrix::{DOCTOR_READ_BOUND, STALE_AFTER};
 use kr_controller::service::net::devices::DeviceRecord;
 use kr_controller::testing::HeldTimer;
 use kr_crypto::keys::{AuthorisationKeyPair, DeviceKeys};
@@ -507,7 +508,7 @@ fn kept_file(tree: &kr_ipc::testing::TempHost) -> std::path::PathBuf {
         .registry_database()
         .parent()
         .expect("the state directory")
-        .join(kr_controller::release_matrix::record::FILE_NAME)
+        .join(record::FILE_NAME)
 }
 
 /* -------------------------------------------------------------------------- */
@@ -967,7 +968,7 @@ async fn a_kept_copy_that_cannot_be_trusted_is_no_copy_and_is_written_again() {
 #[test]
 fn the_largest_reply_the_transport_reads_is_kept_and_read_back() {
     let directory = tempfile::tempdir().expect("a directory");
-    let file = kr_controller::release_matrix::record::File::in_dir(directory.path());
+    let file = record::File::in_dir(directory.path());
     let saved = Saved {
         origin: "https://reach.kala.to".to_owned(),
         read_by: PACKAGE_VERSION.to_string(),

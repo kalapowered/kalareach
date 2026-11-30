@@ -9,6 +9,10 @@
 //! grant or pairing, no direct or self-hosted route, no refill of a lease the host holds, no
 //! revocation, no update.
 //!
+//! The reading itself is the client library's reader ([`kr_client::services::matrix::reader`]),
+//! which a companion shares. This module gives it the daemon's timer, ties its task to the life of
+//! the daemon, writes what it finds to standard error and answers `kr doctor`.
+//!
 //! # Where the host reads
 //!
 //! Only when `relay.origin` is the managed service, because the pin is the managed service's: a
@@ -33,43 +37,35 @@
 //! that does not answer leave the held verified copy deciding, or, with none held, the built-in
 //! compatible tier, which is no gate at all. The check says what happened and that the host asks
 //! again by itself.
+//!
+//! [`PERIOD`]: kr_client::services::matrix::reader::PERIOD
+//! [`RETRIES`]: kr_client::services::matrix::reader::RETRIES
 
-pub mod record;
-
+use std::future::Future;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use kr_client::services::matrix::reader::{MatrixReader, Pace, Parts, Seen, Wall};
 use kr_client::services::matrix::{
-    self, Alternative, HeldMatrix, Pins, Refusal, ReleaseGate, Unread, Verdict, View,
+    self, Alternative, Pins, Refusal, ReleaseGate, Unread, Verdict, View,
 };
 use kr_client::services::{HttpDeadlines, HttpService, ServiceHttp, managed_response_limits};
 use kr_protocol::hello::PackageVersion;
 use kr_protocol::hostinfo::export::Sentence;
 use kr_protocol::hostinfo::{DoctorCheck, DoctorStatus};
 use kr_protocol::service::GatewayOrigin;
-use tokio::sync::watch;
-use tokio::task::JoinHandle;
 
 use crate::config::{Outbound, Started};
 use crate::quiet::Timer;
 use crate::service::Controller;
-
-/// How long the matrix is read and kept between two reads when nothing failed.
-pub const PERIOD: Duration = Duration::from_secs(6 * 60 * 60);
-
-/// How long to wait after the first failed read, and after the second. Later failures wait the
-/// period.
-pub const RETRIES: [Duration; 2] = [Duration::from_secs(15 * 60), Duration::from_secs(60 * 60)];
 
 /// How old the held copy is when `kr doctor` reads again.
 pub const STALE_AFTER: Duration = Duration::from_secs(15 * 60);
 
 /// The longest `kr doctor` waits for a read, a wait for a read already in progress included.
 pub const DOCTOR_READ_BOUND: Duration = Duration::from_secs(5);
-
-/// A read does not begin within this long of the last.
-const AT_MOST_ONE_READ_EVERY: Duration = Duration::from_secs(60);
 
 /// The deadlines of the exchange: the matrix is a few kilobytes.
 const DEADLINES: HttpDeadlines = HttpDeadlines {
@@ -106,143 +102,35 @@ fn pins() -> Pins {
     crate::testing::release_matrix_pins().unwrap_or_else(Pins::production)
 }
 
-/// What the host has seen of the last reads, for `kr doctor` and the log.
-#[derive(Debug, Default)]
-struct Observed {
-    /// Why the last read did not read the service, when it did not.
-    unread: Option<Unread>,
-    /// Why the last reply was not accepted, when it was not.
-    refused: Option<Refusal>,
-    /// Whether the kept copy could not be written.
-    save_failed: bool,
-    /// What was last written to standard error, so that a line is written when it changes.
-    logged: Option<String>,
-}
-
-/// What a read did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Read {
-    /// A reply was accepted.
-    Accepted,
-    /// The service did not answer, or the reply was not accepted.
-    Missed,
-    /// The last read began less than a minute ago, so none was made.
-    TooSoon,
-}
-
-/// What the daemon shares with the task that reads.
-struct Shared {
-    held: HeldMatrix,
-    origin: GatewayOrigin,
-    http: Arc<dyn ServiceHttp>,
-    pins: Pins,
-    build: PackageVersion,
-    relay_only: bool,
-    file: Arc<record::File>,
-    timer: Arc<dyn Timer>,
-    /// One read at a time; holds when the last one began.
-    reading: tokio::sync::Mutex<Option<Instant>>,
-    passes: watch::Sender<u64>,
-    observed: Mutex<Observed>,
-    controller: OnceLock<Weak<Controller>>,
-}
-
-impl Shared {
-    fn observed(&self) -> std::sync::MutexGuard<'_, Observed> {
-        self.observed.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Reads the matrix once, unless one began within the last minute. Callers share it: whoever
-    /// asks while a read is in progress waits for it, and finds the last one recent.
-    async fn read(&self, now_ms: u64) -> Read {
-        let mut began = self.reading.lock().await;
-        let now = self.timer.now();
-        if began.is_some_and(|began| now.saturating_duration_since(began) < AT_MOST_ONE_READ_EVERY)
-        {
-            return Read::TooSoon;
-        }
-        *began = Some(now);
-        let outcome = match matrix::fetch(&*self.http, &self.origin).await {
-            Err(unread) => {
-                self.observed().unread = Some(unread);
-                Read::Missed
-            }
-            Ok(body) => {
-                self.observed().unread = None;
-                match self
-                    .held
-                    .accept(&self.pins, self.origin.as_str(), self.build, now_ms, &body)
-                {
-                    Ok(update) => {
-                        self.observed().refused = None;
-                        let file = Arc::clone(&self.file);
-                        let saved = update.saved;
-                        let written = tokio::task::spawn_blocking(move || file.write(&saved))
-                            .await
-                            .is_ok_and(|written| written.is_ok());
-                        self.observed().save_failed = !written;
-                        Read::Accepted
-                    }
-                    Err(refusal) => {
-                        self.observed().refused = Some(refusal);
-                        Read::Missed
-                    }
-                }
-            }
-        };
-        self.log_a_change();
-        outcome
-    }
-
-    /// Writes one line to standard error when what the host holds or has seen changes.
-    fn log_a_change(&self) {
-        let view = self.held.view(self.origin.as_str(), self.build);
-        let (unread, refused) = {
-            let observed = self.observed();
-            (observed.unread, observed.refused)
-        };
-        let line = match (&view, unread, refused) {
-            (Some(view), unread, refused) if view.gates() => {
-                let latest = match (unread, refused) {
-                    (Some(unread), _) => format!("; the last read failed ({unread:?})"),
-                    (None, Some(refusal)) => {
-                        format!("; the last published matrix was not accepted ({refusal:?})")
-                    }
-                    (None, None) => String::new(),
-                };
-                format!("this build is outside every tier of the signed release matrix{latest}")
-            }
-            (_, Some(unread), _) => format!("the release matrix was not read ({unread:?})"),
-            (_, None, Some(Refusal::Older)) => {
-                "the service served a release matrix older than the one held".to_owned()
-            }
-            (_, None, Some(refusal)) => {
-                format!("a published release matrix was not accepted ({refusal:?})")
-            }
-            (Some(_), None, None) => "the release matrix serves this build".to_owned(),
-            (None, None, None) => return,
-        };
-        let mut observed = self.observed();
-        if observed.logged.as_deref() != Some(line.as_str()) {
-            eprintln!("kr-controller: {line}");
-            observed.logged = Some(line);
-        }
-    }
-}
-
-/// The host's reader of the signed release matrix.
+/// The host's reader of the signed release matrix: the client library's reader, waiting by the
+/// daemon's timer, living as long as the daemon, and reporting to standard error.
 pub struct ReleaseMatrixRuntime {
-    shared: Arc<Shared>,
+    reader: MatrixReader,
     timer: Arc<dyn Timer>,
-    task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl std::fmt::Debug for ReleaseMatrixRuntime {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ReleaseMatrixRuntime")
-            .field("origin", &self.shared.origin.as_str())
+            .field("origin", &self.reader.origin().as_str())
             .finish_non_exhaustive()
+    }
+}
+
+/// The daemon's timer, as the pace the reader waits by.
+///
+/// `sleep` returns the timer's own future and not one made here: a held timer records a wait when
+/// it is asked for it, and the reader asks for the wait before it counts the pass.
+struct DaemonPace(Arc<dyn Timer>);
+
+impl Pace for DaemonPace {
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.0.sleep(duration)
+    }
+
+    fn now(&self) -> Instant {
+        self.0.now()
     }
 }
 
@@ -309,63 +197,47 @@ impl ReleaseMatrixRuntime {
         state_dir: &Path,
         timer: Arc<dyn Timer>,
     ) -> Self {
-        let file = Arc::new(record::File::in_dir(state_dir));
-        let held = HeldMatrix::none();
-        // A copy that does not verify under the pins is no copy.
-        if let Some(saved) = file.load() {
-            let _ = held.restore(&pins, &saved);
-        }
-        Self {
-            shared: Arc::new(Shared {
-                held,
+        let logged = Mutex::new(None);
+        let reader = MatrixReader::new(
+            Parts {
                 origin,
                 http,
                 pins,
                 build,
                 relay_only,
-                file,
-                timer: Arc::clone(&timer),
-                reading: tokio::sync::Mutex::new(None),
-                passes: watch::channel(0).0,
-                observed: Mutex::default(),
-                controller: OnceLock::new(),
-            }),
-            timer,
-            task: Mutex::new(None),
-        }
+                pace: Arc::new(DaemonPace(Arc::clone(&timer))),
+                seen: Arc::new(move |seen| log_a_change(&logged, seen)),
+            },
+            state_dir,
+        );
+        Self { reader, timer }
     }
 
     /// What the managed relay lease service asks before it sends a request for a new lease.
     #[must_use]
     pub fn gate(&self) -> Arc<ReleaseGate> {
-        Arc::new(ReleaseGate::new(
-            self.shared.held.clone(),
-            self.shared.origin.clone(),
-            self.shared.build,
-            self.shared.relay_only,
-        ))
+        self.reader.gate()
     }
 
     /// Starts the reader for a daemon. It does nothing the second time, and the first read begins
     /// at once on a task: the daemon never waits for it.
+    ///
+    /// The task holds the daemon through each read and the write of its copy and lets go before it
+    /// waits, so a daemon that is stopping is never cut off in the middle of a read, and the task
+    /// ends at its next turn once nothing else holds the daemon.
     pub fn run(&self, controller: &Arc<Controller>) {
-        if self
-            .shared
-            .controller
-            .set(Arc::downgrade(controller))
-            .is_err()
-        {
-            return;
-        }
-        let task = tokio::spawn(drive(Arc::clone(&self.shared), Arc::clone(&self.timer)));
-        *self.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
+        let controller = Arc::downgrade(controller);
+        self.reader.run(move || {
+            let controller = controller.upgrade()?;
+            Some(Wall::new(controller.wall_now_ms(), controller))
+        });
     }
 
     /// A count that changes each time the reader begins to wait between two reads.
     #[must_use]
     #[cfg(any(test, feature = "testing"))]
-    pub fn passes(&self) -> watch::Receiver<u64> {
-        self.shared.passes.subscribe()
+    pub fn passes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.reader.passes()
     }
 
     /// What `kr doctor` says of this build against the matrix. When the held copy is older than
@@ -374,17 +246,13 @@ impl ReleaseMatrixRuntime {
     /// does not move the schedule of the reads the runtime makes.
     pub async fn doctor_check(&self, controller: &Controller) -> DoctorCheck {
         let now_ms = controller.wall_now_ms();
-        let shared = &self.shared;
-        let stale = shared
-            .held
-            .view(shared.origin.as_str(), shared.build)
-            .is_none_or(|view| {
-                now_ms.saturating_sub(view.fetched_at_ms)
-                    >= u64::try_from(STALE_AFTER.as_millis()).unwrap_or(u64::MAX)
-            });
+        let stale = self.reader.view().is_none_or(|view| {
+            now_ms.saturating_sub(view.fetched_at_ms)
+                >= u64::try_from(STALE_AFTER.as_millis()).unwrap_or(u64::MAX)
+        });
         if stale {
             tokio::select! {
-                _ = shared.read(now_ms) => {}
+                _ = self.reader.read(now_ms) => {}
                 () = self.timer.sleep(DOCTOR_READ_BOUND) => {}
             }
         }
@@ -393,18 +261,15 @@ impl ReleaseMatrixRuntime {
 
     /// The check, from what is held and what the reads have seen.
     fn compose(&self, now_ms: u64) -> DoctorCheck {
-        let shared = &self.shared;
-        let view = shared.held.view(shared.origin.as_str(), shared.build);
-        let observed = shared.observed();
+        let view = self.reader.view();
+        let observed = self.reader.observed();
         let (status, detail, remedy) = compose(
             view,
             observed.unread,
             observed.refused,
             observed.save_failed,
             now_ms,
-            &shared
-                .held
-                .route_error(shared.origin.as_str(), shared.build, shared.relay_only),
+            &self.reader.gate().closed(),
         );
         DoctorCheck::new(
             "release-matrix",
@@ -431,57 +296,36 @@ impl ReleaseMatrixRuntime {
     }
 }
 
-impl Drop for ReleaseMatrixRuntime {
-    fn drop(&mut self) {
-        if let Some(task) = self
-            .task
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
-            task.abort();
+/// Writes one line to standard error when what the host holds or has seen changes.
+fn log_a_change(logged: &Mutex<Option<String>>, seen: &Seen) {
+    let Seen { view, observed } = seen;
+    let (unread, refused) = (observed.unread, observed.refused);
+    let line = match (view, unread, refused) {
+        (Some(view), unread, refused) if view.gates() => {
+            let latest = match (unread, refused) {
+                (Some(unread), _) => format!("; the last read failed ({unread:?})"),
+                (None, Some(refusal)) => {
+                    format!("; the last published matrix was not accepted ({refusal:?})")
+                }
+                (None, None) => String::new(),
+            };
+            format!("this build is outside every tier of the signed release matrix{latest}")
         }
+        (_, Some(unread), _) => format!("the release matrix was not read ({unread:?})"),
+        (_, None, Some(Refusal::Older)) => {
+            "the service served a release matrix older than the one held".to_owned()
+        }
+        (_, None, Some(refusal)) => {
+            format!("a published release matrix was not accepted ({refusal:?})")
+        }
+        (Some(_), None, None) => "the release matrix serves this build".to_owned(),
+        (None, None, None) => return,
+    };
+    let mut logged = logged.lock().unwrap_or_else(PoisonError::into_inner);
+    if logged.as_deref() != Some(line.as_str()) {
+        eprintln!("kr-controller: {line}");
+        *logged = Some(line);
     }
-}
-
-/// What the reader does for as long as the daemon lives.
-async fn drive(shared: Arc<Shared>, timer: Arc<dyn Timer>) {
-    let mut missed = 0_usize;
-    loop {
-        let Some(controller) = shared.controller.get().and_then(Weak::upgrade) else {
-            return;
-        };
-        let wait = match shared.read(controller.wall_now_ms()).await {
-            Read::Accepted => {
-                missed = 0;
-                jittered(PERIOD)
-            }
-            Read::TooSoon => AT_MOST_ONE_READ_EVERY,
-            Read::Missed => {
-                let wait = RETRIES
-                    .get(missed)
-                    .copied()
-                    .unwrap_or_else(|| jittered(PERIOD));
-                missed += 1;
-                wait
-            }
-        };
-        drop(controller);
-        // The wait is asked for before the pass is counted, so whoever sees the count change finds
-        // the reader waiting.
-        let sleeping = timer.sleep(wait);
-        shared.passes.send_modify(|passes| *passes += 1);
-        sleeping.await;
-    }
-}
-
-/// `period` and up to ten per cent more, so that hosts started together do not read together.
-fn jittered(period: Duration) -> Duration {
-    let span = u64::try_from(period.as_millis() / 10)
-        .unwrap_or(0)
-        .saturating_add(1);
-    let extra = kr_transport::random::fresh_u64().map_or(0, |value| value % span);
-    period.saturating_add(Duration::from_millis(extra))
 }
 
 fn age(now_ms: u64, view: &View) -> Sentence {
