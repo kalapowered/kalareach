@@ -10173,9 +10173,9 @@ async fn a_write_the_phone_gave_up_on_is_settled_in_the_connections_book() {
 }
 
 /// A call whose owner fails while a heartbeat is held at the writer ends that write in the
-/// cleanup the supervisor makes: the cleanup does not wait for the writer, which is never let go
-/// here, and the write's action leaves the connection's book within the bound the cleanup gives a
-/// local step, not later when the heartbeat loop gives up.
+/// cleanup the supervisor makes: the cleanup does not wait for the writer, which is let go only
+/// after the last assertion, and the write's action leaves the connection's book within the bound
+/// the cleanup gives a local step, not later when the heartbeat loop gives up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owner_that_fails_ends_the_heartbeat_write_it_held_within_the_cleanups_bound() {
     let timings = Timings {

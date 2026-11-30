@@ -331,8 +331,8 @@ async fn carry(
 }
 
 /// Awaits `future` for at most `deadline`, and none when the deadline came first. The deadline is
-/// asked before the future at every wake, so a future that is ready at the very instant the
-/// deadline comes gets no turn, and a frame cannot be finished after its time.
+/// asked before the future at every wake, so once the deadline's timer has fired, the future gets
+/// no more turns.
 async fn before<T>(deadline: Duration, future: impl Future<Output = T>) -> Option<T> {
     let deadline = tokio::time::sleep(deadline);
     tokio::pin!(deadline);

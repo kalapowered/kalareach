@@ -1426,9 +1426,9 @@ impl Shared {
         let toward_host = async {
             // A write the call's link still carries is ended first in this step, whether or not a
             // stop is owed: it holds the connection's writer, which the stop below waits for. The
-            // wait is bounded as a local step is, and no lock is held across it; a task the bound
-            // cuts off is aborted when the set that the shutdown took is dropped. The media stop
-            // and the view's ending do not wait for it.
+            // shutdown aborts every task at its first poll; the bound, as a local step has, only
+            // ends the wait for them, and no lock is held across it. The media stop and the view's
+            // ending do not wait for it.
             if let Some(link) = &kept.link {
                 let _ = tokio::time::timeout(
                     self.timings.local_within,
