@@ -12,7 +12,7 @@ use std::os::unix::process::{CommandExt, parent_id};
 use std::process::{Command, Stdio};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-use kr_ipc::identity::session_of;
+use kr_ipc::identity::process_lineage;
 use kr_ipc::identity::{ProcessSetReading, process_group_of};
 use kr_ipc::signal::testing::{Own, Parent};
 
@@ -172,8 +172,10 @@ fn l0_the_numbers_of_this_process_agree_with_the_other_readers() {
     );
     #[cfg(any(target_os = "linux", target_os = "android"))]
     assert_eq!(
-        session_of(own.process()).same_set_as(own.session()),
-        Some(true),
+        process_lineage(own.process())
+            .expect("reads this process")
+            .session,
+        own.session().number(),
         "the session by `getsid` and the session by the process's own entry"
     );
     match own.parent() {

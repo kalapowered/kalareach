@@ -6,7 +6,7 @@
 //! of `0`, which a process number cannot be. The reads here give three
 //! answers that a caller can tell apart: a number above `0`, the kernel's `0` as "outside this
 //! namespace", and "could not be read" for a process that is gone and an entry that cannot be
-//! read. The session reader exists on Linux and Android only, where its one caller is.
+//! read. The session is asked of the kernel on Linux and Android only, where its one caller is.
 
 #![cfg(unix)]
 
@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 
 use kr_ipc::identity::{ProcessSetReading, process_group_of, process_lineage};
 #[cfg(any(target_os = "linux", target_os = "android"))]
-use kr_ipc::identity::{processes_read_during, session_by_call, session_of};
+use kr_ipc::identity::{processes_read_during, session_by_call};
 
 #[test]
 fn the_group_is_the_one_the_lineage_reading_names() {
@@ -25,18 +25,6 @@ fn the_group_is_the_one_the_lineage_reading_names() {
         process_group_of(own).number(),
         Some(lineage.group),
         "this process's group is the one its lineage names"
-    );
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-#[test]
-fn the_session_is_the_one_the_lineage_reading_names() {
-    let own = std::process::id();
-    let lineage = process_lineage(own).expect("reads this process");
-    assert_eq!(
-        session_of(own).number(),
-        Some(lineage.session.expect("the lineage names a session")),
-        "this process's session is the one its lineage names"
     );
 }
 
@@ -78,11 +66,6 @@ fn a_process_that_has_gone_is_in_no_group_and_no_session_that_can_be_read() {
     );
     #[cfg(any(target_os = "linux", target_os = "android"))]
     assert!(
-        matches!(session_of(pid), ProcessSetReading::Unreadable),
-        "nothing holds {pid}"
-    );
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    assert!(
         matches!(session_by_call(pid), ProcessSetReading::Unreadable),
         "nothing holds {pid}"
     );
@@ -95,12 +78,19 @@ fn a_process_that_has_gone_is_in_no_group_and_no_session_that_can_be_read() {
 #[test]
 fn the_session_asked_of_the_kernel_is_the_entrys_and_reads_no_entry() {
     let own = std::process::id();
-    let named = session_of(own).number();
-    let (asked, read) = processes_read_during(|| session_by_call(own));
-    assert_eq!(asked.number(), named, "the kernel and the entry agree");
-    assert!(read.is_empty(), "no entry was opened: {read:?}");
-    let (_, read) = processes_read_during(|| session_of(own));
+    let (lineage, read) = processes_read_during(|| process_lineage(own));
     assert_eq!(read, [own], "the control: the entry read is counted");
+    let named = lineage
+        .expect("reads this process")
+        .session
+        .expect("the lineage names a session");
+    let (asked, read) = processes_read_during(|| session_by_call(own));
+    assert_eq!(
+        asked.number(),
+        Some(named),
+        "the kernel and the entry agree"
+    );
+    assert!(read.is_empty(), "no entry was opened: {read:?}");
     assert!(
         matches!(session_by_call(0), ProcessSetReading::Unreadable),
         "a number of 0 names the caller to `getsid`, so it is not asked"
@@ -109,10 +99,10 @@ fn the_session_asked_of_the_kernel_is_the_entrys_and_reads_no_entry() {
 
 /// The kernel keeps fifteen bytes of a program's name, which can end inside a character: here
 /// fourteen letters and the first byte of a two-byte one. The entry then holds a name that is not
-/// text, and a read of it as text fails; the group and the session are still there to read.
+/// text, and a read of it as text fails; the group is still there to read.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
-fn a_program_name_cut_inside_a_character_does_not_hide_the_group_and_the_session() {
+fn a_program_name_cut_inside_a_character_does_not_hide_the_group() {
     let directory = kr_ipc::testing::PrivateTempDir::create();
     let program = directory.path().join("aaaaaaaaaaaaaa\u{e9}");
     std::os::unix::fs::symlink("/bin/sleep", &program).expect("links a program of that name");
@@ -127,7 +117,6 @@ fn a_program_name_cut_inside_a_character_does_not_hide_the_group_and_the_session
     let pid = child.id();
     let text = std::fs::read_to_string(format!("/proc/{pid}/stat"));
     let group = process_group_of(pid);
-    let session = session_of(pid);
     let _ = child.kill();
     let _ = child.wait();
     assert!(
@@ -138,12 +127,6 @@ fn a_program_name_cut_inside_a_character_does_not_hide_the_group_and_the_session
         group.number(),
         Some(pid),
         "the child leads the group of its number"
-    );
-    let own = process_lineage(std::process::id()).expect("reads this process");
-    assert_eq!(
-        session.number(),
-        Some(own.session.expect("the lineage names a session")),
-        "the child is in this process's session"
     );
 }
 
@@ -188,12 +171,8 @@ fn a_group_and_a_session_outside_the_namespace_are_outside_the_namespace() {
         "the kernel's 0 is outside this namespace, not a group and not unreadable"
     );
     assert!(
-        matches!(session_of(1), ProcessSetReading::OutsideNamespace),
-        "the kernel's 0 is outside this namespace, not a session and not unreadable"
-    );
-    assert!(
         matches!(session_by_call(1), ProcessSetReading::OutsideNamespace),
-        "the kernel's 0 is outside this namespace, however it is asked"
+        "the kernel's 0 is outside this namespace, not a session and not unreadable"
     );
     let own = process_group_of(std::process::id())
         .number()

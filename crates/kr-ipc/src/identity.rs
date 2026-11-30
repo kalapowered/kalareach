@@ -515,32 +515,22 @@ pub fn process_group_of(pid: u32) -> ProcessSetReading {
     platform::process_group_of(pid)
 }
 
-/// Reads the session a process is in, as [`process_group_of`] reads its group.
-///
-/// Only Linux and Android name a session in a process's entry and have a caller that reads one;
-/// no other platform has this function, so none can answer that every process is unreadable.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-#[must_use]
-pub fn session_of(pid: u32) -> ProcessSetReading {
-    platform::session_of(pid)
-}
-
 /// Asks the kernel which session a process is in, with `getsid`, which opens no entry of the
 /// process.
 ///
-/// [`session_of`] reads the process's own entry, and a read of an entry is a read about that
-/// process: [`processes_read_during`] counts it. This call reads nothing about the process, since
-/// the kernel answers from its own table. A walk that must not read about a process before it
-/// knows the process is in its tree asks this first, and reads the entry only of a process that
-/// answers with the session it walks. What this costs follows the number of the processes asked
-/// about, one call each, and no entry is opened.
+/// The call costs one system call for each process asked about. It opens no `/proc` entry, so the
+/// count of the entries a thread opened (`processes_read_during`, with the `testing` feature) does
+/// not see it. A walk that must not open the entry of a process before it knows the process is in
+/// its tree asks this first, and opens the entry only of a process that answers with the session
+/// it walks.
 ///
-/// The answers are the three of [`ProcessSetReading`], as [`session_of`] gives them: the kernel's
-/// `0` reads as [`ProcessSetReading::OutsideNamespace`], and a process that is gone, one the kernel
+/// The answers are the three of [`ProcessSetReading`]: a session above `0` reads as
+/// [`ProcessSetReading::Number`], the kernel's `0` (a session outside this process namespace)
+/// reads as [`ProcessSetReading::OutsideNamespace`], and a process that is gone, one the kernel
 /// refuses, a number of `0` (which `getsid` takes to mean the caller) and a number above the range
-/// of a process number read as [`ProcessSetReading::Unreadable`]. The answer is a snapshot, as
-/// [`session_of`]'s is: the process can leave the session, or end and pass its number to another
-/// process, at any time after the call.
+/// of a process number read as [`ProcessSetReading::Unreadable`]. The answer is a snapshot: the
+/// process can leave the session, or end and pass its number to another process, at any time
+/// after the call.
 ///
 /// Only Linux and Android have a caller that asks this, and no other platform has this function.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -1893,11 +1883,6 @@ mod platform {
     /// A process's group from its own `stat` entry.
     pub(super) fn process_group_of(pid: u32) -> ProcessSetReading {
         set_field_of(pid, STAT_PROCESS_GROUP)
-    }
-
-    /// A process's session from its own `stat` entry.
-    pub(super) fn session_of(pid: u32) -> ProcessSetReading {
-        set_field_of(pid, STAT_SESSION)
     }
 
     fn set_field_of(pid: u32, index: usize) -> ProcessSetReading {
