@@ -207,11 +207,19 @@ const COPY_SAVED = 'Offline copy saved. It opens only with the kit.'
 
 /**
  * What the page says of an archive that no host's checkpoint covers yet: a host this device owns
- * has not given one, so the device cannot tell whether the service offers an older backup than that
- * host published.
+ * has not given a checkpoint. The backend counts the hosts that owe one over every owner pairing,
+ * not for the host that produced this archive, so the words join the archive to no particular host.
  */
 export const OWED_WORDS =
-  'This device does not yet hold a backup checkpoint from a host it owns, because the host has not answered, its answer could not be checked or saved, or the host runs a version that cannot answer. It cannot tell whether the service offers an older backup than that host published, and it asks that host again while the host is in contact.'
+  'This device does not yet hold a backup checkpoint from a host it owns, because the host has not answered, its answer could not be checked or saved, or the host runs a version that cannot answer. It asks that host again while the host is in contact. Until a checkpoint arrives, this device cannot tell whether the service offers an older backup of this archive than a host published.'
+
+/**
+ * What the page adds once a copy of an archive is saved while the archive's standing is owed. A
+ * later answer does not change a saved copy, and restoring from it reads no checkpoint of a host,
+ * so the words say only what was not checked.
+ */
+const EXPORT_OWED_WORDS =
+  "This device holds no backup checkpoint from a host it owns for this archive, so it did not check the copy's generation against one."
 
 /**
  * What the list says under an offered archive whose standing is owed, or null when it says
@@ -222,12 +230,24 @@ export function describeStanding(archive: RecoveryArchive): string | null {
 }
 
 /**
+ * What the list says once, above the archives, when every archive it offers is owed: the same
+ * words under each would repeat. Null when it offers none, or when one of them is not owed, and
+ * each owed archive then carries the words itself.
+ */
+export function describeListStanding(archives: readonly RecoveryArchive[]): string | null {
+  const offered = archives.filter((archive) => archive.withheld === null)
+  return offered.length > 0 && offered.every((archive) => describeStanding(archive) !== null)
+    ? OWED_WORDS
+    : null
+}
+
+/**
  * What the page says once an offline copy has been saved. The standing is the one the copy was made
  * with, which the backend read when it made the copy: null is the recovery bundle alone, for which
  * nothing is read, and `none` is a reading that found no standing; neither has anything to say.
  */
 export function describeExportSaved(saved: ExportSaved): string {
-  return saved.pairing === 'owed' ? `${COPY_SAVED} ${OWED_WORDS}` : COPY_SAVED
+  return saved.pairing === 'owed' ? `${COPY_SAVED} ${EXPORT_OWED_WORDS}` : COPY_SAVED
 }
 
 /**
@@ -325,7 +345,7 @@ export function describeRestoreCommand(archive: RecoveryArchive): string | null 
     return null
   }
   const { short } = hostWords(archive.host)
-  return `On a host computer, kr backup restore restores under the recovery bundle's own record only, and it does not use what ${short} reported. It checks the publication's writer and signature, the hashes of the manifest and of every object, and the bundle's record; with --accept-older N it restores that one older generation if the recovery bundle records a checkpoint for the archive, and refuses, saying there is nothing to accept past, if it records none. When you confirm its plan it writes the files, then records the generation it restored in the bundle.`
+  return `On a host computer, kr backup restore restores under the recovery bundle's own record only, and it does not use what ${short} reported. It checks the publication's writer and signature, the hashes of the manifest and of every object, and the bundle's record; with --accept-older N it restores that one older generation if the recovery bundle records a checkpoint for the archive, and refuses, saying there is nothing to accept past, if it records none. When you confirm its plan it writes the files. It then records the generation it restored as the recovery bundle's checkpoint for the archive, unless the bundle already holds a higher one (as after an older generation that you accepted) or the restore read an offline copy, which records nothing; if the checkpoint cannot be saved it says so and leaves the restored files in place.`
 }
 
 /** The summary of the fold that holds the way beneath an archive: it says what the way is for. */

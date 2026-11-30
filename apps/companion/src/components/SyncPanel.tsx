@@ -64,6 +64,7 @@ import {
   describeBlocker,
   describeExportSaved,
   describeHostCover,
+  describeListStanding,
   describeRecovery,
   describeRestoreCommand,
   describeRestored,
@@ -108,28 +109,32 @@ interface Finished {
 
 /**
  * What the list of offline copies says of one archive: its line, a note under an offered archive
- * that no host's checkpoint covers yet, and, when a host's report keeps the archive back, the way
- * that exists beneath it, folded under a summary: the way is a second path that most people never
- * take, and at a large text size it is longer than the line it follows. A host's mark stays in
- * groups on the line. The summary is as high as the row's own button, which is the least that a
- * control of the list may be.
+ * that no host's checkpoint covers yet (unless the list says it once above the archives), and,
+ * when a host's report keeps the archive back, the way that exists beneath it, folded under a
+ * summary: the way is a second path that most people never take, and at a large text size it is
+ * longer than the line it follows. A host's mark stays in groups on the line. The summary is as
+ * high as the row's own button, which is the least that a control of the list may be. The note is
+ * a warning and is as large as the card's other warning.
  */
 function ArchiveWords({
   archive,
-  target
+  target,
+  saidAbove
 }: {
   readonly archive: RecoveryArchive
   readonly target: number
+  /** True when the list says the note once, above the archives. */
+  readonly saidAbove: boolean
 }): ReactElement {
   const way = describeRestoreCommand(archive)
-  const standing = describeStanding(archive)
+  const standing = saidAbove ? null : describeStanding(archive)
   return (
     <>
       <p className="account-lead">
         <WithMark text={describeArchive(archive)} mark={archive.host?.mark ?? null} />
       </p>
       {standing === null ? null : (
-        <p className="small muted" data-testid={`recovery-standing-${archive.archive_id}`}>
+        <p className="account-note" data-testid={`recovery-standing-${archive.archive_id}`}>
           {standing}
         </p>
       )}
@@ -404,6 +409,7 @@ export function SyncPanel({
   if (service === null && serviceProblem === null) return null
 
   const blocker = recovery?.blocker ?? null
+  const listStanding = copies === null ? null : describeListStanding(copies)
   const offersTurnOn =
     recovery !== null &&
     (recovery.state === 'off' || recovery.state === 'unfinished') &&
@@ -994,6 +1000,11 @@ export function SyncPanel({
                   </Button>
                 ) : null}
               </div>
+              {listStanding === null ? null : (
+                <p className="account-note" data-testid="recovery-standing">
+                  {listStanding}
+                </p>
+              )}
               {copies !== null ? (
                 <ul className="device-list" data-testid="recovery-copies">
                   {[null, ...copies].map((archive) => (
@@ -1002,7 +1013,11 @@ export function SyncPanel({
                         {archive === null ? (
                           <p className="account-lead">The recovery bundle alone.</p>
                         ) : (
-                          <ArchiveWords archive={archive} target={target} />
+                          <ArchiveWords
+                            archive={archive}
+                            target={target}
+                            saidAbove={listStanding !== null}
+                          />
                         )}
                       </div>
                       <Button
