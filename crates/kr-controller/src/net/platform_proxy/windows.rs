@@ -216,6 +216,7 @@ fn bytes(key: Option<&Key>, name: &str) -> Result<Setting<Vec<u8>>, ()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::windows_goldens::{self, State};
     use super::super::{Followed, Reason, route_of};
     use super::*;
     use kr_protocol::hostinfo::configuration::NetworkSelection;
@@ -335,8 +336,72 @@ mod tests {
         assert!(matches!(route(&locations), Followed::Direct(..)));
     }
 
-    /// KR-REQ-10.02: a blob in the connection settings is read as bytes, and the build recognises
-    /// no layout of one yet: it never establishes direct, and it leaves what the plain values name.
+    /// Writes every value of a captured state into the scratch key's user settings, each with the
+    /// registry type and the bytes that Windows kept: the values of the settings key itself, and
+    /// those of its `Connections` subkey.
+    fn write_captured(scratch: &Scratch, state: &State) {
+        let user = scratch.key("user");
+        let connections = scratch.key(r"user\Connections");
+        for value in &state.values {
+            let Some((kind, bytes)) = &value.held else {
+                continue;
+            };
+            let key = if value.subkey.is_empty() {
+                &user
+            } else {
+                &connections
+            };
+            key.set_bytes(&value.name, Type::from(*kind), bytes)
+                .expect("sets");
+        }
+    }
+
+    /// KR-REQ-10.02: a key that holds the values of a captured state, with the types and bytes
+    /// Windows kept, reads as the same plain data the fixtures give, and so as the route the state
+    /// names. The blob is read from `Connections\DefaultConnectionSettings`: the manual state with
+    /// `ProxyEnable` removed still gives its proxy, by the blob's manual flag, and the script
+    /// state with `AutoConfigURL` removed is a conflict with the blob's own script address.
+    #[test]
+    fn a_key_holding_a_captured_state_gives_the_route_the_state_names() {
+        for state in windows_goldens::all() {
+            let scratch = Scratch::new();
+            write_captured(&scratch, &state);
+            let locations = scratch.locations();
+            let Raw::Windows(settings) = read(&locations) else {
+                panic!("{}: the key was not read", state.name);
+            };
+            assert!(settings == state.settings(), "{}", state.name);
+            let followed = route(&locations);
+            assert!(state.route.is(&followed), "{}: {followed:?}", state.name);
+        }
+        let states = windows_goldens::all();
+        let manual = &states[0];
+        let scratch = Scratch::new();
+        write_captured(&scratch, manual);
+        scratch
+            .key("user")
+            .remove_value("ProxyEnable")
+            .expect("removes");
+        assert!(matches!(
+            route(&scratch.locations()),
+            Followed::Through(proxy, ..) if proxy.to_string() == "http://127.0.0.1:9/"
+        ));
+        let script = &states[2];
+        let scratch = Scratch::new();
+        write_captured(&scratch, script);
+        scratch
+            .key("user")
+            .remove_value("AutoConfigURL")
+            .expect("removes");
+        assert!(matches!(
+            route(&scratch.locations()),
+            Followed::Closed(closed) if closed.reason == Reason::Conflict
+        ));
+    }
+
+    /// KR-REQ-10.02: a blob in the connection settings is read as bytes. One too short for the
+    /// layout the build holds says nothing: it never establishes direct, and it leaves what the
+    /// plain values name.
     #[test]
     fn the_connection_settings_blob_is_read_and_says_nothing() {
         let scratch = Scratch::new();
