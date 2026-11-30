@@ -1275,8 +1275,9 @@ jobs:
       #   - the worker's `binder`, `channels`, `connectors` and `attention_source` suites;
       #   - the control daemon's library filters `config::`, `bridge::store::`,
       #     `a_create_that_launches_nothing::`, `attention::`, `a_share_that_names_a_current_decision::`,
-      #     `service::a_read_that_meets_a_worker_on_its_way_out::` and `service::net::dispatch::tests::`,
-      #     and its `attention`, `barrier`, `configuration` and `network_host` suites;
+      #     `service::a_read_that_meets_a_worker_on_its_way_out::`, `service::net::dispatch::tests::`
+      #     and `net::platform_proxy::`, and its `attention`, `barrier`, `configuration`,
+      #     `network_host` and `platform_proxy` suites;
       #   - the Windows boundary's cases that need no guest: all of `kr-boundary-windows` as it
       #     builds here, without its `testing` feature;
       #   - the forwarder: all of `kr-hook`.
@@ -1455,7 +1456,9 @@ jobs:
       # attention inbox's transport, the decision a device reads, a read that meets a worker on its
       # way out (`service::a_read_that_meets_a_worker_on_its_way_out`), and the device dispatch
       # (`service::net::dispatch::tests`), whose cases include the ones that replace a daemon while
-      # a scripted worker goes.
+      # a scripted worker goes, and the interpretation of the proxy settings the platform holds
+      # (`net::platform_proxy`), whose cases include the ones that read a scratch key of this
+      # machine's registry.
       # Quoted: a plain YAML scalar cannot end in a colon, and the filters do.
       - name: Test the configuration lock
         if: ${{ !cancelled() && matrix.part == 'first' }}
@@ -1485,12 +1488,17 @@ jobs:
         if: ${{ !cancelled() && matrix.part == 'first' }}
         run: "cargo test --locked -p kr-controller --lib service::net::dispatch::tests::"
 
-      # The daemon's attention inbox, its dispatch barrier, the configuration it applies and the
-      # diagnostics it answers to a device, each with a daemon and a worker of its own whose root
-      # shell is the POSIX shell Git for Windows installs.
+      - name: Test the proxy settings of the platform
+        if: ${{ !cancelled() && matrix.part == 'first' }}
+        run: "cargo test --locked -p kr-controller --lib net::platform_proxy::"
+
+      # The daemon's attention inbox, its dispatch barrier, the configuration it applies, the
+      # diagnostics it answers to a device and the proxy its machine's registry names, each with a
+      # daemon of its own (all but the last with a worker whose root shell is the POSIX shell Git
+      # for Windows installs).
       - name: Test the daemon's attention, barrier, configuration and diagnostics
         if: ${{ !cancelled() && matrix.part == 'first' }}
-        run: cargo test --locked -p kr-controller --test attention --test barrier --test configuration --test network_host
+        run: cargo test --locked -p kr-controller --test attention --test barrier --test configuration --test network_host --test platform_proxy
 
       # The Windows boundary's cases that need no guest, which the compile and lint above only
       # built: the policy, the records, the journal, the pipe's frames and the doctor's grading

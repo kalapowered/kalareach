@@ -16,7 +16,8 @@ the attention inbox's transport :: cargo test --locked -p kr-controller --lib at
 the decision a device reads :: cargo test --locked -p kr-controller --lib a_share_that_names_a_current_decision:: -- --show-output
 a read that meets a worker on its way out :: cargo test --locked -p kr-controller --lib service::a_read_that_meets_a_worker_on_its_way_out:: -- --show-output
 the device dispatch :: cargo test --locked -p kr-controller --lib service::net::dispatch::tests:: -- --show-output
-the daemon's attention, barrier, configuration and diagnostics :: cargo test --locked -p kr-controller --test attention --test barrier --test configuration --test network_host -- --show-output
+the proxy settings of the platform :: cargo test --locked -p kr-controller --lib net::platform_proxy:: -- --show-output
+the daemon's attention, barrier, configuration and diagnostics :: cargo test --locked -p kr-controller --test attention --test barrier --test configuration --test network_host --test platform_proxy -- --show-output
 the Windows boundary's cases that need no guest :: cargo test --locked -p kr-boundary-windows -- --show-output
 the forwarder :: cargo test --locked -p kr-hook -- --show-output
 the launch endpoint, the registration and the credential :: cargo test --locked -p kr-worker --test windows_endpoint -- --show-output
@@ -53,11 +54,11 @@ the plugin host's launcher :: cargo test --locked -p kr-plugin-service --lib lau
 the compile budget's reading of a thread's processor time :: cargo test --locked -p kr-plugin-runtime --test execution kr_req_11_41_the_budget_counts_the_compiling_threads_own_processor_time -- --show-output
 the plugin runtime's library :: cargo test --locked -p kr-plugin-runtime --lib -- --show-output
 the plugin runtime running real components :: cargo test --locked -p kr-plugin-runtime --test execution -- --show-output --skip kr_req_11_41_the_budget_counts_the_compiling_threads_own_processor_time
-the plugin runtime's service over a pipe :: cargo test --locked -p kr-plugin-runtime --test service -- --show-output
 part 2/2
 the control daemon, the worker, the forwarder and the plugin host the suites start, and the release tool whose header a case reads :: cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
 the control daemon the suites start, built with the testing feature :: cargo build --locked -p kr-controller --features testing --bin kr-controller-held
 the description process the update suite assembles into releases :: cargo build --locked -p kr-describe-model --bin kr-describe-inference
+the plugin runtime's service over a pipe :: cargo test --locked -p kr-plugin-runtime --test service -- --show-output
 the control daemon started through the environment's scheduled task :: cargo test --locked -p kr-cli --test startup_windows -- --ignored --skip a_task_the_task_scheduler_does_not_start --show-output
 the attention store :: cargo test --locked -p kr-attention -- --show-output
 the client's stores and their directory flush :: cargo test --locked -p kr-client --lib -- --show-output

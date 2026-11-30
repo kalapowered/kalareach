@@ -692,6 +692,17 @@ name = 'service::net::dispatch::tests::'
 reason = 'on Windows only the cases named `service::net::dispatch::tests::` of this target are qualified'
 
 [[step]]
+id = 'rust-the-proxy-settings-of-the-platform'
+group = 'rust'
+what = 'the proxy settings of the platform'
+platforms = ['windows']
+reading = 'cargo'
+command = ['cargo', 'test', '--locked', '-p', 'kr-controller', '--lib', 'net::platform_proxy::']
+[step.filter]
+name = 'net::platform_proxy::'
+reason = 'on Windows only the cases named `net::platform_proxy::` of this target are qualified'
+
+[[step]]
 id = 'rust-the-daemon-s-attention-barrier-configuration-and'
 group = 'rust'
 what = '''the daemon's attention, barrier, configuration and diagnostics'''
@@ -711,6 +722,8 @@ command = [
     'configuration',
     '--test',
     'network_host',
+    '--test',
+    'platform_proxy',
 ]
 
 [[step]]
