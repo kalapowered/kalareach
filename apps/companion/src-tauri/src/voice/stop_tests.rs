@@ -361,3 +361,40 @@ async fn a_stop_no_connection_took_is_told_as_not_sent_and_one_more_connection_i
         beat.await.expect("the heartbeat's task ends");
     }
 }
+
+/// A stop that goes first on a connection opened for it, because the one the call holds can write
+/// no more, and of which none went there, is told as not sent, and no further connection is asked
+/// for: the one more attempt is kept for a stop that was offered to the connection the call holds.
+#[tokio::test(start_paused = true)]
+async fn a_stop_none_of_which_went_on_the_connection_opened_for_it_is_not_sent_again() {
+    let scene = scene(2);
+    let (first, first_connection) = scene.queued[0].clone();
+    first_connection.script(Method::VoiceControl, [Fate::Park]);
+    let heartbeat = beat(&scene, &first);
+    first_connection
+        .until_started(Method::VoiceControl, 1)
+        .await;
+    scene.held.close();
+
+    let stopped = stop(&scene, Timings::default()).await;
+
+    assert!(
+        matches!(stopped.end, HostEnd::NotTold { .. }),
+        "{:?}",
+        stopped.end
+    );
+    assert!(
+        !stopped.may_have_reached,
+        "none of the stop went on the connection opened for it"
+    );
+    assert_eq!(scene.reach.asked(), 1, "one connection was asked for");
+    assert_eq!(scene.reach.opened(), 1);
+    assert_eq!(scene.reach.left(), 1, "a second connection was not taken");
+    assert_eq!(scene.held.counts(Method::VoiceStop).started, 0);
+    assert_eq!(first_connection.counts(Method::VoiceStop).started, 1);
+    assert_eq!(first_connection.counts(Method::VoiceStop).whole, 0);
+    assert_eq!(scene.queued[1].1.counts(Method::VoiceStop).started, 0);
+
+    first_connection.release_parked();
+    heartbeat.await.expect("the heartbeat's task ends");
+}
