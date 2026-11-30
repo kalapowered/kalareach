@@ -2231,32 +2231,6 @@ fn an_apply_finds_the_data_of_a_repository_inside_its_own_data() {
     );
 }
 
-/// Returns a group this host belongs to that is not the one the named file already has, or why
-/// there is none.
-///
-/// A host that belongs to one group only cannot be asked to move a file between two, and the case
-/// that needs one fails and says so rather than passing without having checked anything.
-#[cfg(unix)]
-fn another_group_of_this_host(path: &Path) -> Result<u32, String> {
-    use std::os::unix::fs::MetadataExt as _;
-
-    let own = std::fs::metadata(path)
-        .map_err(|error| format!("{} could not be described: {error}", path.display()))?
-        .gid();
-    let listed = std::process::Command::new("id")
-        .arg("-G")
-        .output()
-        .map_err(|error| format!("`id -G` could not be run: {error}"))?;
-    if !listed.status.success() {
-        return Err(format!("`id -G` answered {}", listed.status));
-    }
-    String::from_utf8_lossy(&listed.stdout)
-        .split_whitespace()
-        .filter_map(|group| group.parse::<u32>().ok())
-        .find(|group| *group != own)
-        .ok_or_else(|| format!("this account belongs to group {own} and no other"))
-}
-
 /// KR-REQ-14.29: a direct apply carries the group the destination belongs to.
 ///
 /// The group is half of what a list and a mode both speak about: the middle digit of a mode and
@@ -2279,14 +2253,14 @@ fn a_direct_apply_carries_the_group_the_destination_belongs_to() {
 
     let destination = ordinary_repository(fixture.work(), "group-destination");
     let readme_path = destination.join("README.md");
-    let group = another_group_of_this_host(&readme_path).unwrap_or_else(|reason| {
-        panic!("an apply across two groups needs two, so this check cannot run here: {reason}")
-    });
+    // A host that gives no second group stands the case down, with the line that says why; a run
+    // that sets KR_REQUIRE_SECOND_GROUP fails it instead.
+    let Some(group) = kr_ipc::testing::second_group::another_group_where_possible(&destination)
+    else {
+        return;
+    };
     std::os::unix::fs::chown(&readme_path, None, Some(group)).unwrap_or_else(|error| {
-        panic!(
-            "this host may not move a file into its group {group}, so this check cannot run \
-             here: {error}"
-        )
+        panic!("the host gave a probe file group {group} and refuses the destination's file it: {error}")
     });
 
     let workspace = fixture.workspace("group-destination");
