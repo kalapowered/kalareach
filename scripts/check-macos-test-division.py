@@ -470,8 +470,9 @@ def features():
     return 1 if failed else 0
 
 
-def fixture(first, second, extra=(), raw=""):
-    """A workflow with a `macos` job whose two legs name these packages, and a job before and after it."""
+def fixture(first, second, third, extra=(), raw=""):
+    """A workflow with a `macos` job whose three legs name these packages (a leg given as `None` is
+    left out), and a job before and after it."""
 
     def entry(part, names):
         words = " ".join(f"-p {name}" for name in names)
@@ -498,6 +499,7 @@ def fixture(first, second, extra=(), raw=""):
         "        include:\n"
         + (entry("tests-1", first) if first is not None else "")
         + (entry("tests-2", second) if second is not None else "")
+        + (entry("tests-3", third) if third is not None else "")
         + "".join(entry(part, names) for part, names in extra)
         + raw
         + "          - name: macos-demonstrations\n"
@@ -510,128 +512,203 @@ def fixture(first, second, extra=(), raw=""):
 def self_test():
     members = ["alpha", "beta", "gamma", "delta", LEFT_OUT]
     cases = [
-        ("the division that holds", fixture(["alpha", "beta"], ["gamma", "delta"]), []),
         (
-            "a member left out",
-            fixture(["alpha"], ["gamma", "delta"]),
-            ["beta is in no leg"],
+            "the division that holds",
+            fixture(["alpha"], ["beta"], ["gamma", "delta"]),
+            [],
         ),
         (
-            "a member in both lists",
-            fixture(["alpha", "beta"], ["beta", "gamma", "delta"]),
-            ["beta is in both legs"],
+            "a member left out of the last leg's list",
+            fixture(["alpha"], ["beta"], ["gamma"]),
+            ["delta is in no leg"],
         ),
         (
-            "a member twice in one list",
-            fixture(["alpha", "beta", "alpha"], ["gamma", "delta"]),
+            "a member left out of every list",
+            fixture(["alpha"], ["beta"], ["delta"]),
+            ["gamma is in no leg"],
+        ),
+        (
+            "a member in the lists of the first and second legs",
+            fixture(["alpha", "beta"], ["beta"], ["gamma", "delta"]),
+            ["beta is in tests-1 and tests-2"],
+        ),
+        (
+            "a member in the lists of the second and third legs",
+            fixture(["alpha"], ["beta", "gamma"], ["gamma", "delta"]),
+            ["gamma is in tests-2 and tests-3"],
+        ),
+        (
+            "a member in the lists of the first and third legs",
+            fixture(["alpha", "delta"], ["beta"], ["gamma", "delta"]),
+            ["delta is in tests-1 and tests-3"],
+        ),
+        (
+            "a member in the lists of all three legs",
+            fixture(["alpha"], ["alpha", "beta"], ["alpha", "gamma", "delta"]),
+            [
+                "alpha is in tests-1 and tests-2",
+                "alpha is in tests-1 and tests-3",
+                "alpha is in tests-2 and tests-3",
+            ],
+        ),
+        (
+            "a member twice in the first leg's list",
+            fixture(["alpha", "alpha"], ["beta"], ["gamma", "delta"]),
             ["tests-1: alpha is named more than once"],
         ),
         (
-            "a name that is no member",
-            fixture(["alpha", "beta", "epsilon"], ["gamma", "delta"]),
+            "a member twice in the third leg's list",
+            fixture(["alpha"], ["beta"], ["gamma", "delta", "gamma"]),
+            ["tests-3: gamma is named more than once"],
+        ),
+        (
+            "a name that is no member, in the first leg",
+            fixture(["alpha", "epsilon"], ["beta"], ["gamma", "delta"]),
             ["tests-1: epsilon is not a package of the workspace"],
         ),
         (
-            "the left-out package named",
-            fixture(["alpha", "beta"], ["gamma", "delta", LEFT_OUT]),
+            "a name that is no member, in the third leg",
+            fixture(["alpha"], ["beta"], ["gamma", "delta", "epsilon"]),
+            ["tests-3: epsilon is not a package of the workspace"],
+        ),
+        (
+            "the left-out package named in the second leg",
+            fixture(["alpha"], ["beta", LEFT_OUT], ["gamma", "delta"]),
             [f"tests-2: {LEFT_OUT} is named"],
         ),
         (
-            "a word that is no package",
-            fixture(["alpha", "beta"], ["gamma", "delta"]).replace(
-                "-p gamma", "--exclude gamma"
-            ),
-            ["tests-2: `--exclude` is not", "gamma is in no leg"],
+            "the left-out package named in the third leg",
+            fixture(["alpha"], ["beta"], ["gamma", "delta", LEFT_OUT]),
+            [f"tests-3: {LEFT_OUT} is named"],
         ),
         (
-            "a leg that is missing",
-            fixture(["alpha", "beta", "gamma", "delta"], None),
+            "a word that is no package, in the third leg",
+            fixture(["alpha"], ["beta"], ["gamma", "delta"]).replace(
+                "-p gamma", "--exclude gamma"
+            ),
+            ["tests-3: `--exclude` is not", "gamma is in no leg"],
+        ),
+        (
+            "the second leg missing",
+            fixture(["alpha", "beta"], None, ["gamma", "delta"]),
             ["has no tests-2 leg"],
         ),
         (
-            "a leg twice in the matrix",
-            fixture(["alpha", "beta"], ["gamma", "delta"], [("tests-1", ["alpha"])]),
+            "the third leg missing",
+            fixture(["alpha"], ["beta"], None),
+            ["has no tests-3 leg"],
+        ),
+        (
+            "the first leg twice in the matrix",
+            fixture(["alpha"], ["beta"], ["gamma", "delta"], [("tests-1", ["alpha"])]),
             ["the tests-1 leg 2 times"],
         ),
         (
-            "an extra test leg that would run packages again",
-            fixture(["alpha", "beta"], ["gamma", "delta"], [("tests-3", ["alpha"])]),
-            ["a test leg tests-3"],
+            "the third leg twice in the matrix",
+            fixture(["alpha"], ["beta"], ["gamma", "delta"], [("tests-3", ["alpha"])]),
+            ["the tests-3 leg 2 times"],
         ),
         (
-            "an extra test leg in single quotes, which GitHub reads as the same name",
-            fixture(["alpha", "beta"], ["gamma", "delta"], [("'tests-3'", ["alpha"])]),
-            ["a test leg tests-3"],
+            "a fourth test leg that would run packages again",
+            fixture(["alpha"], ["beta"], ["gamma", "delta"], [("tests-4", ["alpha"])]),
+            ["a test leg tests-4"],
         ),
         (
-            "an extra test leg in double quotes",
-            fixture(["alpha", "beta"], ["gamma", "delta"], [('"tests-3"', ["alpha"])]),
-            ["a test leg tests-3"],
+            "a fourth test leg in single quotes, which GitHub reads as the same name",
+            fixture(["alpha"], ["beta"], ["gamma", "delta"], [("'tests-4'", ["alpha"])]),
+            ["a test leg tests-4"],
         ),
         (
-            "an extra test leg whose name differs only in case, which `startsWith` ignores",
-            fixture(["alpha", "beta"], ["gamma", "delta"], [("Tests-3", ["alpha"])]),
-            ["a test leg tests-3"],
+            "a fourth test leg in double quotes",
+            fixture(["alpha"], ["beta"], ["gamma", "delta"], [('"tests-4"', ["alpha"])]),
+            ["a test leg tests-4"],
         ),
         (
-            "an extra test leg with a comment after its name",
-            fixture(["alpha", "beta"], ["gamma", "delta"], [("tests-3 # more", ["alpha"])]),
-            ["a test leg tests-3"],
+            "a fourth test leg whose name differs only in case, which `startsWith` ignores",
+            fixture(["alpha"], ["beta"], ["gamma", "delta"], [("Tests-4", ["alpha"])]),
+            ["a test leg tests-4"],
+        ),
+        (
+            "a fourth test leg with a comment after its name",
+            fixture(["alpha"], ["beta"], ["gamma", "delta"], [("tests-4 # more", ["alpha"])]),
+            ["a test leg tests-4"],
         ),
         (
             "a second tests-1 in quotes",
-            fixture(["alpha", "beta"], ["gamma", "delta"], [("'tests-1'", ["alpha"])]),
+            fixture(["alpha"], ["beta"], ["gamma", "delta"], [("'tests-1'", ["alpha"])]),
             ["the tests-1 leg 2 times"],
         ),
         (
             "a second tests-1 that differs in case",
-            fixture(["alpha", "beta"], ["gamma", "delta"], [("Tests-1", ["alpha"])]),
+            fixture(["alpha"], ["beta"], ["gamma", "delta"], [("Tests-1", ["alpha"])]),
             ["the tests-1 leg 2 times"],
+        ),
+        (
+            "a second tests-3 in quotes",
+            fixture(["alpha"], ["beta"], ["gamma", "delta"], [("'tests-3'", ["alpha"])]),
+            ["the tests-3 leg 2 times"],
+        ),
+        (
+            "a second tests-3 that differs in case",
+            fixture(["alpha"], ["beta"], ["gamma", "delta"], [("Tests-3", ["alpha"])]),
+            ["the tests-3 leg 2 times"],
         ),
         (
             "a leg written as a flow mapping, which the check does not read",
             fixture(
-                ["alpha", "beta"],
+                ["alpha"],
+                ["beta"],
                 ["gamma", "delta"],
-                raw="          - {name: macos-tests-3, part: tests-3, packages: -p alpha}\n",
+                raw="          - {name: macos-tests-4, part: tests-4, packages: -p alpha}\n",
             ),
             ["a form the check does not read"],
         ),
         (
             "a part that is an expression, which the check does not read",
             fixture(
-                ["alpha", "beta"],
+                ["alpha"],
+                ["beta"],
                 ["gamma", "delta"],
                 raw="          - name: x\n            part: ${{ inputs.part }}\n",
             ),
             ["a form the check does not read"],
         ),
         (
-            "an empty list, which `cargo test` takes as every member",
-            fixture([], ["alpha", "beta", "gamma", "delta"]),
+            "an empty first list, which `cargo test` takes as every member",
+            fixture([], ["beta"], ["alpha", "gamma", "delta"]),
             ["tests-1 names no package"],
         ),
+        (
+            "an empty second list",
+            fixture(["alpha"], [], ["beta", "gamma", "delta"]),
+            ["tests-2 names no package"],
+        ),
+        (
+            "an empty third list",
+            fixture(["alpha"], ["beta", "gamma", "delta"], []),
+            ["tests-3 names no package"],
+        ),
     ]
-    # An extra test leg, with the packages of tests-2, whose `part` key is spelled so that YAML reads
-    # it as `part` and a plain-text reader does not. The fault must name the line.
+    # A fourth test leg, with the packages of the third, whose `part` key is spelled so that YAML
+    # reads it as `part` and a plain-text reader does not. The fault must name the line.
     for spelling, key in [
-        ("in single quotes", "'part': tests-3"),
-        ("in double quotes", '"part": tests-3'),
-        ("with a space before the colon", "part : tests-3"),
-        ("in capitals, which GitHub reads as the same property", "Part: tests-3"),
-        ("as a complex key", "? part\n            : tests-3"),
-        ("in double quotes with an escape, which YAML reads as `part`", '"p\\u0061rt": tests-3'),
+        ("in single quotes", "'part': tests-4"),
+        ("in double quotes", '"part": tests-4'),
+        ("with a space before the colon", "part : tests-4"),
+        ("in capitals, which GitHub reads as the same property", "Part: tests-4"),
+        ("as a complex key", "? part\n            : tests-4"),
+        ("in double quotes with an escape, which YAML reads as `part`", '"p\\u0061rt": tests-4'),
     ]:
         leg = (
-            "          - name: macos-tests-3\n"
+            "          - name: macos-tests-4\n"
             f"            {key}\n"
             "            packages: >-\n"
             "              -p gamma -p delta\n"
         )
         cases.append(
             (
-                f"an extra test leg whose key is spelled {spelling}",
-                fixture(["alpha", "beta"], ["gamma", "delta"], raw=leg),
+                f"a fourth test leg whose key is spelled {spelling}",
+                fixture(["alpha"], ["beta"], ["gamma", "delta"], raw=leg),
                 ["a form the check does not read", key.splitlines()[0]],
             )
         )
@@ -660,6 +737,7 @@ def self_test():
         ("it is refused when no reason names it", unlisted(found, "tests-1", {}) == [("alpha", "tests-1", "less", "testing")]),
         ("it is accepted when its feature is named for the leg", unlisted(found, "tests-1", {("alpha", "tests-1", "less", "testing"): "x"}) == []),
         ("it is refused for another leg", unlisted(found, "tests-2", {("alpha", "tests-1", "less", "testing"): "x"}) == [("alpha", "tests-2", "less", "testing")]),
+        ("it is refused for the third leg", unlisted(found, "tests-3", {("alpha", "tests-1", "less", "testing"): "x"}) == [("alpha", "tests-3", "less", "testing")]),
         ("a package only the whole run has is no difference", feature_differences(whole, {}) == []),
         (
             "a new feature of a package that is named for another feature is refused",

@@ -684,7 +684,7 @@ const CLASSES: [ClassOfTest; 10] = [
         job_when: Some("github.event_name != 'workflow_dispatch' || inputs.macos"),
         // The step's command line to the `--` that ends the cargo flags, so that the step that runs
         // each leg's packages holds the class and not a step that starts with the same words. The
-        // packages are the matrix entry's, and `scripts/check-macos-test-division.py` holds the two
+        // packages are the matrix entry's, and `scripts/check-macos-test-division.py` holds the three
         // legs' lists to the workspace's members less one.
         tool: "cargo test --locked ${{ matrix.packages }} --no-fail-fast --",
         when: Some("${{ !cancelled() && startsWith(matrix.part, 'tests') }}"),
@@ -699,7 +699,7 @@ const CLASSES: [ClassOfTest; 10] = [
 /// emulator for the Android phone, the Tauri desktop application's native backend on Linux and
 /// macOS, its release build and its window on Windows, the real-worker host suite on a native
 /// Windows machine, and the workspace's tests on a hosted Linux and macOS machine (the macOS job
-/// divides the workspace's packages between two legs, leaving out one, and skips named cases). A step whose condition is never true, or true on
+/// divides the workspace's packages between three legs, leaving out one, and skips named cases). A step whose condition is never true, or true on
 /// one kind of runner when its class names both, or whose leg is gone from the matrix, runs on no
 /// runner and fails the case. The Windows job runs many more test steps than the two this case
 /// holds. The conformance document's table names the same jobs. Physical devices are the person's
@@ -795,12 +795,12 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
         }
     }
 
-    // The macOS job's two test legs hold the workspace's packages once between them: both legs are
-    // in the matrix, and the checks of the division run in one step, not disabled, under the Test
-    // step's own condition and before the Test step, so that removing a leg or the checks cannot
-    // leave packages that run in no leg and still pass.
+    // The macOS job's three test legs hold the workspace's packages once between them: all three
+    // legs are in the matrix, and the checks of the division run in one step, not disabled, under
+    // the Test step's own condition and before the Test step, so that removing a leg or the checks
+    // cannot leave packages that run in no leg and still pass.
     let macos = job(&workflow, "macos");
-    for leg in ["tests-1", "tests-2"] {
+    for leg in ["tests-1", "tests-2", "tests-3"] {
         assert!(
             legs(&macos).iter().any(|part| part == leg),
             "the macos job's matrix has no {leg} leg"
@@ -840,21 +840,36 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
     for (leg, programs) in [
         (
             "tests-1",
-            [
+            &[
                 "--bin kr-worker ",
                 "--bin kr-plugin-host ",
                 "--bin codex-stand-in ",
                 "--bin codex-stand-in-newer ",
-            ],
+            ][..],
         ),
         (
             "tests-2",
-            [
+            &[
                 "--bin kr-controller ",
                 "--bin kr-controller-held ",
                 "--bin kr-stub-inference ",
                 "--bin kr-hook ",
-            ],
+            ][..],
+        ),
+        // The third leg's packages come from both of the others, so it builds the programs of both.
+        (
+            "tests-3",
+            &[
+                "--bin kr-worker ",
+                "--bin kr-plugin-host ",
+                "--bin codex-stand-in ",
+                "--bin codex-stand-in-newer ",
+                "--bin kr-controller ",
+                "--bin kr-controller-held ",
+                "--bin kr-stub-inference ",
+                "--bin kr-hook ",
+                "--bin kr-manager-stand-in ",
+            ][..],
         ),
     ] {
         let build = "cargo build --locked --workspace --exclude kr-sync-integration --examples";
