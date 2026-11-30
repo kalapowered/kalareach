@@ -596,12 +596,22 @@ const fn first_of(state: u32) -> Option<MouseButton> {
 pub const HELD_PREFIX_WAIT: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// What [`SgrMouseFilter`] makes of the text a console spelled.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Part {
     /// Text to hand on to the application as it is.
     Text(Vec<u8>),
     /// A mouse report the console spelled, as the event it tells of.
     Report(MouseEvent),
+}
+
+impl std::fmt::Debug for Part {
+    /// Which part it is and how much text it holds, never the text: it is text that arrived.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(text) => formatter.debug_tuple("Text").field(&text.len()).finish(),
+            Self::Report(event) => formatter.debug_tuple("Report").field(event).finish(),
+        }
+    }
 }
 
 /// What the bytes held so far are.
@@ -637,10 +647,21 @@ const REPORT_DIGITS: [u32; 3] = [3, 5, 5];
 /// called because nothing more came. A report is at most 19 bytes, so that is all that is ever
 /// held. Between the opening and the closing marker of a bracketed paste nothing is a report, so
 /// that a pasted text that holds one reaches the application as the text it is.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SgrMouseFilter {
     held: Vec<u8>,
     pasting: bool,
+}
+
+impl std::fmt::Debug for SgrMouseFilter {
+    /// How much it holds and whether a paste is open, never the bytes held: it is text that arrived.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SgrMouseFilter")
+            .field("held", &self.held.len())
+            .field("pasting", &self.pasting)
+            .finish()
+    }
 }
 
 impl SgrMouseFilter {
