@@ -3,10 +3,12 @@ version: 1.63.0
 node: v22.23.2
 date: 2026-11-30
 env: PLAYWRIGHT_JSON_OUTPUT_FILE is the report's own file
-command outcomes-merged: node node_modules/@playwright/test/cli.js test --config ../playwright.config.js --reporter=json, run in ${ROOT}/outcomes/e2e
-command outcomes-split: node node_modules/@playwright/test/cli.js test --config outcomes/playwright.config.js --reporter=json, run in ${ROOT}
-command stopped: node node_modules/@playwright/test/cli.js test --reporter=json, run in ${ROOT}/stopped
-command broken: node node_modules/@playwright/test/cli.js test --reporter=json, run in ${ROOT}/broken
-command empty: node node_modules/@playwright/test/cli.js test --reporter=json --pass-with-no-tests, run in ${ROOT}/empty
-sources: ../playwright-sources/{outcomes,stopped,broken}, copied into ${ROOT} unchanged; empty holds a configuration with `testDir: './e2e'` and no test file
+command outcomes-merged: node ${ROOT}/node_modules/@playwright/test/cli.js test --config ../playwright.config.js --reporter=json, run in ${ROOT}/outcomes/e2e
+command outcomes-split: node ${ROOT}/node_modules/@playwright/test/cli.js test --config outcomes/playwright.config.js --reporter=json, run in ${ROOT}
+command stopped: node ${ROOT}/node_modules/@playwright/test/cli.js test --reporter=json, run in ${ROOT}/stopped
+command broken: node ${ROOT}/node_modules/@playwright/test/cli.js test --reporter=json, run in ${ROOT}/broken
+command empty: node ${ROOT}/node_modules/@playwright/test/cli.js test --reporter=json --pass-with-no-tests, run in ${ROOT}/empty
+command timedout: node ${ROOT}/node_modules/@playwright/test/cli.js test --reporter=json, run in ${ROOT}/timedout
+command limited: node ${ROOT}/node_modules/@playwright/test/cli.js test --reporter=json --max-failures=1, run in ${ROOT}/limited
+sources: ../playwright-sources/{outcomes,stopped,broken,timedout,limited}, copied into ${ROOT} unchanged; empty holds a configuration with `testDir: './e2e'` and no test file
 edits: the capture root is written as ${ROOT}; an error keeps the first line of its message and loses its stack and its source snippet; the first word of the configuration's argv is written node
