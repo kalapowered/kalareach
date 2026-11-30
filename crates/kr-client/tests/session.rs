@@ -1161,11 +1161,22 @@ struct StalledHost {
 impl StalledHost {
     /// A host that reads nothing until `reads_to_the_end`.
     async fn start(first: u8, second: u8, later: u8) -> Self {
+        Self::start_saying(first, second, later, None).await
+    }
+
+    /// A host that reads nothing until `reads_to_the_end`, and writes to the client the frames
+    /// that arrive on `says`, which it does whether or not it reads.
+    async fn start_saying(
+        first: u8,
+        second: u8,
+        later: u8,
+        says: Option<tokio::sync::mpsc::Receiver<ControlFrame>>,
+    ) -> Self {
         let host = side(1, true).await;
         let client = side(2, false).await;
         let script = Arc::new(HostScript::default());
         script.unread.store(true, Ordering::Release);
-        let serving = spawn_host(&host, client.record, Arc::clone(&script), None);
+        let serving = spawn_host(&host, client.record, Arc::clone(&script), says);
         let session = connect(&client, &host).await;
         let first = padded_request(&session, first, 900_000).await;
         let second = padded_request(&session, second, 900_000).await;
@@ -1416,6 +1427,79 @@ async fn a_bounded_send_that_waits_behind_a_cut_frame_is_withheld_with_none_of_i
             .iter()
             .all(|action| action.action_id != stalled.later.action_id()),
         "a frame that was withheld is on the book"
+    );
+
+    stalled.reads_to_the_end().await;
+    let read = stalled.read_by_the_host().await;
+    assert!(
+        read.iter()
+            .all(|action| *action != stalled.second.action_id()
+                && *action != stalled.later.action_id()),
+        "the host read a request that was cut or withheld: {read:?}"
+    );
+    session.close();
+    stalled.serving.abort();
+}
+
+/// A bounded send that waits for the writer behind a frame that is then cut meets a writer that
+/// takes nothing. When the host has refused the connection in the meantime, that is not a plain
+/// withholding: the send is answered with the host's refusal, which the caller reads as the
+/// connection's, and not as `Withheld`, so that nobody sends the frame again on a refused
+/// connection. The host acts on none of the frames.
+#[tokio::test]
+async fn a_bounded_send_that_takes_nothing_after_the_host_refused_the_connection_is_answered_with_the_refusal()
+ {
+    let (says, pushes) = tokio::sync::mpsc::channel(1);
+    let stalled = StalledHost::start_saying(0x97, 0x98, 0x99, Some(pushes)).await;
+    let session = &stalled.session;
+
+    let mut cut = Box::pin(session.send(&stalled.second));
+    assert!(
+        poll_once(cut.as_mut()).is_pending(),
+        "the second frame went whole to a host that reads nothing, so the premise of the case is not made"
+    );
+    let always = || true;
+    let mut waiting = Box::pin(session.send_before(
+        &stalled.later,
+        tokio::time::Instant::now() + Duration::from_secs(3600),
+        &always,
+    ));
+    assert!(
+        poll_once(waiting.as_mut()).is_pending(),
+        "the bounded send did not wait for the writer that the second frame holds"
+    );
+    // The host refuses the connection while the send waits, with the answer that names no request.
+    says.send(ControlFrame::Response(Response {
+        request_id: kr_protocol::ids::RequestId::new(0),
+        outcome: Outcome::Error(ProtocolError::new(
+            ErrorCode::PermissionDenied,
+            "this connection is refused",
+        )),
+    }))
+    .await
+    .expect("the host takes the refusal to say");
+    bounded_send(
+        "the session did not record the host's refusal of the connection",
+        session.closed(),
+    )
+    .await;
+    assert!(
+        session
+            .connection_refusal()
+            .is_some_and(|refusal| refusal.code == ErrorCode::PermissionDenied),
+        "the session recorded no refusal of the connection"
+    );
+    // The caller of the second frame stops waiting, which cuts it and frees the writer: the
+    // bounded send meets a writer in the middle of a frame.
+    drop(cut);
+    let answered = poll_once(waiting.as_mut());
+    assert!(
+        matches!(
+            &answered,
+            std::task::Poll::Ready(Err(ClientError::Host(refusal)))
+                if refusal.code == ErrorCode::PermissionDenied
+        ),
+        "a frame that met a writer that takes nothing, after the host refused the connection, was not answered with the refusal: {answered:?}"
     );
 
     stalled.reads_to_the_end().await;

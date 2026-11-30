@@ -862,6 +862,54 @@ mod tests {
         assert!(unbounded.is_err(), "{unbounded:?}");
     }
 
+    /// A bounded write to a connection that has ended before the half was taken sends nothing, and
+    /// says so, as it does when the half is already gone from its slot: no byte of the frame went
+    /// in either state. The unbounded write of the same frame fails with the connection's end.
+    #[tokio::test]
+    async fn a_bounded_write_to_an_ended_connection_sends_nothing() {
+        let frame = request(1, 16);
+        let not_after = || Instant::now() + Duration::from_secs(60);
+
+        // The connection has been closed.
+        let (closed, _peer_reader, _peer_writer, _tree) = over_a_raw_connection().await;
+        closed.close();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(8),
+            closed.send_before(&frame, not_after(), &|| true),
+        )
+        .await
+        .expect("[wait] the write ended");
+        assert!(
+            matches!(outcome, Ok(SendOutcome::NoneWent)),
+            "a write to a closed connection did not say that it sent nothing: {outcome:?}"
+        );
+        let unbounded = closed.send(&frame).await;
+        assert!(
+            matches!(unbounded, Err(ClientError::ConnectionEnded)),
+            "{unbounded:?}"
+        );
+
+        // The writing half has gone from its slot while the connection is not closed, as it has
+        // once a write found the peer gone.
+        let (emptied, _peer_reader, _peer_writer, _tree) = over_a_raw_connection().await;
+        emptied.writer.lock().await.take();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(8),
+            emptied.send_before(&frame, not_after(), &|| true),
+        )
+        .await
+        .expect("[wait] the write ended");
+        assert!(
+            matches!(outcome, Ok(SendOutcome::NoneWent)),
+            "a write with no half to write to did not say that it sent nothing: {outcome:?}"
+        );
+        let unbounded = emptied.send(&frame).await;
+        assert!(
+            matches!(unbounded, Err(ClientError::ConnectionEnded)),
+            "{unbounded:?}"
+        );
+    }
+
     /// The case that needs a socket which takes part of a frame of 900,000 bytes from a peer that
     /// reads nothing. A Unix socket does. A Windows named pipe does not: its write takes the whole
     /// slice it is offered, and the unbounded write that a send without a limit makes offers the

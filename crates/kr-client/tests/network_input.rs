@@ -3020,6 +3020,16 @@ mod local {
             .expect("composed")
     }
 
+    /// Whether the session's book holds the action that `request_of` made with `number`.
+    async fn book_holds(session: &Session, number: u8) -> bool {
+        let action = kr_protocol::ids::ActionId::new(Uuid::from_bytes([number; 16]));
+        session
+            .submitted_actions()
+            .await
+            .iter()
+            .any(|held| held.action_id == action)
+    }
+
     /// Queues a real request behind the lane's typing.
     async fn queue_request(
         lane: &InputLane,
@@ -3687,6 +3697,10 @@ mod local {
             matches!(told, Err(ClientError::ConnectionEnded)),
             "a request cut off with the connection is told that the connection ended: {told:?}"
         );
+        assert!(
+            !book_holds(&session, 1).await,
+            "the request that was cut off is on the book"
+        );
         let ended = event_soon(&mut events).await;
         assert!(
             matches!(
@@ -3725,6 +3739,10 @@ mod local {
         assert!(
             matches!(told, Err(ClientError::ConnectionEnded)),
             "a request cut off with the connection is told that the connection ended: {told:?}"
+        );
+        assert!(
+            !book_holds(&session, 1).await,
+            "the request that was cut off is on the book"
         );
         let ends = ends_of(&mut events).await;
         assert_eq!(
