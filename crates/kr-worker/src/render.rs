@@ -1976,6 +1976,46 @@ mod tests {
         assert_eq!(written_after([false, false]), (None, resets_then(None)));
     }
 
+    /// KR-REQ-08.56: a restoration of a session whose application never touched auto repeat (DEC
+    /// mode 8) writes it set and never reset.
+    ///
+    /// A Windows console that is written `CSI ? 8 l` hands the reader of its input only the escape and
+    /// the final byte of a paste's markers and of a mouse report, so the reset must not be the
+    /// session's start. An application's own reset is still restored as it asked.
+    #[test]
+    fn a_restoration_of_a_session_that_never_touched_auto_repeat_writes_it_set() {
+        let restored = |application: &[u8]| {
+            let mut engine = kr_term::engine::Engine::new(kr_term::engine::EngineConfig {
+                size: kr_term::budget::GridSize { cols: 80, rows: 24 },
+                ..kr_term::engine::EngineConfig::DEFAULT
+            })
+            .expect("an engine of the profile");
+            let _ = engine.feed(application, 0);
+            let (snapshot, _) = engine.snapshot(viewport(24, 80), 0);
+            let rendered = render(
+                &kr_term::snapshot::restoration_operations(&snapshot),
+                viewport(24, 80),
+                Keyboard::Install,
+                Scope::WholeScreen,
+            );
+            dec_switches(&rendered.bytes)
+                .into_iter()
+                .filter(|(_, mode, _)| *mode == 8)
+                .map(|(_, _, set)| set)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            restored(b"hello\r\n"),
+            vec![true],
+            "a fresh session is restored with auto repeat set, once and never reset"
+        );
+        assert_eq!(
+            restored(b"\x1b[?8l"),
+            vec![false],
+            "an application's own reset is restored as it asked"
+        );
+    }
+
     /// KR-REQ-01.11: a restoration asks a terminal of the profile for nothing it has no class for.
     ///
     /// The mouse modes are written as resets and a set whatever the screen holds, and a mode the

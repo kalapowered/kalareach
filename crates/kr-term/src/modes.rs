@@ -144,12 +144,14 @@ impl ModeState {
     /// The state a fresh session starts in.
     ///
     /// DEC modes 7 (autowrap), 12 (cursor blink) and 25 (cursor visible) start set, matching the
-    /// pinned terminfo entry; everything else starts reset.
+    /// pinned terminfo entry; so does mode 8 (auto repeat), which every terminal starts in. A session
+    /// that started with it reset would have a restoration write `CSI ? 8 l` to a terminal whose
+    /// application never asked for it. Everything else starts reset.
     #[must_use]
     pub fn new() -> Self {
         let mut dec = BTreeMap::new();
         for mode in TRACKED_DEC_MODES {
-            dec.insert(*mode, matches!(mode, 7 | 12 | 25));
+            dec.insert(*mode, matches!(mode, 7 | 8 | 12 | 25));
         }
         for mode in ALTERNATE_BUFFER_MODES {
             dec.insert(*mode, false);
