@@ -171,8 +171,9 @@ pub(super) fn interpret(settings: &WindowsSettings) -> Followed {
 ///
 /// The plain values decide what is set. A recognised blob may add a manual or script reading and
 /// never removes one: where its flags and the plain values disagree, or its own strings differ from
-/// the plain values', the settings disagree and the route closes. An absent blob leaves the plain
-/// values to decide, and naming nothing is direct. An unrecognised blob leaves them to decide when
+/// the plain values', the settings disagree and the route closes. A manual proxy that is switched
+/// on and names no server is unreadable beside any blob. An absent blob leaves the plain values to
+/// decide, and naming nothing is direct. An unrecognised blob leaves them to decide when
 /// they name a proxy or a script, and when they name nothing the host cannot tell, so the route
 /// closes: such a blob never establishes direct.
 fn interpret_with(settings: &WindowsSettings, layouts: &[BlobLayout]) -> Followed {
@@ -231,6 +232,11 @@ fn interpret_with(settings: &WindowsSettings, layouts: &[BlobLayout]) -> Followe
             }
             if blob.manual {
                 return through_server(server, notes, from);
+            }
+            // The record only adds readings: a manual proxy that is switched on and names no server
+            // is unreadable beside it as it is without it, never direct.
+            if enabled && is_blank(server) {
+                return closed(Reason::Unreadable);
             }
             Followed::Direct(notes, from)
         }
@@ -644,6 +650,33 @@ mod tests {
             }),
             "http://proxy.example.com:8080/"
         );
+    }
+
+    /// KR-REQ-10.02: a manual proxy that is switched on and names no server is unreadable, and the
+    /// connection record, which only adds readings, does not turn that into direct: beside each
+    /// captured state whose manual flag is off, `ProxyEnable` on with the server absent, empty or
+    /// blank closes the route as unreadable.
+    #[test]
+    fn a_manual_proxy_switched_on_with_no_server_is_unreadable_whatever_the_record_says() {
+        for name in ["none", "manual-off-after-on", "pac-off-after-on"] {
+            for (what, server) in [
+                ("absent", Setting::Absent),
+                ("empty", set("")),
+                ("blank", set("  ")),
+            ] {
+                let mut settings = captured(name).settings();
+                settings.proxy_enable = Setting::Set(1);
+                settings.proxy_server = server;
+                let followed = route(settings);
+                assert!(
+                    matches!(
+                        &followed,
+                        Followed::Closed(closed) if closed.reason == Reason::Unreadable
+                    ),
+                    "{name} with ProxyEnable on and the server {what}: {followed:?}"
+                );
+            }
+        }
     }
 
     /// KR-REQ-10.02: a script address is set whatever else is, and an empty one is not.
