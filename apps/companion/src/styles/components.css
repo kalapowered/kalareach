@@ -526,9 +526,13 @@ main .sheet * {
   flex-wrap: wrap;
 }
 
+/* A filter's label stays on one line while it fits the row. At a large text size on a narrow window
+   the longest label is wider than the row, and it wraps inside its own box, so the row never widens
+   the page. */
 .filter {
   min-height: max(33px, var(--target));
   min-width: max(33px, var(--target));
+  max-inline-size: 100%;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -538,7 +542,8 @@ main .sheet * {
   background: transparent;
   color: var(--muted);
   font-size: 0.75rem;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  text-align: start;
   transition:
     background-color var(--state) ease,
     color var(--state) ease,
