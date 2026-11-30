@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 """Holds the macOS test legs of the landing workflow to the workspace.
 
-The `macos` job of `.github/workflows/core-ci.yml` runs the workspace's tests in two legs, each on a
-runner of its own, and each leg's matrix entry names the packages it tests in a `packages` value of
-`-p <package>` words. Every test the workspace has must run in exactly one leg, once: this reads the
-two lists from the workflow, asks Cargo for the workspace's members, and fails when
+The `macos` job of `.github/workflows/core-ci.yml` runs the workspace's tests in three legs, each on
+a runner of its own, and each leg's matrix entry names the packages it tests in a `packages` value
+of `-p <package>` words. Every test the workspace has must run in exactly one leg, once: this reads
+the three lists from the workflow, asks Cargo for the workspace's members, and fails when
 
-  * a member is in neither list, so its tests would run in no leg,
-  * a member is in both lists, or twice in one, so its tests would run twice,
+  * a member is in no list, so its tests would run in no leg,
+  * a member is in two lists, or twice in one, so its tests would run twice,
   * a list names a package that is not a member of the workspace, or the one package the landing
     workflow leaves out of the macOS run (`kr-sync-integration`, every test of which is a leg
     against a live deployment, which the rust job runs),
   * a list has a word that is not `-p` or a package, or names no package (`cargo test` with no
     package selects every member of the workspace),
-  * the matrix has a test leg twice, has none, or has a test part besides the two (the Test step
-    runs every part that begins with `tests`, so an extra one would run packages again), where a
-    part is read as GitHub reads it: quoted or plain, with a comment after it, in any case,
+  * the matrix has a test leg twice, lacks one of the three, or has a test part besides them (the
+    Test step runs every part that begins with `tests`, so an extra one would run packages again),
+    where a part is read as GitHub reads it: quoted or plain, with a comment after it, in any case,
   * the matrix has a part or an entry in a form this does not read (a flow mapping, an expression),
     or a `part` key written other than as the bare word `part` before its colon (in quotes, in
     capitals, with a space before the colon, or as a complex key), which YAML and GitHub read as the
@@ -25,7 +25,7 @@ two lists from the workflow, asks Cargo for the workspace's members, and fails w
 A new crate therefore has to be put in one of the lists before the job passes.
 
 The legs also build with the features of their own packages' dependency graph, and the one step
-that ran the whole workspace built with the features all 47 packages asked for together. The
+that ran the whole workspace built with the features all its packages asked for together. The
 `features` command compares the two with `cargo tree`, in two views (the host and target copies
 merged, and the target build alone), and fails on a feature that a leg lacks and that
 `FEATURE_DIFFERENCES` below does not name, keyed by package, leg, direction and feature, with its
@@ -37,12 +37,12 @@ form that has the whole workspace's features, which the conformance case holds.
     python3 scripts/check-macos-test-division.py self-test
 
 `self-test` puts the check through a workflow and a workspace that are written out here: the
-division that holds, a member left out, a member in both lists, a member twice in one list, a name
-that is no member, the left-out package named, a word that is no package, a leg that is missing, a
-leg twice, an extra test leg (also quoted, in another case, or with a comment, or with its `part`
-key in quotes with or without an escape, in capitals, spaced or complex), a part in a form not
-read, an empty list, and the comparison of features. Each fault must be refused and named, and the
-division that holds must pass.
+division that holds, a member left out, a member in two lists or in all three, a member twice in
+one list, a name that is no member, the left-out package named, a word that is no package, a leg
+that is missing, a leg twice, a fourth test leg (also quoted, in another case, or with a comment, or
+with its `part` key in quotes with or without an escape, in capitals, spaced or complex), a part in
+a form not read, an empty list, and the comparison of features. Each fault must be refused and
+named, and the division that holds must pass.
 """
 
 import argparse
@@ -54,7 +54,7 @@ import sys
 
 WORKFLOW = os.path.join(".github", "workflows", "core-ci.yml")
 JOB = "macos"
-LEGS = ["tests-1", "tests-2"]
+LEGS = ["tests-1", "tests-2", "tests-3"]
 LEFT_OUT = "kr-sync-integration"
 
 
@@ -197,10 +197,12 @@ def problems(workflow, members):
         for name in sorted({name for name in names if names.count(name) > 1}):
             faults.append(f"{leg}: {name} is named more than once")
         named[leg] = set(names)
-    for name in sorted(named[LEGS[0]] & named[LEGS[1]]):
-        faults.append(f"{name} is in both legs, so its tests run twice")
+    for at, first in enumerate(LEGS):
+        for second in LEGS[at + 1 :]:
+            for name in sorted(named[first] & named[second]):
+                faults.append(f"{name} is in {first} and {second}, so its tests run twice")
     wanted = set(members) - {LEFT_OUT}
-    for name in sorted(wanted - named[LEGS[0]] - named[LEGS[1]]):
+    for name in sorted(wanted.difference(*named.values())):
         faults.append(f"{name} is in no leg, so its tests run nowhere")
     for leg in LEGS:
         for name in sorted(named[leg] - set(members)):
@@ -236,9 +238,9 @@ def check(locked):
             print(f"check-macos-test-division: {fault}", file=sys.stderr)
         return 1
     found = lists(workflow)
-    counts = [len(packages_of(found[leg])[0]) for leg in LEGS]
+    counts = ", ".join(f"the {leg} leg {len(packages_of(found[leg])[0])}" for leg in LEGS)
     print(
-        f"the {LEGS[0]} leg has {counts[0]} packages and the {LEGS[1]} leg {counts[1]}: "
+        f"packages in {counts}: "
         f"the workspace's {len(members)} members less {LEFT_OUT}, each in one leg"
     )
     return 0
@@ -247,142 +249,171 @@ def check(locked):
 # What a leg's build has less of than the one step that ran the whole workspace: each feature, keyed
 # by package, leg, direction (`less`, which is all there is today) and feature, with the reason that
 # it does not change what a case does. A leg builds with the features of its own packages'
-# dependency graph, so a feature that only the other leg's packages ask for is left out of it, as it
-# is of the product's own programs. The reasons say what was read: a feature that only adds items
-# cannot change a case of a package that does not name them, and the ones that can change behaviour
-# without changing an item are named one by one, with the part of the leg that answers for them.
-# A difference with no entry here fails `features`; an entry that no longer differs is noted.
+# dependency graph, so a feature that only the other legs' packages ask for is left out of it, as it
+# is of the product's own programs. A feature that a leg builds a package without can compile test
+# cases out, so the three legs' lists of cases were compared with those of the two legs that held
+# the same packages before them: `cargo test --no-run` for each leg, then each program's `--list`,
+# on Linux. Every test program lists the same cases, so the reasons say what that list does not: a
+# feature that only adds items cannot change a case of a package that does not name them, and the
+# ones that can change behaviour without changing an item are named one by one, with the part of
+# the leg that answers for them. A row names its legs with a space between, and a `{leg}` in its
+# reason is the name of the leg it holds for. A difference with no entry here fails `features`; an
+# entry that no longer differs is noted.
 OTHER = (
-    'asked for only by packages of the other leg; a leg package that used an item it gates would not compile, so for a feature that only adds items nothing changes; an effect on behaviour that leaves the interface alone was not traced'
+    "asked for only by packages of the other legs; a leg package that used an item it gates would not compile, so for a feature that only adds items nothing changes, and no program of the leg lists a case less for it than when its packages were in two legs (`cargo test --list`, compared on Linux); an effect on behaviour that leaves the interface alone was not traced"
 )
 MERGED = (
     "the difference is in the merged view only: the target-only view shows none, so the leg's target copy has the features the whole workspace's has, and the difference is in a host copy (a build script's or a procedural macro's dependency) or in a copy that this leg does not build; not traced further"
 )
 OBJC2_ITEMS = (
-    'adds standard-library support or Objective-C exception catching to items that only a caller naming objc2 uses, and no package of tests-1 names objc2 in its manifest'
+    'adds standard-library support or Objective-C exception catching to items that only a caller naming objc2 uses, and no package of {leg} names objc2 in its manifest'
 )
 OBJECT_FORMATS = (
     "readers and writers for other object file formats; the only reader in tests-1 (kr-project's boundary/macho.rs) gives every file that is not Mach-O, and every parse error, the same answer with or without them"
 )
-SERDE_CORE = (
-    "in the target-only view only: tests-2's target copy of serde_core lacks `default` (standard-library support the whole workspace turns on through a tests-1 package); the host copy has it, and nothing in tests-2 asks for an item that it gates"
-)
 
 FEATURE_ROWS = [
-    ('tests-1', 'bindgen', 'default logging prettyplease',
+    ('tests-1 tests-2', 'bindgen', 'default logging prettyplease',
      MERGED),
-    ('tests-1', 'bit-set', 'default',
+    ('tests-1 tests-2', 'bit-set', 'default',
      MERGED),
-    ('tests-1', 'bitflags', 'serde serde_core',
+    ('tests-1 tests-2', 'bitflags', 'serde serde_core',
      OTHER),
-    ('tests-1', 'block2', 'default std',
+    ('tests-1 tests-2', 'block2', 'default std',
      OTHER),
-    ('tests-1', 'bumpalo', 'allocator-api2',
+    ('tests-1 tests-2', 'bumpalo', 'allocator-api2',
      MERGED),
-    ('tests-1', 'dispatch2', 'block2 default libc std',
+    ('tests-1', 'chrono', 'serde',
      OTHER),
-    ('tests-1', 'foldhash', 'default std',
-     'decides how the hasher takes its seed; the order of a hash map is unspecified either way'),
-    ('tests-1', 'hashbrown', 'serde',
-     OTHER),
-    ('tests-1', 'icu_properties', 'default',
-     OTHER),
-    ('tests-1', 'kr-plugin-sdk', 'testing',
-     "turned on by kr-plugin-sdk's own tests, which are tests-2's; it adds one item in validate.rs that only those tests call"),
-    ('tests-1', 'num-rational', 'num-bigint-std',
-     OTHER),
-    ('tests-1', 'objc2', 'default exception',
-     OBJC2_ITEMS),
-    ('tests-1', 'objc2', 'disable-encoding-assertions',
-     "without it objc2 keeps its run-time check of a message's encoding, which can only panic in a `msg_send` call, and no package of tests-1 names objc2 in its manifest"),
-    ('tests-1', 'objc2-core-foundation', 'CFBase',
-     OTHER),
-    ('tests-1', 'object', 'coff elf pe write write_core write_std xcoff',
-     OBJECT_FORMATS),
-    ('tests-1', 'proc-macro2', 'span-locations',
-     "gives a macro's spans line and column numbers, which only a macro's diagnostics read, and no tests-1 case prints one"),
-    ('tests-1', 'regex', 'default perf perf-backtrack perf-cache perf-dfa perf-inline perf-literal perf-onepass unicode unicode-age unicode-bool unicode-case unicode-gencat unicode-script unicode-segment',
-     MERGED),
-    ('tests-1', 'regex-syntax', 'default',
-     OTHER),
-    ('tests-1', 'rgb', 'argb as-bytes bytemuck default grb',
-     OTHER),
-    ('tests-1', 'rmcp', 'client transport-child-process',
-     OTHER),
-    ('tests-1', 'rusqlite', 'serialize',
-     "asked for by kr-e2e-m1b's manifest through its default `legs` feature, and kr-e2e-agents builds that package with it; both are tests-2's and no tests-1 package depends on either; it adds rusqlite's `serialize` module (the connection's `serialize` and `deserialize` methods and the data types they use), turns on no feature of libsqlite3-sys, so the bundled SQLite is the same, and changes no item that exists without it"),
-    ('tests-1', 'rustix', 'pipe stdio',
-     OTHER),
-    ('tests-1', 'rustix', 'thread',
-     "turned on by kr-shell-integration's own tests (a `cfg(unix)` dev-dependency), which are tests-2's; the workspace has two callers of rustix's thread module, the shell recovery case of kr-shell-integration's shellpkg suite and a case of kr-cli's probe suite (tests/probe.rs), and both are built only for Linux, so no code of tests-1 on macOS calls them; on macOS rustix uses its libc backend, where the feature only gates the `thread` module and the backend module under it (and some private modules that tests-1 builds already, since kr-ipc asks for fs, process and time), and changes no existing item; the raw system-call feature it also turns on (`linux-raw-sys/prctl`) applies to Linux and Android only, and kr-cli's own request for the feature is a Linux-only dev-dependency"),
-    ('tests-1', 'serde_json', 'float_roundtrip',
-     'only jsonschema asks for it, and only kr-codex-stand-in, a tests-2 package, pulls that in; without it tests-1 parses floats with the faster parser, which can differ from the exact one in the last place for some long inputs, and tests-1 parses only short decimals (0.0 and 2.5 in session_export.rs, two-decimal elapsed times in the Go report), which both read exactly'),
-    ('tests-1', 'serde_json', 'unbounded_depth',
-     'only cargo_metadata asks for it, through tauri-utils, a tests-2 dependency; it adds a method that lifts the depth limit where a caller calls it, no tests-1 code calls it, and the default limit of 128 holds either way'),
-    ('tests-1', 'simdutf8', 'public_imp',
-     OTHER),
-    ('tests-1', 'smallvec', 'serde',
-     'adds serialisation items that only a caller naming them uses, and no tests-1 case names them'),
-    ('tests-1', 'smallvec', 'union',
-     'changes how a small vector is laid out in memory, and no tests-1 case asserts the size of a type'),
-    ('tests-1', 'stable_deref_trait', 'alloc default std',
-     MERGED),
-    ('tests-1', 'ureq', '_ring _rustls _tls rustls rustls-no-provider rustls-webpki-roots',
-     MERGED),
-    ('tests-1', 'uuid', 'serde',
-     OTHER),
-    ('tests-1', 'zlib-rs', 'std',
-     MERGED),
     ('tests-2', 'chrono', 'clock iana-time-zone winapi windows-link',
+     OTHER),
+    ('tests-1 tests-2', 'dispatch2', 'block2 default libc std',
      OTHER),
     ('tests-2', 'displaydoc', 'default std',
      MERGED),
-    ('tests-2', 'form_urlencoded', 'default',
+    ('tests-1 tests-2', 'foldhash', 'default std',
+     'decides how the hasher takes its seed; the order of a hash map is unspecified either way'),
+    ('tests-1 tests-2', 'form_urlencoded', 'default',
      OTHER),
-    ('tests-2', 'hyper-util', 'server service',
+    ('tests-1 tests-2', 'hashbrown', 'serde',
      OTHER),
-    ('tests-2', 'iroh', 'test-utils',
+    ('tests-1 tests-2', 'hyper-util', 'server service',
+     OTHER),
+    ('tests-1 tests-2', 'icu_properties', 'default',
+     OTHER),
+    ('tests-1', 'indexmap', 'serde',
+     OTHER),
+    ('tests-1 tests-2', 'iroh', 'test-utils',
      OTHER),
     ('tests-2', 'iroh-metrics', 'service',
      OTHER),
     ('tests-2', 'iroh-relay', 'server test-utils',
      OTHER),
-    ('tests-2', 'kr-changeset', 'fault-injection',
+    ('tests-2 tests-3', 'kr-changeset', 'fault-injection',
      "turned on by kr-changeset's own tests and kr-controller's, which are tests-1's; its hooks act only where a case arms them"),
-    ('tests-2', 'kr-client', 'default',
-     'tests-1 selects kr-client as a package, which gives it its default features; tests-2 selects other packages, and nothing there asks for `default`; the only feature `default` holds is `terminal`, which tests-2 still has, so nothing changes'),
-    ('tests-2', 'kr-crypto', 'testing',
-     "asked for by kr-controller's tests only, which are tests-1's; it adds a stand-in for the key store that acts only where a case installs it"),
-    ('tests-2', 'kr-protocol', 'testing',
+    ('tests-1 tests-2', 'kr-client', 'default',
+     'tests-3 selects kr-client as a package, which gives it its default features; {leg} selects other packages, and nothing there asks for `default`; the only feature `default` holds is `terminal`, which {leg} still has, so nothing changes'),
+    ('tests-1 tests-2', 'kr-plugin-sdk', 'testing',
+     "turned on by kr-plugin-sdk's own tests, which are tests-3's; it adds one item in validate.rs that only those tests call"),
+    ('tests-2 tests-3', 'kr-protocol', 'testing',
      "asked for by kr-controller's and kr-ipc's tests only, which are tests-1's; it adds two items in retained.rs that only those tests call"),
-    ('tests-2', 'kr-transfer', 'testing',
+    ('tests-1', 'kr-term', 'testing',
+     OTHER),
+    ('tests-2 tests-3', 'kr-transfer', 'testing',
      "turned on by kr-transfer's own tests, which are tests-1's; it adds seams that act only where a case sets them"),
+    ('tests-2', 'log', 'alloc std',
+     OTHER),
     ('tests-2', 'nom', 'default',
      OTHER),
     ('tests-2', 'noq', 'platform-verifier',
      OTHER),
     ('tests-2', 'noq-proto', 'platform-verifier',
      OTHER),
+    ('tests-1 tests-3', 'num-rational', 'num-bigint-std',
+     OTHER),
+    ('tests-1 tests-2', 'objc2', 'default exception',
+     OBJC2_ITEMS),
+    ('tests-1 tests-2', 'objc2', 'disable-encoding-assertions',
+     "without it objc2 keeps its run-time check of a message's encoding, which can only panic in a `msg_send` call, and no package of {leg} names objc2 in its manifest"),
+    ('tests-1 tests-2', 'objc2-core-foundation', 'CFBase',
+     OTHER),
+    ('tests-1', 'object', 'coff elf pe write write_core write_std xcoff',
+     OBJECT_FORMATS),
+    ('tests-2', 'object', 'coff elf pe write write_core write_std xcoff',
+     OTHER),
+    ('tests-2', 'open', 'shellexecute-on-windows',
+     OTHER),
+    ('tests-1', 'proc-macro2', 'span-locations',
+     "gives a macro's spans line and column numbers, which only a macro's diagnostics read, and no tests-1 case prints one"),
+    ('tests-3', 'proc-macro2', 'span-locations',
+     OTHER),
     ('tests-2', 'rcgen', 'x509-parser',
+     OTHER),
+    ('tests-1', 'regex', 'default perf perf-backtrack perf-cache perf-dfa perf-inline perf-literal perf-onepass unicode unicode-age unicode-bool unicode-case unicode-gencat unicode-script unicode-segment',
+     MERGED),
+    ('tests-1', 'regex-syntax', 'default',
      OTHER),
     ('tests-2', 'reqwest', 'json',
      OTHER),
+    ('tests-1 tests-2', 'rgb', 'argb as-bytes bytemuck default grb',
+     OTHER),
     ('tests-2', 'ring', 'std',
      OTHER),
-    ('tests-2', 'serde_core', 'default',
-     SERDE_CORE),
+    ('tests-3', 'rmcp', 'client transport-child-process',
+     OTHER),
+    ('tests-1 tests-3', 'rusqlite', 'serialize',
+     "asked for by kr-e2e-m1b's manifest through its default `legs` feature, and kr-e2e-agents builds that package with it; both are tests-2's and no {leg} package depends on either; it adds rusqlite's `serialize` module (the connection's `serialize` and `deserialize` methods and the data types they use), turns on no feature of libsqlite3-sys, so the bundled SQLite is the same, and changes no item that exists without it"),
+    ('tests-1 tests-3', 'rustix', 'pipe stdio',
+     OTHER),
+    ('tests-1', 'rustix', 'thread',
+     "turned on by kr-shell-integration's own tests (a `cfg(unix)` dev-dependency), which are tests-3's; the workspace has two callers of rustix's thread module, the shell recovery case of kr-shell-integration's shellpkg suite and a case of kr-cli's probe suite (tests/probe.rs), and both are built only for Linux, so no code of tests-1 on macOS calls them; on macOS rustix uses its libc backend, where the feature only gates the `thread` module and the backend module under it (and some private modules that tests-1 builds already, since kr-ipc asks for fs, process and time), and changes no existing item; the raw system-call feature it also turns on (`linux-raw-sys/prctl`) applies to Linux and Android only, and kr-cli's own request for the feature is a Linux-only dev-dependency"),
+    ('tests-2', 'rustix', 'thread',
+     OTHER),
+    ('tests-1', 'schemars', 'chrono04',
+     OTHER),
+    ('tests-1 tests-2', 'serde_core', 'default',
+     OTHER),
+    ('tests-1', 'serde_json', 'float_roundtrip',
+     'only jsonschema asks for it, and only kr-codex-stand-in, a tests-2 package, pulls that in; without it tests-1 parses floats with the faster parser, which can differ from the exact one in the last place for some long inputs, and tests-1 parses only short decimals (0.0 and 2.5 in session_export.rs, two-decimal elapsed times in the Go report), which both read exactly'),
+    ('tests-1 tests-2', 'serde_json', 'unbounded_depth',
+     'only cargo_metadata asks for it, through tauri-utils, a tests-3 dependency; it adds a method that lifts the depth limit where a caller calls it, no {leg} code calls it, and the default limit of 128 holds either way'),
+    ('tests-1 tests-2', 'serde_json', 'raw_value',
+     OTHER),
+    ('tests-3', 'serde_json', 'float_roundtrip',
+     OTHER),
+    ('tests-1 tests-2', 'simdutf8', 'public_imp',
+     OTHER),
     ('tests-2', 'simdutf8', 'default',
      OTHER),
-    ('tests-2', 'tower', 'log',
-     'emits log events, which show only where a case installs a subscriber; not traced for such a case'),
-    ('tests-2', 'tower', 'make',
+    ('tests-1', 'smallvec', 'serde',
+     'adds serialisation items that only a caller naming them uses, and no tests-1 case names them'),
+    ('tests-1', 'smallvec', 'union',
+     'changes how a small vector is laid out in memory, and no tests-1 case asserts the size of a type'),
+    ('tests-2', 'smallvec', 'serde union',
      OTHER),
-    ('tests-2', 'tower', 'tracing',
+    ('tests-1 tests-2', 'stable_deref_trait', 'alloc default std',
+     MERGED),
+    ('tests-2', 'time', 'macros',
+     OTHER),
+    ('tests-1 tests-2', 'tower', 'log',
+     'emits log events, which show only where a case installs a subscriber; not traced for such a case'),
+    ('tests-1 tests-2', 'tower', 'tracing',
      'emits tracing events, which show only where a case installs a subscriber; not traced for such a case'),
+    ('tests-1 tests-2', 'tower', 'make',
+     OTHER),
+    ('tests-2', 'tracing-core', 'default',
+     OTHER),
+    ('tests-1 tests-2', 'ureq', '_ring _rustls _tls rustls rustls-no-provider rustls-webpki-roots',
+     MERGED),
+    ('tests-1 tests-2', 'uuid', 'serde',
+     OTHER),
+    ('tests-1 tests-2', 'zlib-rs', 'std',
+     MERGED),
 ]
 FEATURE_DIFFERENCES = {
-    (package, leg, "less", feature): reason
-    for leg, package, names, reason in FEATURE_ROWS
+    (package, leg, "less", feature): reason.replace("{leg}", leg)
+    for legs, package, names, reason in FEATURE_ROWS
+    for leg in legs.split()
     for feature in names.split()
 }
 
