@@ -314,6 +314,42 @@ pub struct PrivacyRecord {
     pub host_events_head: u64,
 }
 
+/// Where in the order of a boot a row of `host_events` or of `question_events` was decided: the
+/// boot's identity and the reading of its order counter.
+///
+/// A row carries it in two nullable columns, `produced_boot_epoch` (eight bytes, big-endian) and
+/// `produced_boot_ms`. A row that an earlier release wrote has neither, and a row with only one of
+/// the two is no evidence either, so a reader that finds one without the other has none to give.
+/// The fields are private and [`Self::from_columns`] is the only function that fills them, so a
+/// value of this type is a reading of those two columns and nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredEvidence {
+    boot_epoch: u64,
+    boot_ms: u64,
+}
+
+impl StoredEvidence {
+    /// The identity of the boot the row was decided in.
+    #[must_use]
+    pub fn boot_epoch(&self) -> u64 {
+        self.boot_epoch
+    }
+
+    /// The reading of the boot's order counter when the row was decided, in milliseconds.
+    #[must_use]
+    pub fn boot_ms(&self) -> u64 {
+        self.boot_ms
+    }
+
+    /// The evidence two columns hold, when they hold it.
+    pub(crate) fn from_columns(
+        _boot_epoch: Option<Vec<u8>>,
+        _boot_ms: Option<i64>,
+    ) -> Option<Self> {
+        None
+    }
+}
+
 /// The continuous reading below which a record this boot wrote is old enough to collect.
 ///
 /// A freshness window lasts at most [`kr_protocol::limits::MAX_ACTION_WINDOW`] on the machine's
@@ -519,6 +555,7 @@ impl Journal {
         create_current_objects(&self.connection).map_err(|error| faulted(&self.health, error))?;
         self.add_delivery_generation()?;
         self.add_channel_provenance()?;
+        self.add_production_evidence()?;
         Ok(())
     }
 
@@ -848,6 +885,11 @@ impl Journal {
         Ok(present > 0)
     }
 
+    /// Whether a table of this journal's file has a column.
+    fn has_column(&self, _table: &str, _column: &str) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Gives an older delivery record the generation column it does not have.
     ///
     /// `CREATE TABLE IF NOT EXISTS` leaves a table that is already there alone, so a journal an
@@ -918,6 +960,12 @@ impl Journal {
         self.connection
             .execute_batch("ALTER TABLE receipts ADD COLUMN channel_provenance TEXT;")
             .map_err(|error| faulted(&self.health, error))?;
+        Ok(())
+    }
+
+    /// Gives the host events the two columns that say where in the order of a boot each was
+    /// decided.
+    fn add_production_evidence(&self) -> Result<()> {
         Ok(())
     }
 
@@ -1304,6 +1352,15 @@ impl Journal {
             .map(|(_, event)| event))
     }
 
+    /// Returns where in the order of a boot one host event was decided, when its row says.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkerError::JournalUnavailable`] when the read fails.
+    pub fn host_event_evidence(&self, _sequence: u64) -> Result<Option<StoredEvidence>> {
+        Ok(None)
+    }
+
     fn host_event_rows(
         &self,
         query: &str,
@@ -1501,6 +1558,16 @@ impl Journal {
             .into_iter()
             .next()
             .map(|(_, event)| event))
+    }
+
+    /// Returns where in the order of a boot one question transition was decided, when its row
+    /// says.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkerError::JournalUnavailable`] when the read fails.
+    pub fn question_event_evidence(&self, _sequence: u64) -> Result<Option<StoredEvidence>> {
+        Ok(None)
     }
 
     fn question_event_rows(
@@ -6149,6 +6216,836 @@ mod tests {
                 .prune(TimestampMs::new(RETENTION_MS + 2_000))
                 .expect("prunes"),
             1
+        );
+    }
+
+    /// The two columns that say where in the order of a boot a row was decided, as the columns of
+    /// a table list them.
+    const EVIDENCE_COLUMNS: [&str; 2] = ["produced_boot_epoch BLOB", "produced_boot_ms INTEGER"];
+
+    /// A journal file in a folder of its own, and the folder.
+    fn a_journal_file() -> (std::path::PathBuf, std::path::PathBuf) {
+        let directory = std::env::temp_dir().join(format!("kr-journal-{}", kr_ipc::new_uuid()));
+        std::fs::create_dir_all(&directory).expect("directory");
+        (directory.join("session.sqlite"), directory)
+    }
+
+    /// The columns of a table as a connection sees them, each as its name and declared type, in
+    /// order.
+    fn columns_in(connection: &Connection, table: &str) -> Vec<String> {
+        let mut statement = connection
+            .prepare("SELECT name || ' ' || type FROM pragma_table_info(?1) ORDER BY cid")
+            .expect("prepares");
+        statement
+            .query_map(params![table], |row| row.get::<_, String>(0))
+            .expect("reads")
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .expect("the columns")
+    }
+
+    /// The columns of a table of a journal file.
+    fn columns_of(path: &std::path::Path, table: &str) -> Vec<String> {
+        columns_in(&Connection::open(path).expect("the file opens"), table)
+    }
+
+    /// The columns of a table that say where in the order of a boot a row was decided.
+    fn evidence_columns_of(path: &std::path::Path, table: &str) -> Vec<String> {
+        columns_of(path, table)
+            .into_iter()
+            .filter(|column| column.starts_with("produced_"))
+            .collect()
+    }
+
+    /// Takes the evidence columns off a table of a journal file, as a release that wrote none left
+    /// it.
+    fn without_the_evidence_columns(path: &std::path::Path, table: &str) {
+        let connection = Connection::open(path).expect("the file opens");
+        for column in ["produced_boot_epoch", "produced_boot_ms"] {
+            if evidence_columns_of(path, table)
+                .iter()
+                .any(|found| found.starts_with(column))
+            {
+                connection
+                    .execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column};"))
+                    .expect("the column is gone, as an earlier build left the table");
+            }
+        }
+    }
+
+    /// Writes what a producer of a row writes into its two columns, through a connection of the
+    /// test's own.
+    fn stamp(
+        path: &std::path::Path,
+        table: &str,
+        sequence: i64,
+        epoch: Option<Vec<u8>>,
+        ms: Option<i64>,
+    ) {
+        Connection::open(path)
+            .expect("the file opens")
+            .execute(
+                &format!(
+                    "UPDATE {table} SET produced_boot_epoch = ?1, produced_boot_ms = ?2
+                     WHERE sequence = ?3"
+                ),
+                params![epoch, ms, sequence],
+            )
+            .expect("the row takes its evidence");
+    }
+
+    /// A boot's identity as the column keeps it.
+    fn epoch(value: u64) -> Option<Vec<u8>> {
+        Some(value.to_be_bytes().to_vec())
+    }
+
+    /// What a reader found, as the numbers and the failure's text, so that a case compares it.
+    fn as_numbers(
+        found: Result<Option<StoredEvidence>>,
+    ) -> std::result::Result<Option<(u64, u64)>, String> {
+        found
+            .map(|evidence| evidence.map(|evidence| (evidence.boot_epoch(), evidence.boot_ms())))
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn two_columns_are_evidence_only_when_both_are_there_and_the_epoch_is_eight_bytes() {
+        let found = StoredEvidence::from_columns(epoch(0x0102), Some(9));
+        assert_eq!(
+            found.map(|evidence| (evidence.boot_epoch(), evidence.boot_ms())),
+            Some((0x0102, 9)),
+            "the epoch is read big-endian and the reading as it is"
+        );
+        assert_eq!(StoredEvidence::from_columns(epoch(0x0102), None), None);
+        assert_eq!(StoredEvidence::from_columns(None, Some(9)), None);
+        assert_eq!(StoredEvidence::from_columns(None, None), None);
+        for length in [0, 1, 7, 9, 16] {
+            assert_eq!(
+                StoredEvidence::from_columns(Some(vec![1; length]), Some(9)),
+                None,
+                "an epoch of {length} bytes is no evidence"
+            );
+        }
+    }
+
+    /// A negative reading cannot have come from the order counter, so a row that holds one has no
+    /// evidence, and a reading of nought is a reading.
+    #[test]
+    fn a_negative_reading_is_no_evidence_and_nought_is_a_reading() {
+        for negative in [-1, i64::MIN] {
+            assert_eq!(
+                StoredEvidence::from_columns(epoch(0x0102), Some(negative)),
+                None,
+                "a reading of {negative} is no evidence"
+            );
+        }
+        assert_eq!(
+            StoredEvidence::from_columns(epoch(0x0102), Some(0))
+                .map(|evidence| (evidence.boot_epoch(), evidence.boot_ms())),
+            Some((0x0102, 0)),
+            "the counter's first reading is evidence"
+        );
+
+        let mut journal = Journal::in_memory().expect("opens");
+        journal
+            .record_host_events([bell(1), bell(2)].iter(), TimestampMs::new(7))
+            .expect("records two host events");
+        let held = |sequence: i64, ms: i64| {
+            journal
+                .connection
+                .execute(
+                    "UPDATE host_events
+                     SET produced_boot_epoch = ?1, produced_boot_ms = ?2 WHERE sequence = ?3",
+                    params![0x0102_u64.to_be_bytes().to_vec(), ms, sequence],
+                )
+                .expect("the row takes its columns");
+        };
+        held(1, -1);
+        held(2, 0);
+        assert_eq!(
+            as_numbers(journal.host_event_evidence(1)),
+            Ok(None),
+            "a row that holds a negative reading reads as no evidence"
+        );
+        assert_eq!(
+            as_numbers(journal.host_event_evidence(2)),
+            Ok(Some((0x0102, 0))),
+            "and a row that holds nought reads as evidence"
+        );
+    }
+
+    #[test]
+    fn an_earlier_journal_gets_the_two_evidence_columns_once_and_keeps_its_rows_without_them() {
+        let (path, directory) = a_journal_file();
+        {
+            let mut journal = Journal::open(&path).expect("a journal");
+            assert_eq!(
+                evidence_columns_of(&path, "host_events"),
+                EVIDENCE_COLUMNS,
+                "a journal this build makes has both columns"
+            );
+            journal
+                .record_host_events([bell(1), bell(2)].iter(), TimestampMs::new(7))
+                .expect("records two host events");
+        }
+        without_the_evidence_columns(&path, "host_events");
+        assert_eq!(
+            evidence_columns_of(&path, "host_events"),
+            Vec::<String>::new(),
+            "the control: the file is as an earlier build left it"
+        );
+
+        let opened = Journal::open(&path);
+        assert!(
+            opened.is_ok(),
+            "the earlier journal opens: {:?}",
+            opened.as_ref().err()
+        );
+        let journal = opened.expect("opened");
+        assert_eq!(
+            evidence_columns_of(&path, "host_events"),
+            EVIDENCE_COLUMNS,
+            "opening added both columns, each once, with no default and no constraint"
+        );
+        assert_eq!(
+            journal.host_events().expect("reads").len(),
+            2,
+            "the rows the journal held are still there"
+        );
+        let unstamped: i64 = journal
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM host_events
+                 WHERE produced_boot_epoch IS NULL AND produced_boot_ms IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .expect("counts");
+        assert_eq!(unstamped, 2, "each old row holds neither column");
+        assert_eq!(as_numbers(journal.host_event_evidence(1)), Ok(None));
+        assert_eq!(as_numbers(journal.host_event_evidence(2)), Ok(None));
+        let version: i64 = journal
+            .connection
+            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+            .expect("a version");
+        assert_eq!(
+            version, 8,
+            "adding the columns moves no version: an earlier release opens the journal as it did"
+        );
+        drop(journal);
+
+        stamp(&path, "host_events", 2, epoch(0x0102), Some(5));
+        let again = Journal::open(&path);
+        assert!(
+            again.is_ok(),
+            "a journal that has the columns opens: {:?}",
+            again.as_ref().err()
+        );
+        let again = again.expect("opened");
+        assert_eq!(
+            evidence_columns_of(&path, "host_events"),
+            EVIDENCE_COLUMNS,
+            "opening again adds nothing"
+        );
+        assert_eq!(
+            as_numbers(again.host_event_evidence(2)),
+            Ok(Some((0x0102, 5))),
+            "a stamped row keeps its stamp across the open"
+        );
+        assert_eq!(as_numbers(again.host_event_evidence(1)), Ok(None));
+        drop(again);
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_host_event_row_with_one_column_filled_or_a_short_epoch_reads_as_no_evidence() {
+        let mut journal = Journal::in_memory().expect("opens");
+        journal
+            .record_host_events(
+                (1..=5).map(bell).collect::<Vec<_>>().iter(),
+                TimestampMs::new(7),
+            )
+            .expect("records five host events");
+        assert_eq!(
+            columns_in(&journal.connection, "host_events")
+                .into_iter()
+                .filter(|column| column.starts_with("produced_"))
+                .collect::<Vec<_>>(),
+            EVIDENCE_COLUMNS,
+            "a journal this build makes has both columns"
+        );
+        let set = |sequence: i64, epoch: Option<Vec<u8>>, ms: Option<i64>| {
+            journal
+                .connection
+                .execute(
+                    "UPDATE host_events
+                     SET produced_boot_epoch = ?1, produced_boot_ms = ?2 WHERE sequence = ?3",
+                    params![epoch, ms, sequence],
+                )
+                .expect("the row takes its columns");
+        };
+        set(1, epoch(0x0102), Some(5));
+        set(2, epoch(0x0102), None);
+        set(3, None, Some(5));
+        set(4, Some(vec![0, 0, 0, 0, 0, 0, 1]), Some(5));
+        set(5, Some(vec![0, 0, 0, 0, 0, 0, 0, 0, 1]), Some(5));
+        assert_eq!(
+            as_numbers(journal.host_event_evidence(1)),
+            Ok(Some((0x0102, 5))),
+            "a row with both columns reads as evidence"
+        );
+        assert_eq!(
+            as_numbers(journal.host_event_evidence(2)),
+            Ok(None),
+            "an epoch with no reading is no evidence"
+        );
+        assert_eq!(
+            as_numbers(journal.host_event_evidence(3)),
+            Ok(None),
+            "a reading with no epoch is no evidence"
+        );
+        assert_eq!(
+            as_numbers(journal.host_event_evidence(4)),
+            Ok(None),
+            "an epoch of seven bytes is no evidence"
+        );
+        assert_eq!(
+            as_numbers(journal.host_event_evidence(5)),
+            Ok(None),
+            "an epoch of nine bytes is no evidence"
+        );
+        assert_eq!(
+            as_numbers(journal.host_event_evidence(99)),
+            Ok(None),
+            "a sequence with no row has none"
+        );
+        assert!(
+            journal.host_event(2).expect("reads").is_some(),
+            "the reader of the event itself serves a row whatever its columns hold"
+        );
+    }
+
+    #[test]
+    fn a_journal_a_newer_build_wrote_is_refused_before_any_column_is_added() {
+        let (path, directory) = a_journal_file();
+        drop(Journal::open(&path).expect("a journal"));
+        without_the_evidence_columns(&path, "host_events");
+        Connection::open(&path)
+            .expect("the file opens")
+            .execute(
+                "UPDATE schema_version SET version = ?1",
+                params![SCHEMA_VERSION + 1],
+            )
+            .expect("the file says a newer build wrote it");
+        let before = std::fs::read(&path).expect("the file reads");
+        let columns = columns_of(&path, "host_events");
+
+        let opened = Journal::open(&path);
+        assert!(
+            matches!(opened, Err(WorkerError::JournalUnavailable { .. })),
+            "a journal a newer build wrote is refused"
+        );
+        assert_eq!(
+            columns_of(&path, "host_events"),
+            columns,
+            "and the refusal added no column to it"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("the file reads"),
+            before,
+            "and left the file as it was"
+        );
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_journal_is_reported_and_left_as_it_was() {
+        let (path, directory) = a_journal_file();
+        let held = b"this file is not a database, and nothing here may replace it".repeat(100);
+        std::fs::write(&path, &held).expect("the file is written");
+
+        let opened = Journal::open(&path);
+        assert!(
+            matches!(opened, Err(WorkerError::JournalUnavailable { .. })),
+            "a file that is not a journal is reported as one that cannot be opened"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("the file reads"),
+            held,
+            "and what it holds is kept"
+        );
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_closed_journal_without_the_columns_reads_no_evidence() {
+        let (path, directory) = a_journal_file();
+        {
+            let mut journal = Journal::open(&path).expect("a journal");
+            journal
+                .record_host_events([bell(1), bell(2)].iter(), TimestampMs::new(7))
+                .expect("records two host events");
+        }
+        assert_eq!(
+            evidence_columns_of(&path, "host_events"),
+            EVIDENCE_COLUMNS,
+            "a journal this build wrote has both columns"
+        );
+        stamp(&path, "host_events", 1, epoch(0x0102), Some(5));
+        {
+            let closed = Journal::open_read_only(&path).expect("the closed journal opens");
+            assert_eq!(
+                as_numbers(closed.host_event_evidence(1)),
+                Ok(Some((0x0102, 5))),
+                "the control: a closed journal that has the columns gives a stamped row's evidence"
+            );
+        }
+
+        without_the_evidence_columns(&path, "host_events");
+        let closed = Journal::open_read_only(&path).expect("the closed journal opens");
+        assert_eq!(
+            as_numbers(closed.host_event_evidence(1)),
+            Ok(None),
+            "a closed journal an earlier release wrote has no evidence for the row"
+        );
+        assert_eq!(as_numbers(closed.host_event_evidence(2)), Ok(None));
+        assert!(
+            closed.host_event(1).expect("reads").is_some(),
+            "and the row itself is read as before"
+        );
+        drop(closed);
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    /// The question ledger of the session whose journal is at `path`, opened as the worker opens
+    /// it: beside the journal, in the same file.
+    fn the_ledger(path: &std::path::Path) -> crate::questions::store::Store {
+        crate::questions::store::Store::open(
+            Some(path),
+            kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()),
+            kr_protocol::ids::SessionEpoch::V1,
+        )
+        .expect("a ledger")
+    }
+
+    /// Adds `count` transitions to a ledger's feed through a connection of the test's own, each as
+    /// a ledger of an earlier release wrote one: four columns, none of them evidence.
+    fn transitions_of_an_earlier_ledger(path: &std::path::Path, count: usize) {
+        let connection = Connection::open(path).expect("the file opens");
+        for _ in 0..count {
+            connection
+                .execute(
+                    "INSERT INTO question_events (kind, question_id, record, recorded_at_ms)
+                     VALUES ('question.created', ?1, x'a0', 1)",
+                    params![[3_u8; 16].as_slice()],
+                )
+                .expect("the feed takes the transition");
+        }
+    }
+
+    #[test]
+    fn a_ledger_adds_the_two_evidence_columns_to_its_feed_once_and_keeps_its_rows_without_them() {
+        let (path, directory) = a_journal_file();
+        drop(Journal::open(&path).expect("a journal"));
+        drop(the_ledger(&path));
+        assert_eq!(
+            evidence_columns_of(&path, "question_events"),
+            EVIDENCE_COLUMNS,
+            "a ledger this build makes has both columns on its feed"
+        );
+        transitions_of_an_earlier_ledger(&path, 2);
+        without_the_evidence_columns(&path, "question_events");
+        assert_eq!(
+            evidence_columns_of(&path, "question_events"),
+            Vec::<String>::new(),
+            "the control: the feed is as an earlier ledger left it"
+        );
+
+        let opened = crate::questions::store::Store::open(
+            Some(&path),
+            kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()),
+            kr_protocol::ids::SessionEpoch::V1,
+        );
+        assert!(
+            opened.is_ok(),
+            "the earlier ledger opens: {:?}",
+            opened.as_ref().err()
+        );
+        drop(opened);
+        assert_eq!(
+            evidence_columns_of(&path, "question_events"),
+            EVIDENCE_COLUMNS,
+            "opening added both columns, each once"
+        );
+        let journal = Journal::open(&path).expect("the journal opens");
+        assert_eq!(as_numbers(journal.question_event_evidence(1)), Ok(None));
+        assert_eq!(as_numbers(journal.question_event_evidence(2)), Ok(None));
+        let version: i64 = journal
+            .connection
+            .query_row("SELECT version FROM question_schema", [], |row| row.get(0))
+            .expect("a version");
+        assert_eq!(
+            version, 1,
+            "adding the columns moves no version: an earlier release opens the ledger as it did"
+        );
+        drop(journal);
+
+        stamp(&path, "question_events", 2, epoch(0x0304), Some(11));
+        let again = crate::questions::store::Store::open(
+            Some(&path),
+            kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()),
+            kr_protocol::ids::SessionEpoch::V1,
+        );
+        assert!(
+            again.is_ok(),
+            "a ledger that has the columns opens: {:?}",
+            again.as_ref().err()
+        );
+        drop(again);
+        assert_eq!(
+            evidence_columns_of(&path, "question_events"),
+            EVIDENCE_COLUMNS,
+            "opening again adds nothing"
+        );
+        let journal = Journal::open(&path).expect("the journal opens");
+        assert_eq!(
+            as_numbers(journal.question_event_evidence(2)),
+            Ok(Some((0x0304, 11))),
+            "a stamped transition keeps its stamp across the open"
+        );
+        assert_eq!(as_numbers(journal.question_event_evidence(1)), Ok(None));
+        drop(journal);
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_question_transition_with_one_column_filled_or_a_short_epoch_reads_as_no_evidence() {
+        let (path, directory) = a_journal_file();
+        let journal = Journal::open(&path).expect("a journal");
+        drop(the_ledger(&path));
+        assert_eq!(
+            evidence_columns_of(&path, "question_events"),
+            EVIDENCE_COLUMNS,
+            "a ledger this build makes has both columns on its feed"
+        );
+        transitions_of_an_earlier_ledger(&path, 4);
+        stamp(&path, "question_events", 1, epoch(0x0304), Some(11));
+        stamp(&path, "question_events", 2, epoch(0x0304), None);
+        stamp(&path, "question_events", 3, None, Some(11));
+        stamp(
+            &path,
+            "question_events",
+            4,
+            Some(vec![0, 0, 0, 0, 0, 0, 3]),
+            Some(11),
+        );
+        assert_eq!(
+            as_numbers(journal.question_event_evidence(1)),
+            Ok(Some((0x0304, 11))),
+            "a transition with both columns reads as evidence"
+        );
+        assert_eq!(
+            as_numbers(journal.question_event_evidence(2)),
+            Ok(None),
+            "an epoch with no reading is no evidence"
+        );
+        assert_eq!(
+            as_numbers(journal.question_event_evidence(3)),
+            Ok(None),
+            "a reading with no epoch is no evidence"
+        );
+        assert_eq!(
+            as_numbers(journal.question_event_evidence(4)),
+            Ok(None),
+            "an epoch of seven bytes is no evidence"
+        );
+        assert_eq!(
+            as_numbers(journal.question_event_evidence(99)),
+            Ok(None),
+            "a sequence with no row has none"
+        );
+
+        // The two tables number their rows apart, and each reader reads its own.
+        let mut journal = journal;
+        journal
+            .record_host_events([bell(1)].iter(), TimestampMs::new(7))
+            .expect("records a host event");
+        stamp(&path, "host_events", 1, epoch(0x0102), Some(5));
+        assert_eq!(
+            as_numbers(journal.host_event_evidence(1)),
+            Ok(Some((0x0102, 5))),
+            "a host event reads its own table's evidence"
+        );
+        assert_eq!(
+            as_numbers(journal.question_event_evidence(1)),
+            Ok(Some((0x0304, 11))),
+            "and a question transition reads its own"
+        );
+        drop(journal);
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_ledger_of_a_newer_version_is_refused_before_any_column_is_added() {
+        let (path, directory) = a_journal_file();
+        drop(Journal::open(&path).expect("a journal"));
+        drop(the_ledger(&path));
+        without_the_evidence_columns(&path, "question_events");
+        Connection::open(&path)
+            .expect("the file opens")
+            .execute("UPDATE question_schema SET version = 2", [])
+            .expect("the file says a newer build wrote the ledger");
+        let before = std::fs::read(&path).expect("the file reads");
+        let columns = columns_of(&path, "question_events");
+
+        let opened = crate::questions::store::Store::open(
+            Some(&path),
+            kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()),
+            kr_protocol::ids::SessionEpoch::V1,
+        );
+        assert!(opened.is_err(), "a ledger a newer build wrote is refused");
+        assert_eq!(
+            columns_of(&path, "question_events"),
+            columns,
+            "and the refusal added no column to its feed"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("the file reads"),
+            before,
+            "and left the file as it was"
+        );
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_closed_journal_without_the_question_columns_reads_no_evidence() {
+        let (path, directory) = a_journal_file();
+        drop(Journal::open(&path).expect("a journal"));
+        {
+            let closed = Journal::open_read_only(&path).expect("the closed journal opens");
+            assert_eq!(
+                as_numbers(closed.question_event_evidence(1)),
+                Ok(None),
+                "a closed journal whose ledger never made its feed has no evidence for a transition"
+            );
+        }
+        drop(the_ledger(&path));
+        assert_eq!(
+            evidence_columns_of(&path, "question_events"),
+            EVIDENCE_COLUMNS,
+            "a ledger this build makes has both columns on its feed"
+        );
+        transitions_of_an_earlier_ledger(&path, 1);
+        stamp(&path, "question_events", 1, epoch(0x0304), Some(11));
+        {
+            let closed = Journal::open_read_only(&path).expect("the closed journal opens");
+            assert_eq!(
+                as_numbers(closed.question_event_evidence(1)),
+                Ok(Some((0x0304, 11))),
+                "the control: a closed journal whose feed has the columns gives a stamped \
+                 transition's evidence"
+            );
+        }
+
+        without_the_evidence_columns(&path, "question_events");
+        let closed = Journal::open_read_only(&path).expect("the closed journal opens");
+        assert_eq!(
+            as_numbers(closed.question_event_evidence(1)),
+            Ok(None),
+            "a closed journal an earlier release wrote has no evidence for the transition"
+        );
+        assert_eq!(
+            closed.question_events_head().expect("reads"),
+            1,
+            "and its feed is read as before"
+        );
+        drop(closed);
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    /// Every source file of this crate, with its text.
+    fn this_crates_sources() -> Vec<(std::path::PathBuf, String)> {
+        fn walk(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(directory).expect("a source directory") {
+                let path = entry.expect("a directory entry").path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    found.push(path);
+                }
+            }
+        }
+        let mut paths = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut paths,
+        );
+        paths
+            .into_iter()
+            .map(|path| {
+                let text = std::fs::read_to_string(&path).expect("a source file");
+                (path, text)
+            })
+            .collect()
+    }
+
+    /// The production part of a source: what comes before its first test module.
+    fn production_part(text: &str) -> &str {
+        text.split("#[cfg(test)]\nmod ").next().unwrap_or_default()
+    }
+
+    /// The offsets in `text` at which `lead` is followed by exactly the name `table`.
+    fn named_after<'a>(
+        text: &'a str,
+        lead: &'a str,
+        table: &'a str,
+    ) -> impl Iterator<Item = usize> + 'a {
+        text.match_indices(lead)
+            .map(move |(at, _)| at + lead.len())
+            .filter(move |after| {
+                text[*after..].strip_prefix(table).is_some_and(|rest| {
+                    !rest
+                        .chars()
+                        .next()
+                        .is_some_and(|next| next.is_ascii_alphanumeric() || next == '_')
+                })
+            })
+    }
+
+    /// Whether a statement in `text` updates, deletes or replaces a row of `table`: an `UPDATE`, a
+    /// `DELETE FROM`, a `REPLACE INTO` (which `INSERT OR REPLACE INTO` holds), or an `INSERT INTO`
+    /// that carries an `ON CONFLICT` clause.
+    fn changes_a_row_of(text: &str, table: &str) -> bool {
+        let text = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        ["update ", "delete from ", "replace into "]
+            .iter()
+            .any(|lead| named_after(&text, lead, table).next().is_some())
+            || named_after(&text, "insert into ", table).any(|after| {
+                text[after..]
+                    .split('"')
+                    .next()
+                    .is_some_and(|statement| statement.contains("on conflict"))
+            })
+    }
+
+    #[test]
+    fn stored_evidence_is_built_only_by_from_columns() {
+        let sources = this_crates_sources();
+        assert!(sources.len() > 100, "the scan reads the crate's sources");
+        let journal = sources
+            .iter()
+            .find(|(path, _)| path.ends_with("src/journal.rs"))
+            .map(|(_, text)| production_part(text))
+            .expect("the journal's source");
+        let implementation = journal
+            .split("impl StoredEvidence {")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("the type's implementation is in the journal's production text");
+        assert_eq!(
+            implementation.matches("Self {").count(),
+            1,
+            "the implementation holds one struct literal"
+        );
+        assert!(
+            implementation
+                .split("fn from_columns")
+                .nth(1)
+                .is_some_and(|builder| builder.contains("Self {")),
+            "and it is the one in `from_columns`"
+        );
+        for (path, text) in &sources {
+            let production = production_part(text);
+            let literals = production.matches("StoredEvidence {").count();
+            let allowed = if path.ends_with("src/journal.rs") {
+                2
+            } else {
+                0
+            };
+            assert_eq!(
+                literals,
+                allowed,
+                "{} names the type's braces {literals} times: the definition and the \
+                 implementation header in the journal, and nowhere else",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn no_production_statement_changes_a_row_of_the_two_event_tables() {
+        let sources = this_crates_sources();
+        assert!(sources.len() > 100, "the scan reads the crate's sources");
+        let production_of = |name: &str| {
+            sources
+                .iter()
+                .find(|(path, _)| path.ends_with(name))
+                .map(|(_, text)| production_part(text))
+                .unwrap_or_else(|| panic!("{name} is in the tree"))
+        };
+        // The control: the scan sees the statements that write each table, which are inserts.
+        assert!(
+            production_of("src/journal.rs").contains("INSERT INTO host_events"),
+            "the journal's production text holds the insert of a host event"
+        );
+        assert!(
+            production_of("src/questions/store.rs").contains("INSERT INTO question_events"),
+            "the ledger's production text holds the insert of a question transition"
+        );
+        for (path, text) in &sources {
+            for table in ["host_events", "question_events"] {
+                assert!(
+                    !changes_a_row_of(production_part(text), table),
+                    "{} updates, deletes or replaces a row of {table}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_scan_of_statements_reads_each_way_to_change_a_row() {
+        for statement in [
+            "UPDATE host_events SET kind = 'x'",
+            "update\n    host_events\n    set kind = 'x'",
+            "DELETE FROM host_events WHERE sequence = 1",
+            "INSERT OR REPLACE INTO host_events (kind) VALUES ('a')",
+            "REPLACE INTO host_events (kind) VALUES ('a')",
+            "\"INSERT INTO host_events (kind) VALUES ('a')\n ON CONFLICT (sequence) DO UPDATE SET kind = 'b'\"",
+        ] {
+            assert!(
+                changes_a_row_of(statement, "host_events"),
+                "{statement:?} changes a row"
+            );
+        }
+        for statement in [
+            "INSERT INTO host_events (kind, detail) VALUES (?1, ?2)",
+            "SELECT kind FROM host_events WHERE sequence = ?1",
+            "ALTER TABLE host_events ADD COLUMN produced_boot_ms INTEGER",
+            "UPDATE privacy SET host_events_head = 4",
+            "DELETE FROM host_events_archive",
+            "UPDATE question_events SET kind = 'x'",
+        ] {
+            assert!(
+                !changes_a_row_of(statement, "host_events"),
+                "{statement:?} changes no row of host_events"
+            );
+        }
+        let source = "fn made() {}\n#[cfg(test)]\nmod tests {\n    const STATEMENT: &str = \
+                      \"UPDATE host_events SET kind = 'x'\";\n}\n";
+        assert!(
+            !changes_a_row_of(production_part(source), "host_events"),
+            "a statement in a test module is not production"
+        );
+        assert!(
+            changes_a_row_of(
+                production_part("fn made() { run(\"DELETE FROM host_events\"); }\n"),
+                "host_events"
+            ),
+            "a statement before the first test module is"
         );
     }
 }
