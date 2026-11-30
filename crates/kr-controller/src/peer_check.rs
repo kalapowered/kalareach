@@ -163,6 +163,12 @@ mod tests {
     /// What the line says of a worker that stated nothing.
     const NOT_KNOWN: &str = " is not known in ";
 
+    /// Why a worker stated nothing, in both of its causes: it states its check once, to the daemon
+    /// that started it, and it states nothing when its check did not end.
+    const NOT_KNOWN_WHY: &str = "since a worker states it once, to the daemon that started it, \
+         and states nothing when its check did not end within its bound, did not start or \
+         stopped without an answer";
+
     fn line(workers: &[Option<GatewayPeerCheck>]) -> DoctorCheck {
         check(true, workers).expect("a Windows host with a running session has a line")
     }
@@ -197,12 +203,18 @@ mod tests {
                     "{class:?} names {other:?}'s words or leaves out its own: {detail}"
                 );
             }
+            let remedy = found
+                .remedy()
+                .unwrap_or_else(|| panic!("{class:?}: a refusal carries a remedy"));
             assert!(
-                found
-                    .remedy()
-                    .is_some_and(|remedy| remedy.contains("as typed")),
-                "{class:?}: a refusal carries a remedy"
+                remedy.starts_with("A gateway is served only in a session whose check passed: "),
+                "{class:?}: the remedy promises nothing a pass does not do at this head: {remedy}"
             );
+            assert!(
+                !remedy.contains("until a session's check passes"),
+                "{class:?}: {remedy}"
+            );
+            assert!(remedy.ends_with("A new session asks again."), "{remedy}");
         }
     }
 
@@ -218,7 +230,10 @@ mod tests {
             detail.contains("is not known in 2 of the running sessions"),
             "{detail}"
         );
-        assert!(detail.contains("states it once, to the daemon that started it"));
+        assert!(
+            detail.ends_with(NOT_KNOWN_WHY),
+            "both causes of a worker that states nothing are named: {detail}"
+        );
         assert!(!detail.contains("passed"), "{detail}");
         for (_, words) in REFUSED {
             assert!(!detail.contains(words), "{detail}");
@@ -282,7 +297,9 @@ mod tests {
              answered and named no process, in 1 of the running sessions, so a command \
              integration that needs a gateway runs without it, as typed; the check a worker makes \
              at its start passed in 1 of the running sessions; it is not known in 3 of the running \
-             sessions, since a worker states it once, to the daemon that started it"
+             sessions, since a worker states it once, to the daemon that started it, and states \
+             nothing when its check did not end within its bound, did not start or stopped \
+             without an answer"
         );
         assert!(found.remedy().is_some());
     }
