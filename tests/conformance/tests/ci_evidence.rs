@@ -1939,6 +1939,36 @@ fn the_linux_runs_of_the_workspace_tests_require_a_second_group_and_a_container_
     }
 }
 
+/// The cases that give a document to a second group of the account stand down, and pass, on a
+/// machine whose account has none that the host lets a file be given to. The hosted macOS runner's
+/// account has several, so the step of the landing workflow's macOS job that runs the workspace's
+/// tests sets `KR_REQUIRE_SECOND_GROUP`, and a runner that loses them does not report those cases
+/// as passed without having run them. It leaves `KR_REQUIRE_CONTAINER_RUNTIME` unset: that runner
+/// has no container runtime, and the step leaves out the cases that start containers by name.
+#[test]
+fn the_macos_runs_of_the_workspace_tests_require_a_second_group_and_no_container_runtime() {
+    let landing = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
+        .expect("the landing workflow");
+    let tests = steps_running(
+        &job(&landing, "macos"),
+        "cargo test --locked ${{ matrix.packages }}",
+    );
+    assert!(
+        tests.iter().all(|step| step
+            .lines()
+            .any(|line| line.trim() == "KR_REQUIRE_SECOND_GROUP: \"1\"")),
+        "the step of the landing workflow's macOS job that runs the workspace's tests does not set \
+         KR_REQUIRE_SECOND_GROUP"
+    );
+    assert!(
+        tests
+            .iter()
+            .all(|step| !step.contains("KR_REQUIRE_CONTAINER_RUNTIME")),
+        "the step of the landing workflow's macOS job that runs the workspace's tests requires a \
+         container runtime, which that runner does not have"
+    );
+}
+
 /// KR-REQ-21.01, the cases that run against a real squid proxy. Ten keyed cases of four targets are
 /// left out of an ordinary run, because they name a proxy in the environment, and the landing
 /// workflow runs them in a job of its own on a hosted Linux machine. The job installs squid and
