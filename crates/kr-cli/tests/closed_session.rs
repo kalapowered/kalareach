@@ -850,9 +850,6 @@ fn a_worker_left_running_goes_with_the_directory_of_the_run_that_started_it() {
     );
 }
 
-/// The file in a run's directory whose lock says that the run is going.
-const ALIVE: &str = ".alive";
-
 /// The token every directory these cases make carries, as the sweep reads a name.
 const TOKEN: &str = "0123456789abcdef0123";
 
@@ -872,14 +869,11 @@ fn a_number_nothing_holds() -> u32 {
     number
 }
 
-/// Makes `directory` as a run that is going keeps its own: a file in it, locked for as long as the
-/// returned handle is held. Dropping the handle is the run ending, which is what the system does to
-/// the lock of a process that ends, whichever way it ends.
+/// Makes `directory` as a run that is going keeps its own, with its lock held for as long as the
+/// returned handle is. Dropping the handle is the run ending, which is what the system does to the
+/// lock of a process that ends, whichever way it ends.
 fn a_run_that_is_going(directory: &Path) -> std::fs::File {
-    std::fs::create_dir(directory).expect("a run's directory");
-    let alive = std::fs::File::create_new(directory.join(ALIVE)).expect("the run's lock file");
-    alive.try_lock().expect("the run takes its lock");
-    alive
+    support::make_directory_of_a_run_that_is_going(directory).expect("a run's directory")
 }
 
 /// A run that was ended without its watcher seeing it, which is how a harness that ends the whole
@@ -986,7 +980,7 @@ fn a_directory_the_sweep_cannot_judge_is_left_alone() {
 /// it held.
 #[test]
 fn the_directory_of_this_run_is_held_for_as_long_as_the_run_goes() {
-    let held = std::fs::File::open(support::command_binaries().join(ALIVE))
+    let held = std::fs::File::open(support::command_binaries().join(support::ALIVE))
         .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
     assert!(held, "the run's directory has its lock held");
 }

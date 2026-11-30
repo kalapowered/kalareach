@@ -31,7 +31,9 @@ const PREFIX: &str = "kalareach-command-tests-";
 /// The directory belongs to this run alone, and it goes when this run does. Half a gigabyte of
 /// copied binaries left behind by every run of every one of these suites is what filled a build
 /// machine's temporary filesystem, and a directory nobody owns any more is nobody's to remove.
-/// What owns this one is the process that made it, for exactly as long as it is running.
+/// What owns this one is the process that made it, for exactly as long as it is running: the
+/// process holds a lock on a file in the directory, and the system lets the lock go when the process
+/// ends, however it ends.
 ///
 /// On Unix the directory is named once, with every link in it resolved, because a test compares
 /// these paths with what the system says about a process started from them. macOS reaches the
@@ -48,7 +50,7 @@ pub fn command_binaries() -> &'static Path {
         let temporary = std::fs::canonicalize(&temporary)
             .expect("the temporary directory is there and resolves");
         let root = temporary.join(this_runs_name());
-        std::fs::create_dir(&root).expect("a directory of this run's own for the command binaries");
+        make_this_runs_directory(&root);
         take_it_away_when_this_run_ends(&root);
         // After this run's own directory exists, because a directory this run certainly made is
         // what says which user the sweep may act for.
@@ -81,8 +83,10 @@ pub fn command_binaries() -> &'static Path {
 /// too unlikely to plan for, and even then nothing is shared: `create_dir` refuses a name that is
 /// already there, and the test that asked for the directory fails.
 ///
-/// The number stays in the name because the sweep below reads it, and the suite's name stays in it
-/// because a person looking at a temporary directory should be able to see which test made what.
+/// The number stays in the name as the process that made it knows it, and the suite's name stays in it
+/// because a person looking at a temporary directory should be able to see which test made what. The
+/// sweep below reads the form of the name and nothing it says: a number is a process only in the
+/// process namespace it was taken in, and the temporary directory may be shared by runs in others.
 fn this_runs_name() -> String {
     use std::hash::{BuildHasher, Hasher};
 
@@ -137,6 +141,61 @@ end_what_runs_from() {
   return 0
 }
 "#;
+
+/// The file in a run's directory whose lock says that the run is going.
+///
+/// The file is a name for the lock and holds nothing. The run opens it and takes an exclusive lock on
+/// the open file, and the lock goes with the open file, which goes with the process: a run that is
+/// killed lets it go as one that ends in order does. Any other process that opens the file is told by
+/// the system whether the lock is held, in whichever process namespace it runs, which a process
+/// number cannot tell it: a number is a process only in the namespace it was taken in.
+#[cfg(unix)]
+pub const ALIVE: &str = ".alive";
+
+/// What the lock file is called while it is being made, before it holds its lock.
+#[cfg(unix)]
+const MAKING: &str = ".alive-making";
+
+/// Makes `root`, the directory of this run, and keeps it marked as going for as long as this process
+/// lives.
+fn make_this_runs_directory(root: &Path) {
+    #[cfg(unix)]
+    {
+        static GOING: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
+
+        let alive = make_directory_of_a_run_that_is_going(root)
+            .expect("a directory of this run's own for the command binaries");
+        GOING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(alive);
+    }
+    #[cfg(windows)]
+    std::fs::create_dir(root).expect("a directory of this run's own for the command binaries");
+}
+
+/// Makes `root` as the directory of a run that is going, and returns the open file whose lock says
+/// so: the run goes for as long as the file is held, and has ended once it is dropped or the process
+/// that holds it ends.
+///
+/// The lock is taken before the file has the name the sweep looks for. A sweep takes a directory with
+/// no such file to be one it cannot judge, so it finds either no file or a lock that is held, and
+/// never a file that is there and free while the run is still making its directory. The lock stays
+/// with the open file through the rename.
+///
+/// # Errors
+///
+/// Returns why the directory, the file or its lock could not be made. A name that is already there
+/// is refused, so that no run takes another's directory.
+#[cfg(unix)]
+pub fn make_directory_of_a_run_that_is_going(root: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir(root)?;
+    let making = root.join(MAKING);
+    let alive = std::fs::File::create_new(&making)?;
+    alive.try_lock()?;
+    std::fs::rename(&making, root.join(ALIVE))?;
+    Ok(alive)
+}
 
 /// Starts the watcher of `root`, and returns the end of the pipe it reads: when that end closes, the
 /// watcher ends what runs from `root` and removes it.
@@ -260,11 +319,15 @@ fn take_it_away_when_this_run_ends(root: &Path) {
 ///   user who owns `ours` - which is a directory this process made, so that user is this
 ///   process's. This also settles what a shared temporary directory's sticky bit would leave
 ///   half-done.
-/// * No process holds the number in its name. The question goes to the kernel rather than to a
-///   command, because what has to be told apart is "no such process" from "that process is not
-///   yours to signal", and a command reports both as a failure.
+/// * The run has ended: this process takes the lock the run kept on [`ALIVE`] in its directory. A
+///   directory with no such file, or one that cannot be opened, is not one this can judge and is
+///   left, and so is one whose lock is held, or whose lock cannot be asked about, which is read as
+///   the run going. The question is not put to the process number in the name. A number answers for
+///   the process table of the namespace that asks, and a run in another process namespace, which
+///   shares this temporary directory, has a number that this one's table does not hold while it
+///   goes. The lock is the system's own record of the open file, the same in every namespace.
 ///
-/// Unix only. Both questions are Unix ones, an owner's user number and a signal, and their Windows
+/// Unix only. Both questions are Unix ones, an owner's user number and a file lock, and their Windows
 /// counterparts are calls into the operating system that this crate's tests do not make.
 #[cfg(unix)]
 pub fn remove_what_earlier_runs_left(temporary: &Path, ours: &Path) {
@@ -281,41 +344,56 @@ pub fn remove_what_earlier_runs_left(temporary: &Path, ours: &Path) {
         if entry.path() == ours {
             continue;
         }
-        let name = entry.file_name();
-        let Some(owner) = name.to_str().and_then(one_of_ours) else {
+        if !entry.file_name().to_str().is_some_and(is_one_of_ours) {
             continue;
-        };
+        }
         let Ok(about) = entry.metadata() else {
             continue;
         };
         if !about.is_dir() || about.uid() != us.uid() {
             continue;
         }
-        if !nothing_holds(owner) {
+        let Some(lock) = take_the_lock_of_a_run_that_has_ended(&entry.path()) else {
             continue;
-        }
+        };
         // What an ended run launched is its own, and a worker among it outlives the run that
-        // started it.
+        // started it. The lock is held until the directory is gone, so that no other sweep takes
+        // the same directory meanwhile.
         end_what_runs_from(&entry.path());
         let _ = std::fs::remove_dir_all(entry.path());
+        drop(lock);
     }
 }
 
-/// The process number in `name`, when `name` is one of the directories this module makes.
+/// Whether `name` is one of the directories this module makes.
 ///
 /// It is the prefix, then a suite, then a number, then a token: four parts, and the last two are
-/// what this reads. A name of fewer parts is one an earlier version of these suites made and is
-/// not answered for here, and neither is one whose number or token is not what it should be.
-fn one_of_ours(name: &str) -> Option<i32> {
-    let rest = name.strip_prefix(PREFIX)?;
+/// checked for their form. A name of fewer parts is one an earlier version of these suites made and
+/// is not answered for here, and neither is one whose number or token is not what it should be. What
+/// the number says is not asked: see [`remove_what_earlier_runs_left`].
+fn is_one_of_ours(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(PREFIX) else {
+        return false;
+    };
     let mut parts = rest.rsplitn(3, '-');
-    let token = parts.next()?;
-    let number = parts.next()?;
-    let suite = parts.next()?;
-    let known = !suite.is_empty()
+    let (Some(token), Some(number), Some(suite)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    !suite.is_empty()
+        && number.parse::<u32>().is_ok()
         && token.len() >= 16
-        && token.bytes().all(|byte| byte.is_ascii_hexdigit());
-    known.then(|| number.parse().ok())?
+        && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Takes the lock that the run of `directory` kept on its [`ALIVE`] file, and returns the open file
+/// that now holds it, when the run has ended and nothing else holds the lock. Anything else, whether
+/// the file is missing, cannot be opened, or is locked, or the lock cannot be asked about, returns
+/// nothing, which leaves the directory where it is.
+#[cfg(unix)]
+fn take_the_lock_of_a_run_that_has_ended(directory: &Path) -> Option<std::fs::File> {
+    let alive = std::fs::File::open(directory.join(ALIVE)).ok()?;
+    alive.try_lock().ok().map(|()| alive)
 }
 
 /// Ends what runs a program from inside `directory`, and returns when none is left.
@@ -331,25 +409,6 @@ pub fn end_what_runs_from(directory: &Path) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
-}
-
-/// Whether no process holds `number`.
-///
-/// `kill(number, 0)` sends nothing and answers with the kernel's own error, which is the only
-/// thing that tells "no such process" apart from "that process is not yours to signal". A command
-/// reports both as a failure, and reports a question it could not ask as one too, so the syscall
-/// is what is asked. Anything but "no such process" is read as something holding the number, which
-/// leaves the directory where it is.
-#[cfg(unix)]
-fn nothing_holds(number: i32) -> bool {
-    let Some(pid) = rustix::process::Pid::from_raw(number) else {
-        // Not a number any process can hold, and not one this module ever wrote.
-        return false;
-    };
-    matches!(
-        rustix::process::test_kill_process(pid),
-        Err(rustix::io::Errno::SRCH)
-    )
 }
 
 /// How long the workers of a host are given to end by themselves once its sessions are closed.
