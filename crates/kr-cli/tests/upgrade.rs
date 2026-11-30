@@ -2980,16 +2980,59 @@ fn evidence_columns(journal: &Path, table: &str) -> Vec<String> {
         .expect("the columns")
 }
 
-/// Gives every host event of a session's journal the two columns that a worker which stamps its
-/// rows fills, through a connection of the test's own.
-fn stamp_host_events(journal: &Path) {
+/// Gives every row of one of the event tables of a session's journal the two columns that a worker
+/// which stamps its rows fills, through a connection of the test's own.
+fn stamp_events(journal: &Path, table: &str) {
     let connection = rusqlite::Connection::open(journal).expect("opens the session's journal");
     connection
         .execute(
-            "UPDATE host_events SET produced_boot_epoch = ?1, produced_boot_ms = 1",
+            &format!("UPDATE {table} SET produced_boot_epoch = ?1, produced_boot_ms = 1"),
             [7_u64.to_be_bytes().to_vec()],
         )
         .expect("the rows take their columns");
+}
+
+/// Asks a question in a session's journal as a worker of this release does, through the question
+/// ledger that lives in the journal's own file, and returns what it asked.
+fn ask_in_the_journal(journal: &Path, session_id: SessionId) -> String {
+    let questions = kr_worker::questions::Questions::open(
+        Some(journal),
+        session_id,
+        kr_protocol::ids::SessionEpoch::V1,
+    )
+    .expect("the question ledger opens in the session's journal");
+    let source = kr_worker::questions::VerifiedSource {
+        process: kr_ipc::identity::current_process_start_identity().expect("a process identity"),
+        executable: Some("a-test-agent".to_owned()),
+        session_member: true,
+        ancestry: true,
+        launch_channel: false,
+        connection_id: kr_protocol::ids::ConnectionId::new(kr_protocol::scalars::Uuid::from_bytes(
+            [4; 16],
+        )),
+    };
+    let params = kr_protocol::question::QuestionCreateParams {
+        session_id,
+        request_id: "rollback-1".to_owned(),
+        agent_name: Nullable::some("a test agent".to_owned()),
+        context: "The release is being rolled back.".to_owned(),
+        question: "Which branch first?".to_owned(),
+        kind: kr_protocol::question::QuestionKind::Confirm,
+        choices: Vec::new(),
+        requested_expiry_ms: Nullable::null(),
+        wait_ms: Nullable::null(),
+    };
+    questions
+        .create(
+            &source,
+            &params,
+            kr_worker::questions::Now {
+                utc_ms: kr_ipc::now_ms(),
+                boot_ms: kr_ipc::clock::boot_elapsed_ms(),
+            },
+        )
+        .expect("the question is created");
+    params.question
 }
 
 /// The attention inbox of one session as a paired device reads it, when it can be read.
@@ -5411,8 +5454,9 @@ async fn a_share_with_the_live_screen_of_the_session_of_the_release_before_is_is
 /// failed are in the same journal: this release raised an item for each while the session was
 /// live, and after the rollback the release before lists them, with no gap, and serves the words
 /// of each. The journal holds the two columns that say where in the order of a boot a row was
-/// decided, on its host events and on its question feed, and the host events carry them filled:
-/// the release before names the columns it reads, so it reads the same rows.
+/// decided, on its host events and on its question feed, and the rows of both carry them filled,
+/// the question's creation among them: the release before names the columns it reads, so it reads
+/// the same rows, and lists the question with its words.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_release_before_reads_the_journal_of_a_command_session_this_release_wrote() {
     let updated = Updated::new().await;
@@ -5425,6 +5469,7 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
     let worker_now = host.worker_process(session_now);
     let path = host.tree.environment().journal_database(session_now);
     insert_host_events(&path, &rows_this_release_records_of_a_session_s_work());
+    let asked = ask_in_the_journal(&path, session_now);
     let endpoint = host
         .tree
         .environment()
@@ -5437,7 +5482,8 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
     until("the daemon of this release to raise the work", || async {
         let inbox = read_inbox_here(&endpoint, session_now).await?;
         (raised(&inbox, kr_protocol::attention::AttentionRule::ReviewReady)
-            && raised(&inbox, kr_protocol::attention::AttentionRule::CommandFailed))
+            && raised(&inbox, kr_protocol::attention::AttentionRule::CommandFailed)
+            && raised(&inbox, kr_protocol::attention::AttentionRule::PendingInput))
         .then_some(())
     })
     .await;
@@ -5455,7 +5501,8 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
         columns,
         "and so does the question feed"
     );
-    stamp_host_events(&path);
+    stamp_events(&path, "host_events");
+    stamp_events(&path, "question_events");
 
     // The session closes, and its journal is then written as a command session's is: by this
     // release's own writer, from the summary the worker recorded with the marker set.
@@ -5520,6 +5567,7 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
             let inbox = read_inbox_here(&endpoint, session_now).await?;
             (raised(&inbox, kr_protocol::attention::AttentionRule::ReviewReady)
                 && raised(&inbox, kr_protocol::attention::AttentionRule::CommandFailed)
+                && raised(&inbox, kr_protocol::attention::AttentionRule::PendingInput)
                 && inbox.items.iter().all(|item| item.summary.0.is_some()))
             .then_some(inbox)
         },
@@ -5543,6 +5591,11 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
         words(kr_protocol::attention::AttentionRule::CommandFailed),
         "A command exited with status 3.",
         "{inbox:?}"
+    );
+    assert_eq!(
+        words(kr_protocol::attention::AttentionRule::PendingInput),
+        asked,
+        "the release before lists the question this release asked, with its words: {inbox:?}"
     );
 
     host.close(&updated.kr_before(), &updated.display);
