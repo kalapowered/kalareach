@@ -3131,7 +3131,6 @@ async fn this_build_raises_the_work_of_a_session(
         "and so does the question feed"
     );
     stamp_events(journal, "host_events");
-    stamp_events(journal, "question_events");
     (asked, live)
 }
 
@@ -3641,7 +3640,8 @@ async fn a_paired_device_types_bytes_and_key_records_into_the_session_of_the_rel
 /// stays alive; and this build's `kr` reads that worker's frames itself (`kr status`, which never
 /// hands a session over) and a person types at the session through `kr attach`. A level is one
 /// surface, so none of it needs a rewrite, and a release at the level that lacked a member of the
-/// level would fail here.
+/// level would fail here. At a base whose history holds no release of this build's level the case
+/// ends at once, says that it did not run, and passes with no assertion.
 #[tokio::test(flavor = "multi_thread")]
 async fn inside_the_level_an_update_leaves_the_worker_running_and_serves_a_device_and_kr_attach() {
     use kr_protocol::attachment::{
@@ -5770,10 +5770,12 @@ async fn the_release_before_reads_the_journal_of_a_command_session_this_release_
 }
 
 /// KR-REQ-26.10, KR-REQ-26.08, KR-REQ-23.45: a rollback to the release before leaves a question
-/// that a worker of this release wrote while no daemon ran to the release before to read. The
-/// question is asked, and the host events and the evidence columns of both tables are written,
-/// after this release's daemon stopped and while the session's worker still runs, so that daemon
-/// never read the row: the attention store holds no position for the session's question feed.
+/// that the test's own connection wrote through this release's ledger code, while the session's
+/// worker lived and no daemon ran, to the release before to read. The question is asked, with the
+/// evidence columns that this release's ledger writes in its row, and the host events and their
+/// evidence columns are written, after this release's daemon stopped and while the session's
+/// worker still runs, so that daemon never read the row: the attention store holds no position
+/// for the session's question feed.
 /// The worker then ends, the stores go back to the versions the release before reads, the
 /// rollback goes on with no daemon to hand over, and the release before's daemon starts. It reads
 /// the session's journal to its end with no gap, and the store's position for the question feed
@@ -5809,7 +5811,6 @@ async fn the_release_before_reads_a_question_this_release_wrote_while_no_daemon_
     ask_in_the_journal(&journal, session_now);
     insert_host_events(&journal, &rows_this_release_records_of_a_session_s_work());
     stamp_events(&journal, "host_events");
-    stamp_events(&journal, "question_events");
     let head = question_feed_head(&journal);
     assert!(head > 0, "the question is in the feed");
     assert_eq!(
@@ -5821,6 +5822,11 @@ async fn the_release_before_reads_a_question_this_release_wrote_while_no_daemon_
 
     // The worker ends with no daemon to hear of it, the stores go back, the rollback goes on, and
     // the release before's daemon starts.
+    assert_eq!(
+        kr_ipc::identity::process_state(&worker_now),
+        kr_ipc::identity::ProcessState::Running,
+        "the session's worker still runs at the moment the test ends the process it recorded"
+    );
     end_program(&worker_now);
     updated.host.worker_ended(&worker_now).await;
     updated.puts_the_stores_back_for_the_release_before();
@@ -5837,6 +5843,12 @@ async fn the_release_before_reads_a_question_this_release_wrote_while_no_daemon_
         "the rollback switched to the release before"
     );
     let controller = updated.host.store.stable(Program::Controller);
+    assert!(
+        LocalClient::connect(&endpoint, LocalClientKind::Cli, build())
+            .await
+            .is_err(),
+        "no daemon answers at the controller's endpoint before the release before's daemon starts"
+    );
     updated.host.start_daemon(&controller).await;
     let host = &updated.host;
     assert_eq!(
