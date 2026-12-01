@@ -456,7 +456,10 @@ fn make_nonblocking(end: &rustix::fd::OwnedFd) {
 #[cfg(unix)]
 pub const READ_SLICE: usize = 64 * 1024;
 
-/// Reads what `end` holds now into `into`, and says whether `end` has reached its own end.
+/// Reads what `end` holds now into `into`, at most one [`READ_SLICE`] of it, and says whether `end`
+/// has reached its own end. A call that stops at the slice has not reached the end, and the caller
+/// comes back for the rest after it has read its limits. What `into` keeps is not capped: it grows
+/// with what the program writes until a limit is reached.
 ///
 /// The end is the one the other side's closing gives: a terminal whose other end is closed, or a
 /// pipe whose writers are all gone. Linux answers a read of a terminal whose other end has gone with
@@ -473,7 +476,8 @@ pub fn take_what_is_there(
     use rustix::io::Errno;
 
     let mut chunk = [0_u8; 4096];
-    loop {
+    let first = into.len();
+    while into.len() - first < READ_SLICE {
         match rustix::io::read(end, &mut chunk) {
             Ok(0) | Err(Errno::IO) => return Ok(true),
             Ok(count) => into.extend_from_slice(&chunk[..count]),
@@ -482,6 +486,8 @@ pub fn take_what_is_there(
             Err(other) => return Err(other),
         }
     }
+    // A slice was taken and the end has not been reached: the caller reads its limits and comes back.
+    Ok(false)
 }
 
 /// Whether the program `leader` started has ended, which it sees without reaping it: a reaped
@@ -532,8 +538,9 @@ impl TerminalLimits {
 /// Ends a run that reached a limit, and says what became of it. This is the one place in the helper
 /// that signals, and its caller panics with the account it returns.
 ///
-/// The group of the program `leader` is ended once, and only while the program is still unreaped, so
-/// that its id is still its own: the program is reaped last, after the ends are closed. A leader
+/// The group of the program `leader` is signalled once (KILL), and only while the program is still
+/// unreaped, so that its id is still its own: the program is reaped last, after the ends are closed,
+/// and the account says whether the signal could be sent. A leader
 /// that is no longer there to be waited on makes this panic with no signal sent, since the id may
 /// then be another process's. `what` says which program reached which limit.
 ///
@@ -557,9 +564,9 @@ fn end_the_run(
              on: {error}"
         );
     }
-    let signal = match kill_process_group(leader, Signal::KILL) {
-        Ok(()) => "the signal was delivered".to_owned(),
-        Err(error) => format!("the signal failed: {error}"),
+    let signalled = match kill_process_group(leader, Signal::KILL) {
+        Ok(()) => "its group was signalled".to_owned(),
+        Err(error) => format!("its group could not be signalled ({error})"),
     };
     drop(master);
     drop(stderr);
@@ -571,10 +578,7 @@ fn end_the_run(
             Ok(None) | Err(_) => break "could not be reaped within ten seconds",
         }
     };
-    format!(
-        "its group was ended once ({signal}), its terminal and standard error were closed, and it \
-         {reaped}"
-    )
+    format!("{signalled}; its terminal and standard error were closed; it {reaped}")
 }
 
 /// Runs a program with a pseudo-terminal as its standard output and nothing on its standard input,
@@ -590,9 +594,10 @@ fn end_the_run(
 /// program leads a process group of its own, and each of two limits is a failure: the program has
 /// not ended within the run limit (a minute), or it has ended and its terminal or standard error is
 /// still open, because something it started holds it, after the hand-back limit (ten seconds). A
-/// limit that is reached ends the program's group once (see `end_the_run`), closes the terminal,
+/// limit that is reached signals the program's group once (see `end_the_run`), closes the terminal,
 /// reaps the program and panics, even when all of that went well, so a run that returns has
-/// signalled nothing.
+/// signalled nothing. Each end is read a slice at a time (see [`READ_SLICE`]), so that a program
+/// that writes without end does not keep the loop from reading its limits.
 ///
 /// # Panics
 ///
