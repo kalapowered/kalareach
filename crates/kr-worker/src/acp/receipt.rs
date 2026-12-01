@@ -55,7 +55,8 @@ impl Received {
 pub enum Refusal {
     /// The helper had no room, or no thread could be started for it. Nothing was read.
     NoRoom,
-    /// The message did not arrive by the deadline.
+    /// The message did not arrive by the deadline, or was not yet read when the deadline came. A
+    /// message that is there too late is left on the connection.
     Deadline,
     /// The connection ended before the message arrived.
     Closed,
@@ -92,6 +93,12 @@ pub async fn receive(
             Err(_) => return Err(Refusal::Deadline),
             Ok(Err(error)) => return Err(failed(&error)),
             Ok(Ok(())) => {}
+        }
+        // The timer polls the wait first, so a socket that is readable passes it after the
+        // deadline: the clock is read again before each read, and a message that is there too late
+        // is left on the connection.
+        if Instant::now() >= deadline {
+            return Err(Refusal::Deadline);
         }
         match socket.try_io(Interest::READABLE, || take(socket, rights_room)) {
             Ok(message) => break message,
