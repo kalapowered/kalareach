@@ -7872,6 +7872,9 @@ mod tests {
             "fn made() { db.execute(\"SELECT 1 -- note\\nDELETE FROM host_events\"); }\n",
             "fn made() { db.execute(\"DELETE FROM\\x20host_events\"); }\n",
             "fn made() { db.execute(\"DELETE FROM\\u{20}host_events\"); }\n",
+            // Rust lets underscores stand among the digits of a unicode escape.
+            "fn made() { db.execute(\"DELETE FROM\\u{2_0}host_events\"); }\n",
+            "fn made() { db.execute(\"DELETE FROM\\u{00_2_0}host_events\"); }\n",
             "fn made() { db.execute(\"DELETE FROM \\\"host_events\\\"\"); }\n",
             // A raw literal is read as written, and a real line break in it ends a comment.
             "fn made() { db.execute(r\"SELECT 1 -- note\nDELETE FROM host_events\"); }\n",
@@ -7900,6 +7903,9 @@ mod tests {
             "fn made() { db.execute(\"SELECT '/*'; DELETE FROM host_events\"); }\n",
             "fn made() { db.execute(\"SELECT \\\"--\\\"; UPDATE host_events SET kind = 'x'\"); }\n",
             "fn made() { db.execute(\"SELECT 'it''s --'; DELETE FROM host_events\"); }\n",
+            // SQLite reads a name in brackets as quoted text.
+            "fn made() { db.execute(\"SELECT 1 AS [--]; DELETE FROM host_events\"); }\n",
+            "fn made() { db.execute(\"SELECT 1 AS [/*]; DELETE FROM host_events\"); }\n",
         ] {
             assert!(
                 !refused_in("src/planted.rs", source).is_empty(),
@@ -7913,6 +7919,14 @@ mod tests {
             )
             .is_empty(),
             "while a comment that follows quoted text still ends at the end of its line"
+        );
+        assert!(
+            refused_in(
+                "src/planted.rs",
+                "fn made() { db.execute(\"SELECT [a] -- it's; DELETE FROM host_events\"); }\n"
+            )
+            .is_empty(),
+            "and so does one that follows a name in brackets"
         );
     }
 
@@ -8087,6 +8101,34 @@ mod tests {
             run_time_site_tables(&site("\"results\", EVENTS")).is_empty(),
             "and no list that holds an element that is not a string literal"
         );
+        // Each element names a table with a bare name: a schema or a quote in a literal is a
+        // table that SQLite reads under another name.
+        for element in [
+            "\"main.host_events\"",
+            "\"\\\"host_events\\\"\"",
+            "\"[host_events]\"",
+            "\"\"",
+        ] {
+            assert!(
+                run_time_site_tables(&site(&format!("\"results\", {element}"))).is_empty(),
+                "{element} is no bare name"
+            );
+        }
+        assert_eq!(
+            run_time_site_tables(&site("\"results_2\", \"Table1\"")),
+            ["results_2", "table1"],
+            "a bare name holds letters, digits and underscores"
+        );
+        // The call that holds the statement ends right after its text, so that no argument names
+        // the table in another way, and white space anywhere in it changes nothing.
+        assert!(
+            refused_in(
+                "src/journal.rs",
+                &site(others).replace("IN ({SELECT})\"),\n", "IN ({SELECT})\"\n            ),\n")
+            )
+            .is_empty(),
+            "the site with its call broken across lines is the site as it stands"
+        );
         for refused in [
             refused_in("src/other.rs", &site(others)),
             refused_in("src/journal.rs", &site("\"results\", \"host_events\"")),
@@ -8100,6 +8142,24 @@ mod tests {
             refused_in(
                 "src/journal.rs",
                 &site("\"results\", \"observations\", table_of(1)"),
+            ),
+            // A bare name is the whole of an element.
+            refused_in("src/journal.rs", &site("\"results\", \"main.host_events\"")),
+            refused_in(
+                "src/journal.rs",
+                &site("\"results\", \"\\\"host_events\\\"\""),
+            ),
+            // And an argument after the statement's text names the table in another way.
+            refused_in(
+                "src/journal.rs",
+                &site(others).replace(
+                    "IN ({SELECT})\"),",
+                    "IN ({SELECT})\", table = \"host_events\"),",
+                ),
+            ),
+            refused_in(
+                "src/journal.rs",
+                &site(others).replace("IN ({SELECT})\"),", "IN ({SELECT})\", SELECT = \"\"),"),
             ),
             // And the loop's table is the one the statement names.
             refused_in(
