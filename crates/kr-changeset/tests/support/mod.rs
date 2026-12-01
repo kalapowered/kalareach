@@ -898,6 +898,56 @@ pub fn for_path(
     })
 }
 
+/// The variable that names the part a test program started again plays.
+pub const CHILD_ROLE: &str = "KR_APPLY_CASES_ROLE";
+
+/// The test that plays that part. It does nothing when the variable is not set.
+pub const CHILD_TEST: &str = "a_child_of_the_apply_cases_acts_by_its_role";
+
+/// Starts this test program again to play one part, waits for it, and returns how it ended.
+///
+/// Nothing is signalled: the child ends itself, by finishing or with an exit code of its own.
+///
+/// # Panics
+///
+/// Panics when the test program cannot be started again.
+#[must_use]
+pub fn run_child(role: &str, variables: &[(&str, std::ffi::OsString)]) -> std::process::ExitStatus {
+    Command::new(std::env::current_exe().expect("the test program's own path"))
+        .args(["--exact", "--nocapture", "--test-threads=1", CHILD_TEST])
+        .env(CHILD_ROLE, role)
+        .envs(variables.iter().map(|(name, value)| (name, value)))
+        .status()
+        .expect("the test program runs again")
+}
+
+/// What one variable of a child holds.
+///
+/// # Panics
+///
+/// Panics when the parent did not set it.
+#[must_use]
+pub fn child_variable(name: &str) -> std::ffi::OsString {
+    std::env::var_os(name).unwrap_or_else(|| panic!("the parent did not set {name}"))
+}
+
+/// Opens the change-set service of a host that another process made, from the host's own folders.
+///
+/// # Panics
+///
+/// Panics when the folders hold no host or a service does not open on them.
+#[must_use]
+pub fn open_host_of(runtime: &Path, state: &Path) -> ChangeSetService {
+    let paths = kr_ipc::paths::HostPaths::new(runtime, state).expect("the host's roots");
+    let environment_id = paths
+        .recorded_environment_id()
+        .expect("the host's identity is readable")
+        .expect("the host has an identity");
+    let environment = paths.environment(environment_id);
+    let project = Arc::new(ProjectService::open(&environment).expect("the project service opens"));
+    ChangeSetService::open(&environment, project).expect("the change-set service opens")
+}
+
 /// What one path held in the version an apply captured of the destination before it wrote.
 ///
 /// # Panics

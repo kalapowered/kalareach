@@ -4437,3 +4437,452 @@ fn a_staged_file_replaced_after_the_last_check_is_published_and_found_by_the_rea
         "what the destination held before the apply is recoverable"
     );
 }
+
+/// The exit code a child ends itself with once one path of its apply has settled.
+#[cfg(not(windows))]
+const ENDS_AFTER_ONE_PATH: i32 = 23;
+
+/// The exit code a child ends itself with inside the second path's last window, after the recheck.
+#[cfg(not(windows))]
+const ENDS_BEFORE_THE_SECOND_RENAME: i32 = 24;
+
+/// What a child that writes a file does, or an applying child's host and request, by variable.
+#[cfg(not(windows))]
+const FILE: &str = "KR_APPLY_CASES_FILE";
+#[cfg(not(windows))]
+const BYTES: &str = "KR_APPLY_CASES_BYTES";
+#[cfg(not(windows))]
+const RUNTIME: &str = "KR_APPLY_CASES_RUNTIME";
+#[cfg(not(windows))]
+const STATE: &str = "KR_APPLY_CASES_STATE";
+#[cfg(not(windows))]
+const CHANGE_SET: &str = "KR_APPLY_CASES_CHANGE_SET";
+#[cfg(not(windows))]
+const VERSION: &str = "KR_APPLY_CASES_VERSION";
+#[cfg(not(windows))]
+const WORKSPACE: &str = "KR_APPLY_CASES_WORKSPACE";
+#[cfg(not(windows))]
+const ACTION: &str = "KR_APPLY_CASES_ACTION";
+#[cfg(not(windows))]
+const DESTINATION: &str = "KR_APPLY_CASES_DESTINATION";
+
+/// The part another process plays in a case, named by the variable the parent sets. A test program
+/// that was not started to play a part has no variable, and this test passes at once.
+#[cfg(not(windows))]
+#[test]
+fn a_child_of_the_apply_cases_acts_by_its_role() {
+    let Some(role) = std::env::var_os(support::CHILD_ROLE) else {
+        return;
+    };
+    match role.to_str() {
+        Some("write") => {
+            std::fs::write(
+                support::child_variable(FILE),
+                support::child_variable(BYTES).as_encoded_bytes(),
+            )
+            .expect("the child writes the file");
+        }
+        Some("apply-and-end-after-one-path") => {
+            apply_in_the_child(Fault {
+                after_paths: 1,
+                act: Some(std::sync::Arc::new(|| {
+                    std::process::exit(ENDS_AFTER_ONE_PATH);
+                })),
+                ..support::quiet_fault()
+            });
+        }
+        Some("apply-and-end-before-the-second-rename") => {
+            apply_in_the_child(Fault {
+                before_rename: Some(std::sync::Arc::new(|path: &str| {
+                    if path == "src/lib.rs" {
+                        std::process::exit(ENDS_BEFORE_THE_SECOND_RENAME);
+                    }
+                    true
+                })),
+                ..support::quiet_fault()
+            });
+        }
+        other => panic!("a child was started for a part nobody knows: {other:?}"),
+    }
+}
+
+/// What the child does: opens the host the parent made, from its folders, and applies the version
+/// the parent captured to the destination the parent made, until its fault ends the child. A child
+/// that is not ended by its fault has failed for another reason, and says so with a panic.
+#[cfg(not(windows))]
+fn apply_in_the_child(fault: Fault) {
+    let service = support::open_host_of(
+        Path::new(&support::child_variable(RUNTIME)),
+        Path::new(&support::child_variable(STATE)),
+    );
+    let text = |name: &str| {
+        support::child_variable(name)
+            .into_string()
+            .expect("text the parent set")
+    };
+    let version = kr_protocol::changeset::VersionRef {
+        change_set_id: text(CHANGE_SET).parse().expect("the change set's identity"),
+        version: kr_protocol::ids::ChangeSetVersion::new(
+            text(VERSION).parse().expect("the version's number"),
+        ),
+    };
+    let destination = std::path::PathBuf::from(support::child_variable(DESTINATION));
+    let affected = expectations(&destination, &["README.md", "src/lib.rs"]);
+    let limitations = apply::limitations(DestinationClass::SharedExisting);
+    service.inject(Some(fault));
+    let order = ApplyOrder {
+        action_id: text(ACTION).parse().expect("the action's identity"),
+        ..support::apply_order(
+            version,
+            DestinationClass::SharedExisting,
+            text(WORKSPACE).parse().expect("the workspace's identity"),
+            &affected,
+            &limitations,
+        )
+    };
+    let outcome = apply::apply(&service, &order);
+    panic!("the child's apply was never ended by its fault: {outcome:?}");
+}
+
+/// Starts a child that applies the captured version to the destination and ends itself where its
+/// role says, and returns how it ended.
+#[cfg(not(windows))]
+fn run_an_applying_child(
+    fixture: &Fixture,
+    role: &str,
+    record: &kr_protocol::changeset::ChangeSetVersionRecord,
+    destination: &Path,
+    workspace: kr_protocol::ids::WorkspaceId,
+    action: kr_protocol::ids::ActionId,
+) -> std::process::ExitStatus {
+    support::run_child(
+        role,
+        &[
+            (RUNTIME, fixture.host().paths().runtime_root().into()),
+            (STATE, fixture.host().paths().state_root().into()),
+            (CHANGE_SET, record.change_set_id.to_string().into()),
+            (VERSION, record.version.get().to_string().into()),
+            (WORKSPACE, workspace.to_string().into()),
+            (ACTION, action.to_string().into()),
+            (DESTINATION, destination.into()),
+        ],
+    )
+}
+
+/// Starts a child that writes one file with the given bytes, waits for it, and requires that it
+/// ended well.
+#[cfg(not(windows))]
+fn a_process_writes(file: &Path, bytes: &str) {
+    let status = support::run_child(
+        "write",
+        &[(FILE, file.into()), (BYTES, bytes.to_owned().into())],
+    );
+    assert!(
+        status.success(),
+        "the writing process ended badly: {status}"
+    );
+}
+
+/// Whether no staging directory of an apply is left in a directory.
+#[cfg(not(windows))]
+fn no_staging_left_in(directory: &Path) -> bool {
+    std::fs::read_dir(directory)
+        .expect("the directory is readable")
+        .all(|entry| {
+            !entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".kr-apply-")
+        })
+}
+
+/// KR-REQ-14.28 and 14.29: a real process that writes the next path of an apply, after one path has
+/// settled and before the recheck of the next, is found as a conflict after partial writes.
+///
+/// The writer is another process, started and waited for from inside the apply's own hook. The first
+/// path is changed, the one conflict names the second, and the other process's bytes are still in
+/// the destination.
+#[cfg(not(windows))]
+#[test]
+fn a_process_writing_before_the_recheck_is_found_as_a_conflict_after_partial_writes() {
+    let fixture = Fixture::create();
+    let source = ordinary_repository(fixture.work(), "process-source");
+    write(&source, "README.md", "the first change\n");
+    write(&source, "src/lib.rs", "pub fn answer() -> u32 { 43 }\n");
+    let source_workspace = fixture.workspace("process-source");
+    let record = fixture.capture(source_workspace, &include_everything());
+
+    let destination = ordinary_repository(fixture.work(), "process-destination");
+    let workspace = fixture.workspace("process-destination");
+    let affected = expectations(&destination, &["README.md", "src/lib.rs"]);
+    let limitations = apply::limitations(DestinationClass::SharedExisting);
+    let racing = destination.join("src/lib.rs");
+    fixture.service().inject(Some(Fault {
+        after_paths: 1,
+        act: Some(std::sync::Arc::new(move || {
+            a_process_writes(&racing, "a process wrote this\n");
+        })),
+        ..support::quiet_fault()
+    }));
+    let order = support::apply_order(
+        reference(&record),
+        DestinationClass::SharedExisting,
+        workspace,
+        &affected,
+        &limitations,
+    );
+    let result = apply::apply(fixture.service(), &order).expect("the apply reports what happened");
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::ConflictAfterPartialWrites)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(result.conflicts.len(), 1);
+    assert_eq!(result.conflicts[0].path, "src/lib.rs");
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        b"the first change\n"
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        b"a process wrote this\n",
+        "the other process's bytes are still there: this host did not write over them"
+    );
+}
+
+/// KR-REQ-14.28 and 14.29: a real process that writes the destination after the last recheck is
+/// the window this host does not close. The apply reports what it did and does not claim more.
+///
+/// The writer is another process, started and waited for from inside the hook that stands behind
+/// the recheck. The rename lands over what the process wrote. The version captured before the apply
+/// holds what the destination held before it, which is what a person recovers; it was captured
+/// before the process wrote, so it cannot hold the process's bytes, and the answer says that this
+/// host does not claim to have captured every intermediate version.
+#[cfg(not(windows))]
+#[test]
+fn a_process_writing_after_the_recheck_is_overwritten_and_the_before_version_holds_the_original() {
+    let fixture = Fixture::create();
+    let source = ordinary_repository(fixture.work(), "late-process-source");
+    write(&source, "README.md", "the change this apply carries\n");
+    let source_workspace = fixture.workspace("late-process-source");
+    let record = fixture.capture(source_workspace, &include_everything());
+
+    let destination = ordinary_repository(fixture.work(), "late-process-destination");
+    let workspace = fixture.workspace("late-process-destination");
+    let affected = expectations(&destination, &["README.md"]);
+    let limitations = apply::limitations(DestinationClass::SharedExisting);
+    let racing = destination.join("README.md");
+    fixture.service().inject(Some(Fault {
+        before_rename: Some(support::for_path("README.md", move || {
+            a_process_writes(&racing, "a process wrote this\n");
+        })),
+        ..support::quiet_fault()
+    }));
+    let order = support::apply_order(
+        reference(&record),
+        DestinationClass::SharedExisting,
+        workspace,
+        &affected,
+        &limitations,
+    );
+    let result = apply::apply(fixture.service(), &order).expect("the apply runs");
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::Applied)),
+        "{result:?}"
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        b"the change this apply carries\n"
+    );
+    assert_eq!(
+        support::before_version_content(fixture.service(), &result, "README.md"),
+        b"a repository\n",
+        "what the destination held before the apply is recoverable; the process's bytes are not claimed"
+    );
+    assert!(
+        result
+            .limitations
+            .iter()
+            .any(|line| line.contains("does not claim to have captured every intermediate")),
+        "and the answer says what it does not claim: {:?}",
+        result.limitations
+    );
+}
+
+/// Two paths whose version a child applies: the repositories, the workspace and the captured version.
+#[cfg(not(windows))]
+struct ForTheChild {
+    destination: std::path::PathBuf,
+    workspace: kr_protocol::ids::WorkspaceId,
+    record: kr_protocol::changeset::ChangeSetVersionRecord,
+}
+
+/// Captures a version that changes both paths of a repository and makes the destination it applies
+/// to, in the parent's host.
+#[cfg(not(windows))]
+fn a_version_for_the_child(fixture: &Fixture, name: &str) -> ForTheChild {
+    let source = ordinary_repository(fixture.work(), &format!("{name}-source"));
+    write(&source, "README.md", "the first change\n");
+    write(&source, "src/lib.rs", "pub fn answer() -> u32 { 43 }\n");
+    let source_workspace = fixture.workspace(&format!("{name}-source"));
+    let record = fixture.capture(source_workspace, &include_everything());
+    let destination = ordinary_repository(fixture.work(), &format!("{name}-destination"));
+    let workspace = fixture.workspace(&format!("{name}-destination"));
+    ForTheChild {
+        destination,
+        workspace,
+        record,
+    }
+}
+
+/// What a replacement service finds, once the child that applied two paths has ended itself: an
+/// interrupted apply with the first path changed and the second unresolved, the destination as the
+/// child left it, and the before version, which holds both files as they were before the apply.
+#[cfg(not(windows))]
+fn assert_settled_as_interrupted_after_the_first_path(
+    replacement: &kr_changeset::ChangeSetService,
+    action: kr_protocol::ids::ActionId,
+    destination: &Path,
+) -> kr_protocol::changeset::DiffApplyResult {
+    let settled = apply::read_apply(replacement, action).expect("the apply is recorded");
+    assert_eq!(
+        settled.outcome,
+        Nullable(Some(ApplyOutcomeClass::InterruptedApply)),
+        "{settled:?}"
+    );
+    assert_eq!(settled.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(settled.unresolved_paths, vec!["src/lib.rs".to_owned()]);
+    assert_eq!(settled.recovery.after_version, Nullable(None));
+    for (path, content) in [
+        ("README.md", &b"a repository\n"[..]),
+        ("src/lib.rs", &b"pub fn answer() -> u32 { 42 }\n"[..]),
+    ] {
+        assert_eq!(
+            support::before_version_content(replacement, &settled, path),
+            content,
+            "{path} as the destination held it before the apply"
+        );
+    }
+    assert_eq!(
+        support::read_bytes(destination, "README.md"),
+        b"the first change\n",
+        "the first path landed"
+    );
+    assert_eq!(
+        support::read_bytes(destination, "src/lib.rs"),
+        b"pub fn answer() -> u32 { 42 }\n",
+        "the second path was never written"
+    );
+    settled
+}
+
+/// KR-REQ-14.28 and 14.29, and KR-ACC-030: a process that ends between two installations leaves an
+/// apply nobody decided, and the service that starts next settles it as an interrupted apply.
+///
+/// The process is a child that applies two paths and ends itself, with an exit code of its own,
+/// once the first has settled. The parent checks that code first, so that a child that failed for
+/// another reason is not read as a crash. The replacement service then names one path as changed
+/// and one as unresolved, lists the version before the apply, and finds no staging name beside the
+/// destination: the first path's own name was taken away when that path completed, and none was made
+/// for the second.
+#[cfg(not(windows))]
+#[test]
+fn a_process_that_ends_between_two_installations_is_settled_by_the_next_service() {
+    let fixture = Fixture::create();
+    let ForTheChild {
+        destination,
+        workspace,
+        record,
+    } = a_version_for_the_child(&fixture, "ends-between");
+    let action = kr_protocol::ids::ActionId::new(kr_ipc::new_uuid());
+    let status = run_an_applying_child(
+        &fixture,
+        "apply-and-end-after-one-path",
+        &record,
+        &destination,
+        workspace,
+        action,
+    );
+    assert_eq!(
+        status.code(),
+        Some(ENDS_AFTER_ONE_PATH),
+        "the child ended for another reason than its own exit: {status}"
+    );
+
+    let replacement = fixture.reopen();
+    let open = apply::read_apply(&replacement, action).expect("the apply is recorded");
+    assert_eq!(
+        open.outcome,
+        Nullable(None),
+        "an apply nothing decided has no class"
+    );
+    let recovery = replacement.recover_before_serving().expect("recovery runs");
+    assert_eq!(recovery.applies_settled, 1);
+    assert_settled_as_interrupted_after_the_first_path(&replacement, action, &destination);
+    assert!(
+        no_staging_left_in(&destination) && no_staging_left_in(&destination.join("src")),
+        "no staging name stands beside the destination's files"
+    );
+}
+
+/// KR-REQ-14.28 and 14.29, and KR-ACC-030: a process that ends after the recheck of a path and
+/// before its rename leaves a staged name beside the destination and an apply nobody decided, and
+/// the service that starts next takes away that name through the journal's record and nothing else.
+///
+/// The process is a child that applies two paths and ends itself, with an exit code of its own,
+/// inside the hook that stands behind the second path's recheck, once the first path has completed.
+/// The parent checks that code first. The second destination is unchanged, the before version is
+/// kept, the second path's own staging directory is removed by the recovery and its name is free
+/// again, and the journal's record of it is cleared.
+#[cfg(not(windows))]
+#[test]
+fn a_process_that_ends_between_the_recheck_and_the_rename_is_settled_by_the_next_service() {
+    let fixture = Fixture::create();
+    let ForTheChild {
+        destination,
+        workspace,
+        record,
+    } = a_version_for_the_child(&fixture, "ends-late");
+    let action = kr_protocol::ids::ActionId::new(kr_ipc::new_uuid());
+    let status = run_an_applying_child(
+        &fixture,
+        "apply-and-end-before-the-second-rename",
+        &record,
+        &destination,
+        workspace,
+        action,
+    );
+    assert_eq!(
+        status.code(),
+        Some(ENDS_BEFORE_THE_SECOND_RENAME),
+        "the child ended for another reason than its own exit: {status}"
+    );
+    let staged = destination.join("src").join(staged_entry("src/lib.rs"));
+    assert!(
+        staged.is_dir(),
+        "the second path's staging directory is beside the destination, waiting for a rename that never happened"
+    );
+
+    let replacement = fixture.reopen();
+    let open = apply::read_apply(&replacement, action).expect("the apply is recorded");
+    assert_eq!(open.outcome, Nullable(None));
+    assert_eq!(
+        open.recovery.staged_leftovers,
+        vec!["src/lib.rs".to_owned()],
+        "the journal names the path whose temporary is still there"
+    );
+    let recovery = replacement.recover_before_serving().expect("recovery runs");
+    assert_eq!(recovery.applies_settled, 1);
+    assert_eq!(recovery.staged_removed, 1, "it took away its own temporary");
+    assert_eq!(recovery.staged_left, 0);
+    assert!(!staged.exists(), "and the name is free again");
+    let settled =
+        assert_settled_as_interrupted_after_the_first_path(&replacement, action, &destination);
+    assert!(
+        settled.recovery.staged_leftovers.is_empty(),
+        "and the journal's record of it is cleared"
+    );
+}
