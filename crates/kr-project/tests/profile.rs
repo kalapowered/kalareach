@@ -464,23 +464,25 @@ fn no_planted_pager_runs_when_the_profile_gives_git_a_terminal() {
     );
 }
 
-/// The helper that gives the pager case its terminal fails a run that outlives a limit: it ends the
-/// program's group once, closes the terminal, reaps the program and panics, and a run that had to
-/// do that never returns.
+/// The helper that gives the pager case its terminal fails a run that outlives a limit instead of
+/// returning it.
 ///
-/// A run that returns normally has sent no signal, and that holds only because a group that was
-/// ended is always followed by a panic, whatever the group's end did to what was holding the run
-/// up. The case runs a shell that starts a `sleep` and then keeps its own place by waiting for it,
-/// and the same shell without the wait, so that it has ended when the `sleep` still holds the
-/// terminal. Both are run with limits of three seconds. In each, the panic names the limit that was
-/// reached and what the shell wrote, the program that held the terminal is gone, and, in the first,
-/// the terminal's master end is closed, which a held copy of its other end shows by finding the
-/// terminal's end where it found nothing to read before the run. The shell and the `sleep` both
-/// hold the write end of a FIFO, which reads its end only when neither is left.
+/// The case runs three shells, each with a limit that it reaches, and asserts of each run that it
+/// panicked (it did not return and was not still going when the case's patience of forty-five
+/// seconds ran out), that the panic names the limit that was reached and carries what the shell
+/// wrote, and that the program that held the terminal is gone afterwards. The first shell waits for
+/// a `sleep` that holds the terminal, so it is still running at the run limit (three seconds); the
+/// second ends and leaves the `sleep` holding the terminal, so the terminal is still open at the
+/// hand-back limit (four seconds, a different number, so that a helper that swaps the two fails);
+/// the third writes without end, so that the loop has to read its limit between the reads of a
+/// terminal that never runs dry. The shell and each program it starts hold the write end of a FIFO,
+/// which reads its end only when none of them is left. After the first run, a copy of the
+/// terminal's other end that the case holds finds the terminal's end, where it found nothing to
+/// read before the run: the master is closed by then, which shows the end state only and not which
+/// close brought it about.
 ///
-/// Each program ends within thirty seconds of its own accord, and the case waits forty-five for a
-/// run, so that a helper with no limit fails the case by its own assertion and leaves nothing
-/// running for long.
+/// Each program ends within thirty seconds of its own accord, so that a helper with no limit leaves
+/// nothing running for long and fails the case by its own assertion.
 #[cfg(unix)]
 #[test]
 fn a_terminal_run_that_outlives_its_limit_ends_its_group_and_fails() {
@@ -490,12 +492,15 @@ fn a_terminal_run_that_outlives_its_limit_ends_its_group_and_fails() {
     let directory = tempfile::TempDir::new().expect("a directory on the internal disk");
     let limits = support::TerminalLimits {
         run: Duration::from_secs(3),
-        hand_back: Duration::from_secs(3),
+        hand_back: Duration::from_secs(4),
     };
     let patience = Duration::from_secs(45);
     // The shell holds the write end of the FIFO as its own descriptor 3 before it prints, and the
     // `sleep` it starts inherits it, so `started` is printed only after both hold it.
     let holder = "exec 3>\"$1\"; sleep 30 & echo started";
+    // The third shell prints once and then writes a line of five hundred and twelve characters for
+    // ever, with the shell's own `printf` and no other program.
+    let flood = "exec 3>\"$1\"; line=$(printf '%0512d' 0); echo started; while :; do printf '%s' \"$line\"; done";
     // The words of the panic that running the shell on `master` with `script` must end with.
     let panic_of = |master: rustix::fd::OwnedFd, script: String, fifo: &Path| -> String {
         let arguments: Vec<OsString> = vec!["-c".into(), script.into(), "sh".into(), fifo.into()];
@@ -537,15 +542,15 @@ fn a_terminal_run_that_outlives_its_limit_ends_its_group_and_fails() {
         "the panic names the limit that was reached: {said}"
     );
     assert!(
-        said.contains("started") && said.contains("its group was ended"),
-        "the panic carries what the shell wrote and says its group was ended: {said}"
+        said.contains("started") && said.contains("its group was signalled"),
+        "the panic carries what the shell wrote and says its group was signalled: {said}"
     );
     assert!(
         support::fifo_has_no_writer(&alive_reader, Duration::from_secs(10)),
         "neither the shell nor the program it started holds anything after the run: {said}"
     );
     assert!(
-        support::master_is_closed(&slave),
+        support::master_is_closed_within(&slave, Duration::from_secs(5)),
         "the terminal's master end is closed after the run: {said}"
     );
 
@@ -554,17 +559,69 @@ fn a_terminal_run_that_outlives_its_limit_ends_its_group_and_fails() {
     let gone_reader = support::fifo_for_reading(&gone);
     let said = panic_of(support::open_terminal_master(), holder.to_owned(), &gone);
     assert!(
-        said.contains("still open 3s later"),
+        said.contains("still open 4s later"),
         "the panic names the limit that was reached: {said}"
     );
     assert!(
-        said.contains("started") && said.contains("its group was ended"),
-        "the panic carries what the shell wrote and says its group was ended: {said}"
+        said.contains("started") && said.contains("its group was signalled"),
+        "the panic carries what the shell wrote and says its group was signalled: {said}"
     );
     assert!(
         support::fifo_has_no_writer(&gone_reader, Duration::from_secs(10)),
         "the program that held the terminal is gone after the run: {said}"
     );
+
+    // The third run: the shell writes without end, and its run limit is still read.
+    let endless = directory.path().join("endless");
+    let endless_reader = support::fifo_for_reading(&endless);
+    let said = panic_of(support::open_terminal_master(), flood.to_owned(), &endless);
+    assert!(
+        said.contains("did not end within 3s"),
+        "a program that writes without end is stopped by its run limit: {said}"
+    );
+    assert!(
+        said.contains("started") && said.contains("its group was signalled"),
+        "the panic carries what the shell wrote and says its group was signalled: {said}"
+    );
+    assert!(
+        support::fifo_has_no_writer(&endless_reader, Duration::from_secs(10)),
+        "the shell that wrote without end is gone after the run: {said}"
+    );
+}
+
+/// The read of one end of a run is bounded: a call takes at most one slice from an end that never
+/// runs dry and says that the end has not been reached, and the calls together take the whole of
+/// it, so that the loop that makes them reads its limits between two slices.
+///
+/// The end here is a file of three slices and a hundred bytes, which is read with no process at
+/// all.
+#[cfg(unix)]
+#[test]
+fn a_read_of_an_end_that_never_runs_dry_returns_after_one_slice() {
+    let directory = tempfile::TempDir::new().expect("a directory on the internal disk");
+    let path = directory.path().join("endless");
+    let whole = 3 * support::READ_SLICE + 100;
+    std::fs::write(&path, vec![b'x'; whole]).expect("the file is written");
+    let end = rustix::fd::OwnedFd::from(std::fs::File::open(&path).expect("the file opens"));
+    let mut taken = Vec::new();
+    let mut calls = 0;
+    loop {
+        let before = taken.len();
+        let reached = support::take_what_is_there(&end, &mut taken).expect("the file is read");
+        calls += 1;
+        assert!(
+            taken.len() - before <= support::READ_SLICE,
+            "call {calls} took {} bytes, more than a slice of {}",
+            taken.len() - before,
+            support::READ_SLICE
+        );
+        if reached {
+            break;
+        }
+        assert!(calls < 10, "the end was not reached after {calls} calls");
+    }
+    assert_eq!(taken.len(), whole, "the calls together took the whole file");
+    assert_eq!(calls, 4, "three slices and the rest are four calls");
 }
 
 /// KR-REQ-19.05: cloning or adopting a repository runs nothing its content planted, and a clone

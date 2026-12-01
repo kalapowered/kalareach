@@ -451,13 +451,22 @@ fn make_nonblocking(end: &rustix::fd::OwnedFd) {
     fcntl_setfl(end, flags | OFlags::NONBLOCK).expect("the descriptor is made non-blocking");
 }
 
+/// The most that one read of an end takes, so that a program that writes without end gives the
+/// loop its turn between two reads and the loop reads its limits.
+#[cfg(unix)]
+pub const READ_SLICE: usize = 64 * 1024;
+
 /// Reads what `end` holds now into `into`, and says whether `end` has reached its own end.
 ///
 /// The end is the one the other side's closing gives: a terminal whose other end is closed, or a
 /// pipe whose writers are all gone. Linux answers a read of a terminal whose other end has gone with
 /// an I/O error, and macOS with a read of nothing.
+///
+/// # Errors
+///
+/// Fails when the read fails for a reason other than having nothing to read yet.
 #[cfg(unix)]
-fn take_what_is_there(
+pub fn take_what_is_there(
     end: &rustix::fd::OwnedFd,
     into: &mut Vec<u8>,
 ) -> Result<bool, rustix::io::Errno> {
@@ -915,7 +924,10 @@ pub fn open_slave_end(master: &rustix::fd::OwnedFd) -> rustix::fd::OwnedFd {
     .expect("the terminal's other end opens")
 }
 
-/// Whether nobody holds the master end open any more, as the held other end `slave` shows.
+/// Whether nobody holds the master end open at this moment, as the held other end `slave` shows.
+///
+/// This shows the end state only: it cannot tell which close made the master go, the helper's own
+/// or the unwinding of a panic that dropped it.
 ///
 /// # Panics
 ///
@@ -937,6 +949,25 @@ pub fn master_is_closed(slave: &rustix::fd::OwnedFd) -> bool {
             Ok(count) => panic!("the terminal has {count} bytes that nobody wrote"),
         }
     }
+}
+
+/// Whether the master end is closed, as [`master_is_closed`] shows it, waiting up to `patience`
+/// for the last holder of it to let go. It shows the end state only, as that function does.
+///
+/// # Panics
+///
+/// Panics as [`master_is_closed`] does.
+#[cfg(unix)]
+#[must_use]
+pub fn master_is_closed_within(slave: &rustix::fd::OwnedFd, patience: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + patience;
+    while !master_is_closed(slave) {
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    true
 }
 
 /// What the restricted profile hands to Git for one request: the program, the argument vector and
