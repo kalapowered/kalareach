@@ -23,8 +23,8 @@ const RESTART_REMEDY: &str =
     "Run `kr host stop`; the daemon uses the new setting from its next start.";
 
 /// What to do about a setting that could not be read just now.
-const READ_AGAIN_REMEDY: &str =
-    "Run `kr doctor` again; if it fails again, name the proxy in network.proxy_url.";
+const READ_AGAIN_REMEDY: &str = "Run `kr doctor` again; if it fails again, name the proxy in \
+     network.proxy_url or set network.platform_proxy to false.";
 
 /// What to do about a setting the next start would refuse.
 const CHANGE_REMEDY: &str = "Change the setting, or name the proxy in network.proxy_url or set \
