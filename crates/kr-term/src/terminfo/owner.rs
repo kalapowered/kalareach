@@ -36,7 +36,8 @@
 //! nothing else. Both are held to that from the same list of starts, the fresh engine and the
 //! states an application can leave behind, in which every mode has a value other than its default,
 //! so a string that sets or resets another mode is seen even when that mode stands at its default
-//! in a fresh engine.
+//! in a fresh engine. A string that names DEC mode 9001 is refused by name: the mode state holds it
+//! but the engine leaves it alone, so no comparison of states could judge such a string.
 //!
 //! A name that no rule knows is reported as not examined, never as covered.
 
@@ -46,8 +47,11 @@ use kr_keys::{
 };
 
 use super::{Coverage, Direction, StringCapability, expand};
+use crate::classify::{CsiView, MODE_WIN32_INPUT};
 use crate::engine::{Engine, EngineConfig};
+use crate::event::{Event, EventKind};
 use crate::lane::LaneGate;
+use crate::lexer::Lexer;
 use crate::modes::{
     KeyboardEncoding as Negotiated, MOUSE_ENCODING_MODES, MOUSE_TRACKING_MODES, ModeKind, ModeState,
 };
@@ -191,7 +195,8 @@ fn switch(kind: ModeKind, mode: u16, on: bool) -> Vec<u8> {
 /// from every one of `starts`: `smkx` sets it, and `rmkx` resets it after `smkx` has run. What the
 /// string leaves has to be the start's own state with the cursor key mode set or reset, so a string
 /// that resets or sets another mode, the keypad, the `modifyOtherKeys` level or the Kitty flags
-/// fails from any start in which that changes a value.
+/// fails from any start in which that changes a value. A string that names DEC mode 9001 fails
+/// whatever the states are, because the engine does not apply that mode.
 fn changes_only_the_cursor_keys(
     description: &[StringCapability],
     name: &str,
@@ -203,7 +208,8 @@ fn changes_only_the_cursor_keys(
     let selects = name == "smkx";
     let set = expand(smkx.value, smkx.arguments);
     let own = expand(string.value, string.arguments);
-    !starts.is_empty()
+    !names_win32_input(&own)
+        && !starts.is_empty()
         && starts.iter().all(|start| {
             let mut inputs: Vec<&[u8]> = vec![start];
             if !selects {
@@ -219,6 +225,30 @@ fn changes_only_the_cursor_keys(
                 _ => false,
             }
         })
+}
+
+/// Whether `bytes` set or reset DEC mode 9001, alone or among other modes.
+///
+/// The mode state holds that mode, but it is not one of the tracked modes, and the engine leaves it
+/// alone on a Unix backend, so no comparison of states sees a string that names it. A mode string
+/// that does is refused by name.
+fn names_win32_input(bytes: &[u8]) -> bool {
+    let mut lexer = Lexer::new();
+    let mut events: Vec<Event> = Vec::new();
+    lexer.feed(bytes, &mut events);
+    lexer.close(&mut events);
+    events.iter().any(|event| {
+        let EventKind::Csi {
+            params, final_byte, ..
+        } = &event.kind
+        else {
+            return false;
+        };
+        let csi = CsiView::new(params, *final_byte);
+        csi.private == Some(b'?')
+            && matches!(csi.final_byte, b'h' | b'l')
+            && csi.numbers.contains(&Some(i64::from(MODE_WIN32_INPUT)))
+    })
 }
 
 /// The entry of `description` called `name`.
