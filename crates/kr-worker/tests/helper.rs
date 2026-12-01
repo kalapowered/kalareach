@@ -128,6 +128,38 @@ impl Drop for Fails {
     }
 }
 
+/// What a failing destructor fails with when what it fails with fails again: a panic payload whose
+/// own drop panics. The payload is dropped after the failure was caught, so no other panic is under
+/// way then and its drop fails; it fails only when none is, so that a failed case does not turn
+/// into an abort.
+struct Payload;
+
+impl Drop for Payload {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            panic!("a panic payload whose drop fails");
+        }
+    }
+}
+
+/// A value whose drop fails with a [`Payload`].
+struct FailsWithPayload;
+
+impl Drop for FailsWithPayload {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            std::panic::panic_any(Payload);
+        }
+    }
+}
+
+/// A job that fails with a [`Payload`] once the case opens its gate. The panic is here and not in
+/// a case's body.
+fn fails_with_a_payload_at_the_gate(gate: &Gate) -> u32 {
+    gate.wait();
+    std::panic::panic_any(Payload)
+}
+
 /// A waker that says whether it was woken.
 #[derive(Default)]
 struct Woken(AtomicBool);
@@ -970,6 +1002,23 @@ async fn held_thread(helper: &Helper) -> (Arc<Gate>, Call<'_, ()>) {
     (gate, held)
 }
 
+/// Queues a note behind every job that is queued and waits until the thread has come to it. The
+/// thread runs jobs in order, so each job queued before has ended, and has settled its call, when
+/// the note is at its gate. A note holds one room and refuses no call. The note waits until the
+/// returned gate is opened.
+async fn barrier(helper: &Helper) -> Arc<Gate> {
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    helper.note(move || at_gate.wait());
+    until(
+        || gate.arrived() == 1,
+        BOUND,
+        "the thread has come to the note behind the queued jobs",
+    )
+    .await;
+    gate
+}
+
 /// KR-REQ-11.26: a call that a reservation refuses behind a disposal gives its job to the
 /// helper's thread with its room, and its caller never drops what the job owns.
 ///
@@ -1118,7 +1167,12 @@ async fn kr_req_11_26_a_helpers_call_dropped_before_its_first_poll_leaves_its_jo
 
 /// KR-REQ-11.26: a job that is skipped because its deadline passed while it waited is dropped on
 /// the helper's thread, and an input whose drop fails does not leave the call unsettled: the
-/// helper's thread ends once nothing is left to do.
+/// call's room is back in the count before anything else runs, though its caller still holds the
+/// future, and the helper's thread ends once nothing is left to do.
+///
+/// The caller's future is kept and not polled again, so that the slot it holds cannot give the
+/// room back: only the thread's own settlement does. A note behind the job shows that the thread
+/// has gone on.
 #[tokio::test]
 async fn kr_req_11_26_a_skipped_jobs_input_that_fails_to_drop_leaves_no_call_unsettled() {
     let rooms = Rooms::new(HELPER_ROOM);
@@ -1141,11 +1195,18 @@ async fn kr_req_11_26_a_skipped_jobs_input_that_fails_to_drop_leaves_no_call_uns
     .await;
     gate.open();
     assert_eq!(held.await, Reading::Known(()), "the held job answers");
+    let behind = barrier(&helper).await;
+    assert_eq!(
+        rooms.free(),
+        HELPER_ROOM - 1,
+        "the skipped call's room did not go back, though its caller still holds the future"
+    );
     assert_eq!(
         skipped.await,
         Reading::Unknown,
         "a job that was skipped for its deadline answered"
     );
+    behind.open();
     until(
         || rooms.free() == HELPER_ROOM,
         BOUND,
@@ -1162,8 +1223,13 @@ async fn kr_req_11_26_a_skipped_jobs_input_that_fails_to_drop_leaves_no_call_uns
 }
 
 /// KR-REQ-11.26: a value made after its caller's deadline is dropped on the helper's thread, and a
-/// value whose drop fails does not leave the call unsettled: the helper's thread ends once nothing
-/// is left to do.
+/// value whose drop fails does not leave the call unsettled: the call's room is back in the count
+/// before anything else runs, though its caller still holds the future, and the helper's thread
+/// ends once nothing is left to do.
+///
+/// The caller's future is kept and not polled again, so that the slot it holds cannot give the
+/// room back: only the thread's own settlement does. A note behind the job shows that the thread
+/// has gone on.
 #[tokio::test]
 async fn kr_req_11_26_a_late_value_that_fails_to_drop_leaves_no_call_unsettled() {
     let rooms = Rooms::new(HELPER_ROOM);
@@ -1186,11 +1252,18 @@ async fn kr_req_11_26_a_late_value_that_fails_to_drop_leaves_no_call_unsettled()
     )
     .await;
     gate.open();
+    let behind = barrier(&helper).await;
+    assert_eq!(
+        rooms.free(),
+        HELPER_ROOM - 1,
+        "the late call's room did not go back, though its caller still holds the future"
+    );
     let answer = late.await;
     assert!(
         matches!(answer, Reading::Unknown),
         "a value made after its caller's time was given to the caller"
     );
+    behind.open();
     until(
         || rooms.free() == HELPER_ROOM,
         BOUND,
@@ -1202,6 +1275,131 @@ async fn kr_req_11_26_a_late_value_that_fails_to_drop_leaves_no_call_unsettled()
         || Arc::strong_count(&marker) == 1,
         BOUND,
         "the helper's thread ended after a late value failed to drop",
+    )
+    .await;
+}
+
+/// KR-REQ-11.26: a skipped job's input whose drop fails with a panic payload that fails to drop
+/// does not leave the call unsettled: the call's room is back in the count before anything else
+/// runs, though its caller still holds the future.
+#[tokio::test]
+async fn kr_req_11_26_a_skipped_jobs_input_that_fails_with_a_failing_payload_leaves_no_call_unsettled()
+ {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+    let (gate, held) = held_thread(&helper).await;
+
+    let input = FailsWithPayload;
+    let time = brief();
+    let skipped = offer(&helper, time, move |_| {
+        drop(input);
+        1_u8
+    });
+    until(
+        || Instant::now() >= time,
+        BOUND,
+        "the time of the second job has passed",
+    )
+    .await;
+    gate.open();
+    assert_eq!(held.await, Reading::Known(()), "the held job answers");
+    let behind = barrier(&helper).await;
+    assert_eq!(
+        rooms.free(),
+        HELPER_ROOM - 1,
+        "the skipped call's room did not go back, though its caller still holds the future"
+    );
+    assert_eq!(
+        skipped.await,
+        Reading::Unknown,
+        "a job that was skipped for its deadline answered"
+    );
+    behind.open();
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the skipped call's room went back",
+    )
+    .await;
+}
+
+/// KR-REQ-11.26: a late value whose drop fails with a panic payload that fails to drop does not
+/// leave the call unsettled: the call's room is back in the count before anything else runs,
+/// though its caller still holds the future.
+#[tokio::test]
+async fn kr_req_11_26_a_late_value_that_fails_with_a_failing_payload_leaves_no_call_unsettled() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let time = brief();
+    let late = offer(&helper, time, move |_| {
+        at_gate.wait();
+        FailsWithPayload
+    });
+    until(|| gate.arrived() == 1, BOUND, "the job is held").await;
+    until(
+        || Instant::now() >= time,
+        BOUND,
+        "the time of the held job has passed",
+    )
+    .await;
+    gate.open();
+    let behind = barrier(&helper).await;
+    assert_eq!(
+        rooms.free(),
+        HELPER_ROOM - 1,
+        "the late call's room did not go back, though its caller still holds the future"
+    );
+    let answer = late.await;
+    assert!(
+        matches!(answer, Reading::Unknown),
+        "a value made after its caller's time was given to the caller"
+    );
+    behind.open();
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the late call's room went back",
+    )
+    .await;
+}
+
+/// KR-REQ-11.26: a job that fails with a panic payload that fails to drop does not leave the call
+/// unsettled: the call's room is back in the count before anything else runs, though its caller
+/// still holds the future.
+#[tokio::test]
+async fn kr_req_11_26_a_job_that_fails_with_a_failing_payload_leaves_no_call_unsettled() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let failing = offer(&helper, far(), move |_| {
+        fails_with_a_payload_at_the_gate(&at_gate)
+    });
+    until(|| gate.arrived() == 1, BOUND, "the job is held").await;
+    gate.open();
+    let behind = barrier(&helper).await;
+    assert_eq!(
+        rooms.free(),
+        HELPER_ROOM - 1,
+        "the failed call's room did not go back, though its caller still holds the future"
+    );
+    assert_eq!(
+        failing.await,
+        Reading::Unknown,
+        "a job that failed answered"
+    );
+    behind.open();
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the failed call's room went back",
     )
     .await;
 }
