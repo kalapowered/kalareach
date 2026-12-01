@@ -402,7 +402,6 @@ impl Alternative {
     }
 
     /// The path this build offers a person for it, in this client's own words.
-    #[expect(dead_code, reason = "offered once a closed gate is reported")]
     pub(crate) const fn offered(self) -> OwnPath {
         match self {
             Self::Direct => OwnPath::DirectConnection,

@@ -323,14 +323,16 @@ pub trait HostLink: Send + Sync {
     /// leave a forgotten host in the endpoint by forgetting to.
     fn forget_host<'a>(&'a self, host: &'a PairedHost) -> BoxFuture<'a, ()>;
 
-    /// What the managed service's answer says a dial to `endpoint` that failed was held back by:
-    /// no free capacity to admit this device through the relay the dial addresses, with the paths
-    /// that still work, or a fault of the service.
+    /// What the managed service's answer, or the release gate, says a dial to `endpoint` that failed
+    /// was held back by: no free capacity to admit this device through the relay the dial
+    /// addresses, with the paths that still work, a fault of the service, or a release skew, which
+    /// the signed release matrix decides and which holds no wait.
     ///
     /// A device that holds no lease with the host asks the managed service for an admission as it
-    /// dials, and a service that has none to give, or that failed, is a reason a person acts on
-    /// differently from a host that is not there. It is asked after a dial has ended, and a link
-    /// that asks no service answers none.
+    /// dials, unless the release gate is closed, and a service that has none to give, or that
+    /// failed, or a gate that is closed, is a reason a person acts on differently from a host that
+    /// is not there. It is asked after a dial has ended, and a link that asks no service answers
+    /// none.
     fn relay_refusal(
         &self,
         _network: &NetworkConfig,

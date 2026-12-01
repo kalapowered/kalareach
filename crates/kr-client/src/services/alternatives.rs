@@ -13,6 +13,11 @@
 //! ([`Offered::more`]) and never dropped in silence. A line that can carry a service's text takes
 //! every alternative as the service wrote it ([`Alternatives::as_given`]).
 //!
+//! A release skew has a list of its own, which no service wrote: the paths the signed release matrix
+//! names and this build knows, in this client's own words (`OwnPath`, built into a list by
+//! `Alternatives::own`). [`Alternatives::as_given`] returns them as this program's words, so a line
+//! that carries a service's text carries them too, and nothing recognises them as a service's.
+//!
 //! The list is read by one rule ([`Alternatives::from_member`]), whichever reader meets it, and a
 //! line that carries a service's text and a wait composes them in one way ([`told_capacity`]).
 
@@ -102,10 +107,6 @@ const OWN_DISCOVERY_SERVER: &str = "A discovery server that the host's owner run
 /// writes: those are what a received text is recognised against, and the discovery server's words
 /// are not one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "offered once a closed gate is reported")
-)]
 pub(crate) enum OwnPath {
     /// A connection between the devices that goes through no managed relay.
     DirectConnection,
@@ -115,10 +116,6 @@ pub(crate) enum OwnPath {
     OwnDiscoveryServer,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "offered once a closed gate is reported")
-)]
 impl OwnPath {
     /// The words of the path: the page's words for the first two, written once in [`Alternative`].
     pub(crate) const fn words(self) -> &'static str {
@@ -130,13 +127,21 @@ impl OwnPath {
     }
 }
 
-/// What a refusal's list of alternatives said, as the service wrote it.
+/// What a refusal's list of alternatives said, as the service wrote it, or the paths this client
+/// names itself when the signed release matrix lists no tier for the build.
 ///
 /// Empty when the refusal carried no list, which is every refusal for a fault and every refusal
 /// from a service that does not name alternatives. A refusal is returned by value from most of
 /// this client, so an empty list is one pointer and a list is held apart from it.
 #[derive(Clone, PartialEq, Eq, Default)]
-pub struct Alternatives(Option<Box<[ServiceMessage]>>);
+pub struct Alternatives(Option<Box<Source>>);
+
+/// Where a list of alternatives came from: a service's own text, or this client's words.
+#[derive(Clone, PartialEq, Eq)]
+enum Source {
+    Named(Box<[ServiceMessage]>),
+    Own(Box<[OwnPath]>),
+}
 
 impl Alternatives {
     /// A refusal that named no alternatives.
@@ -175,21 +180,18 @@ impl Alternatives {
         {
             return Self::none();
         }
-        Self(Some(items))
+        Self(Some(Box::new(Source::Named(items))))
     }
 
-    /// The paths this build offers when the signed release matrix lists no tier for it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "offered once a closed gate is reported")
-    )]
+    /// The paths this build offers when the signed release matrix lists no tier for it, in the
+    /// order given. They are this client's own words and no service's text: [`Alternatives::as_given`]
+    /// returns them as this program's own. None when `paths` is empty.
     pub(crate) fn own(paths: impl IntoIterator<Item = OwnPath>) -> Self {
-        drop(paths);
-        Self::none()
-    }
-
-    fn items(&self) -> &[ServiceMessage] {
-        self.0.as_deref().unwrap_or(&[])
+        let paths: Box<[OwnPath]> = paths.into_iter().collect();
+        if paths.is_empty() {
+            return Self::none();
+        }
+        Self(Some(Box::new(Source::Own(paths))))
     }
 
     /// The alternatives a test names, as a refusal from a service would have named them.
@@ -202,17 +204,28 @@ impl Alternatives {
     /// Whether the refusal named none.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.items().is_empty()
+        match self.0.as_deref() {
+            None => true,
+            Some(Source::Named(items)) => items.is_empty(),
+            Some(Source::Own(paths)) => paths.is_empty(),
+        }
     }
 
-    /// Every alternative as the service wrote it, for a line that carries a service's text.
+    /// Every alternative as given: as the service wrote it, or in this client's own words for the
+    /// paths of a closed release gate, for a line that carries a service's text.
     #[must_use]
     pub fn as_given(&self) -> Vec<Shown> {
-        self.items().iter().map(Shown::service).collect()
+        match self.0.as_deref() {
+            None => Vec::new(),
+            Some(Source::Named(items)) => items.iter().map(Shown::service).collect(),
+            Some(Source::Own(paths)) => {
+                paths.iter().map(|path| Shown::said(path.words())).collect()
+            }
+        }
     }
 
-    /// "Until then:" and every alternative as the service wrote it, each on its own, for a line
-    /// that carries a service's text. `None` when the refusal named none.
+    /// "Until then:" and every alternative as given, each on its own, for a line that carries a
+    /// service's text. `None` when the refusal named none.
     #[must_use]
     pub fn until_then(&self) -> Option<Shown> {
         if self.is_empty() {
@@ -226,16 +239,33 @@ impl Alternatives {
 
     /// The alternatives this build recognises and how many it does not, for a line that carries
     /// only this build's own words.
+    ///
+    /// It reads the list a service wrote. A closed release gate's list is read by no caller, whose
+    /// line is [`Alternatives::as_given`]; were it asked, its discovery server, which is no
+    /// [`Alternative`], would count in [`Offered::more`].
     #[must_use]
     pub fn offered(&self) -> Offered {
         let mut offered = Offered::default();
-        for (index, text) in self.items().iter().enumerate() {
+        let mut count = |index: usize, text: &str| {
             let recognised = (index < MOST)
-                .then(|| Alternative::recognised(Shown::service(text).as_str()))
+                .then(|| Alternative::recognised(text))
                 .flatten();
             match recognised {
                 Some(alternative) => offered.known |= alternative.bit(),
                 None => offered.more = offered.more.saturating_add(1),
+            }
+        };
+        match self.0.as_deref() {
+            None => {}
+            Some(Source::Named(items)) => {
+                for (index, text) in items.iter().enumerate() {
+                    count(index, Shown::service(text).as_str());
+                }
+            }
+            Some(Source::Own(paths)) => {
+                for (index, path) in paths.iter().enumerate() {
+                    count(index, path.words());
+                }
             }
         }
         offered

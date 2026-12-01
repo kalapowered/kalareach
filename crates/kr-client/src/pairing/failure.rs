@@ -181,8 +181,12 @@ impl From<FailureKind> for String {
 /// A failure that the managed relay service's answer explains has one of two kinds, and each holds
 /// the device's own wait, in seconds, until it asks the service again, so that neither can be made
 /// without it. For lack of capacity the failure also carries the paths that still work, each as the
-/// service wrote it. The paths are absent from what an interface is sent when the answer named none.
-/// Nothing is made up for either: an interface shows each path as received or not at all.
+/// service wrote it. A failure that the release gate explains is a third kind,
+/// [`FailureKind::ReleaseSkew`]: it holds no wait, and carries the paths the signed release matrix
+/// names, each in this client's own words. The paths are absent from what an interface is sent when
+/// there are none. Nothing is made up for any of them: an interface shows each path as given, the
+/// service's text as the service wrote it and this client's words as this client wrote them, or not
+/// at all.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(into = "Sent")]
 pub struct PairingFailure {
@@ -190,7 +194,8 @@ pub struct PairingFailure {
     pub kind: FailureKind,
     /// How many tries this device has left with the code, when the attempt was charged.
     pub tries_left: Option<u32>,
-    /// The paths that still work, as the managed relay service named them, when it named any.
+    /// The paths that still work, as the managed relay service named them, or in this client's own
+    /// words for a release skew, when there are any.
     pub alternatives: Alternatives,
     /// Whether the attempt failed after the host had locked its invitation to it, so that the
     /// invitation can no longer be used and the same code or text, brought in again, is refused. Only
@@ -233,7 +238,8 @@ impl From<PairingFailure> for Sent {
     }
 }
 
-/// Writes each path as the service wrote it, and nothing else.
+/// Writes each path as given, which is the service's text for a path the service named and this
+/// client's words for a release skew's, and nothing else.
 fn as_received<S: Serializer>(
     alternatives: &Alternatives,
     serializer: S,
@@ -255,9 +261,10 @@ impl PairingFailure {
         }
     }
 
-    /// The failure of a dial that the managed relay service's standing answer held back. Capacity
-    /// keeps the paths the service named; a fault of the service keeps no path, since a path is only
-    /// ever a path the service named. Both keep the device's own wait.
+    /// The failure of a dial that the managed relay service's standing answer, or the release gate,
+    /// held back. Capacity keeps the paths the service named; a fault of the service keeps no path,
+    /// since the service named none; a release skew keeps the paths the signed release matrix names,
+    /// in this client's words. Capacity and a fault keep the device's own wait, and a skew holds none.
     #[must_use]
     pub fn of_relay(refusal: RelayRefusal) -> Self {
         match refusal {

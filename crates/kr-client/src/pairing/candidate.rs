@@ -449,9 +449,10 @@ impl Pairing {
         self.candidate.paired_identity(host.device_id, revision)
     }
 
-    /// What a first dial that was lost means when the managed service's answer held it back, and
-    /// none otherwise: no free capacity to admit this device through the relay the dial addresses,
-    /// with what the service named, or a fault of the service.
+    /// What a first dial that was lost means when the managed service's answer, or the release
+    /// gate, held it back, and none otherwise: no free capacity to admit this device through the
+    /// relay the dial addresses, with what the service named, a fault of the service, or a release
+    /// skew, which the signed release matrix decides and the service does not.
     ///
     /// Only a dial that was lost is asked, and only about the dial itself: a failure after it, on
     /// the connection, is never a reason to blame the service. The route's own deadline ending a dial

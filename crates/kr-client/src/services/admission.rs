@@ -8,9 +8,10 @@
 //! no payer and no session access. Asking for one is [`PairingAdmissionService::admit`].
 //!
 //! What a pairing needs from the rest of this module is [`PairingAdmissions`]: it decides which of a
-//! host's relays are the managed service's, asks for an admission as the device starts to dial,
-//! keeps the answer so that the re-dials of one attempt share it, and never lets any of it stop a
-//! dial. A relay that is not the managed service's is never named to it.
+//! host's relays are the managed service's, asks for an admission as the device starts to dial
+//! unless the release gate is closed, keeps the answer so that the re-dials of one attempt share
+//! it, and never lets any of it stop a dial. A relay that is not the managed service's is never
+//! named to it.
 //!
 //! # What the cache keeps, and for how long
 //!
@@ -56,12 +57,40 @@
 //! entry it is for and whenever it was read, an answer that a request on its way writes during the
 //! stop included. Where a dial's entry holds a standing answer, a dial lost in that time is told
 //! what that answer said, not that the host is out of reach; a dial whose entry holds no answer is
-//! told that the host is out of reach, as at any other time. The end of the stop is the least an
+//! told that the host is out of reach, as at any other time, unless the release gate is closed
+//! (see the note on the gate, below). The end of the stop is the least an
 //! answer is kept: an answer that names a longer delay keeps it, and one that had stopped is not
 //! brought back. A newer answer that is no refusal replaces a kept one at once, in a stop as at any
 //! time, and a dial that connects clears no answer, so a kept one stands to its end after it.
 //! Nothing here ever turns the stop itself into a reason a person is told, and nothing here waits
 //! for the service past a short bound.
+//!
+//! # The release gate
+//!
+//! A cache may hold the release gate ([`PairingAdmissions::gated_by`]). While the gate is closed,
+//! because the signed release matrix lists no tier for this build, a dial for one of the service's
+//! relays makes no ask: no request, no count of asks, no task and no mark of doubt, and the entry
+//! stays as it was. A dial that is lost under it is reported as a release skew
+//! ([`RelayRefusal::ReleaseSkew`]), with the paths the signed matrix names in this client's own
+//! words and no wait.
+//!
+//! The gate is read in the locked step of each dial and again when the cache reports, and no
+//! verdict is kept. So a service's delay, a used-up window of asks or a request on its way never
+//! hides a skew that is found, and a stored skew never outlives the gate: when the gate opens, the
+//! report is the service's own word again, and a dial asks by the rules above. An admission, or an
+//! answer that needs none, that still stands is the service's word until it ends and is not
+//! reported as a skew. The cache's lock is taken first and the gate's second; nothing takes them
+//! in the other order.
+//!
+//! One path still reaches the service's client with the gate closed: a skew that is found after the
+//! cache has looked and before its request is made. The request's own check refuses it
+//! ([`ManagedPairingAdmission::gated_by`]), and the cache keeps that failure as it keeps any
+//! failed request. The ask was counted in the locked step, before the request's task ran, so when
+//! it was the third with no connection, no ask is made for the window of ten minutes after it;
+//! otherwise a dial asks again twenty seconds after the failure, as after any failed request,
+//! unless a stop of requests holds the ask back. An answer of the service's that is held has its
+//! time to ask again moved to that moment, and keeps what it said. The report is not affected: it
+//! says skew while the gate is closed and is the service's word again when the gate opens.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -304,9 +333,10 @@ impl ManagedPairingAdmission {
         }
     }
 
-    /// The same client, asking `gate` before it sends an admission request.
+    /// The same client, asking `gate` before it sends an admission request: the request's own
+    /// check. The cache's look at the gate comes first ([`PairingAdmissions::gated_by`]), so this
+    /// one catches a skew that is found between that look and the request.
     #[must_use]
-    #[cfg(any(test, feature = "testing"))]
     pub fn gated_by(self, gate: Arc<ReleaseGate>) -> Self {
         Self {
             service: self.service.gated_by(gate),
@@ -765,8 +795,16 @@ impl PairingAdmissions {
         })
     }
 
+    /// Whether the release gate is attached and closed.
+    fn gate_is_closed(&self) -> bool {
+        self.gate
+            .as_ref()
+            .is_some_and(|gate| gate.closed().is_some())
+    }
+
     /// Asks the service for an admission for each of the host's relays that is its own, and waits
-    /// for the answers for a short bound, as a device starts to dial `host`.
+    /// for the answers for a short bound, as a device starts to dial `host`. While the release gate
+    /// is closed it asks nothing.
     ///
     /// Nothing here can fail a dial: a service that is down, slow or refusing is the dial's own
     /// business to find out, and a request that has not answered by the bound goes on by itself and
@@ -777,7 +815,6 @@ impl PairingAdmissions {
         host: &EndpointKey,
         candidate: EndpointKey,
     ) {
-        let _ = &self.gate;
         let dialled = self.dialled_key(network, host);
         let mut started = Vec::new();
 
@@ -796,37 +833,48 @@ impl PairingAdmissions {
                 // The time is read under the lock, so that a dial that was paused before it cannot
                 // keep, as it makes a request, an answer that has stopped since.
                 let now = self.clock.now();
-                let suspended = state.suspended_until.is_some_and(|until| now < until);
-                let entry = state.entries.entry(key.clone()).or_insert_with(Entry::new);
-                let mut asked = None;
-                if !suspended && entry.asks_again(now) {
-                    // Only a word that stands as this request is made may outlive its failure. One
-                    // that has stopped is dropped now, so that neither the count of asks nor the
-                    // request that is on its way brings it back.
-                    if matches!(entry.held, Held::Unavailable { .. }) && !entry.answer_stands(now) {
-                        entry.held = Held::Nothing;
+                // The gate is read here, in the locked step and before anything else is decided: a
+                // closed gate makes no ask, no count, no task and no mark of doubt for this relay,
+                // and leaves its entry as it was. The cache's lock is taken first and the gate's
+                // second, and nothing takes them the other way.
+                if self.gate_is_closed() {
+                    None
+                } else {
+                    let suspended = state.suspended_until.is_some_and(|until| now < until);
+                    let entry = state.entries.entry(key.clone()).or_insert_with(Entry::new);
+                    let mut asked = None;
+                    if !suspended && entry.asks_again(now) {
+                        // Only a word that stands as this request is made may outlive its failure.
+                        // One that has stopped is dropped now, so that neither the count of asks
+                        // nor the request that is on its way brings it back.
+                        if matches!(entry.held, Held::Unavailable { .. })
+                            && !entry.answer_stands(now)
+                        {
+                            entry.held = Held::Nothing;
+                        }
+                        if entry.window_passed(now) {
+                            entry.asks = 0;
+                        }
+                        entry.asks += 1;
+                        entry.asked_at = Some(now);
+                        // A task of its own, so that a deadline that ends this dial does not end
+                        // the request: its answer is kept for the next one. The task is started
+                        // and stored in this locked step (a spawn does not wait), with the count
+                        // and the time of the ask, so no dial finds the ask counted and its task
+                        // not yet stored.
+                        let this = self.clone();
+                        let task_key = key.clone();
+                        let task = tokio::spawn(async move { this.ask(task_key, request).await });
+                        entry.request = Some(task.abort_handle());
+                        asked = Some(task);
                     }
-                    if entry.window_passed(now) {
-                        entry.asks = 0;
+                    // A dial that starts is in doubt until one connects, whichever relay it
+                    // addresses and whether or not it asks now.
+                    if dialled.as_ref() == Some(&key) {
+                        entry.in_doubt = true;
                     }
-                    entry.asks += 1;
-                    entry.asked_at = Some(now);
-                    // A task of its own, so that a deadline that ends this dial does not end the
-                    // request: its answer is kept for the next one. The task is started and stored
-                    // in this locked step (a spawn does not wait), with the count and the time of
-                    // the ask, so no dial finds the ask counted and its task not yet stored.
-                    let this = self.clone();
-                    let task_key = key.clone();
-                    let task = tokio::spawn(async move { this.ask(task_key, request).await });
-                    entry.request = Some(task.abort_handle());
-                    asked = Some(task);
+                    asked
                 }
-                // A dial that starts is in doubt until one connects, whichever relay it addresses
-                // and whether or not it asks now.
-                if dialled.as_ref() == Some(&key) {
-                    entry.in_doubt = true;
-                }
-                asked
             };
             #[cfg(feature = "testing")]
             {
@@ -883,11 +931,19 @@ impl PairingAdmissions {
         }
     }
 
-    /// What the service's answer says a dial to `host` that failed was held back by, when it says
-    /// anything and that answer still stands: no free capacity to admit this device through the
-    /// relay the dial addresses, with the paths that still work, or a fault of the service itself,
-    /// each with the device's own wait: what is left of the time that no ask is made until (0 when
-    /// it has passed, which a live request for the entry does not change).
+    /// What held a dial to `host` that failed back, when something does: while the release gate is
+    /// closed, a release skew with the paths the signed matrix names, in this client's words, and
+    /// no wait; otherwise what the service's answer says, when it says anything and that answer
+    /// still stands: no free capacity to admit this device through the relay the dial addresses,
+    /// with the paths that still work, or a fault of the service itself, each with the device's own
+    /// wait: what is left of the time that no ask is made until (0 when it has passed, which a live
+    /// request for the entry does not change).
+    ///
+    /// The gate is read now and its verdict is kept nowhere, so a skew that is found is reported at
+    /// once, whatever the service's delay, the asks used up or a request on its way, and one that
+    /// is cleared is gone at once. An admission, or an answer that needs none, that still stands is
+    /// the service's own word until it ends, and is not reported as a skew. A relay that is not the
+    /// service's is never reported.
     ///
     /// It decides what a dial that failed is reported as: a managed relay that cannot admit a
     /// device is not a host that cannot be reached.
@@ -896,6 +952,21 @@ impl PairingAdmissions {
         let key = self.dialled_key(network, host)?;
         let now = self.clock.now();
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(skew) = self.gate.as_ref().and_then(|gate| gate.closed()) {
+            let standing = state.entries.get(&key).is_some_and(|entry| {
+                matches!(
+                    entry.held,
+                    Held::Admitted { until } | Held::Needs { until } if now < until
+                )
+            });
+            if !standing {
+                return Some(RelayRefusal::ReleaseSkew {
+                    alternatives: Alternatives::own(
+                        skew.alternatives().iter().map(|path| path.offered()),
+                    ),
+                });
+            }
+        }
         let entry = state.entries.get(&key)?;
         match &entry.held {
             Held::Unavailable {
@@ -946,11 +1017,11 @@ impl PairingAdmissions {
     }
 }
 
-/// What a standing answer of the managed service says a failed dial was held back by.
+/// What held a failed dial back: a standing answer of the managed service, or the release gate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RelayRefusal {
     /// The service has no managed capacity to admit this device through the relay now, and named
-    /// the paths that still work.
+    /// the paths that still work. This is the service's own word, as it wrote it.
     Capacity {
         /// The paths it named, each as it wrote it. At least one has text.
         alternatives: Alternatives,
