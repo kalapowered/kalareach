@@ -2208,27 +2208,21 @@ async fn a_device_reads_a_recorded_version_and_has_it_written_out_without_the_ho
     recorded.stop().await;
 }
 
-/// What a grant looks like when it holds the version rights but `right`.
-fn holding_the_version_rights_but(
-    right: ActionRight,
-) -> impl FnOnce(&mut kr_protocol::pairing::ProposedGrant) {
+/// What a grant looks like when it holds `right` and no other.
+fn holding_only(right: ActionRight) -> impl FnOnce(&mut kr_protocol::pairing::ProposedGrant) {
     move |grant| {
-        grant.actions = VERSION_RIGHTS
-            .iter()
-            .copied()
-            .filter(|held| *held != right)
-            .collect();
+        grant.actions = std::iter::once(right).collect();
     }
 }
 
 /// KR-REQ-23.44: `changeset.read` needs `files.read` and `changeset.materialize` needs
-/// `workspace.manage`, each exactly.
+/// `workspace.manage`, each of them and no other right.
 ///
-/// Two devices each hold the version rights but one. The first lacks `workspace.manage` and holds
-/// `files.read`; the second lacks `files.read` and holds `workspace.manage`. Each is refused the
-/// method of the right it lacks, by that right, and the owner then lists no materialisation. Each
-/// is also served the other method, since it holds that method's right, so a method that asked for
-/// the other right or for none would show here.
+/// Two devices each hold one right alone, and neither holds `session.view`. The first holds
+/// `files.read` and the second holds `workspace.manage`. Each is served the method of the right it
+/// holds, so a method that asked for a third right, `session.view` among them, would show as a
+/// refusal here. Each is refused the method of the other's right, by that right, so a method that
+/// asked for no right would show as a service, and the owner then lists no materialisation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[cfg_attr(
     windows,
@@ -2238,11 +2232,9 @@ async fn changeset_read_needs_files_read_and_materialize_needs_workspace_manage(
     let _place = take_a_place().await;
     let mut recorded = Recorded::start().await;
     let env = recorded.host.environment_id;
-    let (_without_manage, reads_only) = recorded
-        .device(holding_the_version_rights_but(ActionRight::WorkspaceManage))
-        .await;
-    let (_without_read, materialises_only) = recorded
-        .device(holding_the_version_rights_but(ActionRight::FilesRead))
+    let (_reads_device, reads_only) = recorded.device(holding_only(ActionRight::FilesRead)).await;
+    let (_materialises_device, materialises_only) = recorded
+        .device(holding_only(ActionRight::WorkspaceManage))
         .await;
     let read_params = kr_protocol::changeset::ChangesetReadParams {
         change_set_id: recorded.plain.change_set_id,
