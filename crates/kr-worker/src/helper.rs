@@ -155,12 +155,13 @@ impl Within {
     }
 }
 
-/// What a harness makes a helper's thread do between jobs.
+/// What a harness makes a helper's thread do between jobs, and what it reads of the thread.
 #[cfg(feature = "testing")]
 #[derive(Debug)]
 pub struct ThreadFault {
     armed: AtomicBool,
     fired: AtomicBool,
+    parks: AtomicUsize,
 }
 
 #[cfg(feature = "testing")]
@@ -172,6 +173,18 @@ impl ThreadFault {
         Arc::new(Self {
             armed: AtomicBool::new(true),
             fired: AtomicBool::new(false),
+            parks: AtomicUsize::new(0),
+        })
+    }
+
+    /// A fault that is not armed: the thread of a helper that holds it does not fail, and the
+    /// harness reads how often the thread has waited for work.
+    #[must_use]
+    pub fn watching() -> Arc<Self> {
+        Arc::new(Self {
+            armed: AtomicBool::new(false),
+            fired: AtomicBool::new(false),
+            parks: AtomicUsize::new(0),
         })
     }
 
@@ -181,12 +194,25 @@ impl ThreadFault {
         self.fired.load(Ordering::SeqCst)
     }
 
+    /// How many times the thread has begun to wait for work. The count is made under the state's
+    /// lock, before the wait gives the lock up: a caller that has seen a count takes the lock only
+    /// once the thread is waiting, so what it does next cannot be missed by that wait.
+    #[must_use]
+    pub fn parks(&self) -> usize {
+        self.parks.load(Ordering::SeqCst)
+    }
+
     /// Fails the calling thread when the fault is armed.
     fn trip(&self) {
         if self.armed.load(Ordering::SeqCst) {
             self.fired.store(true, Ordering::SeqCst);
             panic!("the helper's thread was made to fail");
         }
+    }
+
+    /// Counts a wait for work, which the thread is about to begin under the state's lock.
+    fn park(&self) {
+        self.parks.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -202,7 +228,7 @@ struct Seams {
     fail_start: bool,
     /// Called on the thread with each disposal's payload, before it is dropped.
     disposal: Option<DisposalSeam>,
-    /// The thread fails between jobs.
+    /// The thread fails between jobs, or is only watched.
     fault: Option<Arc<ThreadFault>>,
 }
 
@@ -459,6 +485,10 @@ fn run_thread(shared: &Shared) {
                     state.running = false;
                     end.decided = true;
                     return;
+                }
+                #[cfg(feature = "testing")]
+                if let Some(fault) = &shared.seams.fault {
+                    fault.park();
                 }
                 state = shared
                     .wake

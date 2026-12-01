@@ -490,6 +490,9 @@ async fn kr_req_11_26_a_call_behind_a_job_whose_caller_left_answers_at_once_and_
     )
     .await;
     assert_eq!(ran.load(Ordering::SeqCst), 0, "the refused job was queued");
+    // A room goes back before the thread has cleared its job as the one it runs, and a call made
+    // in between is refused: a note, run after the job, shows that the thread has gone on.
+    barrier(&helper).await.open();
 
     // Work accepted once the first job has ended runs after it.
     let after = Arc::clone(&order);
@@ -652,6 +655,10 @@ async fn kr_req_11_26_a_disposal_that_waits_keeps_its_room_and_refuses_the_next_
         "the disposal ended and gave its room back",
     )
     .await;
+    // A room goes back before the thread has cleared the disposal as the job it runs, and a call
+    // made in between is refused: a note, run after the disposal, shows that the thread has gone
+    // on.
+    barrier(&helper).await.open();
     assert_answers(&helper).await;
 }
 
@@ -706,6 +713,10 @@ async fn kr_req_11_26_a_value_left_unread_keeps_its_room_until_its_close_has_end
         "the close ended and the room went back",
     )
     .await;
+    // A room goes back before the thread has cleared the disposal as the job it runs, and a call
+    // made in between is refused: a note, run after the disposal, shows that the thread has gone
+    // on.
+    barrier(&helper).await.open();
     assert_answers(&helper).await;
 }
 
@@ -814,6 +825,9 @@ async fn kr_req_11_26_the_rooms_are_the_workers_and_a_full_helper_refuses_at_onc
         "the abandoned jobs ended and gave their rooms back",
     )
     .await;
+    // A room goes back before the thread has cleared its job as the one it runs, and a call made
+    // in between is refused: a note, run after the jobs, shows that the thread has gone on.
+    barrier(&helpers[0]).await.open();
 
     // Notes offered at once, more than there are rooms, all land: they share one pending list.
     let held = Arc::new(Gate::default());
@@ -1080,7 +1094,85 @@ async fn kr_req_11_26_a_call_refused_behind_a_disposal_gives_its_job_to_the_thre
         "the refused call's room went back after its job was dropped",
     )
     .await;
+    // A room goes back before the thread has cleared the disposal as the job it runs, and a call
+    // made in between is refused: a note, run after the disposal, shows that the thread has gone
+    // on.
+    barrier(&helper).await.open();
     assert_answers(&helper).await;
+}
+
+/// KR-REQ-11.26: a call offered while the helper's thread drops the input of a job that was
+/// refused answers at once and queues nothing, as one behind any disposal does: the refused job is
+/// a disposal, and the drop of its input can wait.
+#[tokio::test]
+async fn kr_req_11_26_a_call_behind_a_refused_jobs_disposal_answers_at_once() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+
+    let first = Arc::new(Gate::default());
+    helper
+        .reserve()
+        .expect("a room for the first disposal")
+        .dispose(Box::new(Blocker {
+            gate: Arc::clone(&first),
+        }));
+    until(
+        || first.arrived() == 1,
+        BOUND,
+        "the first close is waiting on the helper's thread",
+    )
+    .await;
+
+    let second = Arc::new(Gate::default());
+    let reservation = helper.reserve().expect("a room for the refused call");
+    let input = Blocker {
+        gate: Arc::clone(&second),
+    };
+    let mut refused = Box::pin(reservation.call(far(), move |_| {
+        drop(input);
+        5_u32
+    }));
+    let waker = Waker::from(Arc::new(Woken::default()));
+    let polled = refused.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(
+        matches!(polled, Poll::Ready(Reading::Unknown)),
+        "the call behind a disposal did not answer at once"
+    );
+
+    first.open();
+    until(
+        || second.arrived() == 1,
+        BOUND,
+        "the thread is dropping the refused job's input",
+    )
+    .await;
+    let ran = Arc::new(AtomicUsize::new(0));
+    let marked = Arc::clone(&ran);
+    let mut next = Box::pin(helper.call(far(), move |_| {
+        marked.fetch_add(1, Ordering::SeqCst);
+    }));
+    let polled = next.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(
+        matches!(polled, Poll::Ready(Reading::Unknown)),
+        "a call behind the disposal of a refused job's input did not answer at once"
+    );
+    assert_eq!(ran.load(Ordering::SeqCst), 0, "the refused call's job ran");
+
+    second.open();
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the refused job's input was dropped and the rooms went back",
+    )
+    .await;
+    barrier(&helper).await.open();
+    assert_answers(&helper).await;
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        0,
+        "the job of a call that was refused ran"
+    );
 }
 
 /// KR-REQ-11.26: a call made from a reservation and dropped before its first poll leaves its job to
@@ -1463,6 +1555,9 @@ async fn kr_req_11_26_a_call_behind_a_late_value_that_is_still_dropping_answers_
         "the late value was dropped and the rooms went back",
     )
     .await;
+    // A room goes back before the thread has cleared the job as the one it runs, and a call made
+    // in between is refused: a note, run after the job, shows that the thread has gone on.
+    barrier(&helper).await.open();
     assert_answers(&helper).await;
 }
 
@@ -1526,6 +1621,9 @@ async fn kr_req_11_26_a_call_behind_a_skipped_job_whose_input_is_still_dropping_
         "the skipped job's input was dropped and the rooms went back",
     )
     .await;
+    // A room goes back before the thread has cleared the job as the one it runs, and a call made
+    // in between is refused: a note, run after the job, shows that the thread has gone on.
+    barrier(&helper).await.open();
     assert_answers(&helper).await;
 }
 
@@ -1550,26 +1648,30 @@ where
 
 /// KR-REQ-11.26: the helper's thread ends once a waited call's result has been taken and the helper
 /// is gone.
+///
+/// The result is taken only once the thread has begun to wait for it: the take is what wakes the
+/// thread, so a take that comes first would end the thread without that wake. The watch counts
+/// each wait under the state's lock, and the take needs that lock.
 #[tokio::test]
 async fn kr_req_11_26_the_thread_ends_after_a_waited_calls_result_is_taken() {
-    thread_ends_after(
+    let watch = ThreadFault::watching();
+    let helper = Helper::with_thread_fault(&Rooms::new(HELPER_ROOM), Arc::clone(&watch));
+    assert_answers(&helper).await;
+    let waits = watch.parks();
+    // The call is not polled before the thread waits: its job is queued when it is made.
+    let call = helper.call(far(), |_| 3_u32);
+    until(
+        || watch.parks() > waits,
+        BOUND,
+        "the thread waits for the call's result to be taken",
+    )
+    .await;
+    assert_eq!(call.await, Reading::Known(3), "the call answers");
+    drop(helper);
+    until(
+        || Arc::strong_count(&watch) == 1,
+        BOUND,
         "the thread did not end after a call's result was taken",
-        |helper| async move {
-            assert_answers(&helper).await;
-            // The result is taken after a pause, so that the thread is parked waiting for it when
-            // it is taken: the take is what wakes the thread.
-            // The call is not polled before the pause: its job is queued when it is made, and a job
-            // that does nothing may be finished before a first poll.
-            let ran = Arc::new(AtomicBool::new(false));
-            let marked = Arc::clone(&ran);
-            let call = helper.call(far(), move |_| {
-                marked.store(true, Ordering::SeqCst);
-                3_u32
-            });
-            until(|| ran.load(Ordering::SeqCst), BOUND, "the job ran").await;
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            assert_eq!(call.await, Reading::Known(3), "the call answers");
-        },
     )
     .await;
 }
@@ -1792,18 +1894,27 @@ async fn kr_req_11_26_a_disposal_that_fails_does_not_end_the_thread() {
     let noting = Arc::clone(&seen);
     helper.note(move || locked(&noting).push(std::thread::current().id()));
     gate.open();
-    // A call is refused while a disposal runs: the case offers its call once the disposal's room
-    // is back. The note is queued already, so the call is behind it.
     until(
         || rooms.free() >= HELPER_ROOM - 1,
         BOUND,
-        "the failed disposal ended and gave its room back",
+        "the failed disposal gave its room back",
+    )
+    .await;
+    // The room goes back while the disposal fails, before the thread has cleared the disposal as
+    // the job it runs, and a call made in between is refused. A reservation makes sure that a
+    // thread runs, as it would for any caller, and the note's mark shows that the thread has gone
+    // on: the call is made after it.
+    let reservation = helper.reserve().expect("a room for the call");
+    until(
+        || locked(&seen).len() == 2,
+        BOUND,
+        "the note behind the failed disposal ran",
     )
     .await;
     assert_eq!(
-        helper.call(far(), |_| ()).await,
+        reservation.call(far(), |_| ()).await,
         Reading::Known(()),
-        "the call behind the note answers"
+        "the call after the note answers"
     );
     let seen = locked(&seen);
     assert_eq!(
