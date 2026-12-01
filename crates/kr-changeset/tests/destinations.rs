@@ -6,13 +6,14 @@
 //! expected-old-value update, and a shared working tree is rechecked as late as the platform
 //! permits and then renamed over. The case below holds that list closed, so that a class added
 //! later fails it until someone decides what that class commits under, and it holds the
-//! statements the host makes for each class to a contract written here, so that a claim of an
-//! exclusion added beside them fails it too.
+//! statements the host makes for each class, word for word, to a contract written here, so that a
+//! claim of an exclusion added to them, as a new statement or inside one, fails it too.
 //!
 //! About locks the case shows one thing: one direct apply to a shared existing folder holds no
-//! advisory lock on the destination file at the point just before its rename. It does not probe
-//! the lock that Git takes on a reference while one update runs, a lock on a directory or on a
-//! separate lock file, a lock taken after that point, or a second writer that the host turns away.
+//! `flock` on the destination file at the point just before its rename. It does not probe a lock of
+//! another kind (a record lock by `fcntl` on a byte range, for one), the lock that Git takes on a
+//! reference while one update runs, a lock on a directory or on a separate lock file, a lock taken
+//! after that point, or a second writer that the host turns away.
 //!
 //! Every test here asks the project service to run Git, which it does not do on Windows.
 
@@ -46,21 +47,39 @@ enum Commits {
 }
 
 impl Commits {
-    /// The statements the host makes for a class that commits this way, in order, with one
-    /// fragment of each. The count is part of the contract: a statement added beside these, such
-    /// as a claim that writers are excluded, is a decision made in this file and not a line that
-    /// can arrive unseen.
+    /// The statements the host makes for a class that commits this way, in order, each in full.
+    /// Their words are part of the contract: a statement added to these, or a sentence added
+    /// inside one, such as a claim that writers are excluded, is a decision made in this file and
+    /// not a line that can arrive unseen. So is any other change of their words.
     fn statements(self) -> &'static [&'static str] {
         match self {
-            Self::NoWorkingTree => &["writes to no working tree"],
+            Self::NoWorkingTree => &[
+                "a proposal writes to no working tree: it records an immutable version of what the \
+                 destination holds now and a second one with this change applied, and a person \
+                 decides what to do with them",
+            ],
             Self::ExpectedOldValueUpdate => &[
-                "compare-and-swap on the reference",
-                "moves the reference with an expected-old-value update",
+                "an expected-old-value update is compare-and-swap on the reference; it does not \
+                 atomically update a dirty working tree, and a tree with uncommitted work in it is \
+                 unchanged by one",
+                "this host moves the reference with an expected-old-value update, in which Git \
+                 compares the value the reference holds with the value the request expects and \
+                 moves it in one step; the host makes no commit, so the object is one the \
+                 repository already holds, and this host does not check that it holds the content \
+                 of this version; when the reference is the branch checked out in a working tree, \
+                 Git may show that tree's files as differing from the new commit",
             ],
             Self::RecheckThenRename => &[
-                "is not excluded by it",
-                "does not exclude an editor that does not take it",
-                "does not claim to have captured every intermediate version",
+                "a direct apply to a shared working tree is best-effort conflict detection, not \
+                 universal no-clobber compare-and-swap: this host rechecks each path as late as \
+                 the platform permits and an editor or an agent that writes between that recheck \
+                 and the rename is not excluded by it",
+                "an atomic rename protects the destination from holding half of one version and \
+                 half of another; it does not protect it from an external write, and a lock this \
+                 host holds does not exclude an editor that does not take it",
+                "this host retains an immutable version of the tree before the apply and one after \
+                 it; it does not claim to have captured every intermediate version, and it cannot \
+                 undo whatever else a command run in that tree did",
             ],
         }
     }
@@ -160,12 +179,13 @@ fn fault_before_rename(act: apply::BeforeRename) -> Fault {
 /// exclusion. A proposal writes no working tree, a versioned reference moves by an
 /// expected-old-value update, and a shared working tree is rechecked and then renamed over: the
 /// protocol's own list of classes is the table's, and the host makes for each class exactly the
-/// statements the table expects, none of them a claim that writers are excluded. One direct apply
-/// to a shared existing folder holds no advisory lock on the destination file at the point just
-/// before the rename, which is all that the lock probe shows: it is not a proof that no class
-/// locks anything, it does not probe the lock that Git takes on a reference for one update, and
-/// it submits no second writer. (The host's own writers are kept apart from a capture's
-/// reservation by the project service, which the cases of `holds.rs` show and this one does not.)
+/// statements the table holds, word for word, none of them a claim that writers are excluded. One
+/// direct apply to a shared existing folder holds no `flock` on the destination file at the point
+/// just before the rename, which is all that the lock probe shows: it is not a proof that no class
+/// locks anything, it does not probe a lock of another kind (a record lock by `fcntl`, for one),
+/// it does not probe the lock that Git takes on a reference for one update, and it submits no
+/// second writer. (The host's own writers are kept apart from a capture's reservation by the
+/// project service, which the cases of `holds.rs` show and this one does not.)
 #[test]
 fn no_destination_class_claims_a_writer_exclusion() {
     // The reading of the schema takes each form in which a class can be listed (see
@@ -214,24 +234,27 @@ fn no_destination_class_claims_a_writer_exclusion() {
         "this table names the destination class(es) {dropped:?}, which the protocol no longer \
          lists: {listed:?}"
     );
-    // The host makes for each class the statements the table expects, in order and no more: a
-    // class with no statement cannot pass, and neither can a class that gains a line, such as a
-    // claim that writers are excluded, beside the statements it has.
+    // The host makes for each class the statements the table holds, in order, no more and in the
+    // same words: a class with no statement cannot pass, and neither can a class that gains a
+    // line, or a sentence inside a line, such as a claim that writers are excluded.
     for (class, commits) in CLASSES {
         let stated = apply::limitations(class);
         let expected = commits.statements();
         assert_eq!(
             stated.len(),
             expected.len(),
-            "the host makes {} statements for {} and this table expects {}: {stated:?}",
+            "the host makes {} statements for {} and this table holds {}: {stated:?}",
             stated.len(),
             class.as_str(),
             expected.len()
         );
         for (line, statement) in stated.iter().zip(expected) {
-            assert!(
-                line.contains(statement),
-                "a statement for {} does not say {statement:?}: {line:?}",
+            assert_eq!(
+                line,
+                statement,
+                "a statement for {} is not the one this table holds: decide here what the new \
+                 words commit it to, and whether they claim that writers are excluded, before \
+                 changing the table",
                 class.as_str()
             );
         }
@@ -246,9 +269,9 @@ fn no_destination_class_claims_a_writer_exclusion() {
     let workspace = fixture.workspace("exclusion-destination");
     let affected = expectations(&destination, &["README.md"]);
 
-    // The control: on a scratch file beside the destination, one handle takes the advisory lock
-    // and a second handle is turned away. Without it, a file system whose locks never conflict
-    // would pass the probe below whatever the apply did.
+    // The control: on a scratch file beside the destination, one handle takes the `flock` and a
+    // second handle is turned away. Without it, a file system whose locks never conflict would
+    // pass the probe below whatever the apply did.
     let scratch = fixture.work().join("lock-control");
     let holder = std::fs::File::create(&scratch).expect("the scratch file is made");
     kr_flush::lock::exclusive(&holder).expect("the first handle takes the lock");
@@ -267,8 +290,8 @@ fn no_destination_class_claims_a_writer_exclusion() {
     }
 
     // A real direct apply to a shared existing folder. At the seam, after the last recheck and
-    // immediately before the rename, a second handle on the destination file tries the advisory
-    // lock. This is the one form of lock the probe sees, at the one point, in the one class.
+    // immediately before the rename, a second handle on the destination file tries the `flock`.
+    // This is the one kind of lock the probe sees, at the one point, in the one class.
     let limitations = apply::limitations(DestinationClass::SharedExisting);
     let probed: Arc<Mutex<Vec<(String, Probe)>>> = Arc::new(Mutex::new(Vec::new()));
     let seam = Arc::clone(&probed);
@@ -301,8 +324,8 @@ fn no_destination_class_claims_a_writer_exclusion() {
     assert_eq!(
         probed[0].1,
         Probe::Took,
-        "an apply that held an advisory lock on the destination file at the seam would have \
-         turned the second handle away"
+        "an apply that held a `flock` on the destination file at the seam would have turned the \
+         second handle away"
     );
     assert_eq!(result.outcome, Nullable(Some(ApplyOutcomeClass::Applied)));
     assert_eq!(
