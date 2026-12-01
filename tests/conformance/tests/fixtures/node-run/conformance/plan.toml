@@ -1,0 +1,28 @@
+repository = 'node-run'
+groups = ['typescript']
+
+[rust]
+manifests = []
+
+[ignored_runs]
+held = false
+
+[typescript]
+packages = ['web']
+compiler_from = []
+skip_directories = ['node_modules']
+
+[unrun]
+bench = 'a benchmark'
+typescript = 'no step runs JavaScript'
+
+[[step]]
+id = 'web'
+group = 'typescript'
+what = "the web package's tests, run by Node"
+platforms = ['linux', 'macos']
+reading = 'node'
+package = 'web'
+directory = 'web'
+output = '{evidence}/conformance/web.jsonl'
+command = ['node', '--test', '--test-reporter={node_reporter}', '--test-reporter-destination={output}', 'units.test.mjs']
