@@ -22,7 +22,7 @@ use companion_platform::scan::Scan;
 use companion_tauri::acquisition::Rates;
 use companion_tauri::device::{Device, Parts};
 use companion_tauri::error::CommandError;
-use companion_tauri::owner::Owner;
+use companion_tauri::owner::{Owner, RequestView};
 use companion_tauri::pairing::Source;
 use kr_client::pairing::BoxFuture;
 use kr_client::pairing::candidate::{AttemptState, CandidateRoom};
@@ -4066,6 +4066,23 @@ async fn says(device: &Device, record: &PairedHost, wanted: Acquisition) -> bool
     }
 }
 
+/// The request that the host named `host_name` holds for its owner, once the watcher lists it or
+/// once `AWAITED` has passed.
+async fn listed_within(watcher: &Owner, host_name: &str) -> Option<RequestView> {
+    let limit = Instant::now() + AWAITED;
+    loop {
+        let found = watcher
+            .view()
+            .requests
+            .into_iter()
+            .find(|request| request.host_name == host_name);
+        if found.is_some() || Instant::now() >= limit {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// The outcome of the review of `reference`, or none if it is not over within `within`.
 async fn reviewed_within(
     watcher: &Arc<Owner>,
@@ -4504,7 +4521,12 @@ async fn w3_a_hung_read_holds_up_neither_a_review_nor_another_hosts_checkpoint()
         || {},
     );
     watcher.start();
-    let request = support::listed(&watcher, |request| request.host_name == "the hung host").await;
+    let request = listed_within(&watcher, "the hung host").await;
+    assert!(
+        request.is_some(),
+        "the request that the hung host holds for its owner is listed"
+    );
+    let request = request.expect("the request is listed");
 
     let held = asks(&hung, Method::BackupCheckpoint, 1).await;
     assert!(
