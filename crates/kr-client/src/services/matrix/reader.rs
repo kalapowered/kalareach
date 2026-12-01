@@ -68,6 +68,23 @@ pub trait Pace: Send + Sync {
     fn now(&self) -> Instant;
 }
 
+/// The pace of a reader that waits by the clock: tokio's timer and the monotonic clock.
+///
+/// The monotonic clock stops while a device sleeps on some systems, so a wait counts awake time
+/// only; a caller that must read after a long absence asks [`MatrixReader::read`] when it is back.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RealPace;
+
+impl Pace for RealPace {
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(tokio::time::sleep(duration))
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
 /// What a wall source gives for one read: the time of day and what the read keeps alive.
 pub struct Wall {
     /// The time of day in milliseconds since the Unix epoch, which a copy that is accepted is

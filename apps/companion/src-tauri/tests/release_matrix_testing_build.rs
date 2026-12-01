@@ -1,0 +1,32 @@
+//! A build of the companion with the `testing` seams reads no production release matrix.
+//!
+//! The daemon's rule: a build that is not a release holds no pinned keys, so it never gates its own
+//! admissions by a version no tier of the production matrix lists. The crate is its own
+//! dev-dependency with `testing` on, so every test build of it, and every build with all targets,
+//! has the feature and this case runs in the plain suite.
+#![cfg(feature = "testing")]
+
+use std::sync::Arc;
+
+use companion_tauri::device::Parts;
+use kr_client::pairing::clock::DeviceClock;
+use kr_crypto::store::{MemoryStore, SecretStore};
+
+/// KR-REQ-17.46: the parts this application makes for itself name no keys to verify a release
+/// matrix by when the build has the `testing` seams, so the device reads none.
+#[test]
+fn a_testing_build_reads_no_production_matrix() {
+    let parts = Parts::platform(
+        Arc::new(MemoryStore::new()) as Arc<dyn SecretStore>,
+        DeviceClock::current().expect("a clock"),
+    )
+    .expect("the application's own parts");
+
+    let managed = parts
+        .managed
+        .expect("the application asks the managed service");
+    assert!(
+        managed.pins.is_none(),
+        "a build with the testing seams holds the production keys"
+    );
+}

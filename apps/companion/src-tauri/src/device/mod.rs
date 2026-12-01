@@ -12,6 +12,8 @@
 //!   <app data>/pairing          the hosts it is paired with, and an attempt still waiting
 //!                               ([`HOSTS_DIRECTORY`])
 //!   <app data>/pairing-origin   the origin it sends codes through, when it is not the default
+//!   <app data>/release-matrix   the copy of the signed release matrix it last accepted
+//!                               ([`RELEASE_MATRIX_DIRECTORY`])
 //! ```
 
 pub mod hosts;
@@ -32,11 +34,14 @@ use kr_client::pairing::invitation::{Invitation, InvitationSummary, origin_host,
 use kr_client::pairing::link::{EndpointPool, HostLink, IrohLink};
 use kr_client::pairing::paired::{PairedHost, PairedHosts, Resumable};
 use kr_client::pairing::room::RoomConnector;
+use kr_client::services::matrix::Pins;
+use kr_client::services::matrix::reader::{MatrixReader, RealPace, Seen};
 use kr_client::services::{ManagedPairingAdmission, PairingAdmissions, ServiceHttp};
 use kr_crypto::store::SecretStore;
 use kr_pairing::budget::DurableClientBudgetStore;
 use kr_pairing::code::EnteredCode;
 use kr_pairing::platform::PairingClock;
+use kr_protocol::hello::PACKAGE_VERSION;
 use kr_protocol::ids::{BuildId, DeviceId};
 use kr_protocol::invitation::{DEFAULT_RENDEZVOUS_ORIGIN, default_rendezvous_origin};
 use kr_protocol::pairing::RendezvousOrigin;
@@ -69,6 +74,10 @@ pub const BUDGET_DIRECTORY: &str = "pairing-budget";
 /// The directory of the hosts this computer is paired with, under the application's data
 /// directory.
 pub const HOSTS_DIRECTORY: &str = "pairing";
+
+/// The directory of the copy of the signed release matrix this computer last accepted, under the
+/// application's data directory.
+pub const RELEASE_MATRIX_DIRECTORY: &str = "release-matrix";
 
 /// The origin codes go through, as the page shows and changes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -303,6 +312,9 @@ pub struct Device {
     use_file: PathBuf,
     /// What gives a host this computer's membership lease, when it has any to give.
     leases: Option<LeaseDesk>,
+    /// The reader of the signed release matrix the managed service publishes, when this computer
+    /// asks that service for anything and holds the keys its matrix is verified against.
+    matrix: Option<MatrixReader>,
     changed: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -313,6 +325,11 @@ impl std::fmt::Debug for Device {
             .field("identity", &self.identity)
             .finish_non_exhaustive()
     }
+}
+
+/// What the reader of the release matrix tells at the end of each read.
+fn seen(seen: &Seen) {
+    tracing::debug!(observed = ?seen.observed, "the release matrix was read");
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -360,7 +377,23 @@ pub struct ManagedService {
     pub origin: kr_protocol::service::GatewayOrigin,
     /// How this computer reaches it.
     pub http: Arc<dyn ServiceHttp>,
+    /// The keys the service's release matrix is verified against. With none, no matrix is read and
+    /// no gate stands.
+    pub pins: Option<Pins>,
+    /// What a test runs at each dial that names one of the service's relays, once the cache has
+    /// looked at the release gate and before the request is sent.
+    #[cfg(feature = "testing")]
+    pub after_the_look: Option<AfterTheLook>,
 }
+
+/// What a test runs after the admission cache has looked at a dial, given the candidate the dial was
+/// made with.
+#[cfg(feature = "testing")]
+pub type AfterTheLook = Arc<
+    dyn Fn(kr_protocol::scalars::EndpointKey) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
 
 impl Parts {
     /// This computer's own parts: `secrets`, the application's one secure store
@@ -399,6 +432,9 @@ impl Parts {
             managed: Some(ManagedService {
                 origin,
                 http: Arc::new(http),
+                pins: Some(Pins::production()),
+                #[cfg(feature = "testing")]
+                after_the_look: None,
             }),
             leases: None,
         })
@@ -435,6 +471,22 @@ impl Device {
         let pool = Arc::new(pool);
         let build = BuildId::new(format!("kalareach-companion/{}", env!("CARGO_PKG_VERSION")))
             .map_err(|error| CommandError::local_failure(error.to_string()))?;
+        let matrix = parts.managed.as_ref().and_then(|managed| {
+            managed.pins.clone().map(|pins| {
+                MatrixReader::new(
+                    kr_client::services::matrix::reader::Parts {
+                        origin: managed.origin.clone(),
+                        http: Arc::clone(&managed.http),
+                        pins,
+                        build: PACKAGE_VERSION,
+                        relay_only: false,
+                        pace: Arc::new(RealPace),
+                        seen: Arc::new(seen),
+                    },
+                    &data.join(RELEASE_MATRIX_DIRECTORY),
+                )
+            })
+        });
         let pairing = Pairing {
             candidate: Candidate::new(
                 identity.keys.clone(),
@@ -463,6 +515,13 @@ impl Device {
                         let admissions =
                             PairingAdmissions::new(Arc::new(admit), &managed.origin)
                                 .map_err(|error| CommandError::local_failure(error.to_string()))?;
+                        #[cfg(feature = "testing")]
+                        let admissions = match managed.after_the_look {
+                            Some(hook) => {
+                                admissions.after_the_locked_step(move |candidate| hook(candidate))
+                            }
+                            None => admissions,
+                        };
                         link.admitted_by(Arc::new(admissions))
                     }
                     None => link,
@@ -508,6 +567,7 @@ impl Device {
             in_use: Mutex::new(in_use),
             use_file,
             leases: parts.leases,
+            matrix,
             changed: Box::new(changed),
         }))
     }
@@ -536,6 +596,26 @@ impl Device {
             Resumable::Stopped => self.end_stopped_at_launch(),
             Resumable::Nothing => {}
         }
+    }
+
+    /// The reader of the signed release matrix, for a test that waits for a read to end.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub const fn matrix(&self) -> Option<&MatrixReader> {
+        self.matrix.as_ref()
+    }
+
+    /// Reads the release matrix now when the copy this computer holds is due, and waits for the
+    /// read.
+    pub async fn read_if_due(&self) {
+        let _ = self.matrix.as_ref();
+    }
+
+    /// The application came back to the front: reads the release matrix when the copy is due, on a
+    /// task of its own.
+    pub fn resumed(self: &Arc<Self>) {
+        let device = Arc::clone(self);
+        tauri::async_runtime::spawn(async move { device.read_if_due().await });
     }
 
     /// This computer's identity.
