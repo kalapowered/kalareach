@@ -1001,9 +1001,10 @@ mod tests {
     }
 
     /// KR-REQ-08.11: a mode-setting string that also changes what the key encoder sends, the
-    /// `modifyOtherKeys` level or the Kitty flags, is not supported, and the key entries are held to
-    /// the encoding that the string selects: at level two xterm sends Shift and Tab as
-    /// `CSI 27 ; 2 ; 9 ~`, so the entry `kcbt` with `CSI Z` is not supported under it.
+    /// `modifyOtherKeys` level or the Kitty flags, is not supported. The product never sends such a
+    /// string, so the terminal that reads the description stays in the ordinary encoding, and the key
+    /// entries are examined under it: the entry `kcbt` with `CSI Z`, which xterm would not send at
+    /// level two, is still examined and supported, with the bytes of the ordinary encoding.
     #[test]
     fn a_mode_setting_string_that_changes_the_keyboard_protocol_is_not_supported() {
         let cases = [
@@ -1036,8 +1037,11 @@ mod tests {
         let coverage = coverage_of(&planted(cases[0].0, cases[0].1, &[]));
         let backtab = entry(&coverage, "kcbt");
         assert!(backtab.checked, "the entry was examined");
-        assert!(!backtab.supported, "CSI Z is not what level two sends");
-        assert_eq!(backtab.owner, Some(Owner::Key(b"\x1b[27;2;9~".to_vec())));
+        assert!(
+            backtab.supported,
+            "CSI Z is what the ordinary encoding sends"
+        );
+        assert_eq!(backtab.owner, Some(Owner::Key(b"\x1b[Z".to_vec())));
     }
 
     /// Whether feeding `strings` to an engine that `start` brought to a state changes the cursor key
@@ -1173,6 +1177,87 @@ mod tests {
             !entry(&coverage, "rmkx").supported,
             "{rmkx:?} sets bracketed paste"
         );
+    }
+
+    /// KR-REQ-08.11: the setting string is held from the fresh engine by the whole mode state, as
+    /// the resetting string is. A string that pushes a keyboard flag and pops it ends in the
+    /// ordinary encoding, which is all the narrower reading of the keyboard protocol sees, but it
+    /// leaves the keyboard state of the engine other than a fresh engine's. Both strings are held to
+    /// the same start list, so each is refused.
+    #[test]
+    fn a_setting_string_that_pushes_and_pops_a_keyboard_flag_is_seen_from_the_fresh_engine() {
+        let smkx = "\x1b[?1h\x1b[>1u\x1b[<u";
+        let rmkx = "\x1b[?1l\x1b[>1u\x1b[<u";
+        assert_eq!(
+            selected_modes(&planted(smkx, PINNED_RMKX, &[])).map(|modes| modes.keyboard),
+            Some(Negotiated::Legacy),
+            "the narrower reading ends in the ordinary encoding"
+        );
+        assert!(
+            !only_the_cursor_keys_change(b"", &[smkx], true),
+            "{smkx:?} leaves the keyboard state of a fresh engine changed"
+        );
+        assert!(
+            !only_the_cursor_keys_change(b"", &[PINNED_SMKX, rmkx], false),
+            "{rmkx:?} leaves the keyboard state of a fresh engine changed"
+        );
+        let coverage = coverage_of(&planted(smkx, PINNED_RMKX, &[]));
+        assert!(
+            !entry(&coverage, "smkx").supported,
+            "{smkx:?} pushes and pops a keyboard flag"
+        );
+        let coverage = coverage_of(&planted(PINNED_SMKX, rmkx, &[]));
+        assert!(
+            !entry(&coverage, "rmkx").supported,
+            "{rmkx:?} pushes and pops a keyboard flag"
+        );
+    }
+
+    /// KR-REQ-08.11: DEC mode 9001 is held in the mode state and is not one of the tracked modes,
+    /// and the engine leaves it alone on a Unix backend, so a comparison of states sees nothing in a
+    /// string that sets or resets it, from any start. A mode string that names it is refused by
+    /// name, however it spells the mode.
+    #[test]
+    fn a_mode_string_that_names_the_win32_input_mode_is_not_supported() {
+        let away = away_from_defaults(1003);
+        let settings = [
+            "\x1b[?1h\x1b[?9001h",
+            "\x1b[?9001l\x1b[?1h",
+            "\x1b[?1;9001h",
+            "\x1b[?9001;1h",
+        ];
+        for smkx in settings {
+            for start in [&b""[..], &away] {
+                assert!(
+                    only_the_cursor_keys_change(start, &[smkx], true),
+                    "{smkx:?}: a comparison of states sees only the cursor keys change"
+                );
+            }
+            let coverage = coverage_of(&planted(smkx, PINNED_RMKX, &[]));
+            assert!(
+                !entry(&coverage, "smkx").supported,
+                "{smkx:?} names mode 9001"
+            );
+        }
+        let resettings = [
+            "\x1b[?1l\x1b[?9001l",
+            "\x1b[?9001h\x1b[?1l",
+            "\x1b[?1;9001l",
+            "\x1b[?9001;1l",
+        ];
+        for rmkx in resettings {
+            for start in [&b""[..], &away] {
+                assert!(
+                    only_the_cursor_keys_change(start, &[PINNED_SMKX, rmkx], false),
+                    "{rmkx:?}: a comparison of states sees only the cursor keys change"
+                );
+            }
+            let coverage = coverage_of(&planted(PINNED_SMKX, rmkx, &[]));
+            assert!(
+                !entry(&coverage, "rmkx").supported,
+                "{rmkx:?} names mode 9001"
+            );
+        }
     }
 
     /// KR-REQ-08.11: the states that the mode strings are held from give every tracked mode a value
