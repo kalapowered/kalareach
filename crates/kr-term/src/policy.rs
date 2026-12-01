@@ -319,7 +319,7 @@ struct Notification {
 }
 
 /// Whether an event asks for the ConPTY win32 input mode.
-fn requests_win32_input(event: &Event) -> bool {
+pub(crate) fn requests_win32_input(event: &Event) -> bool {
     let EventKind::Csi {
         params, final_byte, ..
     } = &event.kind

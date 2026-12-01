@@ -53,14 +53,14 @@ use kr_keys::{
 };
 
 use super::{Coverage, Direction, StringCapability, expand};
-use crate::classify::{CsiView, MODE_WIN32_INPUT};
 use crate::engine::{Engine, EngineConfig};
-use crate::event::{Event, EventKind};
+use crate::event::Event;
 use crate::lane::LaneGate;
 use crate::lexer::Lexer;
 use crate::modes::{
     KeyboardEncoding as Negotiated, MOUSE_ENCODING_MODES, MOUSE_TRACKING_MODES, ModeKind, ModeState,
 };
+use crate::policy::requests_win32_input;
 
 /// What the owner of an input, report or data entry produced, and so which kind the entry is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,24 +241,13 @@ fn changes_only_the_cursor_keys(
 ///
 /// The mode state holds that mode, but it is not one of the tracked modes, and the engine leaves it
 /// alone on a Unix backend, so no comparison of states sees a string that names it. A mode string
-/// that does is refused by name.
+/// that does is refused by name. The test of each sequence is the policy layer's own.
 fn names_win32_input(bytes: &[u8]) -> bool {
     let mut lexer = Lexer::new();
     let mut events: Vec<Event> = Vec::new();
     lexer.feed(bytes, &mut events);
     lexer.close(&mut events);
-    events.iter().any(|event| {
-        let EventKind::Csi {
-            params, final_byte, ..
-        } = &event.kind
-        else {
-            return false;
-        };
-        let csi = CsiView::new(params, *final_byte);
-        csi.private == Some(b'?')
-            && matches!(csi.final_byte, b'h' | b'l')
-            && csi.numbers.contains(&Some(i64::from(MODE_WIN32_INPUT)))
-    })
+    events.iter().any(requests_win32_input)
 }
 
 /// The entry of `description` called `name`.
