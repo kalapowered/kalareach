@@ -969,27 +969,28 @@ fn a_test_that_only_looks_like_the_files_own_test_is_a_case() {
             planted_event("test:pass", "pkg/a.mjs", (nesting, line, column), false, ""),
         ]
     };
+    // The titles of the cases that the events give, or why the report is refused.
+    let titles_of = |events: &[Value]| -> Result<Vec<Vec<String>>, String> {
+        planted(events).map(|report| report.cases.into_iter().map(|case| case.titles).collect())
+    };
+    let titles =
+        |words: &[&str]| -> Vec<String> { words.iter().map(|w| (*w).to_owned()).collect() };
     let mut events = own(0, 1, 1);
     events.extend([start("real", 0, 5), pass("real", 0, 5)]);
-    let dropped = planted(&events).expect("the report is read");
-    assert_eq!(dropped.cases.len(), 1, "{:?}", dropped.cases);
-    assert_eq!(dropped.cases[0].titles, ["real"]);
-
-    let other_name = planted(&[start("other", 0, 1), pass("other", 0, 1)]).expect("read");
-    assert_eq!(other_name.cases.len(), 1, "{:?}", other_name.cases);
-    assert_eq!(other_name.cases[0].titles, ["other"]);
-
+    assert_eq!(titles_of(&events), Ok(vec![titles(&["real"])]));
+    assert_eq!(
+        titles_of(&[start("other", 0, 1), pass("other", 0, 1)]),
+        Ok(vec![titles(&["other"])])
+    );
     let mut inside = vec![start("suite", 0, 1)];
     inside.extend(own(1, 1, 1));
     inside.push(pass_suite("suite", 0, 1));
-    let nested = planted(&inside).expect("read");
-    assert_eq!(nested.cases.len(), 1, "{:?}", nested.cases);
-    assert_eq!(nested.cases[0].titles, ["suite", "pkg/a.mjs"]);
-
-    let later_line = planted(&own(0, 2, 1)).expect("read");
-    assert_eq!(later_line.cases.len(), 1, "{:?}", later_line.cases);
-    let later_column = planted(&own(0, 1, 2)).expect("read");
-    assert_eq!(later_column.cases.len(), 1, "{:?}", later_column.cases);
+    assert_eq!(
+        titles_of(&inside),
+        Ok(vec![titles(&["suite", "pkg/a.mjs"])])
+    );
+    assert_eq!(titles_of(&own(0, 2, 1)), Ok(vec![titles(&["pkg/a.mjs"])]));
+    assert_eq!(titles_of(&own(0, 1, 2)), Ok(vec![titles(&["pkg/a.mjs"])]));
 }
 
 /// KR-REQ-29.01: an event with no column, no file or no failure word, and a directive that is
