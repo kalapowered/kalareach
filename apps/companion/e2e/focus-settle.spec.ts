@@ -90,6 +90,8 @@ const PAGE = `<!doctype html>
     still: () => ({ scroll: 1700, ring: 2 }),
     // Cut at the first two readings, then in its room and still.
     cutThenStill: (n) => ({ scroll: n <= 2 ? 1000 : 1700, ring: 2 }),
+    // Cut at the first two readings and a little further on at the second, then in its room and still.
+    cutAndMoving: (n) => ({ scroll: n === 1 ? 1000 : n === 2 ? 1010 : 1700, ring: 2 }),
     // In its room and still, with the thread held at every reading for longer than the short bound.
     slow: () => ({ scroll: 1700, ring: 2, hold: ${String(SLOW_ANSWER)} }),
     // In its room and still, and the control of the first two readings is another than the one after.
@@ -275,7 +277,8 @@ test.describe('settling a stop', () => {
   // between it and the one before shows in the frames released at each reading.
   for (const { plan, stop, readings } of [
     { plan: 'still', stop: 'is clean and still', readings: CLEAN_READINGS },
-    { plan: 'cutThenStill', stop: 'is cut at its first readings', readings: 2 + CLEAN_READINGS }
+    { plan: 'cutThenStill', stop: 'is cut at its first readings', readings: 2 + CLEAN_READINGS },
+    { plan: 'cutAndMoving', stop: 'is cut and moving at its first readings', readings: 2 + CLEAN_READINGS }
   ]) {
     test(`takes each reading of a stop that ${stop} in a frame of its own`, async ({ page }) => {
       await pressedOn(page, plan)
