@@ -812,6 +812,14 @@ fn kr_req_12_27_a_disposal_queued_when_the_thread_fails_is_not_closed_by_the_run
         assert_eq!(refused.err(), Some(Refusal::Count));
         until(|| fault.fired(), BOUND, "the helper's thread failed");
         drop(failing);
+        // The failed thread still holds the helper's state until it has unwound: the fault's count
+        // is back to one only after the state has dropped, and what the state does with its queue
+        // is done by then.
+        until(
+            || Arc::strong_count(&fault) == 1,
+            BOUND,
+            "the failed thread let go of the helper's state",
+        );
         assert!(
             witnesses.iter_mut().all(|witness| !witness.ended()),
             "a descriptor of the refused message was closed with no thread to close it"

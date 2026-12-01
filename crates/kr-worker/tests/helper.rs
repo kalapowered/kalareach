@@ -869,6 +869,15 @@ async fn kr_req_11_26_a_failed_thread_or_job_leaves_no_value_on_the_callers_thre
     until(|| fault.fired(), BOUND, "the thread failed").await;
     reservation.dispose(Box::new(Probe(Arc::clone(&drops))));
     drop(failing);
+    // The failed thread still holds the helper's state until it has unwound: the fault's count
+    // is back to one only after the state has dropped, and what the state does with its queue
+    // is done by then.
+    until(
+        || Arc::strong_count(&fault) == 1,
+        BOUND,
+        "the failed thread let go of the helper's state",
+    )
+    .await;
     assert_eq!(drops.count(), 0, "a queued disposal was dropped");
     assert_eq!(
         rooms.free(),
