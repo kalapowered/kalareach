@@ -36,6 +36,65 @@ const SET_UP_FAILED: &str = "its suite's set-up hook failed, so the test did not
 /// first.
 const CANCELLED: &str = "its parent ended before it did, and Node cancelled it";
 
+/// The name that stands for the reporter module in a step's command, between braces, and the file
+/// name of the module in the run's scratch directory.
+pub(crate) const PLACEHOLDER: &str = "node_reporter";
+pub(crate) const REPORTER_FILE: &str = "node-reporter.mjs";
+
+/// The refusal of a step that reads Node whose command does not name the tool's reporter and the
+/// file it writes, each once and in the `=` form. The tracked-script rule takes a word of a
+/// `node --test` command that does not start with a dash for a test file, so the value of an
+/// option written as a second word would be read as one.
+pub(crate) fn refused(command: &[String]) -> Option<String> {
+    const REPORTER: &str = "--test-reporter";
+    const DESTINATION: &str = "--test-reporter-destination";
+    let wanted = [
+        (REPORTER, format!("{REPORTER}={{{PLACEHOLDER}}}")),
+        (DESTINATION, format!("{DESTINATION}={{output}}")),
+    ];
+    for (option, form) in &wanted {
+        if command.iter().any(|word| word == option) {
+            return Some(format!(
+                "writes `{option}` and its value as two words; write the option in the `=` form, \
+                 `{form}`"
+            ));
+        }
+    }
+    for (option, form) in &wanted {
+        let words: Vec<&String> = command
+            .iter()
+            .filter(|word| {
+                word.strip_prefix(option)
+                    .is_some_and(|rest| rest.starts_with('='))
+            })
+            .collect();
+        match words.as_slice() {
+            [word] if *word == form => {}
+            [] => {
+                return Some(format!(
+                    "does not name the {}: its command needs `{form}`",
+                    if *option == REPORTER {
+                        "reporter that the tool embeds"
+                    } else {
+                        "file the reporter writes"
+                    }
+                ));
+            }
+            [_] => {
+                return Some(format!(
+                    "names `{option}` with a value other than the tool's: its command needs `{form}`"
+                ));
+            }
+            _ => {
+                return Some(format!(
+                    "names `{option}` more than once: its command names it once, as `{form}`"
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// A test or a suite that has started and has not ended.
 struct Open {
     name: String,

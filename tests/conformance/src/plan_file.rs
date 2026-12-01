@@ -78,10 +78,11 @@ pub enum ReadingKind {
 }
 
 impl ReadingKind {
-    /// Whether the reading is of a package's tests (`package`, `covers`), by Vitest or Playwright.
+    /// Whether the reading is of a package's tests (`package`, `covers`), by Vitest, Playwright or
+    /// Node's own runner.
     #[must_use]
     pub fn reads_package(self) -> bool {
-        matches!(self, Self::Vitest | Self::Playwright)
+        matches!(self, Self::Vitest | Self::Playwright | Self::Node)
     }
 }
 
@@ -482,6 +483,7 @@ impl<'a> Values<'a> {
 /// `text` with each placeholder given its value. The text is read once, so a value that holds a
 /// brace is left as it is. `output` is the step's own, already expanded.
 fn fill(text: &str, values: &Values<'_>, output: &str) -> String {
+    let reporter = format!("{}/{}", values.scratch, crate::node::REPORTER_FILE);
     let mut filled = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(open) = rest.find('{') {
@@ -493,6 +495,7 @@ fn fill(text: &str, values: &Values<'_>, output: &str) -> String {
                 "scratch" => values.scratch,
                 "root" => values.root,
                 "output" => output,
+                crate::node::PLACEHOLDER => reporter.as_str(),
                 _ => return None,
             };
             Some((value, close))
@@ -511,9 +514,15 @@ fn fill(text: &str, values: &Values<'_>, output: &str) -> String {
 
 /// Whether `text` holds a placeholder of the plan, as the plan wrote it.
 fn holds_placeholder(text: &str) -> bool {
-    ["{evidence}", "{scratch}", "{root}", "{output}"]
-        .iter()
-        .any(|placeholder| text.contains(placeholder))
+    [
+        "{evidence}",
+        "{scratch}",
+        "{root}",
+        "{output}",
+        "{node_reporter}",
+    ]
+    .iter()
+    .any(|placeholder| text.contains(placeholder))
 }
 
 /// The files whose tests a step that reads a package's tests covers: the patterns it names, or the
@@ -670,21 +679,38 @@ fn blank(text: &str) -> bool {
     text.trim().is_empty()
 }
 
-/// The placeholder in `word` that the plan may not use, if any.
-fn placeholder_refused(word: &str) -> Option<String> {
+/// Why `word` holds a placeholder that the plan may not use there, if it does. `node_command` is
+/// whether the word is a word of the command of a step that reads Node, which alone takes
+/// `{node_reporter}`.
+fn placeholder_refused(word: &str, node_command: bool) -> Option<String> {
     let mut rest = word;
     while let Some(open) = rest.find('{') {
         let after = &rest[open + 1..];
         let Some(close) = after.find('}') else {
-            return Some("a `{` that no `}` closes".to_owned());
+            return Some(not_of_the_plan("a `{` that no `}` closes"));
         };
         let name = &after[..close];
-        if !PLACEHOLDERS.contains(&name) {
-            return Some(format!("`{{{name}}}`"));
+        if name == crate::node::PLACEHOLDER {
+            if !node_command {
+                return Some(format!(
+                    "`{{{name}}}`, which only a word of the command of a step that reads node \
+                     takes"
+                ));
+            }
+        } else if !PLACEHOLDERS.contains(&name) {
+            return Some(not_of_the_plan(&format!("`{{{name}}}`")));
         }
         rest = &after[close + 1..];
     }
     None
+}
+
+/// `what`, which is no placeholder of the plan.
+fn not_of_the_plan(what: &str) -> String {
+    format!(
+        "{what}, which is not a placeholder of the plan ({})",
+        PLACEHOLDERS.join(", ")
+    )
 }
 
 /// Whether `name` is the name of an environment variable: letters, digits and underscores, not
@@ -1004,12 +1030,8 @@ impl Plan {
                     "`[env]` gives `{other}` and `{name}`, which differ only by case"
                 ));
             }
-            if let Some(placeholder) = placeholder_refused(value) {
-                return refuse(format!(
-                    "`[env]` gives `{name}` a value that holds {placeholder}, which is not a \
-                     placeholder of the plan ({})",
-                    PLACEHOLDERS.join(", ")
-                ));
+            if let Some(why) = placeholder_refused(value, false) {
+                return refuse(format!("`[env]` gives `{name}` a value that holds {why}"));
             }
             if value.contains("{output}") {
                 return refuse(format!(
@@ -1068,13 +1090,14 @@ impl Plan {
                 ));
             }
             for word in &step.command {
-                if let Some(placeholder) = placeholder_refused(word) {
-                    return refuse(format!(
-                        "step `{id}` holds {placeholder}, which is not a placeholder of the plan \
-                         ({})",
-                        PLACEHOLDERS.join(", ")
-                    ));
+                if let Some(why) = placeholder_refused(word, step.reading == ReadingKind::Node) {
+                    return refuse(format!("step `{id}` holds {why}"));
                 }
+            }
+            if step.reading == ReadingKind::Node
+                && let Some(why) = crate::node::refused(&step.command)
+            {
+                return refuse(format!("step `{id}` {why}"));
             }
             if step.command.iter().any(|word| word == "--show-output") {
                 return refuse(format!(
@@ -1104,11 +1127,9 @@ impl Plan {
                         "step `{id}` gives `{other}` and `{name}`, which differ only by case"
                     ));
                 }
-                if let Some(placeholder) = placeholder_refused(value) {
+                if let Some(why) = placeholder_refused(value, false) {
                     return refuse(format!(
-                        "step `{id}` gives `{name}` a value that holds {placeholder}, which is not \
-                         a placeholder of the plan ({})",
-                        PLACEHOLDERS.join(", ")
+                        "step `{id}` gives `{name}` a value that holds {why}"
                     ));
                 }
             }
@@ -1174,7 +1195,11 @@ impl Plan {
                 None => {}
             }
             match (step.reading, &step.package, &step.lane) {
-                (ReadingKind::Vitest | ReadingKind::Playwright, Some(_), None)
+                (
+                    ReadingKind::Vitest | ReadingKind::Playwright | ReadingKind::Node,
+                    Some(_),
+                    None,
+                )
                 | (ReadingKind::Lane, None, Some(_))
                 | (ReadingKind::Cargo | ReadingKind::Build | ReadingKind::Exit, None, None) => {}
                 (ReadingKind::Vitest, _, _) => {
@@ -1185,6 +1210,11 @@ impl Plan {
                 (ReadingKind::Playwright, _, _) => {
                     return refuse(format!(
                         "step `{id}` reads playwright and takes a `package` and no `lane`"
+                    ));
+                }
+                (ReadingKind::Node, _, _) => {
+                    return refuse(format!(
+                        "step `{id}` reads node and takes a `package` and no `lane`"
                     ));
                 }
                 (ReadingKind::Lane, _, _) => {
@@ -1203,8 +1233,8 @@ impl Plan {
             {
                 return refuse(format!(
                     "step `{id}` takes no `config` or `covers` here: only a vitest reading takes a \
-                     `config` (a playwright step's command names its own), and only a vitest or \
-                     playwright reading takes `covers`"
+                     `config` (a playwright or node step's command names its own), and only a \
+                     vitest, playwright or node reading takes `covers`"
                 ));
             }
             if step.reading == ReadingKind::Playwright
