@@ -235,6 +235,12 @@ Acquire::Languages "none";
 LINES
 "#;
 
+/// `mktemp -d` as GNU has it, which makes the folder in `$TMPDIR`. The rig always uses this one, so
+/// that a host whose own `mktemp` makes it elsewhere keeps what the script makes in the rig's folder.
+const MKTEMP: &str = r#"#!/bin/bash
+exec /usr/bin/mktemp -d "$TMPDIR/tmp.XXXXXXXXXX"
+"#;
+
 /// `sha256sum` where the host has none: `shasum` prints the same.
 const SHA256SUM: &str = r#"#!/bin/bash
 exec shasum -a 256 "$@"
@@ -281,6 +287,7 @@ impl Rig {
             ("apt-config", APT_CONFIG),
             ("pnpm", PNPM),
             ("sha256sum", SHA256SUM),
+            ("mktemp", MKTEMP),
         ] {
             write_program(&bin.join(name), text);
         }
