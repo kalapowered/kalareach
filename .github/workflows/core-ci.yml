@@ -157,11 +157,11 @@ jobs:
       # and GLib's own shell parser, which these two packages from the runner's distribution give.
       # They are `kr-cli`'s cases, which the `tests-3` leg of the `rust-tests` job runs, and that leg
       # installs the same list. The packages come to 70 MB. This job's apt steps, this one and the
-      # three below, install through scripts/apt-install.sh, because apt has no rate below which it
+      # four below, install through scripts/apt-install.sh, because apt has no rate below which it
       # gives up on a slow mirror: the script retries the update and the download, each under a
-      # bound, until a deadline and installs from what it fetched. The deadlines are 30, 5, 5 and
-      # 10 minutes, 50 in all, and the fuse3 step usually runs no apt at all. This step's deadline
-      # is 30 minutes. The companion job and the `tests-3` leg install the same list, and the lists
+      # bound, until a deadline and installs from what it fetched. The deadlines are 30, 5, 5, 15
+      # and 10 minutes, 65 in all, and the fuse3 step usually runs no apt at all. This step's
+      # deadline is 30 minutes. The companion job and the `tests-3` leg install the same list, and the lists
       # stay equal so that the jobs share one set of archives.
       # The archives are kept in the Actions cache: a run on a runner whose mirror is slow then
       # fetches what has changed and not the whole set. apt accepts a cached archive by its size
@@ -234,9 +234,53 @@ jobs:
 
       # The test components are compiled to wasm32-wasip2 and are not committed: Rust embeds build
       # paths in a component's custom sections, so two machines produce different bytes for the same
-      # source and a committed artefact could not be checked.
+      # source and a committed artefact could not be checked. `kr-cli`'s retained_surface suite,
+      # which the step `A level is one surface` below runs (the cut's check refuses to start without
+      # the target, and the `tests-3` leg of the `rust-tests` job runs the suite too), also builds
+      # its fixture trees for x86_64-pc-windows-gnu, and a cross check needs the standard library of
+      # its target.
       - name: Install the component target
-        run: rustup target add wasm32-wasip2
+        run: rustup target add wasm32-wasip2 x86_64-pc-windows-gnu
+
+      # `kr-cli`'s retained_surface suite checks the workspace for x86_64-pc-windows-gnu, in this
+      # job when the step `A level is one surface` runs it. The build scripts of `ring`,
+      # `aws-lc-sys`, `libsqlite3-sys` and the companion application need
+      # `x86_64-w64-mingw32-gcc` and `x86_64-w64-mingw32-windres`, which the runner image lacks, so
+      # the suite's build fails without them. The packages come to 90 MB, which a mirror at 50 kB/s
+      # takes 30 minutes to send, past the install's deadline of 15. Their archives are kept in the
+      # Actions cache in an entry of their own: the desktop packages' entry is saved by the
+      # companion job too, with a list that lacks these packages. The `tests-3` leg of the
+      # `rust-tests` job installs the same packages from the same entry.
+      - name: Restore the Windows cross compiler's archives
+        id: mingw-archives
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/mingw
+          key: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the Windows cross compiler
+        id: mingw-install
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if ! command -v x86_64-w64-mingw32-gcc > /dev/null; then
+            bash scripts/apt-install.sh --deadline 900 --archive ~/.cache/kalareach/apt/mingw \
+              gcc-mingw-w64-x86-64
+          fi
+          x86_64-w64-mingw32-gcc --version
+          x86_64-w64-mingw32-windres --version
+
+      - name: Save the Windows cross compiler's archives
+        if: github.ref == 'refs/heads/main' && steps.mingw-install.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/mingw
+          key: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-${{ steps.mingw-install.outputs.entry }}
 
       - name: Restore the cargo cache
         id: cargo-cache
@@ -246,8 +290,9 @@ jobs:
 
       # The release crate's check of the companion bundle workflow resolves packages offline for
       # every target, and this job builds for Linux alone, so the registry is filled for every
-      # target. The narrower reading in `kr-cli`'s retained_surface suite does the same in the
-      # `rust-tests` job's `tests-3` leg, which fetches too.
+      # target. The narrower reading in `kr-cli`'s retained_surface suite, which the step `A level
+      # is one surface` runs here and the `tests-3` leg of the `rust-tests` job runs too, does the
+      # same.
       - name: Fetch the crates of every target
         timeout-minutes: 10
         run: cargo fetch --locked
@@ -259,7 +304,9 @@ jobs:
       # table to every release at the level and builds nothing while the table is empty. It lists
       # the releases with `--level-releases`, which compares the tags with origin's once more after
       # the comparison: a red there means that a tag landed meanwhile or that a release at the level
-      # does not hold the rule an entry names.
+      # does not hold the rule an entry names. Both checks run `kr-cli`'s retained_surface suite,
+      # which wants the Windows target and the cross compiler that the steps above install; the
+      # cut's check refuses to start without the target.
       # The generator is built first, so that no tag can land between fetching the tags and
       # comparing them with origin's while it compiles; each check then fetches first, and a tag only
       # this checkout has is removed, so the comparison is with origin as it is now. All before
@@ -354,14 +401,15 @@ jobs:
       # factor by which the slower runner was slower, 63.1 in all, which makes an estimate of 91.5
       # minutes and a limit of 140. They are estimates: no run has measured this list. The job
       # has no limit of its own, so it has GitHub's 360 minutes. The explicit limits of its steps
-      # add up to 241: this step's 140, the pairing leg's 30 and the build of its programs 20 (a
+      # add up to 245: this step's 140, the pairing leg's 30 and the build of its programs 20 (a
       # push to main, or a manual run that sets `deployment_legs`), 20 for the build of the
       # programs the suites start, 10 for each of the fetch of the crates of every target and the
-      # advisory check, 5 for the check of the division, and 2 for each of the three steps that use
+      # advisory check, 5 for the check of the division, and 2 for each of the five steps that use
       # the archive hosts or the Actions cache (the host change, and the restore and the save of
-      # the desktop packages' archives). The steps that install packages have deadlines instead,
-      # 50 minutes in all, and some steps have neither, so the limits do not bound the job: with
-      # the deadlines they come to 291, inside the 360. The release gate stands in the job of its
+      # the desktop packages' archives and of the cross compiler's). The steps that install
+      # packages have deadlines instead, 65 minutes in all, and some steps have neither, so the
+      # limits do not bound the job: with the deadlines they come to 310, inside the 360. The
+      # release gate stands in the job of its
       # own below, `shipped-hold`. What the steps took in the last runs of the one step: the steps
       # before it 12 to 21 minutes, and 42 once, 26 of them for the desktop packages' install; the
       # steps after it 17 to 25 minutes.
