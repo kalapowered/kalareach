@@ -1360,9 +1360,11 @@ async fn kr_req_11_26_the_thread_ends_after_a_waited_calls_result_is_taken() {
             assert_answers(&helper).await;
             // The result is taken after a pause, so that the thread is parked waiting for it when
             // it is taken: the take is what wakes the thread.
+            // The call is not polled before the pause: its job is queued when it is made, and a job
+            // that does nothing may be finished before a first poll.
             let ran = Arc::new(AtomicBool::new(false));
             let marked = Arc::clone(&ran);
-            let call = offer(&helper, far(), move |_| {
+            let call = helper.call(far(), move |_| {
                 marked.store(true, Ordering::SeqCst);
                 3_u32
             });
