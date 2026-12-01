@@ -1,11 +1,12 @@
 //! The journal's file: one for each invocation, every row written through to the disk before the
 //! step it protects, and read back after a crash.
 //!
-//! A row is framed (a length, the bytes, a checksum), appended in one write to a file opened to
-//! write through, and flushed before [`Journal::append`] returns. A write that fails leaves the
-//! journal closed to further rows: a torn tail is cut away when the file is taken up again, and the
-//! rows before it stand. The order the rows may come in is the [`Tracker`]'s: a row out of order is
-//! refused here and never reaches the file.
+//! A row, or a group of rows, is framed (each row a length, the bytes, a checksum), appended in one
+//! write to a file opened to write through, and flushed once before [`Journal::append`] or
+//! [`Journal::append_group`] returns. A write that fails leaves the journal closed to further rows:
+//! a torn tail, the tail of a torn group among it, is cut away when the file is taken up again, and
+//! the rows before it stand. The order the rows may come in is the [`Tracker`]'s: a row out of
+//! order is refused here and never reaches the file.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
@@ -311,8 +312,8 @@ impl Journal {
     ///
     /// # Errors
     ///
-    /// Returns [`JournalError::Closed`] after a write failed: the tracker had taken the row that
-    /// was not written, so it may be ahead of the file, and the file is read again to know what it
+    /// Returns [`JournalError::Closed`] after a write failed: the tracker had taken the rows that
+    /// were not written, so it may be ahead of the file, and the file is read again to know what it
     /// says.
     pub fn tracker(&self) -> Result<&Tracker, JournalError> {
         if self.closed {
@@ -321,7 +322,8 @@ impl Journal {
         Ok(&self.tracker)
     }
 
-    /// Writes a row through to the disk. The step the row protects comes after this returns.
+    /// Writes a row through to the disk. The step the row protects comes after this returns. It is
+    /// [`Journal::append_group`] for a group of one row, with the group's error as its own.
     ///
     /// # Errors
     ///
@@ -329,40 +331,10 @@ impl Journal {
     /// pass the file's budget (the caller then records a leftover), or is already recorded; and an
     /// error, with the journal closed, when the write or the flush fails.
     pub fn append(&mut self, row: &Row) -> Result<DurableRow, JournalError> {
-        if self.closed {
-            return Err(JournalError::Closed);
-        }
-        if let Row::Begin { invocation, .. } = row
-            && *invocation != hex::encode(self.invocation.0)
-        {
-            return Err(OrderError::Order("the row begins another invocation".to_owned()).into());
-        }
-        let framed = framing::encode(&row.to_bytes())?;
-        // The bound the reader reads up to is held here too, on the file itself and whatever the
-        // tracker believes it holds: a row that would take the file past it is not written.
-        let length = self.file.metadata()?.len();
-        if length.saturating_add(framed.len() as u64) > MAX_FILE as u64 {
-            return Err(OrderError::NoRoom(
-                "the journal's file would be longer than the journal reads, so no more rows are written"
-                    .to_owned(),
-            )
-            .into());
-        }
-        // The tracker is not copied for each row: a refused row changes nothing, and a row that
-        // was applied and then not written closes the journal, which is taken up again from the
-        // file before any row is written (the tracker of a closed journal may be ahead of the file
-        // by that one row).
-        match self.tracker.apply(row)? {
-            Applied::Written => {}
-            Applied::AlreadyRecorded => return Err(JournalError::AlreadyRecorded),
-            Applied::Differs => return Err(JournalError::DiffersFromRecorded),
-        }
-        if let Err(error) = self.flush(&framed) {
-            self.closed = true;
-            return Err(error.into());
-        }
-        self.rows += 1;
-        Ok(DurableRow { rows: self.rows })
+        self.append_group(std::slice::from_ref(row))
+            .map_err(|error| match error {
+                GroupError::Refused { error, .. } | GroupError::Failed(error) => error,
+            })
     }
 
     /// Writes framed rows to the file in one write and flushes them to the disk.
@@ -383,10 +355,11 @@ impl Journal {
     /// protect comes after this returns. A group the caller cuts is as long as the caller makes it:
     /// the file's bound holds, and nothing else limits it.
     ///
-    /// Each row meets the checks of [`Journal::append`] in order, the file's bound counting the
-    /// bytes of the rows before it in the group. A row that may not come ends the group there: the
-    /// rows before it are written and flushed, and the error says how many they are. An empty group
-    /// writes nothing and returns the rows the file already holds.
+    /// Each row meets these checks in order: a `Begin` row is this invocation's, the row can be
+    /// framed, the file's bound holds with the bytes of the rows before it in the group counted,
+    /// and the tracker takes it. A row that may not come ends the group there: the rows before it
+    /// are written and flushed, and the error says how many they are. An empty group writes
+    /// nothing and returns the rows the file already holds.
     ///
     /// # Errors
     ///
