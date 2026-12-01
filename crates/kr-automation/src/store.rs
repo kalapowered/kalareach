@@ -1567,6 +1567,23 @@ impl<'c> Journal<'c> {
             .filter(|generation| follows(*generation, leaves)))
     }
 
+    /// Refuses a trigger that belongs to another generation of its chain's budget than the one the
+    /// chain stands on, and writes nothing.
+    ///
+    /// A chain this journal holds no budget for yet has no generation for the trigger to differ
+    /// from: the first trigger of a chain is decided where its budget is made.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AutomationError::StaleCausalGeneration`] for a trigger from another generation,
+    /// and a storage error when the budget cannot be read.
+    pub(crate) fn check_chain_generation(&self, causal_ctx: &CausalContext) -> Result<()> {
+        match self.load_budget(causal_ctx.root_id)? {
+            Some(budget) => budget.check_generation(causal_ctx.generation),
+            None => Ok(()),
+        }
+    }
+
     fn load_budget(&self, root_id: CausalRootId) -> Result<Option<CausalBudget>> {
         let found = self
             .conn

@@ -619,6 +619,11 @@ impl AutomationService {
     /// is the same trigger arriving twice; it is answered before admission, because a redelivery
     /// is not new load and must not spend an allowance or pause the workflow, and two copies of
     /// one event that arrive at once are serialised by the transaction.
+    ///
+    /// The checks of the trigger itself come in this order: one already recorded is answered first,
+    /// one from another generation of its chain's budget is refused next, as late, and only then
+    /// are the rates and limits read. A late trigger therefore spends no allowance and pauses no
+    /// workflow.
     fn admit(
         &self,
         journal: &Journal<'_>,
@@ -661,6 +666,11 @@ impl AutomationService {
         // The admission a caller's action was accepted under, asked before the first thing the
         // run spends rather than only before the first thing it writes.
         journal.admit()?;
+
+        // A trigger from another generation of its chain's budget is late: a rearm has moved the
+        // chain on since it was made, and no budget would spend it. It is refused before the rates
+        // are read, so that it spends no allowance and pauses no workflow, and it writes nothing.
+        journal.check_chain_generation(&causal)?;
 
         // The host-wide rate, the grant's rate and the workflow's own limits, all read from the
         // journal inside this transaction. A limit exceeded pauses the revision and records the
