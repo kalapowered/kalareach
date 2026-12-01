@@ -4600,3 +4600,172 @@ async fn w3_a_hung_read_holds_up_neither_a_review_nor_another_hosts_checkpoint()
     other.stop().await;
     refused.stop().await;
 }
+
+/// The rates of the case that holds a cycle: a delay after an empty answer that no pause between
+/// two cycles reaches, and an ask that is held for as long as the case needs.
+const HELD_CYCLE_RATES: Rates = Rates {
+    empty_every: Duration::from_secs(2),
+    attempt_within: Duration::from_secs(30),
+    ..WATCH_RATES
+};
+
+/// A barrier for a cycle of the watcher. The `changed` callback runs on the thread of the cycle,
+/// inside the visit that shows a changed list, so a callback that waits holds the cycle there. The
+/// first call waits until the case opens the gate, or until `AWAITED` has passed; every later call
+/// returns at once.
+struct CycleGate {
+    state: Mutex<GateState>,
+    opened: Condvar,
+}
+
+/// Whether a call has reached the gate, and whether the case has opened it.
+#[derive(Default)]
+struct GateState {
+    reached: bool,
+    open: bool,
+}
+
+impl CycleGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(GateState::default()),
+            opened: Condvar::new(),
+        })
+    }
+
+    /// The watcher's `changed` callback.
+    fn pass(&self) {
+        let mut state = self.state.lock().expect("the gate");
+        if state.reached {
+            return;
+        }
+        state.reached = true;
+        let _released = self
+            .opened
+            .wait_timeout_while(state, AWAITED, |state| !state.open)
+            .expect("the gate");
+    }
+
+    /// Whether the cycle has reached the gate, once it has or once `AWAITED` has passed.
+    async fn reached_within(&self) -> bool {
+        let limit = Instant::now() + AWAITED;
+        loop {
+            let reached = self.state.lock().expect("the gate").reached;
+            if reached || Instant::now() >= limit {
+                return reached;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Lets the cycle go on.
+    fn open(&self) {
+        self.state.lock().expect("the gate").open = true;
+        self.opened.notify_all();
+    }
+}
+
+/// The requests for `method` that the host logged on connections it authenticated as `device_id`,
+/// once there are `count` of them, or once `AWAITED` has passed.
+async fn asks_by(
+    host: &ScriptedHost,
+    device_id: DeviceId,
+    method: Method,
+    count: usize,
+) -> Vec<Seen> {
+    let limit = Instant::now() + AWAITED;
+    loop {
+        let asked: Vec<Seen> = host
+            .asked(method)
+            .into_iter()
+            .filter(|seen| seen.device_id == device_id)
+            .collect();
+        if asked.len() >= count || Instant::now() >= limit {
+            return asked;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Whether `host` stopped within `AWAITED`: it ends its connections and the tasks that served them.
+async fn host_stopped(host: ScriptedHost) -> bool {
+    tokio::time::timeout(AWAITED, host.stop()).await.is_ok()
+}
+
+/// KR-REQ-20.12: a cycle that took its list of hosts before a pairing replaced the earlier one does
+/// not remove the delay of the pairing that replaced it. The cycle waits inside its visit of the
+/// earlier pairing; a review refreshes the later pairing and starts its first ask, which the host
+/// holds; the cycle ends, and the next cycle visits the later pairing. The first ask is answered
+/// then, and the host is asked again no sooner than the delay after an answer that it published
+/// nothing. The ask that the cycle makes for the earlier pairing is refused by the host's own turn,
+/// so every ask the host logs for the later identity is the later pairing's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cycle_that_took_its_list_earlier_removes_no_delay_of_a_pairing_made_since() {
+    let owner_keys = DeviceKeys::generate().expect("keys");
+    let host = ScriptedHost::start(&owner_keys, "a scripted host").await;
+    host.ask_owner();
+    host.script(Step::Held(Box::new(Step::NothingPublished)));
+    let data = tempfile::tempdir().expect("a directory");
+    let device = support::scripted::owner_device(&host, &owner_keys, data.path());
+    let gate = CycleGate::new();
+    let at_gate = Arc::clone(&gate);
+    let watcher = Owner::with_rates(
+        Arc::clone(&device),
+        StubCeremony::answering(CeremonyOutcome::Confirmed),
+        HELD_CYCLE_RATES,
+        move || at_gate.pass(),
+    );
+    watcher.start();
+    let reached = gate.reached_within().await;
+    assert!(
+        reached,
+        "the cycle shows the request that the earlier pairing's host holds"
+    );
+    let request = listed_within(&watcher, "a scripted host").await;
+    assert!(request.is_some(), "the request is listed");
+    let request = request.expect("the request is listed");
+    let later_id = DeviceId::new(kr_ipc::new_uuid());
+    let later = host.pair(&owner_keys, later_id);
+    device
+        .pairing()
+        .hosts
+        .record(later)
+        .expect("the host is recorded under the pairing that replaces the earlier one");
+    let outcome = reviewed_within(&watcher, &request.reference, AWAITED).await;
+    assert!(outcome.is_some(), "the review of the later pairing ends");
+    let first = asks_by(&host, later_id, Method::BackupCheckpoint, 1).await;
+    assert!(
+        !first.is_empty(),
+        "the review's refresh asks the host for the later pairing's checkpoint"
+    );
+    let visits = asks_by(&host, later_id, Method::OwnerConfirmationPending, 0)
+        .await
+        .len();
+    gate.open();
+    let next = asks_by(
+        &host,
+        later_id,
+        Method::OwnerConfirmationPending,
+        visits + 1,
+    )
+    .await;
+    assert!(
+        next.len() > visits,
+        "the next cycle visits the later pairing: {visits} visits, then {}",
+        next.len()
+    );
+    let released = Instant::now();
+    host.release();
+    let asked = asks_by(&host, later_id, Method::BackupCheckpoint, 2).await;
+    assert!(asked.len() >= 2, "the later pairing is asked again");
+    let gap = asked[1].at.duration_since(released);
+    assert!(
+        gap >= HELD_CYCLE_RATES.empty_every,
+        "the host was asked again {gap:?} after the answer, sooner than {:?}",
+        HELD_CYCLE_RATES.empty_every
+    );
+    assert!(
+        host_stopped(host).await,
+        "the scripted host did not stop within {AWAITED:?}"
+    );
+}
