@@ -169,6 +169,8 @@ fn fault_before_rename(act: apply::BeforeRename) -> Fault {
         act: None,
         stop: false,
         before_rename: Some(act),
+        before_checks: None,
+        trace: None,
         after_claim: None,
         refuse_staging_record: false,
         detail: String::new(),
