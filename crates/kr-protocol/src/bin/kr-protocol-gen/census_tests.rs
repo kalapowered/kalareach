@@ -625,6 +625,25 @@ fn census_prints_an_optional_member_of_a_read_only_metadata_object() {
     };
     let base = Tree::at("0.78.0").with_schema(definitions(false), json!({}));
     let head = Tree::at("0.79.0").with_schema(definitions(true), json!({}));
+    // The premise: the public contract's own report leaves this member out, because an earlier
+    // reader skips a member of a read-only metadata object; it keeps a member that is required.
+    let (old, new) = (
+        base.schema.as_ref().expect("a schema"),
+        head.schema.as_ref().expect("a schema"),
+    );
+    let rejected = crate::public_contract::compare(old, new).expect("both schemas are cut");
+    assert!(
+        !rejected.iter().any(|line| line.contains("Meta.extra")),
+        "{rejected:?}"
+    );
+    let mut required = definitions(true);
+    required["Meta"]["required"] = json!(["id", "extra"]);
+    let stricter = protocol(required, json!({}));
+    let rejected = crate::public_contract::compare(old, &stricter).expect("both schemas are cut");
+    assert!(
+        rejected.iter().any(|line| line.contains("Meta.extra")),
+        "{rejected:?}"
+    );
     let fixture = pair("read-only-metadata", &base, &head);
     let report = run_pair(&fixture);
     assert_eq!(report.exit, 0, "{:?}", report.errors);
