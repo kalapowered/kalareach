@@ -1193,7 +1193,7 @@ jobs:
       # run above having built what its cases start: `kr-cli`'s startup suite looks for the held
       # daemon and the worker beside its test program, and `cargo test -p kr-cli` builds neither,
       # so the step builds them first. Its limit is 20 minutes, about three times the 6.4 that those
-      # builds and the suite's own took from nothing on the build box with four build jobs.
+      # builds and the suite's own took from nothing in a trial with four build jobs.
       - name: A test tree made without a service manager calls none
         if: ${{ !cancelled() && matrix.part == 'tests-2' }}
         timeout-minutes: 10
