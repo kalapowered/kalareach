@@ -1258,3 +1258,66 @@ async fn kr_req_11_26_a_call_behind_a_late_value_that_is_still_dropping_answers_
     .await;
     assert_answers(&helper).await;
 }
+
+/// KR-REQ-11.26: while the thread drops the input of a job it skipped because its deadline had
+/// passed, a call offered next answers at once and queues nothing, though the skipped job's caller
+/// has not yet been told that nothing is known.
+#[tokio::test]
+async fn kr_req_11_26_a_call_behind_a_skipped_job_whose_input_is_still_dropping_answers_at_once() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+    let (gate, held) = held_thread(&helper).await;
+
+    let drop_gate = Arc::new(Gate::default());
+    let input = Blocker {
+        gate: Arc::clone(&drop_gate),
+    };
+    let time = brief();
+    let skipped = offer(&helper, time, move |_| {
+        drop(input);
+        1_u8
+    });
+    until(
+        || Instant::now() >= time,
+        BOUND,
+        "the time of the second job has passed",
+    )
+    .await;
+    gate.open();
+    assert_eq!(held.await, Reading::Known(()), "the held job answers");
+    until(
+        || drop_gate.arrived() == 1,
+        BOUND,
+        "the thread is dropping the skipped job's input",
+    )
+    .await;
+
+    // The skipped job's caller is polled only after the call below: it has not yet left.
+    let ran = Arc::new(AtomicUsize::new(0));
+    let behind = Arc::clone(&ran);
+    let mut next = Box::pin(helper.call(far(), move |_| {
+        behind.fetch_add(1, Ordering::SeqCst);
+    }));
+    let waker = Waker::from(Arc::new(Woken::default()));
+    let polled = next.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(
+        matches!(polled, Poll::Ready(Reading::Unknown)),
+        "a call behind a skipped job that was still being dropped did not answer at once"
+    );
+    assert_eq!(ran.load(Ordering::SeqCst), 0, "the refused job was queued");
+    assert_eq!(
+        skipped.await,
+        Reading::Unknown,
+        "a job that was skipped for its deadline answered"
+    );
+
+    drop_gate.open();
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the skipped job's input was dropped and the rooms went back",
+    )
+    .await;
+    assert_answers(&helper).await;
+}
