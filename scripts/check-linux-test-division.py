@@ -86,7 +86,9 @@ On listings, metadata and a lock written out in the script it reads a package wi
 sources of one name and version are two packages), and it puts the seam premises through the
 workspace (a second package that depends on the crate, a package built only as a dependency, through
 a normal or a build edge, a use under a renamed dependency's name, a use of another module or by an
-absolute path). Each fault must be refused and named, and the division that holds must pass.
+absolute path), and through metadata written out in the script (a package of another source that has
+the crate's name is no dependent and gives no name to read). Each fault must be refused and named,
+and the division that holds must pass.
 """
 
 import argparse
@@ -1598,10 +1600,61 @@ def source_self_test():
     return not failed
 
 
+def same_name_metadata(root):
+    """Metadata written out here, for a premise on the member `alpha` that `kappa` reads: `kappa` also
+    depends, as `aleph`, on a registry package that is named `alpha` too, and `zed` depends on that
+    registry package only. The source of `kappa` goes into `root`: it uses `alpha::seam` and
+    `aleph::other`."""
+    os.makedirs(os.path.join(root, "kappa", "src"))
+    with open(os.path.join(root, "kappa", "src", "lib.rs"), "w", encoding="utf-8") as file:
+        file.write("use alpha::seam::run;\nuse aleph::other::run as other;\n")
+    kappa = "path+file:///w/kappa#0.1.0"
+    alpha = "path+file:///w/alpha#0.1.0"
+    zed = "path+file:///w/zed#0.1.0"
+    registry = "registry+https://github.com/rust-lang/crates.io-index#alpha@2.0.0"
+    normal_edge = [{"kind": None, "target": None}]
+
+    def package(identity, name, manifest, source=None):
+        return {
+            "id": identity,
+            "name": name,
+            "version": "2.0.0" if source else "0.1.0",
+            "source": source,
+            "manifest_path": manifest,
+            "targets": [],
+        }
+
+    return {
+        "workspace_members": [kappa, alpha, zed],
+        "packages": [
+            package(kappa, "kappa", os.path.join(root, "kappa", "Cargo.toml")),
+            package(alpha, "alpha", "/w/alpha/Cargo.toml"),
+            package(zed, "zed", "/w/zed/Cargo.toml"),
+            package(registry, "alpha", "/registry/alpha/Cargo.toml", "registry+https://github.com/rust-lang/crates.io-index"),
+        ],
+        "resolve": {
+            "nodes": [
+                {
+                    "id": kappa,
+                    "deps": [
+                        {"name": "alpha", "pkg": alpha, "dep_kinds": normal_edge},
+                        {"name": "aleph", "pkg": registry, "dep_kinds": normal_edge},
+                    ],
+                },
+                {"id": alpha, "deps": []},
+                {"id": zed, "deps": [{"name": "alpha", "pkg": registry, "dep_kinds": normal_edge}]},
+                {"id": registry, "deps": []},
+            ]
+        },
+    }
+
+
 def seam_self_test():
     """The premises that a table reason rests on, on RESOLUTION_FIXTURE and on source text: a premise
     that holds passes, and a second package that depends on the dependency, or a use of it beyond the
-    module named, is refused. Returns whether every case did."""
+    module named, is refused. On metadata written out in the script, a package of another source that
+    has the dependency's name is no dependent and gives no name to read, as a member of that name does.
+    Returns whether every case did."""
     lists = {RUST_JOB: ["alpha", "beta"]}
     more = {RUST_JOB: ["alpha", "beta", "kappa"]}
     other = {RUST_JOB: ["alpha", "kappa"]}
@@ -1651,6 +1704,11 @@ def seam_self_test():
             ok = all(any(want in fault for fault in faults) for want in wanted) and bool(faults) == bool(wanted)
             failed = failed or not ok
             print(f"self-test: seams: {what}: {'ok' if ok else 'WRONG'}")
+    with tempfile.TemporaryDirectory(prefix="check-linux-test-division-") as root:
+        written = same_name_metadata(root)
+        ok = not seam_faults({RUST_JOB: ["kappa", "zed"]}, written, (("rust", "alpha", "kappa", "seam"),))
+    failed = failed or not ok
+    print(f"self-test: seams: a package of another source that has the dependency's name is not the dependency: {'ok' if ok else 'WRONG'}")
     reads = [
         ("a use of the named module", foreign_uses("use alpha::seam::Item;\nalpha::seam::run();", "alpha") == {"seam"}),
         ("a use of another module", foreign_uses("alpha::other::run();", "alpha") == {"other"}),
