@@ -721,12 +721,13 @@ test.describe('keyboard focus below the sticky top bar', () => {
       const cancel = card.getByRole('button', { name: 'Cancel the download' })
       await expect(cancel).toBeFocused()
       // The key moved focus to the button that stops the fetch: where the page leaves it is read once it stands still.
-      await answered(page, {
+      const cancelled = await answered(page, {
         site: 'the button that stops the download, after Enter',
         read: () => focusedStop(page),
         figures: stopFigures,
         findingsOf: () => []
       })
+      expect(cancelled.found, 'the page was still moving when the read of the button that stops the fetch ended').toEqual([])
       // The view is scrolled until the card's first control lies wholly above the top line, with the
       // button that the person is on still in the window: the person has read on down the card.
       const first = await band()
@@ -1017,6 +1018,14 @@ test.describe('keyboard focus below the sticky top bar', () => {
       }
     })
     expect(field.found, 'where the field is not below the top bar, above the foot and inside the pane, or the page moved').toEqual([])
+    // What the shell does a frame after the field takes focus has run by now: the field is still where the key left it.
+    const resting = await restingScroll(page)
+    const restingPane = await page.evaluate(() => document.querySelector('[data-testid="conversation-scroll"]')?.scrollTop ?? -1)
+    if (browserName === 'webkit') {
+      expect({ pane: restingPane, page: resting }, 'where the pane and the page stand once the shell has done what it does a frame later').toEqual(
+        scrolled
+      )
+    }
   })
 
   // The same pane with the text field across its lower edge: the edge cuts the field's lower padding
