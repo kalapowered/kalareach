@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::census::{CensusOptions, CensusReport, census, check_identities};
 use crate::public_contract::DIALECT;
+use crate::{Invocation, invocation};
 
 /// The record of the table of public majors a tree commits, one row of it.
 #[derive(Clone)]
@@ -1700,4 +1701,120 @@ fn census_keeps_method_descriptions_by_method_name() {
     );
     assert!(second.is_some());
     assert_ne!(first, second);
+}
+
+fn words(arguments: &[&str]) -> Vec<String> {
+    arguments
+        .iter()
+        .map(|argument| (*argument).to_owned())
+        .collect()
+}
+
+fn is_refused(arguments: &[&str]) -> bool {
+    matches!(invocation(&words(arguments)), Invocation::Refused(_))
+}
+
+/// The arguments of a census with every flag that takes a value.
+const CENSUS_ARGUMENTS: [&str; 9] = [
+    "--census",
+    "--base",
+    "packages/v0.78.0+0123456789ab",
+    "--head",
+    "HEAD",
+    "--cli-base",
+    "base.txt",
+    "--cli-head",
+    "head.txt",
+];
+
+#[test]
+fn census_refuses_to_run_with_another_mode_in_either_order() {
+    let others: [&[&str]; 12] = [
+        &["--in-level"],
+        &["--in-level", "--without-the-cut"],
+        &["--level-releases"],
+        &["--public-contract"],
+        &["--predecessor"],
+        &["--release-commit", "0.78", "0123456789abcdef"],
+        &["--retain", "0.78", "--commit", "0123456789abcdef"],
+        &["--check"],
+        &["--out-dir", "elsewhere"],
+        &["--help"],
+        &["-h"],
+        &["--no-such-flag"],
+    ];
+    for other in others {
+        let after: Vec<&str> = CENSUS_ARGUMENTS.iter().chain(other).copied().collect();
+        let before: Vec<&str> = other.iter().chain(&CENSUS_ARGUMENTS).copied().collect();
+        assert!(is_refused(&after), "{after:?}");
+        assert!(is_refused(&before), "{before:?}");
+        // The same mode alone is left to the code that reads it.
+        assert!(
+            matches!(invocation(&words(other)), Invocation::Other),
+            "{other:?}"
+        );
+    }
+    assert!(matches!(
+        invocation(&words(&CENSUS_ARGUMENTS)),
+        Invocation::Census(_)
+    ));
+}
+
+#[test]
+fn census_refuses_a_flag_where_a_value_is_required() {
+    let values = [
+        ("--base", "packages/v0.78.0+0123456789ab"),
+        ("--head", "HEAD"),
+        ("--cli-base", "base.txt"),
+        ("--cli-head", "head.txt"),
+    ];
+    for (taker, _) in values {
+        for flag in ["--complete", "--strict-base", "--content"] {
+            let mut arguments = vec!["--census"];
+            for (name, value) in values {
+                arguments.extend([name, if name == taker { flag } else { value }]);
+            }
+            assert!(is_refused(&arguments), "{arguments:?}");
+        }
+        // A flag that ends the arguments has no value either.
+        let mut open = vec!["--census"];
+        for (name, value) in values.iter().filter(|(name, _)| *name != taker) {
+            open.extend([*name, *value]);
+        }
+        open.push(taker);
+        assert!(is_refused(&open), "{open:?}");
+    }
+    let mut control = CENSUS_ARGUMENTS.to_vec();
+    control.extend(["--complete", "--strict-base"]);
+    let Invocation::Census(options) = invocation(&words(&control)) else {
+        panic!("{control:?} is a census");
+    };
+    assert!(options.complete && options.strict_base && !options.content);
+    assert_eq!(options.head, "HEAD");
+}
+
+#[test]
+fn census_refuses_a_census_flag_without_the_census() {
+    for flag in [
+        "--base",
+        "--head",
+        "--cli-base",
+        "--cli-head",
+        "--complete",
+        "--content",
+        "--strict-base",
+    ] {
+        assert!(is_refused(&[flag, "value"]), "{flag}");
+        assert!(is_refused(&["--check", flag]), "{flag}");
+    }
+    assert!(is_refused(&["--census", "--base", "tag"]));
+    assert!(is_refused(&[
+        "--census",
+        "--base",
+        "packages/v0.78.0+0123456789ab",
+        "--head",
+        "HEAD",
+        "--cli-base",
+        "base.txt",
+    ]));
 }

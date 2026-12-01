@@ -85,48 +85,19 @@ fn main() -> ExitCode {
     let mut docs_dir = default_docs_dir();
     let mut retain: Option<String> = None;
     let mut commit: Option<String> = None;
-    let mut census = false;
-    let mut census_options = census::CensusOptions {
-        base: String::new(),
-        head: String::new(),
-        complete: false,
-        content: false,
-        strict_base: false,
-    };
-    let mut cli_base: Option<String> = None;
-    let mut cli_head: Option<String> = None;
-    // The first flag that only a census takes, to refuse it when `--census` is not given.
-    let mut census_flag: Option<String> = None;
-    let mut arguments = std::env::args().skip(1);
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match invocation(&arguments) {
+        Invocation::Census(options) => return run_census(&options),
+        Invocation::Refused(reason) => {
+            eprintln!("{reason}");
+            return ExitCode::from(2);
+        }
+        Invocation::Other => {}
+    }
+    let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--check" => check = true,
-            "--census" => census = true,
-            "--base" | "--head" | "--cli-base" | "--cli-head" => {
-                let Some(value) = arguments.next() else {
-                    eprintln!("{argument} needs a value");
-                    return ExitCode::from(2);
-                };
-                match argument.as_str() {
-                    "--base" => census_options.base = value,
-                    "--head" => census_options.head = value,
-                    "--cli-base" => cli_base = Some(value),
-                    _ => cli_head = Some(value),
-                }
-                census_flag.get_or_insert(argument);
-            }
-            "--complete" => {
-                census_options.complete = true;
-                census_flag.get_or_insert(argument);
-            }
-            "--content" => {
-                census_options.content = true;
-                census_flag.get_or_insert(argument);
-            }
-            "--strict-base" => {
-                census_options.strict_base = true;
-                census_flag.get_or_insert(argument);
-            }
             "--out-dir" => match arguments.next() {
                 Some(value) => out_dir = PathBuf::from(value),
                 None => {
@@ -240,14 +211,6 @@ fn main() -> ExitCode {
         }
     }
 
-    if census {
-        return run_census(&census_options, cli_base.is_some(), cli_head.is_some());
-    }
-    if let Some(flag) = census_flag {
-        eprintln!("{flag} goes with --census");
-        return ExitCode::from(2);
-    }
-
     if let Some(level) = retain {
         let Some(commit) = commit else {
             eprintln!("--retain needs --commit");
@@ -287,17 +250,80 @@ fn main() -> ExitCode {
     }
 }
 
+/// What the arguments ask for, decided before any mode runs.
+enum Invocation {
+    /// A census, with the options its flags give.
+    Census(census::CensusOptions),
+    /// No census: the other modes read the arguments themselves.
+    Other,
+    /// Arguments that cannot be a census, and why.
+    Refused(String),
+}
+
+/// The flags that only a census takes.
+const CENSUS_FLAGS: [&str; 7] = [
+    "--base",
+    "--head",
+    "--cli-base",
+    "--cli-head",
+    "--complete",
+    "--content",
+    "--strict-base",
+];
+
+/// Reads `arguments` as a census, refuses a census flag where there is no `--census`, and leaves
+/// every other invocation to the modes that read it.
+fn invocation(arguments: &[String]) -> Invocation {
+    if !arguments.iter().any(|argument| argument == "--census") {
+        return match arguments
+            .iter()
+            .find(|argument| CENSUS_FLAGS.contains(&argument.as_str()))
+        {
+            Some(flag) => Invocation::Refused(format!("{flag} goes with --census")),
+            None => Invocation::Other,
+        };
+    }
+    let mut options = census::CensusOptions {
+        base: String::new(),
+        head: String::new(),
+        complete: false,
+        content: false,
+        strict_base: false,
+    };
+    // The two command-line files are accepted and held: no input reads them yet.
+    let (mut cli_base, mut cli_head) = (false, false);
+    let mut walk = arguments.iter();
+    while let Some(argument) = walk.next() {
+        match argument.as_str() {
+            "--complete" => options.complete = true,
+            "--content" => options.content = true,
+            "--strict-base" => options.strict_base = true,
+            "--base" | "--head" | "--cli-base" | "--cli-head" => {
+                let Some(value) = walk.next() else {
+                    return Invocation::Refused(format!("{argument} needs a value"));
+                };
+                match argument.as_str() {
+                    "--base" => options.base.clone_from(value),
+                    "--head" => options.head.clone_from(value),
+                    "--cli-base" => cli_base = true,
+                    _ => cli_head = true,
+                }
+            }
+            _ => {}
+        }
+    }
+    if options.base.is_empty() || options.head.is_empty() {
+        return Invocation::Refused("--census needs --base and --head".to_owned());
+    }
+    if cli_base != cli_head {
+        return Invocation::Refused("--cli-base and --cli-head go together".to_owned());
+    }
+    Invocation::Census(options)
+}
+
 /// Prints the census of `options` and exits 0 or 2: a census that cannot be read in full is never
 /// a partial one.
-fn run_census(options: &census::CensusOptions, has_cli_base: bool, has_cli_head: bool) -> ExitCode {
-    if options.base.is_empty() || options.head.is_empty() {
-        eprintln!("--census needs --base and --head");
-        return ExitCode::from(2);
-    }
-    if has_cli_base != has_cli_head {
-        eprintln!("--cli-base and --cli-head go together");
-        return ExitCode::from(2);
-    }
+fn run_census(options: &census::CensusOptions) -> ExitCode {
     let report = census::census(&retained::repository(), options);
     print!("{}", report.text);
     for error in &report.errors {
