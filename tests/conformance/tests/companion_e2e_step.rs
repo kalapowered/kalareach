@@ -330,11 +330,20 @@ fn the_system_packages_of_the_browsers_are_installed_through_the_bounded_script(
     assert_eq!(step.group, "typescript");
     assert_eq!(step.platforms, [Platform::Linux]);
     assert!(step.weight.is_empty() && step.weighed.is_none(), "{step:?}");
+    assert_bare_setup(step);
+}
+
+/// A set-up step reads no variable, sets none, and waits for no other step.
+fn assert_bare_setup(step: &StepDef) {
+    assert!(step.needs.is_empty(), "{step:?}");
+    assert!(step.env.is_empty(), "{step:?}");
+    assert!(step.after.is_empty(), "{step:?}");
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
 /// browsers are installed by a set-up step on Linux with their own install command, and no command
-/// of the plan asks for the system packages with `--with-deps`, which runs apt with no bound.
+/// of the plan asks for the system packages with `--with-deps` or with `install-deps`, which run
+/// apt with no bound.
 #[test]
 fn the_browsers_are_installed_by_a_setup_step_and_no_command_installs_with_deps() {
     let plan = core_plan();
@@ -358,12 +367,13 @@ fn the_browsers_are_installed_by_a_setup_step_and_no_command_installs_with_deps(
     assert_eq!(step.group, "typescript");
     assert_eq!(step.platforms, [Platform::Linux]);
     assert!(step.weight.is_empty() && step.weighed.is_none(), "{step:?}");
+    assert_bare_setup(step);
     for other in &plan.steps {
         assert!(
             !other
                 .command
                 .iter()
-                .any(|word| word.contains("--with-deps")),
+                .any(|word| word.contains("--with-deps") || word.contains("install-deps")),
             "step `{}` installs system packages with no bound",
             other.id
         );
@@ -402,6 +412,7 @@ fn the_playwright_step_runs_the_wrapper_and_writes_its_report_beside_the_unit_re
         step.output.as_deref(),
         Some("{evidence}/conformance/playwright/apps-companion.json")
     );
+    assert!(step.needs.is_empty(), "{step:?}");
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: neither
