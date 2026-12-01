@@ -2256,30 +2256,39 @@ async fn a_review_subject_recorded_before_a_devices_pairing_is_answered_to_it_as
 /// version that carries no order, and the host takes it back by equality. A turn that ends again
 /// shows a new number that may be higher or lower than the one the device last acknowledged, and
 /// the number it acknowledged still takes, because the host does not compare the two by size;
-/// the number shown for a version that is below the last one acknowledged takes too, and the
-/// host's own number for the version is refused in the device's numbers.
+/// the number shown for a version takes too, whether it is below the last one acknowledged or above
+/// it, and the host's own number for the version is refused in the device's numbers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
-    // How many times the turn ends in each of the three searches below. Every number is drawn
+    // How many times the turn ends in each of the four searches below. Every number is drawn
     // evenly from its range, so each version is shown one in the middle half of the range with a
     // chance of one half. Once the device has acknowledged such a number, each later one is above
-    // it with a chance of at least a quarter and below it with a chance of at least a quarter. A
-    // search that finds none in this many versions has a chance of at most three quarters to the
-    // power of it, under 3.2e-13, and the three together under 7e-13.
+    // it with a chance of at least a quarter and below it with a chance of at least a quarter, and
+    // so is each one above the lower number acknowledged last. The first search that finds none in
+    // this many versions has a chance of one half to the power of it, 2^-100; each of the other
+    // three has a chance of at most three quarters to the power of it, under 3.3e-13, so the four
+    // together fall under 1e-12.
     const MOST_ENDINGS: u64 = 100;
 
     let owner_keys = DeviceKeys::generate().expect("owner keys");
-    let host = answers("the host's start", net_support::Host::start(&owner_keys)).await;
+    let host = answers(
+        "the host's start",
+        ANSWER_WITHIN,
+        net_support::Host::start(&owner_keys),
+    )
+    .await;
     let session_id = SessionId::new(kr_ipc::new_uuid());
     let subject = turn_subject(session_id);
     let (_phone, device) = answers(
         "the device's pairing",
+        PAIRING_WITHIN,
         net_support::paired_device(&host, &owner_keys, &[ActionRight::SessionView]),
     )
     .await;
     let shown = || async {
         let reviews: ReviewReadResult = answers(
             "the device's review read",
+            ANSWER_WITHIN,
             device.read(
                 Method::ReviewRead,
                 &ReviewReadParams {
@@ -2307,6 +2316,7 @@ async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
         };
         answers(
             "the device's acknowledgement",
+            ANSWER_WITHIN,
             device_mutation::<ReviewAcknowledgeResult>(
                 device_ref,
                 session_target(host_ref, session_id),
@@ -2425,7 +2435,30 @@ async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
         last.as_ref().err()
     );
     assert!(!shown().await.outstanding);
-    answers("the host's stop", host.stop()).await;
+
+    // The turn ends once more, until the number shown is above the one acknowledged last: an
+    // ordered compare that refuses a number above the last one acknowledged would refuse it.
+    let mut top = None;
+    for next in version + 1..=version + MOST_ENDINGS {
+        let shown_now = end_turn(next).await.current_version.get();
+        if shown_now > current {
+            top = Some(shown_now);
+            break;
+        }
+    }
+    let Some(top) = top else {
+        panic!(
+            "none of {MOST_ENDINGS} later versions is shown a number above the one acknowledged last, {current}"
+        );
+    };
+    let climbed = acknowledge(top).await;
+    assert!(
+        climbed.is_ok(),
+        "the number shown for the current version, {top}, takes though it is above the one acknowledged last, {current}: {:?}",
+        climbed.as_ref().err()
+    );
+    assert!(!shown().await.outstanding);
+    answers("the host's stop", ANSWER_WITHIN, host.stop()).await;
 }
 
 /// KR-REQ-23.45: a device whose grant carries `host.manage` and no `session.view` sees none of a
@@ -3472,16 +3505,21 @@ where
         })
 }
 
-/// How long a start, a pairing, a read, an acknowledgement or a stop of one case may go
-/// unanswered before the case fails and names the one that did not answer.
+/// How long a start, a read, an acknowledgement or a stop of one case may go unanswered before the
+/// case fails and names the one that did not answer.
 const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 
-/// Waits for `wait` for [`ANSWER_WITHIN`] at most, and fails the case, naming `what`, when it has
-/// not finished by then.
-async fn answers<T>(what: &str, wait: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(ANSWER_WITHIN, wait)
+/// How long a pairing may take. The pairing helper makes two attempts to reach the host, the
+/// invitation's and the first connection's, each given up on after 300 seconds, so this stands
+/// above both and ends only a pairing that the helper would not have ended.
+const PAIRING_WITHIN: Duration = Duration::from_secs(660);
+
+/// Waits for `wait` for `within` at most, and fails the case, naming `what`, when it has not
+/// finished by then.
+async fn answers<T>(what: &str, within: Duration, wait: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(within, wait)
         .await
-        .unwrap_or_else(|_| panic!("{what} did not answer within {ANSWER_WITHIN:?}"))
+        .unwrap_or_else(|_| panic!("{what} did not answer within {within:?}"))
 }
 
 // ---------------------------------------------------------------------------------------------
