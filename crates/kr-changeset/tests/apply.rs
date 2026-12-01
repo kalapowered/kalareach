@@ -1289,6 +1289,10 @@ fn a_direct_apply_is_refused_until_its_limitation_has_been_shown() {
 /// `shared_existing` stopped after one path is settled by recovery as an interrupted apply that
 /// names one path as changed and another as unresolved, and the destination holds the new
 /// `README.md` and the old `src/lib.rs`.
+///
+/// KR-ACC-030, the part about a partial apply: an apply stopped after one path is settled as an
+/// interrupted apply that names the path that landed, the path whose outcome this host did not
+/// establish and the version it can be recovered from, and is never an atomic success.
 #[cfg(not(windows))]
 #[test]
 fn a_crash_after_one_file_never_yields_an_atomic_success_receipt() {
