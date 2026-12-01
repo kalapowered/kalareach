@@ -223,9 +223,7 @@ fn text(
 ) -> Result<Setting<String>, ()> {
     Ok(match value(key, name, buffer)? {
         None => Setting::Absent,
-        Some((Type::String | Type::ExpandString, bytes)) => {
-            registry_text(bytes).map_or(Setting::WrongType, Setting::Set)
-        }
+        Some((Type::String | Type::ExpandString, bytes)) => registry_text(bytes)?,
         Some(_) => Setting::WrongType,
     })
 }
@@ -468,29 +466,54 @@ mod tests {
         assert!(matches!(route(&locations), Followed::Through(..)));
     }
 
-    /// KR-REQ-10.02: a string value of an odd number of bytes is refused before any conversion: a
-    /// script address or proxy server whose last byte is half a character is no string with that
-    /// byte dropped, so the route closes and does not go direct. The registry crate's setter
-    /// checks, in a debug build, that a string ends in a NUL pair, reading the byte before the
-    /// last, so the value written here is three bytes: one character and one more NUL. The pure
-    /// case of `registry_text` holds the one-byte form.
+    /// KR-REQ-10.02: a string value of an odd number of bytes is an error before any conversion,
+    /// for every string value that the reader takes (the script address, the proxy server and the
+    /// bypass list), for both string types, and whether or not a proxy is switched on: a value
+    /// whose last byte is half a character is no string with that byte dropped, so the whole read
+    /// is unreadable and the route closes; it never goes direct, and a bypass list never reads as
+    /// a note beside a route. The registry crate's setter checks, in a debug build, that a string
+    /// ends in a NUL pair, but only for the types it names, so each value is written with its
+    /// type by number (`Other(1)` is the plain string type, `Other(2)` the expandable one) and a
+    /// value of one byte reaches the registry through the safe call. The case asserts what the one
+    /// query returns for each value, then the unreadable reason; the three-byte value is the one
+    /// the setter accepts by name too. The pure case of `registry_text` holds the same rule.
     #[test]
     fn a_string_value_of_an_odd_number_of_bytes_closes_the_route() {
-        for name in ["AutoConfigURL", "ProxyServer"] {
-            let scratch = Scratch::new();
-            let locations = scratch.locations();
-            scratch
-                .key("user")
-                .set_bytes(name, Type::String, &[0x61, 0, 0])
-                .expect("sets");
-            let followed = route(&locations);
-            assert!(
-                matches!(
-                    &followed,
-                    Followed::Closed(closed) if closed.reason == Reason::Unreadable
-                ),
-                "{name} of three bytes: {followed:?}"
-            );
+        const FORMS: [(u32, &[u8]); 4] =
+            [(1, &[0x61]), (1, &[0x00]), (2, &[0x61]), (1, &[0x61, 0, 0])];
+        for name in ["AutoConfigURL", "ProxyServer", "ProxyOverride"] {
+            for switched_on in [false, true] {
+                for (number, bytes) in FORMS {
+                    let scratch = Scratch::new();
+                    let locations = scratch.locations();
+                    let user = scratch.key("user");
+                    if switched_on {
+                        user.set_u32("ProxyEnable", 1).expect("sets");
+                        if name != "ProxyServer" {
+                            user.set_string("ProxyServer", "proxy.example.com:8080")
+                                .expect("sets");
+                        }
+                    }
+                    user.set_bytes(name, Type::Other(number), bytes)
+                        .expect("sets");
+                    let mut buffer = [0; VALUE_LIMIT];
+                    assert_eq!(
+                        query::query(&user, name, &mut buffer),
+                        query::Queried::Held(Type::from(number), bytes),
+                        "what the query returns for {name} of type {number} and {bytes:?}"
+                    );
+                    let followed = route(&locations);
+                    assert!(
+                        matches!(
+                            &followed,
+                            Followed::Closed(closed)
+                                if closed.reason == Reason::Unreadable
+                                    && closed.from == Source::WindowsUser
+                        ),
+                        "{name} of type {number} and {bytes:?}, proxy on {switched_on}: {followed:?}"
+                    );
+                }
+            }
         }
     }
 
