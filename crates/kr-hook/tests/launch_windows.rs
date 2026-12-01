@@ -2316,9 +2316,11 @@ exit /b 0\r\n";
 /// the registration the launch wrote, the launch record the backend keeps, the answer the shell is
 /// given and the names in the launch's folder, which the case reads for the credential as it does
 /// the program's environment and command line. The credential is searched for in the six forms
-/// of the shared helper (and its hexadecimal text in any case, in the program's memory too). Not
-/// read here: a URL (no gateway socket runs on Windows), and what a client is told of a launch,
-/// which the case after this one reads.
+/// of the shared helper (and its hexadecimal text in any case, in the program's memory too). A
+/// failed control prints what it read only through the helper's `shown_bytes`, which withholds a
+/// text that holds a form of the credential or a run of 20 bytes of one. Not read here: a URL (no
+/// gateway socket runs on Windows), and what a client is told of a launch, which the case after
+/// this one reads.
 ///
 /// The launcher presents the credential it reads from the owner-only file beside the registration,
 /// over the backend's named pipe, and the broker registers the program with the digest of the file
@@ -2540,7 +2542,8 @@ fn kr_req_11_23_a_launch_is_bound_to_the_program_it_created_and_the_credential_i
 /// helper, in two scans in this order: what is pulled, then what the view is told. The control for
 /// the search is each form planted in a text of its own, and the controls for the reading are that
 /// the view was told the instance began and ended, that the methods answer, and that the list
-/// holds the running instance.
+/// holds the running instance. A failed control prints the first announcement only through the
+/// helper's `shown`.
 ///
 /// Not read: the result of `agent.instances` whole, which only a worker service makes and this
 /// shell has none, the frames the service writes around the answers, and what the controller
