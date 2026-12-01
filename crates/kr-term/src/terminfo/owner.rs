@@ -10,11 +10,13 @@
 //!   (the rule is by name, not a list of entries) and the encoder spells it under the ordinary
 //!   encoding and the cursor key mode that the description's own `smkx` selects, read from the
 //!   string by feeding it to a fresh engine. Only the ordinary encoding is used: a string that
-//!   negotiates another keyboard protocol is not supported, so the product never sends one and a
-//!   terminal that never gets one stays in the ordinary encoding. The encoder has no application
-//!   keypad spelling for any key, so a keypad entry, the centre key's included, is examined only
-//!   while that string selects no keypad (the centre key follows the cursor key mode:
-//!   `kr_keys::key` spells it with the encoding's `application_cursor_keys`);
+//!   negotiates another keyboard protocol is not supported, so the description's own strings never
+//!   move a terminal off the ordinary encoding. The keyboard state that an attach installs from
+//!   the session, and what an application negotiates by itself, are not the description's and are
+//!   not examined here. The encoder has no application keypad spelling for any key, so a keypad
+//!   entry, the centre key's included, is examined only while that string selects no keypad (the
+//!   centre key follows the cursor key mode: `kr_keys::key` spells it with the encoding's
+//!   `application_cursor_keys`);
 //! - a report entry is a reply, owned by the engine. `u8` is the answer to the query `u9` expands
 //!   to, and `u6` is the answer to the query `u7` expands to, at a cursor position the examination
 //!   sets, beside the entry's own pattern filled in for that position, which is the expansion the
@@ -327,9 +329,10 @@ fn key(description: &[StringCapability], cap: &StringCapability) -> Option<Exami
 ///
 /// The keys are examined under the ordinary encoding only. A setting string that selects another
 /// keyboard protocol, the `modifyOtherKeys` level or the Kitty flags, is not supported, so the
-/// product never sends one, and a terminal that never gets one stays in the ordinary encoding. The
-/// claim is about the description's own strings: a description whose setting string negotiates
-/// another level fails as a whole through that string, whatever its key entries read.
+/// description's own strings never move a terminal off the ordinary encoding. The claim is about
+/// those strings only: a description whose setting string negotiates another level fails as a whole
+/// through that string, whatever its key entries read, and the keyboard state that an attach
+/// installs from the session or that an application negotiates by itself is not examined here.
 fn key_bytes(description: &[StringCapability], name: &str) -> Option<Vec<u8>> {
     match name {
         "kmous" => mouse_prefix(),

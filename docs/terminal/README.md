@@ -1285,11 +1285,12 @@ fixture. The tests are `every_entry_of_the_database_has_a_class_and_is_examined`
 `the_mode_strings_select_and_reset_only_the_cursor_keys`. A name that no rule knows is not examined
 and is not covered. The description does not select the application keypad, so an application that
 selects it by itself gets its terminal's own codes on a raw path and the numeric forms from the
-companion. A program that selects the keypad through `smkx`, or through a multiplexer that uses
-`smkx`, gets, under the ordinary encoding, the numeric keypad and cannot tell the keypad's keys from
-the main keys. It gets the numeric keypad only when the person's terminal was not already in the
-application keypad at the attach: a direct attach writes no keypad reset at its start, and a
-projected attach writes the session's keypad state.
+companion. An attach writes the session's keypad state (`ESC =` or `ESC >`), whether it is direct,
+with the restoration that the worker writes at the join, or projected, with the painter, so the
+keypad state that the person's terminal had before does not carry over. A program that selects the
+keypad through `smkx`, or through a multiplexer that uses `smkx`, gets, under the ordinary encoding,
+the numeric keypad, because `smkx` does not select the application keypad, and cannot tell the
+keypad's keys from the main keys.
 
 Features negotiated outside terminfo, such as synchronised output through DEC mode 2026, still need
 their own profile capability. There is no terminfo capability for them, and there is no implicit
