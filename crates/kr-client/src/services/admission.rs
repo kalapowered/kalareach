@@ -961,7 +961,6 @@ impl PairingAdmissions {
                 if let Some(entry) = state.entries.get_mut(&key) {
                     entry.withheld(now);
                 }
-                state.keep_for_the_stop(now);
                 return;
             }
             Err(error) => Err(error),
