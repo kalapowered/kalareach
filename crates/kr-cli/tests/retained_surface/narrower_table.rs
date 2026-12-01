@@ -1460,7 +1460,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "SessionLink::write",
                 kinds: &[SightKind::Target],
-                now: "67e1d69fc3d3c9a62097e442e48f14558228660ee95a4f428b8eb58981ab18ae",
+                now: "b21250af069c04be43722565194e6c5bf932eddf7282a5689a3cda6e9b14f5da",
                 why: "Builds the target of a voice request that the companion writes to the host, at the environment, and sets no application instance and no binding revision; its text names none of the six.",
             },
             Account {
