@@ -602,9 +602,10 @@ fn watch_for_unlock(app: &tauri::AppHandle) {
 /// asks for next is there. A try that fails tells the page the words that now stand where the
 /// pairing screen would be: the device is no longer locked, and the cause is another.
 ///
-/// When the records are open already, the application has come back to the front, and the device
-/// reads the release matrix if its copy is due. This is the one call that platform makes at every
-/// entry into the foreground, which the window's own events are not known to survive on iOS.
+/// When the records are open already, the call is an unlock or an entry into the foreground, and
+/// the device reads the release matrix if its copy is due. This is the one call that platform makes
+/// at every entry into the foreground, which the window's own events are not known to survive on
+/// iOS.
 #[cfg(target_os = "ios")]
 fn open_after_unlock(app: &tauri::AppHandle) {
     use tauri::Manager as _;

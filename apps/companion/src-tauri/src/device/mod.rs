@@ -380,8 +380,9 @@ pub struct ManagedService {
     /// The keys the service's release matrix is verified against. With none, no matrix is read and
     /// no gate stands.
     pub pins: Option<Pins>,
-    /// What a test runs at each dial that names one of the service's relays, once the cache has
-    /// looked at the release gate and before the request is sent.
+    /// What a test runs at each dial that names one of the service's relays, after the cache has
+    /// looked at the release gate and after the task that asks is spawned. A test on a runtime of
+    /// one thread holds that task back by not yielding, so the request is sent after the hook ends.
     #[cfg(feature = "testing")]
     pub after_the_look: Option<AfterTheLook>,
 }
@@ -667,10 +668,10 @@ impl Device {
         }
     }
 
-    /// The application came back to the front, or an attempt starts: reads the release matrix when
-    /// the copy is due, on a task of its own that nothing waits for. A person who returns to the
-    /// front and pairs is the moment the gate matters, and no read is promised while the application
-    /// is in the background.
+    /// The phone unlocked, the application came back to the front, or an attempt starts: reads the
+    /// release matrix when the copy is due, on a task of its own that nothing waits for. A person
+    /// who returns to the front and pairs is the moment the gate matters, and no read is promised
+    /// while the application is in the background.
     pub fn resumed(self: &Arc<Self>) {
         let device = Arc::clone(self);
         tauri::async_runtime::spawn(async move { device.read_if_due().await });
