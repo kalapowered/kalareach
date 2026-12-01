@@ -514,6 +514,35 @@ impl Started {
         })
     }
 
+    /// As [`Started::grant`], and also gives the time spent inside the rows' closure in all: each
+    /// durable row and the call of `each` after it.
+    fn grant_timed(
+        &mut self,
+        group: &Sid,
+        each: &mut dyn FnMut(&TreeHold, &Row),
+    ) -> (Result<GrantRecord, Refusal>, Duration) {
+        let Started {
+            hold,
+            slot,
+            journal,
+            ..
+        } = self;
+        let mut inside = Duration::ZERO;
+        let outcome = grant(hold, slot, group, &mut |row| {
+            let begun = Instant::now();
+            let written = journal
+                .append(&row)
+                .map(|_| ())
+                .map_err(|why| why.to_string());
+            if written.is_ok() {
+                each(hold, &row);
+            }
+            inside += begun.elapsed();
+            written
+        });
+        (outcome, inside)
+    }
+
     /// Closes the journal and reads it back from the file, as a restart would, and frees the slot.
     /// Gives the hold and every row.
     fn finish(self) -> (TreeHold, Vec<Row>) {
@@ -2059,8 +2088,10 @@ fn bytes_in(directory: &Path) -> u64 {
 /// tree the case prints one line: how long making the tree took, how long the grant took with every
 /// row durable, how long the journal took to read back, how long a release-shaped re-read took
 /// (every object opened by the identifier its row records and its permission list read), the
-/// journal's size and its rows. The case asserts the count that the grant returned and the refusal
-/// of the larger tree; it asserts no time. Both bounds refuse with the same rule,
+/// journal's size and its rows, and a line that splits the grant's time for each object into what
+/// the rows' closure took (the durable rows) and the rest (the reads and the writes of the lists).
+/// The case asserts the count that the grant returned and the refusal of the larger tree; it
+/// asserts no time. Both bounds refuse with the same rule,
 /// `admission-tree-too-large`, and the same words, and the number of rows does not tell them apart:
 /// the walk reads a folder's names up to the room that is left before it visits any of them, so a
 /// refusal by the count can leave fewer than 100,000 rows. The printed grant time is the only help:
@@ -2085,7 +2116,7 @@ fn broker_grant_figure_on_trees_of_1000_10000_and_100000_objects_and_the_refusal
         let making = begun.elapsed();
         let mut started = Started::new(&person, &scratch, &project, &group, number);
         let begun = Instant::now();
-        let outcome = started.grant(&group, &mut nothing);
+        let (outcome, inside) = started.grant_timed(&group, &mut nothing);
         let granting = begun.elapsed();
         let begun = Instant::now();
         let (hold, rows) = started.finish();
@@ -2120,6 +2151,15 @@ fn broker_grant_figure_on_trees_of_1000_10000_and_100000_objects_and_the_refusal
             granting.as_secs_f64(),
             reading_back.as_secs_f64(),
             rereading.as_secs_f64(),
+        );
+        // The split of the grant's time for each object: inside the rows' closure, where each durable
+        // row is made, against the rest, which holds the reads of the objects and the writes of their
+        // lists.
+        let objects = recorded.max(1) as f64;
+        println!(
+            "== split: rows {:.3} rest {:.3} objects {recorded}",
+            inside.as_secs_f64() * 1000.0 / objects,
+            granting.saturating_sub(inside).as_secs_f64() * 1000.0 / objects,
         );
         assert_eq!(
             listed, recorded,
