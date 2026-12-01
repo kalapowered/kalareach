@@ -303,7 +303,9 @@ impl MatrixReader {
     ///
     /// What the reads met is copied under the lock that a read takes to record it, and the lock is
     /// held while the held copy and the gate are read, so no read changes it within one report.
-    /// The report is not one snapshot, though. A read accepts a copy without that lock, and the
+    /// A read clears the failure of the one before it, under that lock, before it accepts a copy, so
+    /// a failure that a report carries beside a closed gate is the failure of the last read that
+    /// recorded one, and not of an earlier read. The report is not one snapshot, though. A read accepts a copy without that lock, and the
     /// held copy is read twice, once for the view and once for the gate, each time under its own
     /// lock. A copy accepted between the two reads pairs the old view with the new gate, and a read
     /// clears its refusal only after it accepts a copy, so a report between the two carries the
