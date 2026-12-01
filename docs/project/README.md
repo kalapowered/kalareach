@@ -1280,9 +1280,10 @@ capture of the destination as it stands; the content staged in a directory of th
 the destination and read back against its digest; the apply's header and a `planned` row for
 **every** operation written in one transaction, before any of them is attempted; then, per
 operation, a temporary created exclusively **in the destination's own directory** and written with
-the validated bytes, the destination's permissions put on it, the destination rechecked against that
-same directory handle as the last thing before the rename, the staged name confirmed to still be the
-file this host created, the rename, and the destination read back twice: once through the directory
+the validated bytes, the destination's permissions put on it, the destination's permissions compared
+again with what was put on it, the location asked again, the staged name confirmed to still be the
+file this host created, the destination rechecked against that same directory handle as the last
+check before the rename, the rename, and the destination read back twice: once through the directory
 this host published into, against the content and the permissions it set, and once by resolving the
 whole path again from the working tree and comparing the object it reaches with the one this host
 renamed into place. A parent somebody moved aside is therefore never reported as a success about the
