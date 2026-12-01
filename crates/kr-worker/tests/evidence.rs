@@ -578,6 +578,9 @@ struct Asked {
     reads: Vec<Read>,
     journal: PathBuf,
     boot_epoch: u64,
+    /// The temporary host whose folders hold the journal: it stays until the case ends, so that
+    /// the case can open the journal after the session.
+    _host: kr_ipc::testing::TempHost,
 }
 
 /// Runs a session whose shell runs the application half, which asks one question over the
@@ -691,11 +694,13 @@ async fn question_asked_from_inside_a_session() -> Asked {
         reads: recording.reads(),
         journal: journal_path,
         boot_epoch,
+        _host: temp,
     }
 }
 
 /// The reads the worker made on the thread that read the order counter for the question's stamp,
-/// from the first read after the application half began, and the position of that stamp read.
+/// from the first read after the application half began, and the position of that stamp read:
+/// both empty when the worker made no read of the order counter after the half began.
 fn the_question_s_reads(reads: &[Read]) -> (Vec<(usize, Read)>, usize) {
     let began: Vec<(usize, Read)> = reads
         .iter()
@@ -703,11 +708,13 @@ fn the_question_s_reads(reads: &[Read]) -> (Vec<(usize, Read)>, usize) {
         .enumerate()
         .filter(|(_, read)| read.half_begun)
         .collect();
-    let stamp = began
+    let Some(stamp) = began
         .iter()
         .find(|(_, read)| read.counter == Counter::Order)
-        .expect("the worker read the order counter for the question's stamp")
-        .clone();
+        .cloned()
+    else {
+        return (Vec::new(), 0);
+    };
     let on_the_thread: Vec<(usize, Read)> = began
         .into_iter()
         .filter(|(_, read)| read.thread == stamp.1.thread)
@@ -727,6 +734,12 @@ async fn a_question_s_stamp_is_read_before_the_ledger_holds_it_and_before_any_ot
         "the application inside the session asked its question and the worker created it"
     );
     let (reads, stamp_at) = the_question_s_reads(&asked.reads);
+    assert!(
+        !reads.is_empty(),
+        "the worker read the order counter for the question's stamp after the half began, but \
+         its reads were {:?}",
+        asked.reads
+    );
     let first = &reads[0];
     assert_eq!(
         (first.0, first.1.counter),
@@ -765,10 +778,18 @@ async fn a_question_s_stamp_is_read_from_the_order_counter_before_the_continuous
         "the application inside the session asked its question and the worker created it"
     );
     let (reads, stamp_at) = the_question_s_reads(&asked.reads);
-    let boot = reads
-        .iter()
-        .find(|(_, read)| read.counter == Counter::Boot)
-        .expect("the worker read the continuous clock for the question's deadlines");
+    assert!(
+        !reads.is_empty(),
+        "the worker read the order counter for the question's stamp after the half began, but \
+         its reads were {:?}",
+        asked.reads
+    );
+    let boot = reads.iter().find(|(_, read)| read.counter == Counter::Boot);
+    assert!(
+        boot.is_some(),
+        "the worker read the continuous clock for the question's deadlines"
+    );
+    let boot = boot.expect("asserted just above");
     assert!(
         stamp_at < boot.0,
         "the order counter is read before the continuous clock, but the continuous clock was \
