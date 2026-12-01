@@ -403,12 +403,13 @@ fn a_command_that_writes_a_great_deal_to_both_pipes_ends_in_its_time_with_all_it
 /// The trial that asks whether this process can wait for a command it started, under a parent that
 /// ignores `SIGCHLD`. On Linux the system reaps the children of such a process as they end, so the
 /// wait fails with `ECHILD` and the trial gives the wait's error; on macOS it does not, and the
-/// trial passes. The case is run by its name on Linux, from a parent that ignores the signal, by the
-/// box line of the request: a program that ignores `SIGCHLD` cannot run the other cases of this
-/// target, and a run of the report under it stops at its first wait, so only the trial is asked
-/// here. The words of the refusal that the report makes of the trial's error are the unit's.
+/// trial passes. Only a parent that ignores the signal runs the case, and the case that follows the
+/// control starts this program under one on Linux: a program that ignores `SIGCHLD` cannot run the
+/// other cases of this target, and a run of the report under it stops at its first wait, so only
+/// the trial is asked of it. The words of the refusal that the report makes of the trial's error
+/// are the unit's.
 #[test]
-#[ignore = "runs only under a parent that ignores SIGCHLD, on Linux, by the box line of the request"]
+#[ignore = "runs only in a process whose parent ignores SIGCHLD, which the last case of this program starts it under on Linux"]
 fn the_trial_of_the_host_gives_the_wait_error_under_a_parent_that_ignores_sigchld() {
     match tree::waits_for_its_commands() {
         Err(tree::Trial::Wait(error)) => assert_eq!(
@@ -423,8 +424,30 @@ fn the_trial_of_the_host_gives_the_wait_error_under_a_parent_that_ignores_sigchl
 /// The control of the case above: under a parent that does not ignore `SIGCHLD` the same trial
 /// passes.
 #[test]
-#[ignore = "the control of the case above, run by the box line of the request"]
 fn the_trial_of_the_host_passes_under_a_parent_that_does_not_ignore_sigchld() {
     let trial = tree::waits_for_its_commands();
     assert!(trial.is_ok(), "{trial:?}");
+}
+
+/// The case that asks for the wait's error, run the way it asks: this test program is started
+/// through the shell, which ignores `SIGCHLD` and gives the program its own signal table, and runs
+/// that one case by its name. The shell's one stream holds both of the program's, so a failure shows
+/// what the program said.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_run_of_the_trial_under_a_parent_that_ignores_sigchld_gives_the_wait_error() {
+    let program = std::env::current_exe().expect("this test program's path");
+    let output = Command::new("/bin/sh")
+        .args(["-c", "trap '' CHLD; exec \"$0\" \"$@\" 2>&1"])
+        .arg(&program)
+        .args([
+            "--ignored",
+            "--exact",
+            "the_trial_of_the_host_gives_the_wait_error_under_a_parent_that_ignores_sigchld",
+        ])
+        .output()
+        .expect("the program runs");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
 }
