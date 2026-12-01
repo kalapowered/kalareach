@@ -155,15 +155,14 @@ jobs:
       # and the window toolkit. A workspace-wide check needs them present before it can compile.
       # The login item's cases read the autostart entry kr writes with the desktop file validator
       # and GLib's own shell parser, which these two packages from the runner's distribution give.
-      # The packages come to 70 MB. This job's apt steps, this one and the six below, install
-      # through scripts/apt-install.sh, because apt has no rate below which it gives up on a slow
-      # mirror: the script retries the update and the download, each under a bound, until a deadline
-      # and installs from what it fetched. The deadlines are 30, 5, 5, 5, 5, 15 and 10 minutes, 75 in
-      # all, and the ssh, tmux and fuse3 steps usually run no apt at all. A run whose Test step takes
-      # its 225 minutes and whose mirror is slow in every step can reach the job's 360-minute bound
-      # before the steps after the Test step end. This step's deadline is 30 minutes. The companion
-      # job installs the same list, and the two lists stay equal so that the two jobs share one set
-      # of archives.
+      # They are `kr-cli`'s cases, which the `tests-3` leg of the `rust-tests` job runs, and that leg
+      # installs the same list. The packages come to 70 MB. This job's apt steps, this one and the
+      # three below, install through scripts/apt-install.sh, because apt has no rate below which it
+      # gives up on a slow mirror: the script retries the update and the download, each under a
+      # bound, until a deadline and installs from what it fetched. The deadlines are 30, 5, 5 and
+      # 10 minutes, 50 in all, and the fuse3 step usually runs no apt at all. This step's deadline
+      # is 30 minutes. The companion job and the `tests-3` leg install the same list, and the lists
+      # stay equal so that the jobs share one set of archives.
       # The archives are kept in the Actions cache: a run on a runner whose mirror is slow then
       # fetches what has changed and not the whole set. apt accepts a cached archive by its size
       # alone, so the script copies one only when its SHA-256 matches the package index and fetches
@@ -196,34 +195,6 @@ jobs:
         with:
           path: ~/.cache/kalareach/apt/desktop
           key: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-${{ steps.desktop-install.outputs.entry }}
-
-      # Two suites start a private sshd of their own on a loopback port and reach it with the real
-      # ssh: a remote shell's terminal database in the worker's tests, and an SSH host's
-      # registration in the command's. The runner image carries the client and, as a rule, the
-      # server; the server is installed when it does not, and the step fails if it is still not
-      # there, so the Test step below can require it. The install's deadline is 5 minutes.
-      - name: Install the SSH server and client
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          if ! command -v ssh-keygen > /dev/null || ! command -v ssh > /dev/null || [ ! -x /usr/sbin/sshd ]; then
-            bash scripts/apt-install.sh --deadline 300 openssh-server openssh-client
-          fi
-          ssh -V
-          test -x /usr/sbin/sshd
-
-      # The worker's terminfo suite runs tmux inside a managed session and reads back what tmux took
-      # from the private database. The runner image lists no tmux, so it is installed when the
-      # runner does not have one, and the step fails if there is still none, so the Test step below
-      # can require it. The install's deadline is 5 minutes.
-      - name: Install tmux
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          if ! command -v tmux > /dev/null; then
-            bash scripts/apt-install.sh --deadline 300 tmux
-          fi
-          tmux -V
 
       # The agents' end-to-end crate runs the lines it types at a shell in a real zsh, in the cases of
       # its session-environment checks. They stand down where the host has no zsh and no managed
@@ -263,49 +234,9 @@ jobs:
 
       # The test components are compiled to wasm32-wasip2 and are not committed: Rust embeds build
       # paths in a component's custom sections, so two machines produce different bytes for the same
-      # source and a committed artefact could not be checked. `kr-cli`'s retained_surface suite, which
-      # the workspace's test step runs, also builds its fixture trees for x86_64-pc-windows-gnu, and a
-      # cross check needs the standard library of its target.
+      # source and a committed artefact could not be checked.
       - name: Install the component target
-        run: rustup target add wasm32-wasip2 x86_64-pc-windows-gnu
-
-      # `kr-cli`'s retained_surface suite checks the workspace for x86_64-pc-windows-gnu. The build
-      # scripts of `ring`, `aws-lc-sys`, `libsqlite3-sys` and the companion application need
-      # `x86_64-w64-mingw32-gcc` and `x86_64-w64-mingw32-windres`, which the runner image lacks, so
-      # the suite's build fails without them. The packages come to 90 MB, which a mirror at 50 kB/s
-      # takes 30 minutes to send, past the install's deadline of 15. Their archives are kept in the
-      # Actions cache in an entry of their own: the desktop packages' entry is saved by the
-      # companion job too, with a list that lacks these packages.
-      - name: Restore the Windows cross compiler's archives
-        id: mingw-archives
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/kalareach/apt/mingw
-          key: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
-          restore-keys: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-
-
-      - name: Install the Windows cross compiler
-        id: mingw-install
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          if ! command -v x86_64-w64-mingw32-gcc > /dev/null; then
-            bash scripts/apt-install.sh --deadline 900 --archive ~/.cache/kalareach/apt/mingw \
-              gcc-mingw-w64-x86-64
-          fi
-          x86_64-w64-mingw32-gcc --version
-          x86_64-w64-mingw32-windres --version
-
-      - name: Save the Windows cross compiler's archives
-        if: github.ref == 'refs/heads/main' && steps.mingw-install.outputs.save == 'true'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/kalareach/apt/mingw
-          key: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-${{ steps.mingw-install.outputs.entry }}
+        run: rustup target add wasm32-wasip2
 
       - name: Restore the cargo cache
         id: cargo-cache
@@ -313,8 +244,10 @@ jobs:
         with:
           name: linux
 
-      # The narrower reading in `kr-cli`'s retained_surface suite resolves every target's packages
-      # offline, and this job builds for Linux alone, so the registry is filled for every target.
+      # The release crate's check of the companion bundle workflow resolves packages offline for
+      # every target, and this job builds for Linux alone, so the registry is filled for every
+      # target. The narrower reading in `kr-cli`'s retained_surface suite does the same in the
+      # `rust-tests` job's `tests-3` leg, which fetches too.
       - name: Fetch the crates of every target
         timeout-minutes: 10
         run: cargo fetch --locked
@@ -375,50 +308,86 @@ jobs:
         continue-on-error: true
         run: df -h
 
-      # The step grows with the tests. It took 120 to 166 minutes in each of the last seven runs in
-      # which the job passed, and twice it ran to its limit of 110 minutes without finishing. A
-      # test that waits for something that never comes would otherwise
-      # hold the runner for the job's six hours and every branch's checks behind it, so the step is
-      # given a little over twice those 110 minutes and no more: 225, which is 1.35 times the
-      # longest of the seven. The job has no limit of its own, so it has GitHub's 360 minutes. The
-      # explicit limits of its steps add up to 315: this step's 225, the pairing leg's 30 (a push to
-      # main, or a manual run that sets `deployment_legs`), 10 for each of the fetch of the crates
-      # of every target, the advisory check and the first stub-daemon step, 20 for the second
-      # stub-daemon step, and 2 for each of the five steps that use the archive hosts or the
-      # Actions cache (the host change, and the restore and the save of the desktop packages'
-      # archives and of the cross compiler's). The steps that install packages have deadlines
-      # instead, 75 minutes in all, and some steps have neither, so the limits do not bound the
-      # job: with the deadlines they come to 390, past the 360. The release gate, whose 150 minutes
-      # were the step that the job's end cut, stands in the job of its own below, `shipped-hold`,
-      # which is what gave the job its margin. What the steps took in those seven runs: the steps
-      # before this one 12 to 21 minutes, and 42 once, 26 of them for the desktop packages'
-      # install; the steps after it, the two stub-daemon steps apart, 17 to 25 minutes; those two
-      # steps 4.4 minutes together in the one run that had them.
+      # The three Linux test jobs against the workspace, before any job's tests: the check is put
+      # through its own cases first, so that a pass says it can tell a package left out or named
+      # twice, and then run against the workspace's members and the lists of this job and of the
+      # `rust-tests` job.
+      - name: The three Linux test jobs hold every package once
+        timeout-minutes: 5
+        run: |
+          python3 scripts/check-linux-test-division.py self-test
+          python3 scripts/check-linux-test-division.py check --locked
+
+      # The programs this job's suites start and that no package of its list builds. A suite finds
+      # a program beside its test program and fails where it is not there ("there is none at"),
+      # and `cargo test -p <package>` builds the programs of those packages alone: the command
+      # line, its restoration guard, the controller and the worker belong to the packages of the
+      # other two jobs, and the fault, end-to-end and agent suites, the companion's backend and
+      # the performance suites start them. The one step that ran the whole workspace's tests built
+      # every program with the features that all the members' development dependencies asked
+      # for, among them `testing` for the worker, the plugin host and the control daemon.
+      # `--workspace --examples` asks for that same resolution: Cargo takes the development
+      # dependencies of every member into the features when it builds examples, and the workspace
+      # has none, so nothing is built for them. Each program is named with `--bin`, so one that
+      # is gone, or that a missing feature leaves out, fails this step. The limit of 20 minutes is
+      # the one the macOS legs' program builds have.
+      - name: Build the programs the suites of this job start
+        timeout-minutes: 20
+        run: >-
+          cargo build --locked --workspace --examples
+          --bin kr --bin kr-attach-guard --bin kr-controller --bin kr-worker
+
+      # The workspace's tests run in three jobs, so that no one step runs into its limit: the one
+      # step that ran them all took 181.7 minutes in a hosted run and was ended by its limit of
+      # 225 minutes, with no case failed, on the next run's slower runner. This job runs the 47
+      # packages that no other list holds, the companion's backend and the conformance crate
+      # among them, as `-p` words and with no other flag; the `rust-tests` job's two legs run the
+      # controller (`tests-2`) and the command line with the worker (`tests-3`).
+      # `scripts/check-linux-test-division.py` fails every job before its tests when a workspace
+      # member is in no list or in two, so a new crate has to be put in a list before any job
+      # passes. The programs of this job's packages took 51.3 minutes in the run of 181.7: 25.7
+      # for companion-tauri, 6.5 for kr-conformance and 19.1 for the other 45 packages. The limit
+      # is the step's estimate and half as much again, rounded up to 5 minutes, so that on a
+      # runner as slow as the slowest seen the estimate is two thirds of the limit and the tests
+      # can grow by half before it is reached: the build is counted at the longest build seen,
+      # 28.4 minutes (18.5 in the other run), and the programs at 1.23 times their minutes, the
+      # factor by which the slower runner was slower, 63.1 in all, which makes an estimate of 91.5
+      # minutes and a limit of 140. They are estimates: no run has measured this list. The job
+      # has no limit of its own, so it has GitHub's 360 minutes. The explicit limits of its steps
+      # add up to 241: this step's 140, the pairing leg's 30 and the build of its programs 20 (a
+      # push to main, or a manual run that sets `deployment_legs`), 20 for the build of the
+      # programs the suites start, 10 for each of the fetch of the crates of every target and the
+      # advisory check, 5 for the check of the division, and 2 for each of the three steps that use
+      # the archive hosts or the Actions cache (the host change, and the restore and the save of
+      # the desktop packages' archives). The steps that install packages have deadlines instead,
+      # 50 minutes in all, and some steps have neither, so the limits do not bound the job: with
+      # the deadlines they come to 291, inside the 360. The release gate stands in the job of its
+      # own below, `shipped-hold`. What the steps took in the last runs of the one step: the steps
+      # before it 12 to 21 minutes, and 42 once, 26 of them for the desktop packages' install; the
+      # steps after it 17 to 25 minutes.
       - name: Test
-        timeout-minutes: 225
+        timeout-minutes: 140
         env:
-          # The tests that start a private sshd stand down with a printed reason where there is none,
-          # which would let a runner without one pass them without running them. Here a missing
-          # sshd, ssh or ssh-keygen fails them, and so does a host where sshd cannot give a session
-          # a terminal, for a test that asks for one.
-          KR_REQUIRE_SSHD: "1"
           # The checks that mount a user-space filesystem stand down with a printed reason where
           # this account cannot place one. Here a mount that cannot be placed fails them.
           KR_REQUIRE_FUSE: "1"
-          # The checks that start a daemon through the user's service manager stand down with a
-          # printed reason where there is none to start one in, and pass. Here a runner without
-          # one fails them.
-          KR_REQUIRE_SERVICE_MANAGER: "1"
-          # The terminfo checks that run tmux and tic stand down with a printed reason where the
-          # host has none, which would let a runner without them pass the checks without running
-          # them. Here a missing tmux or tic fails them.
-          KR_REQUIRE_MULTIPLEXERS: "1"
           # The transport's segmentation check compares its connection with a control connection
           # that keeps segmentation offload on, and says on a host that cannot show a segmented
           # batch that it passed without proving anything. Here a runner that cannot show one fails
           # it.
           KR_REQUIRE_SEGMENTATION: "1"
-        run: cargo test --locked --workspace
+        run: >-
+          cargo test --locked -p companion-platform -p companion-preview -p companion-tauri
+          -p kr-attention -p kr-automation -p kr-backup-integration -p kr-boundary-windows
+          -p kr-cbor -p kr-changeset -p kr-client -p kr-codex-stand-in -p kr-conformance
+          -p kr-crypto -p kr-delivery -p kr-describe -p kr-describe-model -p kr-e2e-agents
+          -p kr-e2e-m1b -p kr-faults -p kr-flush -p kr-hook -p kr-ipc -p kr-keys -p kr-loopback
+          -p kr-manager-stand-in -p kr-pairing -p kr-perf -p kr-plugin-catalogue -p kr-plugin-host
+          -p kr-plugin-runtime -p kr-plugin-sdk -p kr-plugin-service -p kr-privacy-integration
+          -p kr-project -p kr-protocol -p kr-release -p kr-release-matrix-check
+          -p kr-service-stand-in -p kr-shell-integration -p kr-sync-integration -p kr-term
+          -p kr-term-probe -p kr-test-artifacts -p kr-transfer -p kr-transport -p kr-voice
+          -p kr-width
 
       # The disk once the tests are over, beside the reading before them: the difference is what the
       # workspace's test build took, and what the programs' temporary folders took has gone by now.
@@ -426,31 +395,6 @@ jobs:
         if: ${{ !cancelled() }}
         continue-on-error: true
         run: df -h /
-
-      # The cases that start a daemon through test trees made without a service manager are ignored
-      # in the run above, which has this runner's account and so its own user manager. Each checks
-      # that neither the account's runtime directory nor its message bus is in its environment, so
-      # these steps remove both, and no call can reach the account's manager. The first has a limit
-      # of 10 minutes, about four times the longest either took, 2.4 minutes, in the one run that
-      # had them.
-      #
-      # The second runs after a failed step too, so it does not count on the run above having built
-      # what its cases start: `kr-cli`'s startup suite looks for the held daemon and the worker
-      # beside its test program, and `cargo test -p kr-cli` builds neither, so the step builds them
-      # first. Its limit is 20 minutes, about three times the 6.4 that those builds and the suite's
-      # own took from nothing on the build box with four build jobs.
-      - name: A test tree made without a service manager calls none
-        if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        run: env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS cargo test --locked -p kr-controller --test teardown_jobs -- --nocapture --ignored --exact a_tree_without_a_service_manager_calls_none_at_its_end
-
-      - name: A standalone start says why a stub daemon ended
-        if: ${{ !cancelled() }}
-        timeout-minutes: 20
-        run: |
-          cargo build --locked -p kr-controller --features testing --bin kr-controller-held
-          cargo build --locked -p kr-worker
-          env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS cargo test --locked -p kr-cli --test startup -- --nocapture --ignored --exact a_standalone_start_whose_daemon_ended_with_a_listen_line_says_why a_listener_that_accepts_and_stays_silent_does_not_hide_the_end_of_the_daemon a_daemon_that_ended_with_the_held_line_while_the_winner_starts_is_waited_for a_restart_whose_started_daemon_ended_with_a_listen_line_says_no_requested_daemon_may_still_start
 
       # Documentation is built with warnings refused, so a link that resolves to nothing, or to an
       # item its reader cannot see, fails here rather than going unnoticed. These are the crates
@@ -661,6 +605,16 @@ jobs:
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deployment_legs)) }}
         run: bash scripts/e2e-deployment.sh "$KR_CHECKPOINT_ORIGIN"
 
+      # The pairing leg's script builds the command line, the controller and the worker before its
+      # legs (`scripts/e2e-m1b.sh`), and those three packages run their tests in the `rust-tests`
+      # job, so this job has no built tree of them. The script's own build runs in a step of its
+      # own, so that a build from nothing ends in a step named for it, at its limit of 20 minutes,
+      # and the leg's 30 minutes stay what the leg measures. It runs under the leg's own condition.
+      - name: Build the programs the pairing leg starts
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deployment_legs)) }}
+        timeout-minutes: 20
+        run: cargo build --locked --quiet -p kr-cli -p kr-controller -p kr-worker --bins
+
       # The cross-boundary checkpoint's pairing leg, against the same deployment: a device pairs by
       # short code through the rendezvous and by direct QR over loopback iroh, and both connect with
       # kr-connect/1. It makes its own host and its own keys on this runner and keeps nothing: the
@@ -832,6 +786,453 @@ jobs:
         run: df -h /
 
       - name: Save the cargo cache
+        uses: ./.github/actions/cargo-cache-save
+        with:
+          primary-key: ${{ steps.cargo-cache.outputs.primary-key }}
+          cache-hit: ${{ steps.cargo-cache.outputs.cache-hit }}
+
+  # The two legs of the Linux division that the `rust` job above does not run. `tests-2` runs the
+  # controller's tests and `tests-3` the command line's and the worker's, each leg on a runner of
+  # its own that builds its own test programs; the `rust` job runs the other 47 packages and every
+  # step after the tests that is not named for these two. A step that names no part is every leg's.
+  # `cache` names the entry of the third-party build output a leg restores and, on main, saves,
+  # `fallback` the entry it starts from until its own has been saved, `minutes` is the limit of the
+  # leg's Test step, and `packages` is its list of `-p` words. A package in two of the three lists
+  # runs its tests twice and one in no list runs them in no job, so
+  # `scripts/check-linux-test-division.py` fails each job before its tests when the lists have
+  # either fault, name a package the workspace does not have or are empty, when the `rust` job's
+  # Test step is not a plain list of `-p` words, or when this matrix has a leg twice, lacks one or
+  # has a third; a new crate has to be put in a list before any job passes.
+  #
+  # The division is by the minutes of each package's test programs in two hosted runs of the one
+  # step that ran the whole workspace's tests. The earlier took 181.7 minutes: 18.5 to build and
+  # 163.2 for its programs, of which kr-controller took 51.9, kr-cli 43.9, companion-tauri 25.7,
+  # kr-worker 16.1, kr-conformance 6.5 and the other 45 packages 19.1 between them. The next, on a
+  # runner whose programs ran 1.23 times as long, took 28.4 minutes to build and was ended by its
+  # limit of 225 minutes with no case failed: kr-cli took 45.4 in it, companion-tauri 27.6 and
+  # kr-conformance 8.0. The factor is not one number for every package (kr-cli's was 1.04, the
+  # controller's library tests' 1.80), so what follows is an estimate: a leg's Test step is taken as
+  # the build, counted at the longest build seen, 28.4 minutes, and each package's programs at 1.23
+  # times their minutes in the earlier run, 63.8 for the controller and 73.8 for the command line
+  # and the worker, which make 92.2 minutes for `tests-2` and 102.2 for `tests-3` (91.5 for the
+  # `rust` job). Each limit is its estimate and half as much again, rounded up to 5 minutes: 140 and
+  # 155 (140 for the `rust` job), so that on a runner as slow as that one the estimate is two
+  # thirds of the limit and the tests can grow by half before it is reached. No run has measured a
+  # leg of this division. Move a package between the lists by its minutes, keep the packages whose
+  # steps stand in the `rust` job after the tests (the three of the mount checks, the credential
+  # store's, the two release perf steps' and the deployment legs') in its list, keep `kr-cli` in
+  # the leg that installs the desktop packages and the Windows cross compiler, and name each
+  # program that a package's suites start, and that its leg's packages do not build, in that
+  # leg's program build.
+  rust-tests:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      # `cache` names the entry a leg restores and saves; `fallback` is the entry it starts from
+      # until main has saved its own.
+      matrix:
+        include:
+          - name: rust-tests-2
+            part: tests-2
+            cache: rust-tests-2
+            fallback: linux
+            minutes: 140
+            packages: >-
+              -p kr-controller
+          - name: rust-tests-3
+            part: tests-3
+            cache: rust-tests-3
+            fallback: linux
+            minutes: 155
+            packages: >-
+              -p kr-cli -p kr-worker
+    # Every step has a limit of its own, and the limits of the steps a leg runs add up to at least
+    # 3 minutes less than this one, for the set-up and clean-up that no step limit counts, so a
+    # step that hangs is ended and the steps after it still report: 260 for `tests-2` and 352 for
+    # `tests-3`, of the job's 355. A step that builds or runs tests, other than the program build
+    # and the Test step, has a limit of at least twice the longest it has taken, so that its work
+    # can grow before the limit is reached. The Test step's limit is the budget the comment above
+    # gives, and the job's own limit is under GitHub's six hours.
+    timeout-minutes: 355
+    # Test programs without symbol tables: they are the greater part of what a leg's test build
+    # keeps on the disk, and a backtrace asked for in a run names no function; to get the names
+    # back, run again without these two lines or rebuild the program where it failed.
+    env:
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+    steps:
+      # The same step as the `rust` job's: a leg's whole test build stands on this disk beside the
+      # releases that the update suite stages, so what the image carries and no step needs goes.
+      - name: Free the disk the build needs
+        timeout-minutes: 6
+        run: |
+          df -h /
+          for path in \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/julia* \
+            /usr/share/miniconda \
+            /home/linuxbrew \
+            /opt/pipx \
+            /opt/hostedtoolcache/go \
+            /opt/hostedtoolcache/Python \
+            /opt/hostedtoolcache/PyPy \
+            /opt/hostedtoolcache/Ruby \
+            /opt/az \
+            /usr/lib/google-cloud-sdk \
+            /usr/local/aws-cli \
+            /usr/local/aws-sam-cli \
+            /opt/google/chrome \
+            /opt/microsoft/msedge \
+            /usr/local/share/chromium \
+            /usr/local/share/chromedriver-linux64 \
+            /usr/local/share/edge_driver \
+            /usr/local/share/gecko_driver \
+            /usr/lib/firefox \
+            /usr/local/share/powershell/Modules
+          do
+            if [ -e "$path" ]; then
+              sudo du -sh "$path" || true
+              sudo rm -rf -- "$path"
+            fi
+          done
+          sudo docker image prune --all --force
+          df -h /
+
+      # Every release tag, and the history they are in: the suites that read the repository's own
+      # history and its release tags need a checkout that has them.
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      # rust-toolchain.toml pins the exact toolchain; rustup installs it on first use.
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      # As in the `rust` job: the archive and security hosts by name, in place of the mirror the
+      # image picks by the runner's region.
+      - name: Use the Ubuntu archive hosts
+        timeout-minutes: 2
+        run: bash scripts/ubuntu-archive-hosts.sh
+
+      # The command line's login-item cases read the autostart entry kr writes with the desktop
+      # file validator and GLib's own shell parser, which these two packages from the runner's
+      # distribution give, so the `tests-3` leg installs the desktop packages whole: the same list
+      # from the same archive entry as the `rust` job's, so that the jobs share one set of
+      # archives. The deadline of the install is 30 minutes, and its step's limit 2 more. The
+      # controller's tests (`tests-2`) link none of those libraries and start neither tool.
+      - name: Restore the desktop packages' archives
+        id: desktop-archives
+        if: ${{ matrix.part == 'tests-3' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/desktop
+          key: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the desktop build dependencies
+        id: desktop-install
+        if: ${{ matrix.part == 'tests-3' }}
+        timeout-minutes: 32
+        run: |
+          bash scripts/apt-install.sh --deadline 1800 --archive ~/.cache/kalareach/apt/desktop \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libsoup-3.0-dev libjavascriptcoregtk-4.1-dev desktop-file-utils python3-gi
+
+      - name: Save the desktop packages' archives
+        if: github.ref == 'refs/heads/main' && matrix.part == 'tests-3' && steps.desktop-install.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/desktop
+          key: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-${{ steps.desktop-install.outputs.entry }}
+
+      # Two suites start a private sshd of their own on a loopback port and reach it with the real
+      # ssh: a remote shell's terminal database in the worker's tests, and an SSH host's
+      # registration in the command's. The runner image carries the client and, as a rule, the
+      # server; the server is installed when it does not, and the step fails if it is still not
+      # there, so the Test step below can require it. The install's deadline is 5 minutes.
+      - name: Install the SSH server and client
+        if: ${{ matrix.part == 'tests-3' }}
+        timeout-minutes: 6
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if ! command -v ssh-keygen > /dev/null || ! command -v ssh > /dev/null || [ ! -x /usr/sbin/sshd ]; then
+            bash scripts/apt-install.sh --deadline 300 openssh-server openssh-client
+          fi
+          ssh -V
+          test -x /usr/sbin/sshd
+
+      # The worker's terminfo suite runs tmux inside a managed session and reads back what tmux took
+      # from the private database. The runner image lists no tmux, so it is installed when the
+      # runner does not have one, and the step fails if there is still none, so the Test step below
+      # can require it. The install's deadline is 5 minutes.
+      - name: Install tmux
+        if: ${{ matrix.part == 'tests-3' }}
+        timeout-minutes: 6
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if ! command -v tmux > /dev/null; then
+            bash scripts/apt-install.sh --deadline 300 tmux
+          fi
+          tmux -V
+
+      # Cases of the controller mount a user-space filesystem on a directory and look at it from
+      # the code under test. The mount is made through the setuid helper the distribution
+      # installs, which opens the control device as root. Each check stands down with a printed
+      # reason where this account cannot place a mount, which would let a runner without the
+      # helper or the device pass it without running it. The runner image carries the helper; it
+      # is installed when it does not, and the step fails if the helper is still not setuid or the
+      # device is not there, so the Test step below can require them. The install's deadline is 5
+      # minutes.
+      - name: Install the user-space filesystem helper
+        if: ${{ matrix.part == 'tests-2' }}
+        timeout-minutes: 6
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if ! command -v fusermount3 > /dev/null; then
+            bash scripts/apt-install.sh --deadline 300 fuse3
+          fi
+          ls -l "$(command -v fusermount3)" /dev/fuse
+          test -u "$(command -v fusermount3)"
+          test -c /dev/fuse
+
+      # The test components are compiled to wasm32-wasip2 and are not committed: Rust embeds build
+      # paths in a component's custom sections, so two machines produce different bytes for the same
+      # source and a committed artefact could not be checked.
+      - name: Install the component target
+        timeout-minutes: 5
+        run: rustup target add wasm32-wasip2
+
+      # `kr-cli`'s retained_surface suite builds its fixture trees for x86_64-pc-windows-gnu, and a
+      # cross check needs the standard library of its target.
+      - name: Install the Windows target
+        if: ${{ matrix.part == 'tests-3' }}
+        timeout-minutes: 5
+        run: rustup target add x86_64-pc-windows-gnu
+
+      # `kr-cli`'s retained_surface suite checks the workspace for x86_64-pc-windows-gnu. The build
+      # scripts of `ring`, `aws-lc-sys`, `libsqlite3-sys` and the companion application need
+      # `x86_64-w64-mingw32-gcc` and `x86_64-w64-mingw32-windres`, which the runner image lacks, so
+      # the suite's build fails without them. The packages come to 90 MB, which a mirror at 50 kB/s
+      # takes 30 minutes to send, past the install's deadline of 15. Their archives are kept in the
+      # Actions cache in an entry of their own: the desktop packages' entry is saved by the
+      # companion job too, with a list that lacks these packages.
+      - name: Restore the Windows cross compiler's archives
+        id: mingw-archives
+        if: ${{ matrix.part == 'tests-3' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/mingw
+          key: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the Windows cross compiler
+        id: mingw-install
+        if: ${{ matrix.part == 'tests-3' }}
+        timeout-minutes: 16
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if ! command -v x86_64-w64-mingw32-gcc > /dev/null; then
+            bash scripts/apt-install.sh --deadline 900 --archive ~/.cache/kalareach/apt/mingw \
+              gcc-mingw-w64-x86-64
+          fi
+          x86_64-w64-mingw32-gcc --version
+          x86_64-w64-mingw32-windres --version
+
+      - name: Save the Windows cross compiler's archives
+        if: github.ref == 'refs/heads/main' && matrix.part == 'tests-3' && steps.mingw-install.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/mingw
+          key: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-${{ steps.mingw-install.outputs.entry }}
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        timeout-minutes: 5
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: ${{ matrix.cache }}
+          # Only a run on main saves a cache, and main has saved no `rust-tests-2` or
+          # `rust-tests-3` entry yet, so until its first run after the split saves them, each leg
+          # starts from `linux`, the entry that the `rust` job saved when it built the whole
+          # workspace's tests. A run on main restores an entry of the same week only, so the first
+          # run of a week starts every leg from nothing. Remove this line, the `fallback` keys
+          # and, if no job uses it, the input in the action, once main has saved both entries.
+          fallback-name: ${{ matrix.fallback }}
+
+      # The narrower reading in `kr-cli`'s retained_surface suite resolves every target's packages
+      # offline, and this job builds for Linux alone, so the registry is filled for every target.
+      # Both legs run the step, so that a package that moves from one leg to the other keeps its
+      # registry.
+      - name: Fetch the crates of every target
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      - name: Build the test components
+        timeout-minutes: 10
+        run: bash scripts/build-plugin-fixtures.sh
+
+      # The three Linux test jobs' package lists against the workspace, before any leg's tests: the
+      # check is put through its own cases first, so that a pass says it can tell a package left
+      # out or named twice, and then run against the workspace.
+      - name: The three Linux test jobs hold every package once
+        timeout-minutes: 5
+        run: |
+          python3 scripts/check-linux-test-division.py self-test
+          python3 scripts/check-linux-test-division.py check --locked
+
+      # The programs a leg's suites start and its own packages do not build. A suite finds a program
+      # beside its test program and fails where it is not there ("is not built", "there is none
+      # at"), and `cargo test -p <package>` builds the programs of those packages alone, so each leg
+      # builds here each program that its suites start and that its own Test step does not build,
+      # by the form that gives them the features of the whole workspace (`--workspace --examples`,
+      # as the `rust` job's program build explains), each named with `--bin`. `tests-2` builds the
+      # worker and the plugin host that the controller's suites start, the forwarder, the Codex
+      # stand-in and the description process; `tests-3` builds the control daemon, its held build
+      # and its stub inference process, the forwarder, the plugin host, the description process,
+      # the Codex stand-in that the worker's server suite starts, and the stand-in service manager
+      # that the command line's service-start cases start. The limit of 20 minutes is the macOS
+      # legs' program builds' limit.
+      - name: Build the programs the suites of this leg start
+        if: ${{ matrix.part == 'tests-2' }}
+        timeout-minutes: 20
+        run: >-
+          cargo build --locked --workspace --examples
+          --bin kr-worker --bin kr-plugin-host --bin kr-hook --bin codex-stand-in
+          --bin kr-describe-inference
+
+      - name: Build the programs the suites of this leg start
+        if: ${{ matrix.part == 'tests-3' }}
+        timeout-minutes: 20
+        run: >-
+          cargo build --locked --workspace --examples
+          --bin kr-controller --bin kr-controller-held --bin kr-stub-inference
+          --bin kr-hook --bin kr-manager-stand-in --bin kr-plugin-host
+          --bin kr-describe-inference --bin codex-stand-in
+
+      # The controller's tests: the packages are the matrix entry's list. The checks that mount a
+      # user-space filesystem stand down with a printed reason where this account cannot place
+      # one. Here a mount that cannot be placed fails them.
+      - name: Test
+        if: ${{ matrix.part == 'tests-2' }}
+        timeout-minutes: ${{ matrix.minutes }}
+        env:
+          KR_REQUIRE_FUSE: "1"
+        run: cargo test --locked ${{ matrix.packages }}
+
+      # The command line's and the worker's tests. The tests that start a private sshd stand down
+      # with a printed reason where there is none, which would let a runner without one pass them
+      # without running them: a missing sshd, ssh or ssh-keygen fails them here, and so does a host
+      # where sshd cannot give a session a terminal, for a test that asks for one. The checks that
+      # start a daemon through the user's service manager stand down where there is none to start
+      # one in, and here a runner without one fails them. The terminfo checks that run tmux and tic
+      # stand down where the host has none, and here a missing tmux or tic fails them.
+      - name: Test
+        if: ${{ matrix.part == 'tests-3' }}
+        timeout-minutes: ${{ matrix.minutes }}
+        env:
+          KR_REQUIRE_SSHD: "1"
+          KR_REQUIRE_SERVICE_MANAGER: "1"
+          KR_REQUIRE_MULTIPLEXERS: "1"
+        run: cargo test --locked ${{ matrix.packages }}
+
+      # The disk once the tests are over: the difference to the first reading is what the leg's test
+      # build took, and what the programs' temporary folders took has gone by now.
+      - name: What the disk has after the tests
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: df -h /
+
+      # The cases that start a daemon through test trees made without a service manager are ignored
+      # in the run above, which has this runner's account and so its own user manager. Each checks
+      # that neither the account's runtime directory nor its message bus is in its environment, so
+      # these steps remove both, and no call can reach the account's manager. The first, the
+      # controller's, has a limit of 10 minutes, about four times the longest either took, 2.4
+      # minutes, in the one run that had them.
+      #
+      # The second, the command line's, runs after a failed step too, so it does not count on the
+      # run above having built what its cases start: `kr-cli`'s startup suite looks for the held
+      # daemon and the worker beside its test program, and `cargo test -p kr-cli` builds neither,
+      # so the step builds them first. Its limit is 20 minutes, about three times the 6.4 that those
+      # builds and the suite's own took from nothing on the build box with four build jobs.
+      - name: A test tree made without a service manager calls none
+        if: ${{ !cancelled() && matrix.part == 'tests-2' }}
+        timeout-minutes: 10
+        run: env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS cargo test --locked -p kr-controller --test teardown_jobs -- --nocapture --ignored --exact a_tree_without_a_service_manager_calls_none_at_its_end
+
+      - name: A standalone start says why a stub daemon ended
+        if: ${{ !cancelled() && matrix.part == 'tests-3' }}
+        timeout-minutes: 20
+        run: |
+          cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+          cargo build --locked -p kr-worker
+          env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS cargo test --locked -p kr-cli --test startup -- --nocapture --ignored --exact a_standalone_start_whose_daemon_ended_with_a_listen_line_says_why a_listener_that_accepts_and_stays_silent_does_not_hide_the_end_of_the_daemon a_daemon_that_ended_with_the_held_line_while_the_winner_starts_is_waited_for a_restart_whose_started_daemon_ended_with_a_listen_line_says_no_requested_daemon_may_still_start
+
+      # Whatever the steps above wrote to the artefact directory, kept whether or not the run passed,
+      # in an artifact named for the leg, apart from the performance evidence and the deployment
+      # legs' logs of the `rust` job.
+      - name: Keep the test evidence
+        id: keep-the-test-evidence
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-evidence-${{ matrix.name }}
+          path: ${{ env.KR_TEST_ARTIFACTS_DIR }}
+          if-no-files-found: ignore
+
+      # The first try failed: wait, then try once more. A second failure fails the job.
+      - name: Keep the test evidence, pause before the second try
+        if: ${{ !cancelled() && steps.keep-the-test-evidence.outcome == 'failure' }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          echo "::warning title=Evidence not kept::The first try failed. Trying once more in 60 seconds."
+          sleep 60
+
+      - name: Keep the test evidence, second try
+        if: ${{ !cancelled() && steps.keep-the-test-evidence.outcome == 'failure' }}
+        timeout-minutes: 5
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-evidence-${{ matrix.name }}
+          path: ${{ env.KR_TEST_ARTIFACTS_DIR }}
+          if-no-files-found: ignore
+
+      # What the disk had left once the build and every check above it were done, beside the
+      # reading the first step took.
+      - name: What the disk has left
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: df -h /
+
+      - name: Save the cargo cache
+        timeout-minutes: 15
         uses: ./.github/actions/cargo-cache-save
         with:
           primary-key: ${{ steps.cargo-cache.outputs.primary-key }}
