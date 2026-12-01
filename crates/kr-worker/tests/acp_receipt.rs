@@ -653,14 +653,16 @@ impl HeldClose {
 /// run's task, and each was marked close-on-exec before its close began.
 ///
 /// The close is held at a seam of the helper. The receipt still returns, the descriptors are all
-/// still open while it is held, and they are closed once it is let go.
+/// still open while it is held, the room of the refused message stays taken until the close has
+/// ended, and they are closed once it is let go.
 #[test]
 fn kr_req_12_27_a_refused_messages_descriptors_are_closed_by_the_helpers_thread() {
     let _turn = turn();
     run(async {
         let (launcher, worker) = connection();
         let held = Arc::new(HeldClose::default());
-        let helper = Helper::with_disposal_seam(&Rooms::new(HELPER_ROOM), {
+        let rooms = Rooms::new(HELPER_ROOM);
+        let helper = Helper::with_disposal_seam(&rooms, {
             let held = Arc::clone(&held);
             move |payload| held.hold(payload)
         });
@@ -687,6 +689,18 @@ fn kr_req_12_27_a_refused_messages_descriptors_are_closed_by_the_helpers_thread(
         .await
         .expect("the receipt returned while the close was held");
         assert_eq!(refused.err(), Some(Refusal::Count));
+        // Nothing here waits: the close is held, so at every moment from the receipt's return until
+        // the case lets it go, no descriptor is closed and the message's room is still taken. A
+        // receipt that closes them itself, or hands them over and gives the room back, shows here.
+        assert!(
+            witnesses.iter_mut().all(|witness| !witness.ended()),
+            "a descriptor was closed before the helper's close was let go"
+        );
+        assert_eq!(
+            rooms.free(),
+            HELPER_ROOM - 1,
+            "the room of a refused message went back before its close ended"
+        );
         until(
             || held.arrived(),
             BOUND,
@@ -907,11 +921,10 @@ mod first_frame {
 #[test]
 fn kr_req_11_26_a_launchers_first_frame_is_read_as_neither_a_bridge_nor_an_invocation() {
     let _turn = turn();
-    let opening = first_frame::opened(first_frame::FRAME)
-        .expect("a launcher's first frame with nothing after it is accepted");
+    let opening = first_frame::opened(first_frame::FRAME);
     assert!(
-        matches!(opening, kr_worker::broker::attach::Opening::Acp(_)),
-        "a launcher's first frame did not open as a launcher"
+        matches!(opening, Ok(kr_worker::broker::attach::Opening::Acp(_))),
+        "a launcher's first frame with nothing after it did not open as a launcher"
     );
 }
 
