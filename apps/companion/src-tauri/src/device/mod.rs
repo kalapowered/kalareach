@@ -395,6 +395,18 @@ pub type AfterTheLook = Arc<
         + Sync,
 >;
 
+/// The keys the release matrix is verified against for this build. A build with the testing seams
+/// holds none, so it never reads the production matrix and never gates its own admissions by a
+/// version no tier lists; every other build holds the production keys.
+#[must_use]
+pub fn pins_for(testing_seams: bool) -> Option<Pins> {
+    if testing_seams {
+        None
+    } else {
+        Some(Pins::production())
+    }
+}
+
 impl Parts {
     /// This computer's own parts: `secrets`, the application's one secure store
     /// (`companion_platform::secrets::open`, the same store the account keeps its tokens in); the
@@ -432,13 +444,7 @@ impl Parts {
             managed: Some(ManagedService {
                 origin,
                 http: Arc::new(http),
-                // A build with the testing seams holds no keys, so it never reads the production
-                // matrix and never gates its own admissions by a version no tier lists.
-                pins: if cfg!(feature = "testing") {
-                    None
-                } else {
-                    Some(Pins::production())
-                },
+                pins: pins_for(cfg!(feature = "testing")),
                 #[cfg(feature = "testing")]
                 after_the_look: None,
             }),
