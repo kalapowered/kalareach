@@ -197,7 +197,9 @@ fn reason_of(value: &Value) -> String {
 #[test]
 fn the_summary_holds_no_text_of_the_result_that_it_does_not_name_and_every_text_it_does() {
     let mut value = fixture();
+    // The result's own schema is what makes the file a result, and the summary names its own.
     let allowed_pointers: BTreeSet<&str> = [
+        "/schema",
         "/repository",
         "/run/commit/id",
         "/run/platform",

@@ -9,12 +9,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::Write as _;
 use std::path::Path;
 
 use serde::Serialize;
 
-use crate::identity::{Bounds, ToolSource};
-use crate::report::{Counts, Document, Verdict};
+use crate::identity::{self, Bounds, ToolSource};
+use crate::report::{Counts, Document, Outcome, SCHEMA as RESULT_SCHEMA, Verdict};
 
 /// The summary's schema identifier.
 pub const SCHEMA: &str = "kalareach.conformance-summary/1";
@@ -67,8 +68,15 @@ pub struct TestCounts {
 
 impl From<Counts> for TestCounts {
     fn from(counts: Counts) -> Self {
-        let _ = counts;
-        Self::default()
+        Self {
+            passed: counts.passed,
+            failed: counts.failed,
+            ignored: counts.ignored,
+            not_run: counts.not_run,
+            not_built: counts.not_built,
+            known_difference: counts.known_difference,
+            flaky: counts.flaky,
+        }
     }
 }
 
@@ -154,47 +162,77 @@ impl fmt::Display for Refusal {
 ///
 /// Returns the reason when the document holds a part that is not `number/parts`.
 pub fn summary_of(document: &Document, result_sha256: &str) -> Result<PublicSummary, Refusal> {
-    let _ = (document, result_sha256);
+    let run = &document.run;
+    let totals = &document.summary;
+    let part = run.part.as_deref().map(number_of_parts).transpose()?;
     Ok(PublicSummary {
-        schema: String::new(),
-        repository: String::new(),
-        commit: String::new(),
-        modified: false,
+        schema: SCHEMA.to_owned(),
+        repository: document.repository.clone(),
+        commit: run.commit.id.clone(),
+        modified: run.commit.modified,
         tool: ToolIdentity {
-            name: String::new(),
-            version: String::new(),
-            release: None,
-            source: None,
-            bounds: Bounds {
-                sections: 0,
-                acceptance_rows: 0,
-                performance_rows: 0,
-            },
+            name: run.tool.name.clone(),
+            version: run.tool.version.clone(),
+            release: run.tool.release.clone(),
+            source: run.tool.source,
+            bounds: run.tool.bounds,
         },
-        plan_sha256: String::new(),
-        platform: String::new(),
+        plan_sha256: run.plan.sha256.clone(),
+        platform: run.platform.clone(),
         selection: Selection {
-            groups: Vec::new(),
-            part: None,
-            all_terminals: false,
+            groups: run.selection.clone(),
+            part,
+            all_terminals: run.all_terminals,
         },
-        passed: false,
+        passed: document.passed(),
         counts: Totals {
-            problems: 0,
-            failed_steps: 0,
-            failures_outside_identifiers: 0,
-            terminals_not_passed: 0,
-            identifiers: 0,
-            passed: 0,
-            failed: 0,
-            not_run: 0,
-            known_difference: 0,
-            known_differences: 0,
-            tests: TestCounts::default(),
+            problems: document.problems.len(),
+            failed_steps: totals.failed_steps.len(),
+            failures_outside_identifiers: document.failures_outside_identifiers.len(),
+            terminals_not_passed: document.terminals.as_ref().map_or(0, |terminals| {
+                terminals
+                    .iter()
+                    .filter(|terminal| terminal.outcome != Outcome::Passed)
+                    .count()
+            }),
+            identifiers: totals.identifiers,
+            passed: totals.passed,
+            failed: totals.failed,
+            not_run: totals.not_run,
+            known_difference: totals.known_difference,
+            known_differences: totals.known_differences,
+            tests: totals.tests.into(),
         },
-        identifiers: BTreeMap::new(),
-        result_sha256: String::new(),
+        identifiers: document
+            .identifiers
+            .iter()
+            .map(|(id, record)| {
+                (
+                    id.clone(),
+                    IdentifierEvidence {
+                        verdict: record.verdict,
+                        counts: record.counts.into(),
+                    },
+                )
+            })
+            .collect(),
+        result_sha256: result_sha256.to_owned(),
     })
+}
+
+/// A part as `number/parts`, written out again from its two numbers, so that no other text of the
+/// result can reach the summary through it.
+fn number_of_parts(text: &str) -> Result<String, Refusal> {
+    let whole_number = |digits: &str| {
+        (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| digits.parse::<u32>().ok())
+            .flatten()
+    };
+    text.split_once('/')
+        .and_then(|(number, parts)| Some((whole_number(number)?, whole_number(parts)?)))
+        .filter(|(number, parts)| (1..=*parts).contains(number))
+        .map(|(number, parts)| format!("{number}/{parts}"))
+        .ok_or_else(|| Refusal("the result's run.part is not <number>/<parts>".to_owned()))
 }
 
 /// Reads the result at `result` and writes its summary to `out`, which must not exist. Nothing is
@@ -205,6 +243,50 @@ pub fn summary_of(document: &Document, result_sha256: &str) -> Result<PublicSumm
 /// Returns the reason when the result cannot be read, is not JSON, has another schema or lacks a
 /// member, or when `out` exists or its directory does not.
 pub fn summarize(result: &Path, out: &Path) -> Result<(), Refusal> {
-    let _ = (result, out);
-    Err(Refusal(String::new()))
+    let bytes = std::fs::read(result).map_err(|error| {
+        Refusal(format!(
+            "the result {} could not be read: {error}",
+            result.display()
+        ))
+    })?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
+        Refusal(format!(
+            "the result {} is not JSON: {error}",
+            result.display()
+        ))
+    })?;
+    match value.get("schema").and_then(serde_json::Value::as_str) {
+        Some(RESULT_SCHEMA) => {}
+        other => {
+            return Err(Refusal(format!(
+                "the result's schema is {}, not {RESULT_SCHEMA}",
+                other.map_or_else(|| "missing".to_owned(), |schema| format!("{schema:?}"))
+            )));
+        }
+    }
+    let document: Document = serde_json::from_value(value).map_err(|error| {
+        Refusal(format!(
+            "the result does not hold what a result of this program holds: {error}"
+        ))
+    })?;
+    let summary = summary_of(&document, &identity::sha256_hex(&bytes))?;
+    let text = serde_json::to_string_pretty(&summary)
+        .map_err(|error| Refusal(format!("the summary could not be written out: {error}")))?
+        + "\n";
+    // `create_new` makes the file only where there is none: nothing is overwritten.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out)
+        .map_err(|error| {
+            Refusal(format!(
+                "{} could not be made: {error}; nothing is overwritten and its directory must exist",
+                out.display()
+            ))
+        })?;
+    file.write_all(text.as_bytes()).map_err(|error| {
+        // The file is the one made just above.
+        let _ = std::fs::remove_file(out);
+        Refusal(format!("{} could not be written: {error}", out.display()))
+    })
 }

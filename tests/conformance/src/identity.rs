@@ -5,11 +5,16 @@
 //! guessed.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fmt::Write as _;
+use std::path::{Component, Path};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::id::{ACCEPTANCE_ROWS, PERFORMANCE_ROWS, SECTIONS};
+use crate::plan_file::PLAN_PATH;
 
 /// The commit the run tested.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -165,16 +170,15 @@ pub fn commit(root: &Path) -> Commit {
 /// The program that writes a result, with what the caller declared about where it came from.
 #[must_use]
 pub fn tool(release: Option<&str>, source: Option<ToolSource>) -> Tool {
-    let _ = (release, source);
     Tool {
-        name: String::new(),
-        version: String::new(),
-        release: None,
-        source: None,
+        name: TOOL_NAME.to_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        release: release.map(str::to_owned),
+        source,
         bounds: Bounds {
-            sections: 0,
-            acceptance_rows: 0,
-            performance_rows: 0,
+            sections: SECTIONS,
+            acceptance_rows: ACCEPTANCE_ROWS,
+            performance_rows: PERFORMANCE_ROWS,
         },
     }
 }
@@ -187,10 +191,29 @@ pub fn tool(release: Option<&str>, source: Option<ToolSource>) -> Tool {
 /// Returns the reason when both are given, when the source is not `tree`, or when the release is
 /// empty.
 pub fn declared_origin(release: Option<&str>, source: Option<&str>) -> Result<Origin, String> {
-    let _ = (release, source);
+    if release.is_some() && source.is_some() {
+        return Err(
+            "--tool-release and --tool-source are two answers to where the program came from: \
+             give one of them"
+                .to_owned(),
+        );
+    }
+    let source = match source {
+        None => None,
+        Some("tree") => Some(ToolSource::Tree),
+        Some(other) => {
+            return Err(format!(
+                "--tool-source takes the word tree, which says the program was built from the \
+                 tree it tests, and not {other:?}"
+            ));
+        }
+    };
+    if release == Some("") {
+        return Err("--tool-release is empty: it takes the text of the release".to_owned());
+    }
     Ok(Origin {
-        release: None,
-        source: None,
+        release: release.map(str::to_owned),
+        source,
     })
 }
 
@@ -199,26 +222,50 @@ pub fn declared_origin(release: Option<&str>, source: Option<&str>) -> Result<Or
 /// the file's name alone otherwise. `None` is the repository's own plan.
 #[must_use]
 pub fn plan_path(root: &Path, plan: Option<&Path>) -> String {
-    let _ = (root, plan);
-    String::new()
+    let Some(plan) = plan else {
+        return PLAN_PATH.to_owned();
+    };
+    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let (root, plan) = (absolute(root), absolute(plan));
+    if let Ok(inside) = plan.strip_prefix(&root) {
+        // A part that goes up or stays in place leaves the root, whatever it starts with.
+        let parts: Vec<_> = inside.components().collect();
+        if !parts.is_empty()
+            && parts
+                .iter()
+                .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return parts
+                .iter()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+        }
+    }
+    plan.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// The SHA-256 of `bytes`, in lowercase hexadecimal.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let _ = bytes;
-    String::new()
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
 }
 
 /// The toolchain: Rust's compiler and Cargo when the plan has Rust, Node and pnpm when a selected
 /// step runs them.
 #[must_use]
 pub fn toolchain(root: &Path, rust: bool, javascript: bool) -> Toolchain {
-    let _ = rust;
     let unknown = || "unknown".to_owned();
     Toolchain {
-        rustc: Some(output("rustc", &["--version"], root).unwrap_or_else(unknown)),
-        cargo: Some(output("cargo", &["--version"], root).unwrap_or_else(unknown)),
+        rustc: rust.then(|| output("rustc", &["--version"], root).unwrap_or_else(unknown)),
+        cargo: rust.then(|| output("cargo", &["--version"], root).unwrap_or_else(unknown)),
         node: javascript
             .then(|| output("node", &["--version"], root))
             .flatten(),

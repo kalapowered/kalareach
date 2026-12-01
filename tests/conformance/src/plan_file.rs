@@ -24,7 +24,7 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-use crate::identity::PlanRecord;
+use crate::identity::{self, PlanRecord};
 use crate::plan::{ApplicationsPlan, Platform, Reading, Step, Tests};
 
 /// Where a repository keeps its plan, relative to its root.
@@ -988,6 +988,7 @@ impl Plan {
     ///
     /// Returns why the file cannot be read or is refused.
     pub fn load(root: &Path, path: Option<&Path>) -> Result<Self, Refusal> {
+        let given = path;
         let path: PathBuf = path.map_or_else(|| root.join(PLAN_PATH), Path::to_path_buf);
         let text = std::fs::read_to_string(&path).map_err(|error| {
             Refusal(format!(
@@ -996,9 +997,11 @@ impl Plan {
                 path.display()
             ))
         })?;
-        Self::parse(&text, root).map_err(|refusal| {
+        let mut plan = Self::parse(&text, root).map_err(|refusal| {
             Refusal(format!("the plan {} is refused: {refusal}", path.display()))
-        })
+        })?;
+        plan.identity.path = identity::plan_path(root, given);
+        Ok(plan)
     }
 
     /// Reads a plan from `text`, for a repository at `root`.
@@ -1007,13 +1010,15 @@ impl Plan {
     ///
     /// Returns the first reason the plan is refused.
     pub fn parse(text: &str, root: &Path) -> Result<Self, Refusal> {
-        let plan: Self = toml::from_str(text).map_err(|error| {
+        let mut plan: Self = toml::from_str(text).map_err(|error| {
             let line = error.span().map_or(String::new(), |span| {
                 format!("line {}: ", line_of(text, span.start))
             });
             Refusal(format!("{line}{}", error.message()))
         })?;
         plan.check(root)?;
+        // The digest is of the bytes this text came from; the loader names the path.
+        plan.identity.sha256 = identity::sha256_hex(text.as_bytes());
         Ok(plan)
     }
 
@@ -1897,8 +1902,10 @@ impl Plan {
     /// selected step on `platform` runs `cargo`, or `[rust] manifests` names a workspace.
     #[must_use]
     pub fn records_rust_tools(&self, platform: Platform, groups: &[String]) -> bool {
-        let _ = (platform, groups);
-        false
+        !self.rust.manifests.is_empty()
+            || self
+                .selected(Some(platform), groups)
+                .any(|step| step.command.first().map(String::as_str) == Some("cargo"))
     }
 
     /// Whether a selected step on `platform` runs `pnpm` or `node`, so that their versions are
