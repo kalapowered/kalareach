@@ -6,11 +6,22 @@
 //! file of its own, then calls the command's library function over two files. No case starts a
 //! program.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use kr_conformance::evidence::{Figure, KnownDifference};
+use kr_conformance::id::Family;
+use kr_conformance::identity::{
+    Bounds, Commit, PackageVersion, PlanRecord, System, TerminalProfile, Tool, ToolSource,
+    Toolchain,
+};
+use kr_conformance::map::{Binding, Reference};
+use kr_conformance::observe::{Found, Observed, Program};
 use kr_conformance::public_summary::{self, SCHEMA};
-use kr_conformance::report::Document;
+use kr_conformance::report::{
+    ApplicationRecord, Counts, Document, IdentifierRecord, Identity, KnownDifferenceEntry, Outcome,
+    RunRecord, RunRecordHeader, StepRecord, Summary, TerminalRecord, TestRecord, Verdict,
+};
 use serde_json::{Value, json};
 
 fn digest(bytes: &[u8]) -> String {
@@ -122,6 +133,231 @@ fn fixture() -> Value {
     })
 }
 
+/// A result with every member of every type that it holds present: each optional member is set,
+/// each list has an item, and every text is a text of its own. Each type is built by name with all
+/// its members, so a member added to a type of the result stops this from compiling until it is
+/// set here, and the sentinel case then walks it.
+#[allow(clippy::too_many_lines)]
+fn complete_document() -> Document {
+    let found = |kind: &str| match kind {
+        "read" => Found::Read {
+            size: 12,
+            first_bytes: "first bytes text".to_owned(),
+            modified: Some(1_700_000_000),
+            created: Some(1_700_000_001),
+            damage: Some("damage text".to_owned()),
+        },
+        "other" => Found::Other {
+            kind: "a socket".to_owned(),
+        },
+        _ => Found::NotRead {
+            reason: "not read reason text".to_owned(),
+        },
+    };
+    let known = KnownDifference {
+        package: "kr-conformance".to_owned(),
+        target: "applications".to_owned(),
+        test: "neovim::wide".to_owned(),
+        subject: "a skin tone".to_owned(),
+        application: "draws it as one cluster".to_owned(),
+        grid: "gives it 4 cells".to_owned(),
+        observed: "the observed text".to_owned(),
+    };
+    let counts = |passed, failed| Counts {
+        passed,
+        failed,
+        ignored: 1,
+        not_run: 2,
+        not_built: 3,
+        known_difference: 4,
+        flaky: 5,
+    };
+    let record = |step: usize, name: &str| TestRecord {
+        identity: Identity::Named(name.to_owned()),
+        test: format!("kr-conformance --test report {name}"),
+        source: "tests/conformance/tests/report.rs:10".to_owned(),
+        keyed_by: Binding::AttachedComment,
+        outcome: Outcome::Passed,
+        reason: Some("a reason text that the summary never carries".to_owned()),
+        flaky: true,
+        runs: vec![RunRecord {
+            step,
+            outcome: Outcome::Ignored,
+            reason: Some("a run reason text".to_owned()),
+            flaky: true,
+        }],
+        command: Some("cargo test -p kr-conformance --test report a_secret_test_name".to_owned()),
+        needs: vec!["KR_SECRET_NAME".to_owned()],
+        known_differences: vec![known.clone()],
+    };
+    Document {
+        schema: "kalareach.conformance/1".to_owned(),
+        repository: "kalareach".to_owned(),
+        run: RunRecordHeader {
+            started: "2026-09-25T10:00:00Z".to_owned(),
+            finished: "2026-09-25T10:41:07Z".to_owned(),
+            platform: "linux".to_owned(),
+            system: System {
+                os: "linux".to_owned(),
+                release: "Ubuntu 24.04.3 LTS".to_owned(),
+                arch: "x86_64".to_owned(),
+                target: "x86_64-unknown-linux-gnu".to_owned(),
+            },
+            commit: Commit {
+                id: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+                modified: false,
+            },
+            plan: PlanRecord {
+                path: "conformance/plan.toml".to_owned(),
+                sha256: "5f1c000000000000000000000000000000000000000000000000000000009a2b"
+                    .to_owned(),
+            },
+            tool: Tool {
+                name: "kr-conformance".to_owned(),
+                version: "0.1.0".to_owned(),
+                release: Some("kalareach-conformance-1.0.0".to_owned()),
+                source: Some(ToolSource::Tree),
+                bounds: Bounds {
+                    sections: 30,
+                    acceptance_rows: 35,
+                    performance_rows: 10,
+                },
+            },
+            toolchain: Toolchain {
+                rustc: Some("rustc 1.97.1 (abc 2026-01-01)".to_owned()),
+                cargo: Some("cargo 1.97.1 (abc 2026-01-01)".to_owned()),
+                node: Some("v22.23.1".to_owned()),
+                pnpm: Some("11.14.0".to_owned()),
+                typescript: Some("5.9.3".to_owned()),
+                phones: BTreeMap::from([("gradle".to_owned(), "8.14.3".to_owned())]),
+            },
+            terminal_profile: Some(TerminalProfile {
+                profile: "kr-vt/1".to_owned(),
+                term: "xterm-256color".to_owned(),
+            }),
+            packages: vec![PackageVersion {
+                name: "kr-term".to_owned(),
+                version: "0.1.0".to_owned(),
+            }],
+            applications: Some(vec![ApplicationRecord {
+                id: "neovim".to_owned(),
+                version: "0.12.5".to_owned(),
+                status: "installed".to_owned(),
+                url: Some("https://example.test/nvim".to_owned()),
+                sha256: Some("abcd".to_owned()),
+                build: Some("release".to_owned()),
+                reason: Some("an application reason text".to_owned()),
+            }]),
+            selection: vec!["rust".to_owned(), "typescript".to_owned()],
+            part: Some("2/3".to_owned()),
+            all_terminals: false,
+            evidence_directory: "/tmp/kr-test-artifacts".to_owned(),
+        },
+        steps: vec![
+            StepRecord {
+                number: 1,
+                group: "rust".to_owned(),
+                what: "the workspace's tests".to_owned(),
+                command: "cargo test --locked --workspace".to_owned(),
+                needs: vec!["KR_SECRET_NAME".to_owned()],
+                exit: Some(0),
+                seconds: 812,
+                log: "conformance/logs/01-tests.log".to_owned(),
+                error: None,
+                observation: None,
+            },
+            StepRecord {
+                number: 2,
+                group: "rust".to_owned(),
+                what: "a step that could not start".to_owned(),
+                command: "cargo build --locked".to_owned(),
+                needs: vec![],
+                exit: None,
+                seconds: 1,
+                log: "conformance/logs/02-build.log".to_owned(),
+                error: Some("a step error text".to_owned()),
+                observation: Some(Observed {
+                    log: Some(found("read")),
+                    programs: vec![
+                        Program {
+                            path: "/tmp/runner/kr-program-one".to_owned(),
+                            lines: vec!["a line the program said".to_owned()],
+                            said_by_runner: true,
+                            observed_at: 1_700_000_002,
+                            file: found("other"),
+                        },
+                        Program {
+                            path: "/tmp/runner/kr-program-two".to_owned(),
+                            lines: vec![],
+                            said_by_runner: false,
+                            observed_at: 1_700_000_003,
+                            file: found("not_read"),
+                        },
+                    ],
+                    test_failed: false,
+                    unexplained_failure: true,
+                    incomplete: true,
+                }),
+            },
+        ],
+        identifiers: BTreeMap::from([
+            (
+                "KR-REQ-29.01".to_owned(),
+                IdentifierRecord {
+                    family: Family::Requirement,
+                    verdict: Verdict::Passed,
+                    counts: counts(2, 0),
+                    tests: vec![record(1, "a_secret_test_name")],
+                    references: vec![Reference {
+                        source: "scripts/performance.sh:4".to_owned(),
+                        context: "a script".to_owned(),
+                    }],
+                    figures: vec![Figure {
+                        file: "a/figure.txt".to_owned(),
+                        measurement: "a measurement".to_owned(),
+                        lines: vec!["a figure line".to_owned()],
+                    }],
+                },
+            ),
+            (
+                "KR-ACC-004".to_owned(),
+                IdentifierRecord {
+                    family: Family::Acceptance,
+                    verdict: Verdict::Failed,
+                    counts: counts(1, 2),
+                    tests: vec![],
+                    references: vec![],
+                    figures: vec![],
+                },
+            ),
+        ]),
+        failures_outside_identifiers: vec!["a failure outside text".to_owned()],
+        known_differences: vec![KnownDifferenceEntry {
+            identifiers: vec!["KR-REQ-29.01".to_owned()],
+            difference: known,
+        }],
+        problems: vec!["a problem text".to_owned()],
+        terminals: Some(vec![TerminalRecord {
+            terminal: "a-terminal-name".to_owned(),
+            outcome: Outcome::KnownDifference,
+            reason: "a terminal reason text".to_owned(),
+        }]),
+        warnings: vec!["a warning text".to_owned()],
+        summary: Summary {
+            identifiers: 2,
+            passed: 1,
+            failed: 1,
+            not_run: 0,
+            known_difference: 0,
+            known_differences: 1,
+            tests: counts(3, 2),
+            failed_steps: vec![2],
+            failed_with_damage_seen: vec![],
+            failed_otherwise: vec![2],
+        },
+    }
+}
+
 /// The fixture with the failure class that `change` makes, as a failed identifier, with the totals
 /// of the result that say so.
 fn failing(change: impl FnOnce(&mut Value)) -> Value {
@@ -191,12 +427,13 @@ fn attempt(value: &Value) -> (Result<(), public_summary::Refusal>, bool) {
 
 /// KR-REQ-29.01, the public summary: it holds none of the free text of a result. Every string of the
 /// result that the summary does not carry is replaced by a sentinel of its own, found by walking the
-/// serialised result, so a field added later is covered without a change here; the summary, searched
-/// as text, holds no sentinel, and holds each value that it does carry. A string that must stay one
-/// of a closed set of words for the result to read is kept, and the case names those words.
+/// serialised complete result (every member of every type set, so a member added later must be set
+/// in `complete_document` to compile and is then covered); the summary, searched as text, holds no
+/// sentinel, and holds each value that it does carry. A string that must stay one of a closed set
+/// of words for the result to read is kept, and the case names those words.
 #[test]
 fn the_summary_holds_no_text_of_the_result_that_it_does_not_name_and_every_text_it_does() {
-    let mut value = fixture();
+    let mut value = serde_json::to_value(complete_document()).expect("the result as JSON");
     // The result's own schema is what makes the file a result, and the summary names its own.
     let allowed_pointers: BTreeSet<&str> = [
         "/schema",
@@ -268,6 +505,9 @@ fn the_summary_holds_no_text_of_the_result_that_it_does_not_name_and_every_text_
         "known_difference",
         "attached_comment",
         "test_name",
+        "read",
+        "other",
+        "not_read",
     ];
     for (pointer, kept) in &kept {
         assert!(
@@ -300,9 +540,7 @@ fn the_summary_holds_no_text_of_the_result_that_it_does_not_name_and_every_text_
         "2/3",
         "5f1c000000000000000000000000000000000000000000000000000000009a2b",
         "KR-REQ-29.01",
-        "KR-REQ-05.01",
         "KR-ACC-004",
-        "KR-PERF-004",
     ] {
         assert!(
             text.contains(allowed),
@@ -395,15 +633,15 @@ fn the_readmes_example_summary_has_the_keys_of_the_summary_the_tool_writes() {
     assert_eq!(example["schema"], json!(SCHEMA));
 }
 
-/// KR-REQ-29.01, the public summary: `passed` is `Document::passed()` over the whole document. This
-/// gives the answer of the document and the answer of the summary of `value`, so that each case
-/// asserts both sides and the expected answer, never `passed` alone.
+/// The answer of the document and the answer of the summary of `value`, so that each case of
+/// `passed` asserts both sides and the expected answer, never `passed` alone.
 fn both_answers(value: &Value) -> (bool, Value) {
     let (_, summary) = summarized(value);
     (document_of(value).passed(), summary["passed"].clone())
 }
 
-/// A control: a result in which nothing failed has `passed` true on both sides.
+/// KR-REQ-29.01, the public summary: `passed` is `Document::passed()` over the whole document. A
+/// control: a result in which nothing failed has `passed` true on both sides.
 #[test]
 fn an_all_passed_result_is_passed_on_both_sides() {
     let mut value = fixture();
