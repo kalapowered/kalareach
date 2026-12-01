@@ -610,6 +610,16 @@ mod tests {
             );
             assert!(check.detail().contains(clause), "{name}: {check:?}");
             assert!(!check.detail().contains("differs"), "{name}: {check:?}");
+            // The remedy of a setting that cannot be read ends with the way out that a policy
+            // leaves: the switch that turns the platform's proxy reading off.
+            if name == "unreadable" {
+                assert!(
+                    check.remedy().is_some_and(
+                        |remedy| remedy.contains("or set network.platform_proxy to false")
+                    ),
+                    "{name}: {check:?}"
+                );
+            }
         }
         // A host that started over a document it could not use, and finds one it can use now,
         // is told what its next start does with the proxy setting, which a script closes.
