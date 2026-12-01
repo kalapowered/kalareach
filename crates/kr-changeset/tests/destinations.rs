@@ -1,12 +1,18 @@
-//! What each destination class commits under, and that none of the classes this host defines locks
-//! a destination or keeps out a writer that this host does not run.
+//! What each destination class commits under, and what one direct apply holds at its rename.
 //!
 //! The specification says that an enforceably coordinated destination commits under its own
 //! writer-exclusion protocol. This host defines three destination classes and none of them is
 //! coordinated: a proposal writes no working tree, a versioned reference moves by an
 //! expected-old-value update, and a shared working tree is rechecked as late as the platform
 //! permits and then renamed over. The case below holds that list closed, so that a class added
-//! later fails it until someone decides what that class commits under.
+//! later fails it until someone decides what that class commits under, and it holds the
+//! statements the host makes for each class to a contract written here, so that a claim of an
+//! exclusion added beside them fails it too.
+//!
+//! About locks the case shows one thing: one direct apply to a shared existing folder holds no
+//! advisory lock on the destination file at the point just before its rename. It does not probe
+//! the lock that Git takes on a reference while one update runs, a lock on a directory or on a
+//! separate lock file, a lock taken after that point, or a second writer that the host turns away.
 //!
 //! Every test here asks the project service to run Git, which it does not do on Windows.
 
@@ -40,14 +46,21 @@ enum Commits {
 }
 
 impl Commits {
-    /// The words of the host's own limitations that say what this class commits under.
+    /// The statements the host makes for a class that commits this way, in order, with one
+    /// fragment of each. The count is part of the contract: a statement added beside these, such
+    /// as a claim that writers are excluded, is a decision made in this file and not a line that
+    /// can arrive unseen.
     fn statements(self) -> &'static [&'static str] {
         match self {
             Self::NoWorkingTree => &["writes to no working tree"],
-            Self::ExpectedOldValueUpdate => &["compare-and-swap on the reference"],
+            Self::ExpectedOldValueUpdate => &[
+                "compare-and-swap on the reference",
+                "moves the reference with an expected-old-value update",
+            ],
             Self::RecheckThenRename => &[
                 "is not excluded by it",
                 "does not exclude an editor that does not take it",
+                "does not claim to have captured every intermediate version",
             ],
         }
     }
@@ -63,11 +76,15 @@ const CLASSES: [(DestinationClass, Commits); 3] = [
     (DestinationClass::SharedExisting, Commits::RecheckThenRename),
 ];
 
-/// Adds every name that `value` lists as a constant or as a member of an enumeration.
+/// Adds every name that `value` lists as a constant, as a member of an enumeration, or as a
+/// required property.
 ///
-/// The protocol's schema lists a unit variant in one of two forms: a variant with a doc comment is
-/// an entry of its own with a `const` name, and the variants without one share one entry with an
-/// `enum` list. A class added later is read in either form.
+/// The protocol's schema lists a class in one of three forms. A unit variant with a doc comment is
+/// an entry of its own with a `const` name. The unit variants without one share one entry with an
+/// `enum` list. A variant that carries data is an object entry with one property named for the
+/// class, and that name is in its `required` list. A class added later is read in any of the
+/// three; a name that a `required` list holds and that is not a class can only make the case
+/// fail, which is the safe side.
 fn collect_names(value: &Value, names: &mut BTreeSet<String>) {
     match value {
         Value::Object(members) => {
@@ -76,7 +93,7 @@ fn collect_names(value: &Value, names: &mut BTreeSet<String>) {
                     ("const", Value::String(name)) => {
                         names.insert(name.clone());
                     }
-                    ("enum", Value::Array(listed)) => {
+                    ("enum" | "required", Value::Array(listed)) => {
                         names.extend(listed.iter().filter_map(Value::as_str).map(str::to_owned));
                     }
                     _ => {}
@@ -139,16 +156,41 @@ fn fault_before_rename(act: apply::BeforeRename) -> Fault {
     }
 }
 
-/// KR-REQ-14.27: no destination class locks a destination or keeps out a writer that this host
-/// does not run, and this host defines these three classes and no others. A proposal writes no
-/// working tree, a versioned reference moves by an expected-old-value update, and a shared working
-/// tree is rechecked and then renamed over: the host's limitations say so for every class, the
-/// protocol's own list of classes is the table's, and a real direct apply holds no lock on the
-/// destination at the one point where a lock would show. (The writers of this host are kept apart
-/// from a capture's reservation by the project service, which the cases of `holds.rs` show and
-/// this one does not.)
+/// KR-REQ-14.27: this host defines three destination classes and none of them claims a writer
+/// exclusion. A proposal writes no working tree, a versioned reference moves by an
+/// expected-old-value update, and a shared working tree is rechecked and then renamed over: the
+/// protocol's own list of classes is the table's, and the host makes for each class exactly the
+/// statements the table expects, none of them a claim that writers are excluded. One direct apply
+/// to a shared existing folder holds no advisory lock on the destination file at the point just
+/// before the rename, which is all that the lock probe shows: it is not a proof that no class
+/// locks anything, it does not probe the lock that Git takes on a reference for one update, and
+/// it submits no second writer. (The host's own writers are kept apart from a capture's
+/// reservation by the project service, which the cases of `holds.rs` show and this one does not.)
 #[test]
 fn no_destination_class_claims_a_writer_exclusion() {
+    // The reading of the schema takes each form in which a class can be listed (see
+    // `collect_names`), shown on a schema written here.
+    let forms = serde_json::json!({
+        "oneOf": [
+            {"type": "string", "const": "documented"},
+            {"type": "string", "enum": ["undocumented", "another"]},
+            {
+                "type": "object",
+                "properties": {"carrying_data": {"type": "object"}},
+                "required": ["carrying_data"],
+                "additionalProperties": false
+            }
+        ]
+    });
+    let mut read = BTreeSet::new();
+    collect_names(&forms, &mut read);
+    assert_eq!(
+        read.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["another", "carrying_data", "documented", "undocumented"],
+        "the reading of the schema takes a class listed as a constant, in an enumeration or as the \
+         one required property of a variant that carries data"
+    );
+
     // The closed list: the names the protocol lists are the table's names, and nothing else.
     let mut listed = BTreeSet::new();
     collect_names(
@@ -172,13 +214,24 @@ fn no_destination_class_claims_a_writer_exclusion() {
         "this table names the destination class(es) {dropped:?}, which the protocol no longer \
          lists: {listed:?}"
     );
-    // The host says what each class commits under, so a class with no statement cannot pass.
+    // The host makes for each class the statements the table expects, in order and no more: a
+    // class with no statement cannot pass, and neither can a class that gains a line, such as a
+    // claim that writers are excluded, beside the statements it has.
     for (class, commits) in CLASSES {
         let stated = apply::limitations(class);
-        for statement in commits.statements() {
+        let expected = commits.statements();
+        assert_eq!(
+            stated.len(),
+            expected.len(),
+            "the host makes {} statements for {} and this table expects {}: {stated:?}",
+            stated.len(),
+            class.as_str(),
+            expected.len()
+        );
+        for (line, statement) in stated.iter().zip(expected) {
             assert!(
-                stated.iter().any(|line| line.contains(statement)),
-                "the limitations of {} do not say {statement:?}: {stated:?}",
+                line.contains(statement),
+                "a statement for {} does not say {statement:?}: {line:?}",
                 class.as_str()
             );
         }
@@ -193,9 +246,9 @@ fn no_destination_class_claims_a_writer_exclusion() {
     let workspace = fixture.workspace("exclusion-destination");
     let affected = expectations(&destination, &["README.md"]);
 
-    // The control: on a scratch file beside the destination, one handle takes the lock and a
-    // second handle is turned away. Without it, a file system whose locks never conflict would
-    // pass the probe below whatever the apply did.
+    // The control: on a scratch file beside the destination, one handle takes the advisory lock
+    // and a second handle is turned away. Without it, a file system whose locks never conflict
+    // would pass the probe below whatever the apply did.
     let scratch = fixture.work().join("lock-control");
     let holder = std::fs::File::create(&scratch).expect("the scratch file is made");
     kr_flush::lock::exclusive(&holder).expect("the first handle takes the lock");
@@ -213,8 +266,9 @@ fn no_destination_class_claims_a_writer_exclusion() {
         ),
     }
 
-    // A real direct apply. At the seam, after the last recheck and immediately before the rename,
-    // a second handle on the destination file tries the lock.
+    // A real direct apply to a shared existing folder. At the seam, after the last recheck and
+    // immediately before the rename, a second handle on the destination file tries the advisory
+    // lock. This is the one form of lock the probe sees, at the one point, in the one class.
     let limitations = apply::limitations(DestinationClass::SharedExisting);
     let probed: Arc<Mutex<Vec<(String, Probe)>>> = Arc::new(Mutex::new(Vec::new()));
     let seam = Arc::clone(&probed);
@@ -247,11 +301,12 @@ fn no_destination_class_claims_a_writer_exclusion() {
     assert_eq!(
         probed[0].1,
         Probe::Took,
-        "an apply that held a lock on the destination would have turned the second handle away"
+        "an apply that held an advisory lock on the destination file at the seam would have \
+         turned the second handle away"
     );
     assert_eq!(result.outcome, Nullable(Some(ApplyOutcomeClass::Applied)));
     assert_eq!(
         result.limitations, limitations,
-        "the apply answers with the limitations of its class and no claim of an exclusion"
+        "the apply answers with the limitations of its class"
     );
 }
