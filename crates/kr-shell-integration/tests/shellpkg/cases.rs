@@ -8011,8 +8011,9 @@ pub fn a_line_after_the_recovery_keys_keeps_its_first_byte_when_the_shell_is_slo
 ///
 /// # Panics
 ///
-/// Panics when the shell does not take the line that sets the hook, when the recovery comes back
-/// with a fence from a shell that was to end, when the failure does not begin with the shell
+/// Panics when the shell does not take the line that sets the hook, when the recovery uses up its
+/// whole budget on a shell that had ended, when the recovery comes back with a fence from a shell
+/// that was to end, when the failure does not begin with the shell
 /// having ended and name the signal that ended it, and when the session's clean-up would signal
 /// the shell it has already collected.
 #[cfg(unix)]
@@ -8034,9 +8035,17 @@ pub fn a_shell_that_ends_on_the_line_for_a_kept_interrupt_is_named_as_ended(kind
         "the shell did not take the line that sets the hook that ends it:\n{}",
         session.terminal_output()
     );
-    let outcome = session.within_budget(Deadline::after(Duration::from_secs(20)), |session| {
+    let budget = Deadline::after(Duration::from_secs(20));
+    let outcome = session.within_budget(budget, |session| {
         session.fenced_after_a_command_or_the_screen(40)
     });
+    // The failure's words come out the same whether the wait for the reader's return named the
+    // ended shell as soon as it looked or ran its window out and had them supplied afterwards, so
+    // only the time says which: the budget must still be there.
+    assert!(
+        !budget.passed(),
+        "the recovery used up its whole budget on a shell that had ended"
+    );
     let failure = match outcome {
         Ok(_) => panic!("the recovery came back with a fence from a shell that was to end"),
         Err(failure) => failure,
