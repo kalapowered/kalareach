@@ -37,7 +37,7 @@ static NEXT_REGISTRATION: AtomicU64 = AtomicU64::new(1);
 /// client minted: the decision was made about one registration, and the client writes the request
 /// only while that registration is the binding's live one. A number has no default and cannot be
 /// made outside the client: the only source of one is the registration a caller wrote, or, in a
-/// test, [`RegistrationNo::for_tests`].
+/// test, `RegistrationNo::for_tests`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RegistrationNo(u64);
 
