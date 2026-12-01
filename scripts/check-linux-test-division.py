@@ -592,7 +592,10 @@ def host_triple():
 def features():
     with open(WORKFLOW, encoding="utf-8") as file:
         workflow = file.read()
-    faults, seen = feature_faults(job_lists(workflow), FEATURE_DIFFERENCES)
+    lists = job_lists(workflow)
+    faults, seen = feature_faults(lists, FEATURE_DIFFERENCES)
+    metadata = json.loads(cargo(["metadata", "--format-version", "1", "--locked", "--filter-platform", TRIPLE]))
+    faults += seam_faults(lists, metadata)
     for fault in faults:
         print(f"check-linux-test-division: {fault}", file=sys.stderr)
     stale = sorted(set(FEATURE_DIFFERENCES) - seen)
@@ -749,7 +752,7 @@ CHANGESET_HOOKS = (
     "kr-changeset's seams that a test arms to stop an apply, or a capture, at a point: each place that differs when the feature is off is the shipping path (the clock, the stop point), and without the feature no hook can be armed, so the cases of {job} run the shipping path; a package of {job} that armed a hook would not compile; the crate's own tests and kr-controller's dev-dependency take it"
 )
 CLI_SEAMS = (
-    "the command line's test seams (the stand-in service manager and the start hook of `service_manager.rs`), compiled in only with the feature and taken by the crate's own tests through its dev-dependency on itself; in {job}, the one package that depends on kr-cli is kr-faults, which reads only `kr_cli::render`, and the `kr` program that its suites start is built by its program step with the whole workspace's features"
+    "the command line's test seams (the stand-in service manager and the start hook of `service_manager.rs`, with the refusals that keep a test run off the real service manager), compiled in only with the feature and taken by the crate's own tests through its dev-dependency on itself; in {job}, the one package that depends on kr-cli is kr-faults, which reads only `kr_cli::render` (`SEAM_PREMISES` holds both facts, and `features` checks them; what `render` itself does with the seams was not traced), and the `kr` program that its suites start is built by its program step with the whole workspace's features"
 )
 CLIENT_DEFAULT = (
     "kr-client's `default` is `terminal` and nothing else, `terminal` is on in {job} (no difference is listed for it), and no code names `default`, so the build is the same"
@@ -795,6 +798,54 @@ FEATURE_ROWS = [
     ("tests-3", "host", ('companion-platform', 'companion-tauri'), HOST_COPY, (("serde_json", "alloc unbounded_depth"),)),
     ("tests-3", "host", ('kr-client', 'kr-controller', 'kr-transport'), HOST_COPY, (("displaydoc", "default std"),)),
 ]
+
+
+# What a reason above rests on beyond `cargo tree`, held here so that a change of it fails `features`
+# instead of leaving the reason false: (job, dependency, the one package of the job's list that
+# depends on it, the one module of the dependency that package uses). The command line's test seams
+# (`CLI_SEAMS`) reach a case of the `rust` job only through a package that depends on the command
+# line, and the one that does reads only its `render` module.
+SEAM_PREMISES = (("rust", "kr-cli", "kr-faults", "render"),)
+
+
+def foreign_uses(text, crate):
+    """The modules of `crate` (its name with underscores) that `text` names, as a set; the crate
+    named alone counts as the module ``."""
+    found = set()
+    for matched in re.finditer(rf"(?<![\w:]){re.escape(crate)}(?![\w])(?:::(\w+))?", text):
+        found.add(matched.group(1) or "")
+    return found
+
+
+def seam_faults(lists, metadata, premises=SEAM_PREMISES):
+    """The premises that do not hold, as sentences: more or other packages of the job's list depend on
+    the dependency than the one named, or the one named uses a module of it beyond the one named."""
+    faults = []
+    packages = {entry["id"]: entry for entry in metadata["packages"]}
+    for job, dependency, reader, module in premises:
+        dependents = sorted(
+            packages[node["id"]]["name"]
+            for node in metadata["resolve"]["nodes"]
+            if packages[node["id"]]["name"] in lists[job]
+            and any(packages[edge["pkg"]]["name"] == dependency for edge in node["deps"])
+        )
+        if dependents != [reader]:
+            who = ", ".join(dependents) + (" depend" if len(dependents) > 1 else " depends") if dependents else "no package depends"
+            faults.append(f"{job}: {who} on {dependency}, and SEAM_PREMISES holds that only {reader} does")
+        for entry in packages.values():
+            if entry["name"] != reader:
+                continue
+            for folder, _, files in os.walk(os.path.dirname(entry["manifest_path"])):
+                for name in sorted(files):
+                    if name.endswith(".rs"):
+                        with open(os.path.join(folder, name), encoding="utf-8") as file:
+                            used = foreign_uses(file.read(), dependency.replace("-", "_"))
+                        for other in sorted(used - {module}):
+                            faults.append(
+                                f"{job}: {reader} uses {dependency}{'::' + other if other else ''} in "
+                                f"{os.path.join(folder, name)}, and SEAM_PREMISES holds that it reads only `{module}`"
+                            )
+    return faults
 
 
 JOB_NAMES = {RUST_JOB: "the rust job", "tests-2": "the tests-2 leg", "tests-3": "the tests-3 leg"}
@@ -1205,6 +1256,42 @@ def resolution_self_test():
         if not ok:
             failed = True
         print(f"self-test: features: {what}: {'ok' if ok else 'WRONG'}")
+    return not failed and seam_self_test()
+
+
+def seam_self_test():
+    """The premises that a table reason rests on, on RESOLUTION_FIXTURE and on source text: a premise
+    that holds passes, and a second package that depends on the dependency, or a use of it beyond the
+    module named, is refused. Returns whether every case did."""
+    premise = (("rust", "alpha", "beta", "seam"),)
+    lists = {RUST_JOB: ["alpha", "beta"]}
+    more = {RUST_JOB: ["alpha", "beta", "kappa"]}
+    other = {RUST_JOB: ["alpha", "kappa"]}
+    cases = [
+        ("the one package that depends on the dependency", lists, []),
+        ("a second package that depends on it", more, ["rust: beta, kappa depend on alpha"]),
+        ("the named package left out of the list", other, ["rust: kappa depends on alpha"]),
+    ]
+    failed = False
+    with tempfile.TemporaryDirectory(prefix="check-linux-test-division-") as root:
+        write_resolution_fixture(root)
+        metadata = json.loads(
+            cargo(["metadata", "--format-version", "1", "--locked", "--filter-platform", TRIPLE], root)
+        )
+        for what, found, wanted in cases:
+            faults = seam_faults(found, metadata, premise)
+            ok = all(any(want in fault for fault in faults) for want in wanted) and bool(faults) == bool(wanted)
+            failed = failed or not ok
+            print(f"self-test: seams: {what}: {'ok' if ok else 'WRONG'}")
+    reads = [
+        ("a use of the named module", foreign_uses("use alpha::seam::Item;\nalpha::seam::run();", "alpha") == {"seam"}),
+        ("a use of another module", foreign_uses("alpha::other::run();", "alpha") == {"other"}),
+        ("a use of the crate itself", foreign_uses("use alpha;", "alpha") == {""}),
+        ("a longer name is no use", foreign_uses("use alpha_two::x; // alphabet", "alpha") == set()),
+    ]
+    for what, ok in reads:
+        failed = failed or not ok
+        print(f"self-test: seams: {what}: {'ok' if ok else 'WRONG'}")
     return not failed
 
 
