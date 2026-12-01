@@ -369,6 +369,32 @@ fn the_summarys_key_set_is_the_list_the_readme_states() {
     assert!(without["tool"]["release"].is_null() && without["selection"]["part"].is_null());
 }
 
+/// KR-REQ-29.01, the public summary: the README's example is the summary the tool writes, key for
+/// key, with the identifiers' ids standing as data.
+#[test]
+fn the_readmes_example_summary_has_the_keys_of_the_summary_the_tool_writes() {
+    let readme = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("docs/conformance/README.md"),
+    )
+    .expect("the README");
+    let section = readme
+        .split("\n## ")
+        .find(|section| section.starts_with("The summary\n"))
+        .expect("the README has a section named The summary");
+    let start = section.find("```json\n").expect("an example") + "```json\n".len();
+    let end = start
+        + section[start..]
+            .find("\n```")
+            .expect("the example is closed");
+    let example: Value = serde_json::from_str(&section[start..end]).expect("the example is JSON");
+    let (_, written) = summarized(&fixture());
+    assert_eq!(leaf_paths(&written), leaf_paths(&example));
+    assert_eq!(example["schema"], json!(SCHEMA));
+}
+
 /// KR-REQ-29.01, the public summary: `passed` is `Document::passed()` over the whole document, and
 /// each case asserts both sides and the expected answer, never `passed` alone.
 fn passed_and_the_document_agree(value: &Value, expected: bool) {
