@@ -5,7 +5,8 @@
  * without checking its kind. A kind that native code sends and the page has no words for would
  * leave the pairing screen with nothing to say. This reads the client crate's own list, the one
  * its compiler keeps complete, and holds the page to it: every kind it sends is a kind the page
- * names and has words and a next action for, in both modes.
+ * names and has words and a next action for, in both modes. Forward direction only: a page kind
+ * that native code does not send is not an error here.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -32,14 +33,21 @@ function nativeKinds(): string[] {
   const end = failureSource.indexOf('\n}\n', start)
   expect(start, 'the list of kinds in the client crate is found').toBeGreaterThanOrEqual(0)
   const arms = failureSource.slice(start, end)
-  return [...arms.matchAll(/=>\s*"([A-Za-z]+)"/g)].map((arm) => wireName(arm[1] ?? ''))
+  const names = [...arms.matchAll(/=>\s*"([A-Za-z0-9_]+)"/g)].map((arm) => wireName(arm[1] ?? ''))
+  // Every arm yields a name: an arm the pattern cannot read would drop a kind from the check.
+  expect(names.length, 'every arm of the list gives a name').toBe((arms.match(/=>/g) ?? []).length)
+  return names
 }
 
 /** The kinds the page's `FailureKind` names. */
 function pageKinds(): string[] {
   const union = /export type FailureKind =([\s\S]*?)\n\n/.exec(portSource)
   expect(union, 'the page names its kinds in one union').not.toBeNull()
-  return [...(union?.[1] ?? '').matchAll(/'([a-z_]+)'/g)].map((member) => member[1] ?? '')
+  const members = union?.[1] ?? ''
+  const names = [...members.matchAll(/'([A-Za-z0-9_]+)'/g)].map((member) => member[1] ?? '')
+  // Every member of the union gives a name, for the same reason.
+  expect(names.length, 'every member of the union gives a name').toBe((members.match(/\|/g) ?? []).length)
+  return names
 }
 
 describe('the kinds of pairing failure that native code sends', () => {
