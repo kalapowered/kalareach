@@ -4627,10 +4627,10 @@ async fn w3_a_hung_read_holds_up_neither_a_review_nor_another_hosts_checkpoint()
 }
 
 /// The rates of the case that holds a cycle: a delay after an empty answer that no pause between
-/// two cycles reaches, and an ask that is held for as long as the case needs.
+/// two cycles reaches, and no look at a pairing that holds a checkpoint within the case.
 const HELD_CYCLE_RATES: Rates = Rates {
     empty_every: Duration::from_secs(2),
-    attempt_within: Duration::from_secs(30),
+    recheck_every: Duration::from_secs(60),
     ..WATCH_RATES
 };
 
@@ -4725,22 +4725,22 @@ async fn host_stopped(host: ScriptedHost) -> bool {
 }
 
 /// KR-REQ-20.12: a cycle that took its list of hosts before a pairing replaced the earlier one does
-/// not remove the delay of the pairing that replaced it. The cycle waits inside its visit of the
-/// earlier pairing; a review refreshes the later pairing and starts its first ask, which the host
-/// holds; the cycle ends, and the next cycle visits the later pairing. The first ask is answered
-/// then, and the host is asked again no sooner than the delay after an answer that it published
-/// nothing. The ask that the cycle makes for the earlier pairing is refused by the host's own turn,
-/// so every ask the host logs for the later identity is the later pairing's.
+/// not remove the delay of the pairing that replaced it. The earlier pairing holds a checkpoint, so
+/// the cycle's own ask of it is refused by the schedule. The cycle waits inside its visit of the
+/// earlier pairing; a review refreshes the later pairing, whose first ask is answered at once, that
+/// the host published nothing, and kept, so that the later pairing is due after the delay; then the
+/// cycle goes on and prunes against its list, which holds the earlier pairing only. The next cycle
+/// visits the later pairing, and the host is asked again no sooner than the delay after the first
+/// ask. A prune that removed the later pairing's entry would lose the delay, and the host would be
+/// asked again at that visit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cycle_that_took_its_list_earlier_removes_no_delay_of_a_pairing_made_since() {
     let owner_keys = DeviceKeys::generate().expect("keys");
     let host = ScriptedHost::start(&owner_keys, "a scripted host").await;
-    host.ask_owner();
-    host.script(Step::Held(Box::new(Step::NothingPublished)));
+    host.script(Step::Checkpoint(a_checkpoint(1, 1)));
     let data = tempfile::tempdir().expect("a directory");
     let device = support::scripted::owner_device(&host, &owner_keys, data.path());
     let gate = CycleGate::new();
-    gate.arm();
     let at_gate = Arc::clone(&gate);
     let watcher = Owner::with_rates(
         Arc::clone(&device),
@@ -4749,6 +4749,17 @@ async fn a_cycle_that_took_its_list_earlier_removes_no_delay_of_a_pairing_made_s
         move || at_gate.pass(),
     );
     watcher.start();
+    assert!(
+        says(&device, &host.record, Acquisition::Told).await,
+        "the earlier pairing's checkpoint is kept"
+    );
+    // A second visit means that the first cycle, whose end may call `changed`, is over.
+    let visited = host.asked(Method::OwnerConfirmationPending).len();
+    let more = asks(&host, Method::OwnerConfirmationPending, visited + 1).await;
+    assert!(more.len() > visited, "a second cycle visits the host");
+    host.script(Step::NothingPublished);
+    gate.arm();
+    host.ask_owner();
     let reached = gate.reached_within().await;
     assert!(
         reached,
@@ -4762,7 +4773,7 @@ async fn a_cycle_that_took_its_list_earlier_removes_no_delay_of_a_pairing_made_s
     device
         .pairing()
         .hosts
-        .record(later)
+        .record(later.clone())
         .expect("the host is recorded under the pairing that replaces the earlier one");
     let outcome = reviewed_within(&watcher, &request.reference, AWAITED).await;
     assert!(outcome.is_some(), "the review of the later pairing ends");
@@ -4770,6 +4781,10 @@ async fn a_cycle_that_took_its_list_earlier_removes_no_delay_of_a_pairing_made_s
     assert!(
         !first.is_empty(),
         "the review's refresh asks the host for the later pairing's checkpoint"
+    );
+    assert!(
+        says(&device, &later, Acquisition::NothingPublished).await,
+        "the later pairing's first answer, that the host published nothing, is kept"
     );
     let visits = asks_by(&host, later_id, Method::OwnerConfirmationPending, 0)
         .await
@@ -4787,14 +4802,14 @@ async fn a_cycle_that_took_its_list_earlier_removes_no_delay_of_a_pairing_made_s
         "the next cycle visits the later pairing: {visits} visits, then {}",
         next.len()
     );
-    let released = Instant::now();
-    host.release();
     let asked = asks_by(&host, later_id, Method::BackupCheckpoint, 2).await;
     assert!(asked.len() >= 2, "the later pairing is asked again");
-    let gap = asked[1].at.duration_since(released);
+    // The delay counts from the answer, which comes after its ask: the gap between the two asks is
+    // at least the delay.
+    let gap = asked[1].at.duration_since(asked[0].at);
     assert!(
         gap >= HELD_CYCLE_RATES.empty_every,
-        "the host was asked again {gap:?} after the answer, sooner than {:?}",
+        "the host was asked again {gap:?} after the first ask, sooner than {:?}",
         HELD_CYCLE_RATES.empty_every
     );
     assert!(
