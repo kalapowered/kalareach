@@ -3307,8 +3307,9 @@ fn the_jobs_that_run_the_retained_surface_suite_install_the_windows_cross_compil
         installing, holding,
         "the legs of the macOS job that install the cross compiler are not the legs whose packages hold `-p kr-cli`"
     );
-    // The same for the Linux job's legs, and the `rust` job installs none: no package of its list
-    // starts the suite.
+    // The same for the Linux job's legs. The `rust` job installs the cross compiler too, in one
+    // step that runs on every run and stands before the step `A level is one surface`, which runs
+    // the suite through the level's checks; no package of its list starts the suite among its tests.
     let linux = job(&workflow, "rust-tests");
     let install = steps_holding(&linux, "gcc-mingw-w64-x86-64").remove(0);
     let holding: Vec<String> = matrix_legs(&linux)
@@ -3334,11 +3335,24 @@ fn the_jobs_that_run_the_retained_surface_suite_install_the_windows_cross_compil
         installing, holding,
         "the legs of the rust-tests job that install the cross compiler are not the legs whose packages hold `-p kr-cli`"
     );
+    let rust = job(&workflow, "rust");
+    let installs = steps_holding(&rust, "gcc-mingw-w64-x86-64");
+    assert_eq!(
+        installs.len(),
+        1,
+        "the rust job has not one step that installs the Windows cross compiler"
+    );
     assert!(
-        steps_of(&job(&workflow, "rust"))
-            .iter()
-            .all(|step| !step.contains("gcc-mingw-w64-x86-64")),
-        "the rust job installs the Windows cross compiler, though no package of its list starts the suite"
+        !is_disabled(&installs[0]) && step_condition(&installs[0]).is_none(),
+        "the rust job's step that installs the Windows cross compiler is disabled or runs under a condition"
+    );
+    let installed = steps_of(&rust)
+        .iter()
+        .position(|step| *step == installs[0])
+        .expect("the install step is a step of the job");
+    assert!(
+        position_called(&rust, "A level is one surface").is_some_and(|level| installed < level),
+        "the rust job installs the Windows cross compiler after the step `A level is one surface`"
     );
 }
 
