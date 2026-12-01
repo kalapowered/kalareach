@@ -33,9 +33,10 @@
 //! mode, not the keypad, because no entry can name an application keypad form while the encoder
 //! spells none, and no keyboard state, the `modifyOtherKeys` level and the Kitty flags that change
 //! the bytes of a key. `rmkx` is supported when it resets the cursor keys after `smkx` and changes
-//! nothing else. Both are held to that from the fresh engine and from the states an application can
-//! leave behind, in which every mode has a value other than its default, so a string that sets or
-//! resets another mode is seen even when that mode stands at its default in a fresh engine.
+//! nothing else. Both are held to that from the same list of starts, the fresh engine and the
+//! states an application can leave behind, in which every mode has a value other than its default,
+//! so a string that sets or resets another mode is seen even when that mode stands at its default
+//! in a fresh engine.
 //!
 //! A name that no rule knows is reported as not examined, never as covered.
 
@@ -123,9 +124,9 @@ pub(super) fn selected_modes(description: &[StringCapability]) -> Option<Selecte
 /// Whether the mode string `name` of `description` is what the examination of the keys rests on:
 /// `smkx` sets the application cursor keys and `rmkx` resets them, and neither changes any other
 /// mode, the keypad or the keyboard protocol, whatever value those have. `smkx` is read from a fresh
-/// engine, which is what the keys are examined under, and held to the same from the states an
-/// application can leave behind; `rmkx` is held to it from both. Any other name is not a mode string,
-/// and is not held to anything here.
+/// engine, which is what the keys are examined under, and both strings are held to it from the same
+/// list of starts, the fresh engine and the states an application can leave behind. Any other name
+/// is not a mode string, and is not held to anything here.
 pub(super) fn mode_string_supported(description: &[StringCapability], name: &str) -> bool {
     match name {
         "smkx" => {
@@ -136,15 +137,20 @@ pub(super) fn mode_string_supported(description: &[StringCapability], name: &str
                     keyboard: Negotiated::Legacy,
                     others: Vec::new(),
                 })
-                && changes_only_the_cursor_keys(description, name, &chosen_states())
+                && changes_only_the_cursor_keys(description, name, &start_states())
         }
-        "rmkx" => {
-            let mut starts = vec![Vec::new()];
-            starts.extend(chosen_states());
-            changes_only_the_cursor_keys(description, name, &starts)
-        }
+        "rmkx" => changes_only_the_cursor_keys(description, name, &start_states()),
         _ => true,
     }
+}
+
+/// The states a mode string is held from, each as the bytes that bring a fresh engine to it: the
+/// fresh engine itself, where the modes stand at their defaults, and the states an application can
+/// leave behind.
+fn start_states() -> Vec<Vec<u8>> {
+    let mut starts = vec![Vec::new()];
+    starts.extend(chosen_states());
+    starts
 }
 
 /// The states an application can leave the session in before a mode string runs, each as the bytes
