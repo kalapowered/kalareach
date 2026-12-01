@@ -186,8 +186,8 @@ const COVERS: [&str; 1] = ["apps/companion/node-tests/**"];
 /// What a command that may run another test of its file says in front of it.
 const SAME_TITLES: &str =
     "may run more than this case: another test of this file has the same titles";
-const BELOW: &str = "may run more than this case: the tests of this file that stand below a suite \
-                     or test of this name run with it";
+const BELOW: &str = "may run more than this case: other tests of this file match its pattern \
+                     through a name of their own or of a suite or test above them";
 const SUBTEST: &str = "may run more than this case: it is declared inside another test, which \
                        runs with all the tests inside it";
 
@@ -300,6 +300,13 @@ fn a_command_that_selects_the_tests_below_a_name_says_so_and_a_subtest_takes_its
     let (note, _) = note_of(
         12,
         vec![case(FILE, 12, &["x y"]), case(FILE, 20, &["x", "y", "z"])],
+    );
+    assert_eq!(note.as_deref(), Some(BELOW));
+    // A test whose whole name is the own title of a test in a suite: Node matches a pattern against
+    // each test's own title too.
+    let (note, _) = note_of(
+        12,
+        vec![case(FILE, 12, &["works"]), case(FILE, 20, &["b", "works"])],
     );
     assert_eq!(note.as_deref(), Some(BELOW));
     // A test with nothing below it and no equal title has no note.
