@@ -597,13 +597,13 @@ async fn a_managed_session_with_a_typed_writer_queues_one_description_job() {
         .map(|created| ("managed", created.session.session_id))
         .collect();
     sessions.push(("echoing", echoing.session.session_id));
-    let mut client = LocalClient::connect(
-        &host.daemon().expect("the daemon's endpoint"),
-        LocalClientKind::Cli,
-        build(),
-    )
+    let mut client = within("the connection to the daemon", async {
+        LocalClient::connect(&host.daemon()?, LocalClientKind::Cli, build())
+            .await
+            .map_err(|error| format!("connect to the daemon: {error}"))
+    })
     .await
-    .expect("connect to the daemon");
+    .unwrap_or_else(|failure| panic!("{failure}"));
 
     // Up to a minute for every managed session to show a queued job, then two debounce periods,
     // then the same reading again.
