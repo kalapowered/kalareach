@@ -5291,6 +5291,8 @@ async fn apply_two_paths_while_the_owner_withdraws_the_location(
             act: Some(std::sync::Arc::new(withdraw)),
             stop: false,
             before_rename: None,
+            before_checks: None,
+            trace: None,
             after_claim: None,
             refuse_staging_record: false,
             detail: String::new(),
@@ -5303,6 +5305,8 @@ async fn apply_two_paths_while_the_owner_withdraws_the_location(
                 withdraw();
                 true
             })),
+            before_checks: None,
+            trace: None,
             after_claim: None,
             refuse_staging_record: false,
             detail: String::new(),
@@ -5528,6 +5532,8 @@ async fn a_location_withdrawn_before_a_removal_leaves_the_path_where_it_is() {
             withdraw();
             true
         })),
+        before_checks: None,
+        trace: None,
         after_claim: None,
         refuse_staging_record: false,
         detail: String::new(),
@@ -5891,6 +5897,8 @@ async fn interrupted_apply(
         act: None,
         stop: false,
         before_rename: Some(std::sync::Arc::new(|_| false)),
+        before_checks: None,
+        trace: None,
         after_claim: None,
         refuse_staging_record: false,
         detail: "the daemon stopped here".to_owned(),

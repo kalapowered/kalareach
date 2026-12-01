@@ -1011,6 +1011,8 @@ async fn authority_revoked_after_the_claim_stops_the_effect_through_the_daemon()
             after_paths: usize::MAX,
             act: None,
             before_rename: None,
+            before_checks: None,
+            trace: None,
             after_claim: Some(Arc::new(move || {
                 tokio::runtime::Handle::current().block_on(async {
                     controller
@@ -1294,6 +1296,8 @@ async fn authority_revoked_after_the_claim_stops_a_reference_move_through_the_da
             after_paths: usize::MAX,
             act: None,
             before_rename: None,
+            before_checks: None,
+            trace: None,
             after_claim: Some(Arc::new(move || {
                 tokio::runtime::Handle::current().block_on(async {
                     controller
