@@ -168,6 +168,9 @@ fn plain_tree() -> Tree {
 struct Ran {
     output: Output,
     evidence: TempDir,
+    /// The temporary directory the program ran with. It holds the evidence directory and the
+    /// program's own runner folder, so that the case removes both, whether it passes or fails.
+    _temporary: TempDir,
 }
 
 impl Ran {
@@ -197,18 +200,27 @@ impl Ran {
 
 /// Starts `run` over `tree` with `extra` after the options every start has.
 fn run_over(tree: &Tree, extra: &[&str]) -> Ran {
+    let temporary = tempfile::Builder::new()
+        .prefix("kr-conformance-temporary.")
+        .tempdir()
+        .expect("a temporary directory");
     let evidence = tempfile::Builder::new()
         .prefix("kr-conformance-evidence.")
-        .tempdir()
-        .expect("an evidence directory");
+        .tempdir_in(temporary.path())
+        .expect("an evidence directory inside the temporary directory");
     let output = Command::new(BINARY)
         .current_dir(tree.case.path())
+        .env("TMPDIR", temporary.path())
         .args(["run", "--root", "tree", "--evidence"])
         .arg(evidence.path())
         .args(extra)
         .output()
         .expect("the program runs");
-    Ran { output, evidence }
+    Ran {
+        output,
+        evidence,
+        _temporary: temporary,
+    }
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -420,10 +432,14 @@ fn a_tree_with_rust_has_rustc_and_cargo_in_its_result() {
     assert!(text("cargo").starts_with("cargo "), "{toolchain}");
 }
 
-/// The text of the program's version line, as the report records it, or `None` when it is not
-/// installed.
-fn version_of(program: &str) -> Option<String> {
-    let output = Command::new(program).arg("--version").output().ok()?;
+/// The text of the program's version line, as the report records it (it asks the program in the
+/// directory of the root that the report was made over), or `None` when it is not installed.
+fn version_of(program: &str, directory: &Path) -> Option<String> {
+    let output = Command::new(program)
+        .arg("--version")
+        .current_dir(directory)
+        .output()
+        .ok()?;
     output
         .status
         .success()
@@ -524,11 +540,14 @@ fn a_macos_part_that_holds_no_javascript_step_records_node_and_pnpm() {
         Some((part, parts)),
         directory.path(),
     );
-    let node = version_of("node");
+    let node = version_of("node", directory.path());
     assert!(node.is_some(), "node is installed where these cases run");
     assert_eq!(document.run.toolchain.node, node);
     // Where pnpm is installed the record holds its version, and where it is not, neither side does.
-    assert_eq!(document.run.toolchain.pnpm, version_of("pnpm"));
+    assert_eq!(
+        document.run.toolchain.pnpm,
+        version_of("pnpm", directory.path())
+    );
     assert_eq!(document.run.part, Some(format!("{part}/{parts}")));
 }
 
