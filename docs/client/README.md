@@ -1705,10 +1705,12 @@ that only uses relays.
 
 `ReleaseGate` is what the managed relay lease service and the pairing admission ask before they
 send a request that takes a new lease (`gated_by`). It is closed only for a skew that a verified
-copy of that origin, read by this build, found; its refusal is a `ClientError::Refused` with
-`UNSUPPORTED_CAPABILITY` and the action `Update`, and nothing leaves the host. A request that names
-a lease the host holds, a revocation and the payer sign-in are never gated. A missing, unverified,
-older or other-build copy leaves the gate open. The pairing admission is gated twice. The cache
+copy of that origin, read by this build, found. The lease service's refusal is a
+`ClientError::Refused` with `UNSUPPORTED_CAPABILITY` and the action `Update`; the admission
+request's is the outcome `Asked::Withheld`, which the cache keeps as a request that failed. Nothing
+leaves the host in either case. A request that names a lease the host holds, a revocation and the
+payer sign-in are never gated. A missing, unverified, older or other-build copy leaves the gate
+open. The pairing admission is gated twice. The cache
 (`PairingAdmissions::gated_by`) makes no ask for the service's relay while the gate is closed and
 reports a lost dial as `release_skew`; the request (`ManagedPairingAdmission::gated_by`) checks the
 gate again before it is sent. `check_release` asks the same question of a release: whether the

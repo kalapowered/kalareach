@@ -389,12 +389,16 @@ module:
   choice is kept in `pairing-origin`.
 - The host its commands go to is kept in `command-host`, written whole and renamed into place, and a
   choice that could not be kept is not made.
+- The last release matrix this computer accepted from the managed service is kept in
+  `release-matrix`, and it is read again at start, when a pairing attempt starts, when the
+  application comes to the front and when the phone unlocks, whenever the kept copy is six hours old
+  or older.
 - A phone that iOS started before its first unlock cannot open its records. The commands say the
   device is locked, and the records open at the unlock, or when the application comes to the front,
   without another start.
-- On iOS the `pairing`, `pairing-budget` and `recovery` directories are kept out of the device's
-  backup. Their keys stay on this phone, so a restore onto another phone leaves no records there,
-  and the person pairs again.
+- On iOS the `pairing`, `pairing-budget`, `recovery` and `release-matrix` directories are kept out
+  of the device's backup. The keys of the first three stay on this phone, so a restore onto another
+  phone leaves no records there, and the person pairs again; the matrix copy is read again.
 
 ## Where a phone's commands go
 
@@ -1231,7 +1235,8 @@ service changes it where it is made:
   (`src-tauri/src/revocation.rs`), which make their clients at the sync service's origin; the feed
   also publishes;
 - the pairing admission (`src-tauri/src/device/mod.rs`), a `ManagedPairingAdmission` over the
-  managed service's origin, and the pairing room: `Parts::platform` makes its `RoomConnector` in
+  managed service's origin that the release matrix gates (a build that no tier of the accepted copy
+  lists sends it no request), and the pairing room: `Parts::platform` makes its `RoomConnector` in
   the same file, and `kr-client` opens the sockets at the attempt's origin, which for a typed code
   is the one this computer is set to use (by default `DEFAULT_RENDEZVOUS_ORIGIN`) and for a
   scanned or pasted code the one the code names;
