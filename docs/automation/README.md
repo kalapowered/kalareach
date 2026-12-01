@@ -456,8 +456,9 @@ the unit it derives them for. Nothing a caller sends names any of them.
   continues the workflows of the owner's that sit in its chain, under their own grants. The runs
   that start execute once the re-arm has committed. A daemon that stops between the two finds them
   running in the journal and takes them up when it starts. A descendant of a run from the previous
-  generation that arrives afterwards carries that earlier generation and is refused as late, and a
-  replay of a continued trigger is a duplicate.
+  generation that arrives afterwards carries that earlier generation and is refused as late. It is
+  refused before any rate or limit is read, so it spends no allowance and cannot pause its workflow
+  by breaching one. A replay of a continued trigger is a duplicate.
 * **A repeat of a re-arm.** The generation the request names is what tells a repeat from a second
   re-arm. The request that moves a chain from generation 0 to generation 1 is answered with
   generation 1. Sent again, because its reply was lost, it finds the chain on generation 1, is
