@@ -309,8 +309,10 @@ The read is bounded, and it changes nothing of the host until the release is who
 - Each answer to a request for metadata is at most 64 KiB. A connection is given ten seconds to
   open, a channel may be silent for thirty, the metadata has two minutes in all, and one release
   has forty-five minutes and at most 2 GiB, whatever the channel signs. The request goes through
-  the proxy `network.proxy_url` names, and through none otherwise; a redirect is not followed. A
-  proxy that asks for a login is said to, whether it answers the request or refuses the tunnel
+  the proxy `network.proxy_url` names or, when `network.platform_proxy` is true and
+  `network.proxy_url` names none, through the proxy this machine's own settings name, and through
+  none otherwise; a setting this host cannot follow ends the command before any request is made, as
+  it does for `kr host network`; a redirect is not followed. A proxy that asks for a login is said to, whether it answers the request or refuses the tunnel
   that an `https` channel needs, and the command names `--archive`: the login lives in the control
   daemon's store, and an update outside the daemon cannot give it. Where such an answer ends the
   read, that is a refusal, and it exits 1 for an automatic run as well. An answer with status 407

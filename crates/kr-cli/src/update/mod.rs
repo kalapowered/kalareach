@@ -67,6 +67,7 @@ use std::path::PathBuf;
 use kr_client::shown;
 use kr_client::shown::Said as _;
 use kr_client::shown::Shown;
+use kr_controller::service::net::platform_proxy::PlatformSettings;
 use kr_ipc::install::{InstallError, Store};
 use kr_protocol::ids::EnvironmentId;
 use kr_protocol::update::ReleaseName;
@@ -1324,14 +1325,17 @@ pub async fn update(
     archive: Option<&std::path::Path>,
     check: bool,
     mode: Mode,
+    settings: &dyn PlatformSettings,
 ) -> Result<Updated> {
     let (store, source) = this_release_store()?;
     if mode == Mode::Explicit {
-        return run(&store, source, paths, archive, check, mode).await;
+        return run(&store, source, paths, archive, check, mode, settings).await;
     }
     let current = source.clone();
     let ran = match automatic::gate(paths, &store) {
-        Ok(automatic::Gate::Open) => run(&store, source, paths, archive, check, mode).await,
+        Ok(automatic::Gate::Open) => {
+            run(&store, source, paths, archive, check, mode, settings).await
+        }
         Ok(automatic::Gate::Closed(why)) => Ok(Updated::skipped(source, why)),
         Err(error) => Err(error),
     };
@@ -1349,11 +1353,12 @@ async fn run(
     archive: Option<&std::path::Path>,
     check: bool,
     mode: Mode,
+    settings: &dyn PlatformSettings,
 ) -> Result<Updated> {
     // Without an archive, the release comes from the channel the configuration document names.
     let channel = match archive {
         Some(_) => None,
-        None => Some(channel::named(paths)?),
+        None => Some(channel::named(paths, settings)?),
     };
     let update_lock = store
         .try_lock_update()

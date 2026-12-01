@@ -1520,6 +1520,7 @@ async fn run(cli: Cli) -> Result<Completion> {
                         update.archive.as_deref(),
                         update.check,
                         mode,
+                        &kr_controller::service::net::platform_proxy::System,
                     )
                     .await?;
                     if cli.json {

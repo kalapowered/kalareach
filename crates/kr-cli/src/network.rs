@@ -245,7 +245,10 @@ fn proxy_of(
 /// name when it asks for them, which are read only then. A setting this build cannot follow ends the
 /// command with its reason before any request is made, because a request sent around the proxy
 /// it names would reach the service from a place the owner closed.
-fn followed_proxy(settings: &dyn PlatformSettings, loaded: &Loaded) -> Result<Option<ProxyUrl>> {
+pub(crate) fn followed_proxy(
+    settings: &dyn PlatformSettings,
+    loaded: &Loaded,
+) -> Result<Option<ProxyUrl>> {
     let Some(document) = loaded.document.as_ref() else {
         return Ok(None);
     };
