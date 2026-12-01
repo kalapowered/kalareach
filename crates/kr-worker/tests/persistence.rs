@@ -4220,6 +4220,7 @@ async fn a_full_journal_fences_a_rich_mutation_while_raw_input_keeps_flowing() {
                 wait_ms: Nullable::null(),
             },
             now(),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("the agent asks while the store is working");
 

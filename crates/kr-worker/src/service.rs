@@ -419,6 +419,8 @@ pub struct WorkerService {
     clock: Arc<dyn ContinuousClock>,
     /// The machine's own continuous clock, which is the one a forwarded deadline arrives on.
     shared_clock: Arc<dyn kr_ipc::clock::SharedClock>,
+    /// The host's order counter, which a record is stamped from before it is made.
+    order_clock: crate::production::OrderClock,
     /// The session's time contract, which reads UTC through the host's clock floor.
     time: Arc<crate::action::time::TimeContract>,
     /// The action windows of every connection this worker serves.
@@ -1476,6 +1478,7 @@ impl WorkerService {
         // accepted and the fence the writer applies before it is written have to be reading the
         // same clock for the second to be a continuation of the first.
         let shared_clock = runtime.shared_clock();
+        let order_clock = crate::production::OrderClock::new(Arc::clone(&shared_clock), boot_epoch);
         let time = Arc::clone(runtime.session().time());
         let gate = Arc::new(crate::local_gate::LocalGate::open(
             Arc::clone(&shared_clock),
@@ -1528,6 +1531,7 @@ impl WorkerService {
             windows: ActionWindowIssuer::with_default_validity(Arc::clone(&clock)),
             clock,
             shared_clock,
+            order_clock,
             time,
             controller_public_key: binding.controller_public_key,
             gate,
@@ -12639,6 +12643,13 @@ impl WorkerService {
         }
     }
 
+    /// Returns the clocks a new question is made at, and where in the order of this boot it is
+    /// made.
+    fn question_reading(&self) -> (crate::questions::Now, crate::production::OrderStamp) {
+        let now = self.question_clock();
+        (now, self.order_clock.stamp())
+    }
+
     /// Returns the attachment a `session.detach` is about.
     ///
     /// A request that names nothing presents the capability the line it runs from was given. That
@@ -13209,9 +13220,8 @@ impl WorkerService {
             Method::QuestionCreate => {
                 let params: kr_protocol::question::QuestionCreateParams = parse(params)?;
                 let source = Self::bound_source(state)?;
-                let (result, _) = self
-                    .questions
-                    .create(&source, &params, self.question_clock())?;
+                let (now, stamp) = self.question_reading();
+                let (result, _) = self.questions.create(&source, &params, now, stamp)?;
                 Ok((encode(&result)?, AfterEffect::None))
             }
             Method::QuestionCancelOwn => {

@@ -404,6 +404,7 @@ fn ask(host: &Host, request: &str) -> Question {
                 wait_ms: Nullable::null(),
             },
             now(),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("the agent asks");
     asked.question

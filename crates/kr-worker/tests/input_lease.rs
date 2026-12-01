@@ -4866,6 +4866,7 @@ async fn an_answer_to_a_question_is_never_inserted_into_the_terminal() {
                 wait_ms: Nullable::null(),
             },
             now(),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("the agent asks");
 
@@ -5667,6 +5668,7 @@ async fn stall(rig: &mut Rig, stalled: Stalled) -> Standing {
                         wait_ms: Nullable::null(),
                     },
                     now,
+                    kr_worker::testing::order_stamp(0),
                 );
             });
             let asking = tokio::spawn(async move {

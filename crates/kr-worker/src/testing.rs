@@ -556,6 +556,25 @@ impl Stall {
     }
 }
 
+/// The boot epoch of the clock [`order_stamp`] reads, which a test compares a stored stamp with.
+#[cfg(feature = "testing")]
+pub const ORDER_STAMP_BOOT_EPOCH: u64 = 0x0102_0304_0506_0708;
+
+/// A stamp of the order counter at `reading_ms` milliseconds into the boot
+/// [`ORDER_STAMP_BOOT_EPOCH`] names, made as the worker makes one: by reading a clock that stands
+/// there. This is the one way a test makes the stamp a question is created with.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn order_stamp(reading_ms: u64) -> crate::production::OrderStamp {
+    let clock = kr_ipc::clock::ManualSharedClock::new();
+    clock.advance(std::time::Duration::from_millis(reading_ms));
+    crate::production::OrderClock::new(
+        std::sync::Arc::new(clock),
+        kr_protocol::ids::BootEpoch::new(ORDER_STAMP_BOOT_EPOCH),
+    )
+    .stamp()
+}
+
 /// Where this crate's own unit tests hold an opener of a store inside the guarded add of the two
 /// evidence columns, and what the opener says on its way. It exists only in the crate's test
 /// build, so no shipped program and no program of another crate holds it.

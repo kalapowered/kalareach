@@ -1781,7 +1781,7 @@ fn asked_with_token(
     let (created, _) = host
         .service
         .questions()
-        .create(&source, &params, now)
+        .create(&source, &params, now, kr_worker::testing::order_stamp(0))
         .expect("the agent asks");
     (created.question, created.caller_token)
 }

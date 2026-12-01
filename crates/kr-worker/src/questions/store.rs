@@ -39,6 +39,7 @@ use kr_protocol::question::{
 use kr_protocol::scalars::{Nullable, TimestampMs, Uuid};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use crate::production::OrderStamp;
 use crate::questions::binding::{AgentBinding, AgentBindings, VerifiedSource};
 use crate::questions::error::{QuestionError, Result, unknown};
 use crate::questions::token;
@@ -323,7 +324,9 @@ impl Store {
         choices: &[QuestionChoice],
         expiry_ms: u64,
         now: Now,
+        stamp: OrderStamp,
     ) -> Result<Created> {
+        let _unwritten = stamp.columns();
         let key = source.key();
         let digest = payload_digest(params, choices);
         if let Some(existing) = self.by_request(&key, &params.request_id)? {
@@ -1354,6 +1357,7 @@ mod tests {
                 &choices,
                 60_000,
                 now(at),
+                crate::testing::order_stamp(0),
             )
             .expect("creates")
     }
@@ -1393,6 +1397,7 @@ mod tests {
                 &choices,
                 60_000,
                 now(2_000),
+                crate::testing::order_stamp(0),
             )
             .expect_err("conflict");
         assert_eq!(error.code(), kr_protocol::error::ErrorCode::IdConflict);
@@ -1488,6 +1493,7 @@ mod tests {
                 &choices,
                 60_000,
                 now(1_000),
+                crate::testing::order_stamp(0),
             )
             .expect("creates");
         // The deadline is an hour away and the process never existed, so what expires the question

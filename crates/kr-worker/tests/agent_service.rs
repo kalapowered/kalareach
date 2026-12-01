@@ -6421,6 +6421,7 @@ async fn a_yes_to_a_question_leaves_the_connectors_approval_to_its_own_path() {
                 wait_ms: Nullable::null(),
             },
             now,
+            kr_worker::testing::order_stamp(0),
         )
         .expect("a verified source asks");
 
@@ -6598,6 +6599,7 @@ async fn an_answer_is_not_inserted_into_the_thread_the_agent_selected_after_aski
                 wait_ms: Nullable::null(),
             },
             now,
+            kr_worker::testing::order_stamp(0),
         )
         .expect("a verified source asks");
     assert_eq!(

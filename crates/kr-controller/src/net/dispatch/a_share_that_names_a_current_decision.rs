@@ -2465,7 +2465,7 @@ impl Served {
         };
         self.service
             .questions()
-            .create(&source, &params, now())
+            .create(&source, &params, now(), kr_worker::testing::order_stamp(0))
             .expect("the question is asked")
             .0
             .question

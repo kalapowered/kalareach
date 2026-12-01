@@ -42,6 +42,8 @@ pub use crate::questions::binding::{
 pub use crate::questions::error::{QuestionError, Result, SETUP_INSTRUCTION};
 pub use crate::questions::store::Now;
 
+use crate::production::OrderStamp;
+
 use crate::questions::store::{Resolved, Store};
 
 /// What one resolution of a question left behind, as this worker keeps it.
@@ -156,6 +158,7 @@ impl Questions {
         source: &VerifiedSource,
         params: &QuestionCreateParams,
         now: Now,
+        stamp: OrderStamp,
     ) -> Result<(QuestionCreateResult, Vec<QuestionEvent>)> {
         check_text(params)?;
         let choices = build_choices(params.kind, &params.choices)?;
@@ -182,6 +185,7 @@ impl Questions {
             &choices,
             expiry,
             now,
+            stamp,
         )?;
         if !created.deduplicated {
             events.push(QuestionEvent {
@@ -653,13 +657,23 @@ mod tests {
     fn a_created_question_emits_one_event_and_a_duplicate_emits_none() {
         let questions = questions();
         let (first, events) = questions
-            .create(&source(), &select_params(), now(1_000))
+            .create(
+                &source(),
+                &select_params(),
+                now(1_000),
+                crate::testing::order_stamp(0),
+            )
             .expect("created");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, QuestionEventKind::Created);
         assert_eq!(events[0].pending_since_ms, TimestampMs::new(1_000));
         let (second, events) = questions
-            .create(&source(), &select_params(), now(2_000))
+            .create(
+                &source(),
+                &select_params(),
+                now(2_000),
+                crate::testing::order_stamp(0),
+            )
             .expect("deduplicated");
         assert!(events.is_empty());
         assert!(second.deduplicated);
@@ -670,7 +684,12 @@ mod tests {
     fn a_select_always_offers_the_free_text_option() {
         let questions = questions();
         let (created, _) = questions
-            .create(&source(), &select_params(), now(1_000))
+            .create(
+                &source(),
+                &select_params(),
+                now(1_000),
+                crate::testing::order_stamp(0),
+            )
             .expect("created");
         let identifiers: Vec<&str> = created
             .question
@@ -692,7 +711,12 @@ mod tests {
     fn a_free_text_answer_reaches_the_source_as_free_text() {
         let questions = questions();
         let (created, _) = questions
-            .create(&source(), &select_params(), now(1_000))
+            .create(
+                &source(),
+                &select_params(),
+                now(1_000),
+                crate::testing::order_stamp(0),
+            )
             .expect("created");
         let (answered, events) = questions
             .answer(
@@ -738,7 +762,12 @@ mod tests {
     fn an_answer_for_the_wrong_form_is_refused_before_anything_changes() {
         let questions = questions();
         let (created, _) = questions
-            .create(&source(), &select_params(), now(1_000))
+            .create(
+                &source(),
+                &select_params(),
+                now(1_000),
+                crate::testing::order_stamp(0),
+            )
             .expect("created");
         let error = questions
             .answer(
@@ -780,7 +809,12 @@ mod tests {
             connection_id: ConnectionId::new(Uuid::from_bytes([9; 16])),
         };
         questions
-            .create(&gone, &select_params(), now(1_000))
+            .create(
+                &gone,
+                &select_params(),
+                now(1_000),
+                crate::testing::order_stamp(0),
+            )
             .expect("created");
         // A read for a question that does not exist. It expires what is due on its way in and then
         // fails, and the transition it made has to survive that failure.
@@ -813,7 +847,12 @@ mod tests {
     fn every_transition_reaches_the_feed_in_order() {
         let questions = questions();
         let (created, _) = questions
-            .create(&source(), &select_params(), now(1_000))
+            .create(
+                &source(),
+                &select_params(),
+                now(1_000),
+                crate::testing::order_stamp(0),
+            )
             .expect("created");
         questions
             .answer(
@@ -857,7 +896,12 @@ mod tests {
     async fn a_wait_ends_when_a_question_is_answered() {
         let questions = std::sync::Arc::new(questions());
         let (created, _) = questions
-            .create(&source(), &select_params(), now(1_000))
+            .create(
+                &source(),
+                &select_params(),
+                now(1_000),
+                crate::testing::order_stamp(0),
+            )
             .expect("created");
         let waiting = std::sync::Arc::clone(&questions);
         let waiter = tokio::spawn(async move {

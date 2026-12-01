@@ -60,7 +60,12 @@ fn the_originating_agent_is_told_the_answering_device_the_actor_and_the_revision
     let source = source();
 
     let (created, _) = questions
-        .create(&source, &create(session_id), now(1_000))
+        .create(
+            &source,
+            &create(session_id),
+            now(1_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("the agent asks");
     let caller_token: CallerToken = created.caller_token;
     let question_id = created.question.question_id;
@@ -133,7 +138,12 @@ fn an_answer_to_a_revision_that_is_no_longer_current_is_refused() {
         Questions::open(None, session_id, SessionEpoch::V1).expect("the question ledger opens");
     let source = source();
     let (created, _) = questions
-        .create(&source, &create(session_id), now(1_000))
+        .create(
+            &source,
+            &create(session_id),
+            now(1_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("the agent asks");
     let question_id = created.question.question_id;
 
@@ -222,7 +232,12 @@ fn a_pending_question_takes_an_answer_or_a_cancellation_only_for_its_own_revisio
     };
 
     let (created, _) = questions
-        .create(&source, &create(session_id), now(1_000))
+        .create(
+            &source,
+            &create(session_id),
+            now(1_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("the agent asks");
     let question_id = created.question.question_id;
     let shown = created.question.revision;
@@ -250,7 +265,12 @@ fn a_pending_question_takes_an_answer_or_a_cancellation_only_for_its_own_revisio
         let questions =
             Questions::open(None, session_id, SessionEpoch::V1).expect("the question ledger opens");
         let (expiring, _) = questions
-            .create(&source, &create(session_id), now(3_000))
+            .create(
+                &source,
+                &create(session_id),
+                now(3_000),
+                kr_worker::testing::order_stamp(0),
+            )
             .expect("the agent asks");
         let question_id = expiring.question.question_id;
         let expected_revision = expiring.question.revision;
@@ -300,7 +320,12 @@ fn a_caller_token_works_only_for_the_helper_it_was_issued_to() {
         Questions::open(None, session_id, SessionEpoch::V1).expect("the question ledger opens");
     let asker = source();
     let (created, _) = questions
-        .create(&asker, &create(session_id), now(1_000))
+        .create(
+            &asker,
+            &create(session_id),
+            now(1_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("the agent asks");
     let question_id = created.question.question_id;
     let token: CallerToken = created.caller_token;
@@ -337,7 +362,12 @@ fn a_caller_token_works_only_for_the_helper_it_was_issued_to() {
     let mut second = create(session_id);
     second.request_id = "push-after-review".to_owned();
     let (another, _) = questions
-        .create(&asker, &second, now(1_300))
+        .create(
+            &asker,
+            &second,
+            now(1_300),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("the agent asks again");
     assert!(matches!(
         questions.cancel_own(&asker, &cancel(&another.caller_token), now(1_400)),

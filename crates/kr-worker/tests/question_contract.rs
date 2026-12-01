@@ -131,7 +131,12 @@ fn the_caller_token_is_in_no_event_record_or_log_and_ends_with_the_workers_key()
         .expect("the ledger opens");
     let params = ask("push-anyway", QuestionKind::Confirm);
     let (created, _) = questions
-        .create(&source(1), &params, now(1_000))
+        .create(
+            &source(1),
+            &params,
+            now(1_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("the agent asks");
     let token = created.caller_token.as_slice().to_vec();
     let question_id = created.question.question_id;
@@ -235,7 +240,14 @@ fn the_caller_token_is_in_no_event_record_or_log_and_ends_with_the_workers_key()
         .expect_err("the token ended with the ledger that issued it");
     assert_eq!(refused.code(), ErrorCode::PermissionDenied);
     assert!(
-        restarted.create(&source(1), &params, now(3_000)).is_err(),
+        restarted
+            .create(
+                &source(1),
+                &params,
+                now(3_000),
+                kr_worker::testing::order_stamp(0)
+            )
+            .is_err(),
         "an exact retry cannot recover the token from the journal"
     );
     for bytes in journal_bytes(&journal) {
@@ -250,13 +262,19 @@ fn the_caller_token_is_in_no_event_record_or_log_and_ends_with_the_workers_key()
 fn waiting_and_cancelling_need_the_token_and_the_application_that_asked() {
     let questions = Questions::open(None, session(), SessionEpoch::V1).expect("the ledger opens");
     let (first, _) = questions
-        .create(&source(1), &ask("first", QuestionKind::Confirm), now(1_000))
+        .create(
+            &source(1),
+            &ask("first", QuestionKind::Confirm),
+            now(1_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("the agent asks");
     let (second, _) = questions
         .create(
             &source(1),
             &ask("second", QuestionKind::Confirm),
             now(1_000),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("and asks again");
     let question_id = first.question.question_id;
@@ -339,6 +357,7 @@ fn waiting_and_cancelling_need_the_token_and_the_application_that_asked() {
             &source(1),
             &ask("second", QuestionKind::Confirm),
             now(1_400),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("an exact retry");
     assert!(again.deduplicated);
@@ -350,7 +369,12 @@ fn waiting_and_cancelling_need_the_token_and_the_application_that_asked() {
     let mut changed = ask("second", QuestionKind::Confirm);
     changed.question = "Push the branch and the tags anyway?".to_owned();
     let conflict = questions
-        .create(&source(1), &changed, now(1_500))
+        .create(
+            &source(1),
+            &changed,
+            now(1_500),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect_err("a changed payload");
     assert_eq!(conflict.code(), ErrorCode::IdConflict);
 }
@@ -372,6 +396,7 @@ fn a_transition_persists_the_first_answer_wins_and_cancellation_and_expiry_stay_
             &source(1),
             &ask("answer-me", QuestionKind::Confirm),
             now(1_000),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("asks");
     let (cancelled, _) = questions
@@ -379,18 +404,25 @@ fn a_transition_persists_the_first_answer_wins_and_cancellation_and_expiry_stay_
             &source(1),
             &ask("cancel-me", QuestionKind::Confirm),
             now(1_000),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("asks");
     let mut short = ask("let-me-expire", QuestionKind::Confirm);
     short.requested_expiry_ms = Nullable::some(DurationMs::new(60_000));
     let (expiring, _) = questions
-        .create(&source(1), &short, now(1_000))
+        .create(
+            &source(1),
+            &short,
+            now(1_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("asks");
     let (untouched, _) = questions
         .create(
             &source(1),
             &ask("leave-me", QuestionKind::Confirm),
             now(1_000),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("asks");
 
@@ -538,6 +570,7 @@ fn a_question_is_the_applications_for_a_day_and_a_later_execution_inherits_nothi
             &source(1),
             &ask("push-anyway", QuestionKind::Confirm),
             now(1_000),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("asks");
     assert_eq!(
@@ -548,7 +581,12 @@ fn a_question_is_the_applications_for_a_day_and_a_later_execution_inherits_nothi
     let mut greedy = ask("keep-it-open", QuestionKind::Confirm);
     greedy.requested_expiry_ms = Nullable::some(DurationMs::new(MAX_EXPIRY.get() * 7));
     let (capped, _) = questions
-        .create(&source(1), &greedy, now(1_000))
+        .create(
+            &source(1),
+            &greedy,
+            now(1_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("asks");
     assert_eq!(
         capped.question.expires_at_ms.get() - capped.question.created_at_ms.get(),
@@ -590,6 +628,7 @@ fn a_question_is_the_applications_for_a_day_and_a_later_execution_inherits_nothi
             &later_execution(),
             &ask("push-anyway", QuestionKind::Confirm),
             now(1_600),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("a later execution asks under the old request identifier");
     assert!(!fresh.deduplicated);
@@ -619,6 +658,7 @@ fn a_question_ends_when_the_application_that_asked_it_exits() {
             &application,
             &ask("while-you-run", QuestionKind::Confirm),
             now(1_000),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("asks");
     assert!(
@@ -643,13 +683,19 @@ fn a_question_ends_when_the_application_that_asked_it_exits() {
 fn a_question_identifier_alone_retrieves_no_answer() {
     let questions = Questions::open(None, session(), SessionEpoch::V1).expect("the ledger opens");
     let (asked, _) = questions
-        .create(&source(1), &ask("mine", QuestionKind::Confirm), now(1_000))
+        .create(
+            &source(1),
+            &ask("mine", QuestionKind::Confirm),
+            now(1_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("asks");
     let (other, _) = questions
         .create(
             &source(1),
             &ask("theirs", QuestionKind::Confirm),
             now(1_000),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("asks");
     let question_id = asked.question.question_id;
@@ -700,6 +746,7 @@ fn a_yes_resolves_the_question_and_raises_no_approval() {
             &source(1),
             &ask("delete-branch", QuestionKind::Confirm),
             now(1_000),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("asks");
     let before = questions.events_since(0, 64).expect("the feed").len();

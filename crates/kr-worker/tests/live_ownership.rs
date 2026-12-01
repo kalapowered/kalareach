@@ -469,7 +469,12 @@ fn ask(host: &Host) -> (QuestionId, CallerToken) {
     let (asked, _) = host
         .service
         .questions()
-        .create(&asker(), &asking(host.session_id), now())
+        .create(
+            &asker(),
+            &asking(host.session_id),
+            now(),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("the agent asks");
     assert_eq!(asked.question.state, QuestionState::Pending);
     (asked.question.question_id, asked.caller_token)
@@ -969,7 +974,12 @@ fn the_worker_half_of_the_death_test() {
     let questions = Questions::open(Some(path.as_path()), session_id, SessionEpoch::V1)
         .expect("the question ledger opens");
     questions
-        .create(&asker(), &asking(session_id), now())
+        .create(
+            &asker(),
+            &asking(session_id),
+            now(),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("the agent asks");
     let mut out = std::io::stdout();
     writeln!(out, "{HOLDING}").expect("says so");

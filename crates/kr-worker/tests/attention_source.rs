@@ -396,6 +396,7 @@ fn ask(host: &Host, request: &str, question: &str) -> kr_protocol::question::Que
                 wait_ms: Nullable::null(),
             },
             now(),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("a verified source creates a question")
         .0

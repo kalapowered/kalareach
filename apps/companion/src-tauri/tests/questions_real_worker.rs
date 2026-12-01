@@ -184,6 +184,7 @@ fn ask(worker: &Worker, request: &str, asked_at_ms: u64, expiry_ms: u64) -> Ques
                 wait_ms: Nullable::null(),
             },
             now(asked_at_ms),
+            kr_worker::testing::order_stamp(0),
         )
         .expect("the agent asks");
     created.question.question_id

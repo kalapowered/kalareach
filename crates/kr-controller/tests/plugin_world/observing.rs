@@ -1149,6 +1149,7 @@ impl Observing {
                     wait_ms: Nullable::null(),
                 },
                 now(),
+                kr_worker::testing::order_stamp(0),
             )
             .expect("the agent asks");
         assert_eq!(

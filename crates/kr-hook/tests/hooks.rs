@@ -375,10 +375,20 @@ async fn kr_req_11_62_a_thread_switch_the_hooks_report_invalidates_the_questions
         .binding_revision;
 
     let (old, _) = questions
-        .create(&helper, &ask("asked-in-the-first-thread"), now(1_000))
+        .create(
+            &helper,
+            &ask("asked-in-the-first-thread"),
+            now(1_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("asked");
     let (unplaced, _) = questions
-        .create(&helper, &ask("never-placed"), now(1_000))
+        .create(
+            &helper,
+            &ask("never-placed"),
+            now(1_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("asked");
     assert!(
         old.question
@@ -434,7 +444,12 @@ async fn kr_req_11_62_a_thread_switch_the_hooks_report_invalidates_the_questions
     assert_eq!(outcome.stdout, b"{}\n");
 
     let (new, _) = questions
-        .create(&helper, &ask("asked-in-the-second-thread"), now(2_000))
+        .create(
+            &helper,
+            &ask("asked-in-the-second-thread"),
+            now(2_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("asked");
     hook(
         &mut launch,
@@ -497,7 +512,12 @@ async fn kr_req_11_62_a_thread_switch_the_hooks_report_invalidates_the_questions
     // when it was asked, which has been left, so it is invalidated, although the second thread is
     // selected again.
     let (late, _) = questions
-        .create(&helper, &ask("reported-late"), now(3_000))
+        .create(
+            &helper,
+            &ask("reported-late"),
+            now(3_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("asked");
     hook(&mut launch, &session_start(FIRST_THREAD, "resume")).await;
     let (back, _) = hook(&mut launch, &session_start(SECOND_THREAD, "resume")).await;
@@ -517,10 +537,20 @@ async fn kr_req_11_62_a_thread_switch_the_hooks_report_invalidates_the_questions
     // report naming the thread it was first asked in, arriving first and swept at once, binds it
     // to nothing, and a switch leaves it open.
     let (retried, _) = questions
-        .create(&helper, &ask("retried"), now(4_000))
+        .create(
+            &helper,
+            &ask("retried"),
+            now(4_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("asked");
     let (again, _) = questions
-        .create(&helper, &ask("retried"), now(4_001))
+        .create(
+            &helper,
+            &ask("retried"),
+            now(4_001),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("the exact retry");
     assert!(
         again.deduplicated,
@@ -533,7 +563,12 @@ async fn kr_req_11_62_a_thread_switch_the_hooks_report_invalidates_the_questions
     // does not name the thread it was asked in, so it binds nothing either.
     hook(&mut launch, &session_start(FIRST_THREAD, "resume")).await;
     let (elsewhere, _) = questions
-        .create(&helper, &ask("reported-from-elsewhere"), now(4_050))
+        .create(
+            &helper,
+            &ask("reported-from-elsewhere"),
+            now(4_050),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("asked");
     hook(
         &mut launch,
@@ -549,7 +584,12 @@ async fn kr_req_11_62_a_thread_switch_the_hooks_report_invalidates_the_questions
     // Bound in the second thread: a compaction goes on in that thread and leaves the question
     // open, and a resume of the same thread is a new selection, which invalidates it.
     let (compacted, _) = questions
-        .create(&helper, &ask("across-a-compaction"), now(5_000))
+        .create(
+            &helper,
+            &ask("across-a-compaction"),
+            now(5_000),
+            kr_worker::testing::order_stamp(0),
+        )
         .expect("asked");
     hook(&mut launch, &asked(SECOND_THREAD, "across-a-compaction")).await;
     let (continued, _) = hook(&mut launch, &session_start(SECOND_THREAD, "compact")).await;

@@ -1680,6 +1680,7 @@ fn ask_a_question_at(
                 wait_ms: Nullable::null(),
             },
             now,
+            kr_worker::testing::order_stamp(0),
         )
         .expect("a verified source creates a question");
 }

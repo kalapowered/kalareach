@@ -3063,6 +3063,7 @@ fn ask_in_the_journal(journal: &Path, session_id: SessionId) -> String {
                 utc_ms: kr_ipc::now_ms(),
                 boot_ms: kr_ipc::clock::boot_elapsed_ms(),
             },
+            kr_worker::testing::order_stamp(0),
         )
         .expect("the question is created");
     params.question

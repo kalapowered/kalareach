@@ -518,6 +518,7 @@ async fn a_question_whose_expiry_write_fails_beside_one_that_stays_open_keeps_th
                     utc_ms: kr_ipc::now_ms(),
                     boot_ms: clock.boot_elapsed_ms(),
                 },
+                kr_worker::testing::order_stamp(0),
             )
             .expect("a verified source asks");
     };

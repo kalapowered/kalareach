@@ -915,7 +915,12 @@ impl Wired {
         };
         self.service
             .questions()
-            .create(&source, &params, asked_at)
+            .create(
+                &source,
+                &params,
+                asked_at,
+                kr_worker::testing::order_stamp(0),
+            )
             .expect("the question is asked")
             .0
             .question
