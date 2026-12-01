@@ -63,14 +63,16 @@ earlier run can be read as this run's.
 On Linux, the `typescript` group includes a set-up step, after the unit steps, that installs the
 system packages of the end-to-end browsers. The step runs `scripts/apt-install.sh`, which runs
 `apt-get` through `sudo`, so a run of `scripts/run-conformance.sh` on your own machine does the
-same. With a `sudo` that asks for nothing, the step installs packages on that machine. With no
-`sudo` or no `apt-get` (a machine with another package tool has none), it tries again until its
-deadline of 1,800 seconds and then fails, and a `sudo` that asks for a password where there is no
-terminal takes the same path. From a terminal, the plan gives the step neither a `timeout` nor a
-budget, so the report sets no deadline for it, and the step runs in the report's own process group.
-A `sudo` password prompt therefore appears on your terminal and waits for your answer, unless the
-`passwd_timeout` setting of `sudoers` ends it. To keep the step from running, name the other groups
-with `--group` and leave out `typescript`.
+same. With a `sudo` that asks for nothing, the step installs packages on that machine. No `sudo`
+of the script asks for a password: each takes `-n` and refuses where it would ask. A `sudo` that
+wants a password, or a program of the call that is not installed (`sudo`, `timeout`, `env` or
+`apt-get`: a machine with another package tool has no `apt-get`), ends the script at once with
+status 3 and words that say why, and the step fails, since another attempt would meet the same
+refusal. When a call that reaches the network is cut or fails, as a slow mirror makes it, the script
+tries again until its deadline of 1,800 seconds and then fails. From a terminal, the plan gives the
+step neither a `timeout` nor a budget, so the report sets no deadline for it, and the step runs in
+the report's own process group. No password prompt appears on your terminal. To keep the step from
+running, name the other groups with `--group` and leave out `typescript`.
 
 The exit status is 0 when the run passed, 1 when it ran and did not, and 2 when it was refused
 before running anything. A plan file that is missing or refused, and a `--plan` with no path, are

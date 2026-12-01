@@ -546,12 +546,13 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
         Compatible {
             at: "InsertionBegin.at_submission",
             reason: "A member that is absent from the wire unless the claim is made for the \
-                 submission of a prompt, which only a worker of this build makes. A worker of the \
-                 retained level never writes it, so this build's daemon reads that level's claim \
-                 as the claim of an offer, which is what that worker made, and this build writes \
-                 the claim of an offer without the member, byte for byte what that level reads. \
-                 The retained level's daemon does not retain this build's level, so it refuses a \
-                 worker of this build at the hello and never reads a claim that carries it.",
+                 submission of a prompt, which no worker of the retained level makes. A worker of \
+                 the retained level never writes it, so this build's daemon reads that level's \
+                 claim as the claim of an offer, which is what that worker made, and this build \
+                 writes the claim of an offer without the member, byte for byte what that level \
+                 reads. The retained level's daemon does not retain this build's level, so it \
+                 refuses a worker of this build at the hello and never reads a claim that \
+                 carries it.",
         },
         Compatible {
             at: "SessionReadResult.held",

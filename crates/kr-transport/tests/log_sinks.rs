@@ -139,8 +139,8 @@ fn approved() -> Vec<(&'static str, String, usize)> {
         // the case to read: it stands inside the module's `#[cfg(test)]` tests, so no build of the
         // product holds it; its guard ends right after the attempt it watches, and at the end of
         // the scope if the attempt panics; it is the default of the case's own thread alone; and
-        // the collector keeps its events in memory and returns them to the case, which writes
-        // them nowhere.
+        // the collector keeps its events in memory and returns them to the case, which prints
+        // them only in the message of an assertion that fails.
         (
             "apps/companion/src-tauri/src/acquisition.rs",
             concat!(
