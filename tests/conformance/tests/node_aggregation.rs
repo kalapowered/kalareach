@@ -10,7 +10,7 @@ use kr_conformance::id::Identifier;
 use kr_conformance::js::{self, Case, Report};
 use kr_conformance::map::{Binding, Key, Map, Place};
 use kr_conformance::plan::{self, Platform, Reading, Step};
-use kr_conformance::plan_file::{Plan, Values};
+use kr_conformance::plan_file::{Plan, ReadingKind, Values};
 use kr_conformance::report::{self, Document, Gathered, Options};
 use kr_conformance::run::Executed;
 
@@ -390,8 +390,15 @@ fn a_test_no_report_holds_never_gets_the_command_of_another_runner() {
         let command = command_of(Plan::of_steps("typescript", steps), executed);
         assert_eq!(command, None, "node first: {node_first}");
     }
-    // Where only a Vitest step covers it, the test keeps Vitest's command.
-    let command = command_of(core_plan(), vec![ran(vitest_step(), other())]);
+    // Where only a Vitest step covers it, the test keeps Vitest's command. The plan is that one step,
+    // with its `covers` set to the package: core's own step does not cover the file. The plan names
+    // Vitest, and no other reader, for the file.
+    let control = Plan::of_steps("typescript", vec![vitest_step()]);
+    assert_eq!(
+        control.readings_covering(PACKAGE, FILE),
+        vec![ReadingKind::Vitest]
+    );
+    let command = command_of(control, vec![ran(vitest_step(), other())]);
     assert!(
         command.is_some_and(|command| command.contains("vitest run")),
         "a Vitest test no report holds keeps Vitest's command"
