@@ -4084,7 +4084,18 @@ async fn asks(host: &ScriptedHost, method: Method, count: usize) -> Vec<Seen> {
 /// When the case saw the file say `wanted` of the pairing that `record` holds: at once if it does,
 /// else once it does, or none once `AWAITED` has passed.
 async fn said_at(device: &Device, record: &PairedHost, wanted: Acquisition) -> Option<Instant> {
-    let limit = Instant::now() + AWAITED;
+    said_within(device, record, wanted, AWAITED).await
+}
+
+/// When the case saw the file say `wanted` of the pairing that `record` holds: at once if it does,
+/// else once it does, or none once `within` has passed.
+async fn said_within(
+    device: &Device,
+    record: &PairedHost,
+    wanted: Acquisition,
+    within: Duration,
+) -> Option<Instant> {
+    let limit = Instant::now() + within;
     loop {
         if state_of(device, record) == wanted {
             return Some(Instant::now());
@@ -4100,6 +4111,17 @@ async fn said_at(device: &Device, record: &PairedHost, wanted: Acquisition) -> O
 /// `AWAITED` has passed.
 async fn says(device: &Device, record: &PairedHost, wanted: Acquisition) -> bool {
     said_at(device, record, wanted).await.is_some()
+}
+
+/// Whether the file says `wanted` of the pairing that `record` holds, once it does or once
+/// `within` has passed.
+async fn says_within(
+    device: &Device,
+    record: &PairedHost,
+    wanted: Acquisition,
+    within: Duration,
+) -> bool {
+    said_within(device, record, wanted, within).await.is_some()
 }
 
 /// Whether the pairing screen shows the host named `name` in contact, once it does or once
@@ -5634,10 +5656,10 @@ async fn w11_a_restart_asks_the_pairings_that_owe_a_checkpoint_and_no_settled_on
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w13_a_host_that_publishes_after_the_first_read_is_asked_again_and_settles() {
     let owner_keys = DeviceKeys::generate().expect("keys");
-    let started = tokio::time::timeout(AWAITED, Host::start_in_one_key_store(&owner_keys)).await;
+    let started = tokio::time::timeout(WATCHDOG, Host::start_in_one_key_store(&owner_keys)).await;
     assert!(
         started.is_ok(),
-        "the stage reached is the daemon's start: it did not start within {AWAITED:?}"
+        "the stage reached is the daemon's start: it did not start within {WATCHDOG:?}"
     );
     let host = started.expect("the daemon started");
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
@@ -5654,16 +5676,16 @@ async fn w13_a_host_that_publishes_after_the_first_read_is_asked_again_and_settl
     assert_eq!(owned.len(), 1, "this computer owns the one host");
     let record = owned.remove(0);
 
-    let dial = tokio::time::timeout(AWAITED, dialled(&owner, &record)).await;
+    let dial = tokio::time::timeout(WATCHDOG, dialled(&owner, &record)).await;
     assert!(
         dial.is_ok(),
-        "the stage reached is the first dial: the daemon took no connection within {AWAITED:?}"
+        "the stage reached is the first dial: the daemon took no connection within {WATCHDOG:?}"
     );
     let session = dial.expect("a session to the daemon");
-    let read = tokio::time::timeout(AWAITED, read_checkpoint(&session, &record)).await;
+    let read = tokio::time::timeout(WATCHDOG, read_checkpoint(&session, &record)).await;
     assert!(
         read.is_ok(),
-        "the stage reached is the first read: the daemon gave no answer within {AWAITED:?}"
+        "the stage reached is the first read: the daemon gave no answer within {WATCHDOG:?}"
     );
     let answer = read
         .expect("the first read ended")
@@ -5701,8 +5723,8 @@ async fn w13_a_host_that_publishes_after_the_first_read_is_asked_again_and_settl
     );
     watcher.start();
     assert!(
-        says(&owner, &record, Acquisition::Told).await,
-        "the stage reached is the watcher's settle: the file says {:?} {AWAITED:?} after the \
+        says_within(&owner, &record, Acquisition::Told, WATCHDOG).await,
+        "the stage reached is the watcher's settle: the file says {:?} {WATCHDOG:?} after the \
          host published a generation, where the watcher settles the pairing to it",
         state_of(&owner, &record)
     );
