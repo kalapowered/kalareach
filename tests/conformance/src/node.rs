@@ -5,7 +5,9 @@
 //! `test:start`, `test:pass` or `test:fail` event with the names that Node gives its fields. A
 //! passed or failed event follows the events of the tests under it, so the titles of a test come
 //! from the events that started before it, by nesting. The reader refuses a report whose events do
-//! not nest, since a report of tests that ran side by side would give each a guessed title.
+//! not nest, since a report of tests that ran side by side would give each a guessed title: a start
+//! must stand directly inside the tests open before it, an end must end the innermost open test, and
+//! no test may be open when the report ends.
 //!
 //! A suite is no test. A suite whose set-up or tear-down hook failed is an error of the report,
 //! and the tests that Node cancelled under it read not run, since no test of theirs ran. A suite that
@@ -291,8 +293,8 @@ pub fn parse(text: &str, root: &Path) -> Result<Report, String> {
     let mut lines = text.lines();
     check_version(lines.next())?;
     let mut report = Report::default();
-    // What each file has started and not ended, outermost first, and the cases a hook's failure
-    // cancelled.
+    // What each file has started and not ended, outermost first, and the cases that Node cancelled
+    // because a parent ended, until a test or suite above them ends and settles them.
     let mut open: HashMap<String, Vec<Open>> = HashMap::new();
     let mut cancelled: Vec<usize> = Vec::new();
     for (index, line) in lines.enumerate() {
@@ -324,7 +326,7 @@ pub fn parse(text: &str, root: &Path) -> Result<Report, String> {
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        let stack = open.entry(file.to_owned()).or_default();
+        let stack = open.entry(relative.clone()).or_default();
         // Node reports each file as a test named by the path it was given, at its first line.
         let own_file = nesting == 0
             && line == 1
@@ -341,7 +343,13 @@ pub fn parse(text: &str, root: &Path) -> Result<Report, String> {
                     stack.len()
                 ));
             }
-            stack.truncate(nesting);
+            if let Some(held) = stack.get(nesting) {
+                return Err(format!(
+                    "line {at}: the events do not nest: {name:?} starts at depth {nesting} in \
+                     {relative}, and {:?} has started at that depth and not ended",
+                    held.name
+                ));
+            }
             stack.push(Open {
                 name: name.to_owned(),
                 line,
@@ -384,35 +392,42 @@ pub fn parse(text: &str, root: &Path) -> Result<Report, String> {
             }
             continue;
         }
-        if stack
-            .get(nesting)
-            .is_none_or(|open| open.name != name || open.line != line)
-        {
+        if stack.len() <= nesting {
+            return Err(format!(
+                "line {at}: the events do not nest: {name:?} ends at depth {nesting} in {relative}, \
+                 and no test has started there"
+            ));
+        }
+        if stack.len() > nesting + 1 {
+            return Err(format!(
+                "line {at}: the events do not nest: {name:?} ends at depth {nesting} in {relative}, \
+                 but {:?} is still open at depth {}",
+                stack[stack.len() - 1].name,
+                stack.len() - 1
+            ));
+        }
+        if stack[nesting].name != name || stack[nesting].line != line {
             return Err(format!(
                 "line {at}: the events do not nest: {name:?} ends at depth {nesting} in {relative}, \
                  and the test that started there is not it"
             ));
         }
-        let mut titles: Vec<String> = stack[..=nesting]
-            .iter()
-            .map(|open| open.name.clone())
-            .collect();
+        let mut titles: Vec<String> = stack.iter().map(|held| held.name.clone()).collect();
+        let first = stack[nesting].first;
+        stack.pop();
         if suite {
             let Some((word, message, _)) = failure else {
+                settle(&mut report, &mut cancelled, first, &relative, false);
                 continue;
             };
-            let first = stack[nesting].first;
-            let hook = word == "hookFailed";
-            if !hook && (word == "subtestsFailed" || word == "cancelledByParent") {
+            if word == "cancelledByParent" {
+                // The tests under it stay cancelled for the suite above it to settle.
                 continue;
             }
-            if hook {
-                for &case in cancelled.iter().filter(|&&case| case >= first) {
-                    if report.cases[case].file == relative {
-                        report.cases[case].outcome = Outcome::NotRun;
-                        report.cases[case].reason = Some(SET_UP_FAILED.to_owned());
-                    }
-                }
+            let hook = word == "hookFailed";
+            settle(&mut report, &mut cancelled, first, &relative, hook);
+            if word == "subtestsFailed" {
+                continue;
             }
             let what = if hook { "failed in a hook" } else { "failed" };
             report.errors.push(format!(
@@ -420,6 +435,12 @@ pub fn parse(text: &str, root: &Path) -> Result<Report, String> {
                 titles.join(" > ")
             ));
             continue;
+        }
+        let by_parent = skip.is_none()
+            && todo.is_none()
+            && matches!(failure, Some(("cancelledByParent", _, _)));
+        if !by_parent {
+            settle(&mut report, &mut cancelled, first, &relative, false);
         }
         let (outcome, reason) = match (skip.or(todo), failure) {
             (Some(said), _) => (Outcome::Ignored, Some(said)),
@@ -441,5 +462,36 @@ pub fn parse(text: &str, root: &Path) -> Result<Report, String> {
             flaky: false,
         });
     }
+    let mut unended: Vec<String> = open
+        .iter()
+        .filter(|(_, stack)| !stack.is_empty())
+        .map(|(file, stack)| {
+            let names: Vec<&str> = stack.iter().map(|held| held.name.as_str()).collect();
+            format!("{file}: {}", names.join(" > "))
+        })
+        .collect();
+    unended.sort();
+    if !unended.is_empty() {
+        return Err(format!(
+            "the report ends with tests that have started and not ended ({}): the run stopped \
+             before they ended",
+            unended.join("; ")
+        ));
+    }
     report.non_empty()
+}
+
+/// Settles the tests that Node cancelled in `file` from the case `first` on, now that a test or a
+/// suite that began before them has ended: they read not run when a set-up hook of that suite failed
+/// (`set_up`), and as they came out when the end was of any other kind, since nothing that set up
+/// the suite cancelled them.
+fn settle(report: &mut Report, cancelled: &mut Vec<usize>, first: usize, file: &str, set_up: bool) {
+    cancelled.retain(|&case| {
+        let settled = case >= first && report.cases[case].file == file;
+        if settled && set_up {
+            report.cases[case].outcome = Outcome::NotRun;
+            report.cases[case].reason = Some(SET_UP_FAILED.to_owned());
+        }
+        !settled
+    });
 }
