@@ -158,10 +158,11 @@ fn stamp_calls(text: &str) -> usize {
 }
 
 /// How many ways besides `OrderClock::stamp` the shipped part of `text` has to make a stamp from
-/// nothing: a struct literal through `Self` in an implementation of the stamp, and a derive of
-/// `Default` on it.
+/// nothing: a struct literal through `Self` in an implementation of the stamp, a trait
+/// implementation for it, and a derive of `Default` on it.
 fn second_constructors(text: &str) -> usize {
     let production = production_part(text);
+    let trait_implementations = production.matches("for OrderStamp").count();
     let literals: usize = production
         .split("impl OrderStamp {")
         .skip(1)
@@ -185,7 +186,7 @@ fn second_constructors(text: &str) -> usize {
                 .take_while(|line| line.trim_start().starts_with("#["))
                 .any(|line| line.contains("Default"))
         });
-    literals + usize::from(derives_default)
+    literals + trait_implementations + usize::from(derives_default)
 }
 
 fn sources_under(directory: &Path, found: &mut Vec<(PathBuf, String)>) {
