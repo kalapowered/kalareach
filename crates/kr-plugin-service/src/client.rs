@@ -348,7 +348,8 @@ impl Drop for Removing {
 /// What an event handed over without waiting became.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handoff {
-    /// The event is on its way to the host.
+    /// The client's queue took the event. The task that writes the queue can still refuse it, when
+    /// the registration it was offered under has ended before the write.
     Accepted,
     /// The queue is full. The event was not taken, and the caller records the loss.
     Refused {
@@ -1075,13 +1076,17 @@ impl PluginClient {
         }
     }
 
-    /// Returns how many bytes of offered events have been handed over and not yet written.
+    /// Returns how many bytes of offered events have been handed over and not yet written or
+    /// refused.
     ///
-    /// An event counts until its write has finished, the one being written included, so zero says
-    /// that every event handed over has been written, or that the connection is over and refuses
-    /// every request. A request made on this connection after the count was read as zero is
-    /// written after those events. That is the order the host receives them in; whether the
-    /// component has observed them by then is not something the count says.
+    /// An event counts until its write has finished or it has been refused, the one being written
+    /// included, so zero says that each event handed over has finished its write or its refusal, or
+    /// that the connection is over and refuses every request. An event offered under a registration
+    /// that has ended is refused: it writes nothing and leaves the connection open, so a zero total
+    /// on an open connection does not say that the host received every event. A request made on
+    /// this connection after the count was read as zero is written after the events that were
+    /// written. That is the order the host receives them in; whether the component has observed
+    /// them by then is not something the count says.
     #[must_use]
     pub fn offered_bytes(&self) -> u64 {
         self.offered_bytes.load(Ordering::Acquire)
@@ -1601,8 +1606,16 @@ impl PluginClient {
         self.call_through(body, deadline, None, None).await
     }
 
-    /// Makes a call. `under` is the registration number of a recovery decision, which the seven
-    /// calls that carry one pass and the calls that write no lane state do not.
+    /// Makes a call. `under` is the registration number of a recovery decision. Of the seven calls
+    /// that carry one, `snapshot`, `checkpoint`, `restore` and `restore_through` pass it here,
+    /// `deliver` and `deliver_paced` pass it through `admit` to `request_full`, and `offer` queues
+    /// it with the event for `write_offered`.
+    ///
+    /// `decode`, `encode`, `prepare_action`, `revise_facts` and `revise_attachments` pass no number.
+    /// They carry the broker's own requests and write no lane state from their answers, so the
+    /// registration number does not guard them. The order they leave open: a reset registers the
+    /// binding again on the same connection between the broker's decision and the write, so the
+    /// host can answer such a request from the newer registration.
     async fn call_through(
         &self,
         body: RequestBody,
@@ -2033,15 +2046,16 @@ async fn write_offered(
         let cost = offered_bytes_of(&request);
         #[cfg(feature = "testing")]
         hold.pause().await;
-        // The charge is kept until the write has finished, so that the count is zero only when
-        // every event handed over has been written or the connection is over: a caller that waits
-        // for it and then makes a request on this connection has the request written after those
-        // events, since both take the writer, or refused. A charge released before the write would
-        // leave the last event uncounted while it is still to be written, and one released after a
-        // failure but before the close would leave a connection that still takes requests with an
-        // unwritten event uncounted. This task can be stopped at any await below, which leaves the
-        // charge in place; closing the connection sets the count to zero, so nothing survives the
-        // queue it was for.
+        // The charge is kept until the write has finished or the event is refused, so that the
+        // count is zero only when each event handed over has finished its write or its refusal, or
+        // the connection is over: a caller that waits for it and then makes a request on this
+        // connection has the request written after the events that were written, since both take
+        // the writer, or refused. A refused event writes nothing and leaves the connection open.
+        // A charge released before the write would leave the last event uncounted while it is
+        // still to be written, and one released after a failure but before the close would leave
+        // a connection that still takes requests with an unwritten event uncounted. This task can
+        // be stopped at any await below, which leaves the charge in place; closing the connection
+        // sets the count to zero, so nothing survives the queue it was for.
         // Bounded, the wait for the writer included: a host that stopped reading would otherwise
         // hold this task and the lock every request on this connection needs.
         let written = tokio::time::timeout(OFFER_WRITE_DEADLINE, async {

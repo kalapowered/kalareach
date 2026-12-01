@@ -314,7 +314,9 @@ async fn snapshots(broker: &Broker, lane: &ObservationLane) {
         }
         match answer {
             // The registration the snapshot was owed under has ended, and nothing was written for
-            // it: the binding is looked at again from the lane, which holds its newer registration.
+            // it: the binding is looked at again from the lane. After a loss or a reset the lane holds
+            // no ready registration of the binding, and a later turn finds the newer one once the
+            // link has made it ready.
             Err(ServiceError::RegistrationEnded) => {}
             Ok(called) => {
                 lane.answered(binding);
@@ -335,10 +337,11 @@ async fn snapshots(broker: &Broker, lane: &ObservationLane) {
     }
 }
 
-/// Waits, for a bounded time, until the client has written every event handed over to it, and says
-/// whether it has. The client counts an event until its write is over, and nothing but this task
-/// hands it events, so a snapshot requested after this answers true is written after them all, or
-/// refused where the connection has ended.
+/// Waits, for a bounded time, until the client has finished with every event handed over to it, and
+/// says whether it has. The client counts an event until its write is over or the event is
+/// refused, and nothing but this task hands it events, so each event has finished its write or its
+/// refusal when this answers true. A snapshot requested after that is written after the events
+/// that were written, or refused where the connection or its registration has ended.
 async fn written(client: &PluginClient) -> bool {
     let until = Instant::now() + HAND_OFF_BARRIER;
     while client.offered_bytes() > 0 {
