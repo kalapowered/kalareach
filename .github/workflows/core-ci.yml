@@ -358,12 +358,18 @@ jobs:
       # The three Linux test jobs against the workspace, before any job's tests: the check is put
       # through its own cases first, so that a pass says it can tell a package left out or named
       # twice, and then run against the workspace's members and the lists of this job and of the
-      # `rust-tests` job.
+      # `rust-tests` job. It then compares the features each list builds with against those of the
+      # whole workspace, which the one step before the split built with, and holds every test
+      # target that needs a feature to a job whose build has it: a job builds with the features of
+      # its own packages alone, so a feature that only another job's package turns on is left out
+      # of it, and Cargo skips a target that needs one with no failure.
       - name: The three Linux test jobs hold every package once
         timeout-minutes: 5
         run: |
           python3 scripts/check-linux-test-division.py self-test
           python3 scripts/check-linux-test-division.py check --locked
+          python3 scripts/check-linux-test-division.py features
+          python3 scripts/check-linux-test-division.py targets
 
       # The programs this job's suites start and that no package of its list builds. A suite finds
       # a program beside its test program and fails where it is not there ("there is none at"),
@@ -1158,12 +1164,16 @@ jobs:
 
       # The three Linux test jobs' package lists against the workspace, before any leg's tests: the
       # check is put through its own cases first, so that a pass says it can tell a package left
-      # out or named twice, and then run against the workspace.
+      # out or named twice, and then run against the workspace. It then compares the features each
+      # list builds with against those of the whole workspace and holds every test target that
+      # needs a feature to a job whose build has it, as the `rust` job's step does.
       - name: The three Linux test jobs hold every package once
         timeout-minutes: 5
         run: |
           python3 scripts/check-linux-test-division.py self-test
           python3 scripts/check-linux-test-division.py check --locked
+          python3 scripts/check-linux-test-division.py features
+          python3 scripts/check-linux-test-division.py targets
 
       # The programs a leg's suites start and its own packages do not build. A suite finds a program
       # beside its test program and fails where it is not there ("is not built", "there is none
