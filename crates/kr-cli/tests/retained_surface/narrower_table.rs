@@ -1131,8 +1131,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "settle",
                 kinds: &[SightKind::Target],
-                now: "890ca13d6d9f621bfe38258bc6d64325a73f28e1676ef53269d9572b4b69f9d2",
-                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal), or closes a file dialog and builds no request; its text names none of the six and sets no application instance.",
+                now: "ab33480ddee2800614fd52b1d699446281028dff01d4c453eb1dc247e995b52e",
+                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal), closes a file dialog and builds no request, or writes the checkpoint a host gave into the checkpoint file and builds no request; its text names none of the six and sets no application instance.",
             },
             Account {
                 krate: "companion_tauri",
