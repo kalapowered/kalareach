@@ -15,7 +15,6 @@ use kr_conformance::evidence;
 use kr_conformance::plan::Platform;
 use kr_conformance::plan_file::Plan;
 use kr_conformance::report::{self, Document, Options, Outcome, TestRecord};
-use kr_conformance::scratch;
 
 const ROW: &str = "KR-REQ-05.01";
 
@@ -46,10 +45,11 @@ fn copy_into(from: &Path, to: &Path) {
     }
 }
 
-/// What a run left: the result, the scratch directory's path, and the evidence directory.
+/// What a run left: the result, the directory that the run's scratch directory was made in, and the
+/// evidence directory.
 struct Ran {
     document: Document,
-    scratch: PathBuf,
+    base: tempfile::TempDir,
     _evidence: tempfile::TempDir,
 }
 
@@ -103,9 +103,38 @@ fn run_over(file: &str) -> Ran {
         report::run(&options, &mut |_| {}).unwrap_or_else(|stopped| panic!("{stopped:?}"));
     Ran {
         document,
-        scratch: scratch::path_in(base.path()),
+        base,
         _evidence: evidence,
     }
+}
+
+/// The path of the reporter module that the step ran with, read from the command the record shows.
+fn reporter_of(document: &Document) -> PathBuf {
+    let command = &document.steps[0].command;
+    let after = command
+        .split("--test-reporter=")
+        .nth(1)
+        .unwrap_or_else(|| panic!("the command names the reporter: {command}"));
+    let path: String = after
+        .chars()
+        .take_while(|letter| !letter.is_whitespace() && *letter != '\'')
+        .collect();
+    PathBuf::from(path)
+}
+
+/// The names that the directory `base` holds that are scratch directories of a run.
+fn scratch_entries(base: &Path) -> Vec<String> {
+    std::fs::read_dir(base)
+        .expect("the runner's directory")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.starts_with("kr-conformance-scratch-"))
+        .collect()
 }
 
 /// The record of the keyed test whose name ends with `title`.
@@ -161,10 +190,27 @@ fn a_node_step_gives_each_keyed_test_a_record_and_the_command_that_runs_it() {
         nested.command
     );
     assert!(document.passed(), "{:?}", document.problems);
+    // The reporter that the step ran with stood in the run's scratch directory, which is gone now.
+    let reporter = reporter_of(document);
+    let base = ran
+        .base
+        .path()
+        .canonicalize()
+        .expect("the runner's directory");
+    assert!(reporter.starts_with(&base), "{}", reporter.display());
+    assert_eq!(
+        reporter.file_name().and_then(|name| name.to_str()),
+        Some("node-reporter.mjs")
+    );
     assert!(
-        !ran.scratch.exists(),
-        "the scratch directory is removed when the run ends: {}",
-        ran.scratch.display()
+        !reporter.exists(),
+        "the reporter module is removed when the run ends: {}",
+        reporter.display()
+    );
+    assert!(
+        scratch_entries(&base).is_empty(),
+        "the scratch directory is removed when the run ends: {:?}",
+        scratch_entries(&base)
     );
 }
 
@@ -186,6 +232,9 @@ fn a_node_step_whose_suite_set_up_failed_is_a_failed_step_and_its_test_is_not_ru
     assert_eq!(child.outcome, Outcome::NotRun);
     assert!(reason_of(child).contains("set-up"), "{child:?}");
     assert!(!document.passed());
+    // The reporter keeps the first line of what the failure says: the second line of the hook's
+    // message stays in the step's log.
+    assert!(!error.contains("second line"), "{error}");
 }
 
 /// KR-REQ-29.01: a keyed test in a file that the step does not run reads not run, and gets no
@@ -197,4 +246,34 @@ fn a_keyed_test_that_no_node_report_holds_is_not_run_and_has_no_command() {
     let unlisted = record(&ran.document, "is in a file that no step runs");
     assert_eq!(unlisted.outcome, Outcome::NotRun);
     assert_eq!(unlisted.command, None, "{unlisted:?}");
+}
+
+/// KR-REQ-29.01: an ordinary failing test, which the reporter module writes as a failed test and
+/// not as a passed one, reads failed beside a test that passed, and the run does not pass.
+#[test]
+#[ignore = "reads JavaScript with the packages' own compiler, which `pnpm install --frozen-lockfile` installs, and runs the report's entry point"]
+fn a_test_that_threw_reads_failed_beside_one_that_passed() {
+    let ran = run_over("fails.test.mjs");
+    let document = &ran.document;
+    assert_eq!(record(document, "breaks").outcome, Outcome::Failed);
+    assert_eq!(record(document, "works beside it").outcome, Outcome::Passed);
+    assert!(!document.passed());
+}
+
+/// KR-REQ-29.01: a file that throws while it loads, which Node reports as a failed test named by
+/// the file with the exit code of its process, is an error of the report that names the file and
+/// the exit code, so the step is red and the test the file declares is never passed.
+#[test]
+#[ignore = "reads JavaScript with the packages' own compiler, which `pnpm install --frozen-lockfile` installs, and runs the report's entry point"]
+fn a_file_that_throws_while_it_loads_is_an_error_with_its_exit_code() {
+    let ran = run_over("crash.test.mjs");
+    let document = &ran.document;
+    let error = document.steps[0].error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("crash.test.mjs") && error.contains("(exit code 1)"),
+        "{:?}",
+        document.steps[0]
+    );
+    assert_ne!(record(document, "never registers").outcome, Outcome::Passed);
+    assert!(!document.passed());
 }
