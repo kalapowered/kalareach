@@ -22,8 +22,9 @@ use common::client_state;
 use common::credential::LaunchCredential;
 use common::gateway::{COMMAND, Gateway, Launched, Ledger, directory_of, eventually};
 use common::session::session;
+use kr_protocol::identity::ProcessStartIdentity;
 #[cfg(target_os = "linux")]
-use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
+use kr_protocol::identity::ProcessStartSource;
 use kr_protocol::ids::ApplicationInstanceId;
 use kr_protocol::root::CommandBackend;
 
@@ -90,13 +91,34 @@ impl Up {
     }
 }
 
-/// The arguments of one process, as the process listing prints them. It is asked for one process
-/// by its number, and never for every process, whose listing can print their environments.
-fn arguments_of(pid: u64) -> String {
+/// The arguments of the process that `recorded` names, as the process listing prints them. It is
+/// asked for one process by its number, and never for every process, whose listing can print their
+/// environments.
+///
+/// A number alone does not name a process, since the system gives it again once its process has
+/// ended. So the process's start identity is read before the listing and again after it, and each
+/// reading must equal `recorded`: what is printed is then of the process the case recorded, which
+/// was running throughout. A process that has ended, or a number that another process holds, is a
+/// failed read and never an empty answer or another process's arguments. A failure prints the
+/// number and never the arguments.
+fn arguments_of(recorded: &ProcessStartIdentity) -> String {
+    let pid = recorded.pid.get();
+    let number = u32::try_from(pid).expect("a process number fits in 32 bits");
+    let is_recorded = |when: &str| {
+        let current = kr_ipc::identity::process_start_identity(number).unwrap_or_else(|error| {
+            panic!("process {pid} was running {when} its arguments were read: {error}")
+        });
+        assert!(
+            current == *recorded,
+            "the process with the number {pid} {when} its arguments were read is the process whose start the case recorded"
+        );
+    };
+    is_recorded("before");
     let listed = std::process::Command::new("ps")
         .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
         .output()
         .expect("the process listing runs");
+    is_recorded("after");
     String::from_utf8_lossy(&listed.stdout).into_owned()
 }
 
@@ -333,6 +355,47 @@ fn environment_of(recorded: &ProcessStartIdentity) -> Vec<Vec<u8>> {
     entries
 }
 
+/// KR-REQ-12.14: the arguments of a process are read only for the process whose start the case
+/// recorded, so that a number which another process holds, or which no process holds, is a failed
+/// read.
+///
+/// What is read: `arguments_of` for the number of this program's own process with a start one tick
+/// later than the process has, and for a number above the largest that a system gives, with this
+/// process's start. Each must fail before any listing is run, the first for the reason that the
+/// start read before the listing is not the recorded one, the second for the reason that no such
+/// process runs. The case starts no process, since a failed read stops before the listing.
+#[test]
+fn kr_req_12_14_the_arguments_of_a_process_are_read_only_for_the_process_recorded() {
+    let own = kr_ipc::identity::process_start_identity(std::process::id())
+        .expect("this program's start identity");
+    let later = ProcessStartIdentity::new(own.pid.get(), own.source, own.start_value.get() + 1);
+    let absent = ProcessStartIdentity::new(4_000_000_000, own.source, own.start_value.get());
+    for (what, identity, reason) in [
+        (
+            "a number that holds another start",
+            later,
+            "before its arguments were read is the process whose start the case recorded",
+        ),
+        (
+            "a number that no process holds",
+            absent,
+            "was running before its arguments were read",
+        ),
+    ] {
+        let failed = std::panic::catch_unwind(|| arguments_of(&identity))
+            .expect_err("the arguments of a process that was not recorded are not read");
+        let message = failed
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| failed.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+            .unwrap_or_default();
+        assert!(
+            message.contains(reason),
+            "the read for {what} fails for the reason that it names"
+        );
+    }
+}
+
 /// The longest name of an environment entry that a failure prints.
 const NAME_LIMIT: usize = 40;
 
@@ -453,13 +516,15 @@ fn kr_req_12_14_the_message_for_an_environment_entry_never_prints_the_credential
 ///
 /// What is read, of a launch that is up: the arguments of the terminal, which the launcher
 /// became; of the one server the backend started for it; and of each process the session records
-/// below the server, each from the process listing, asked for that one process by its number. On
-/// Linux, the environment of the terminal and of the server, each entry whole (names and entries
-/// with no `=` too), read through one handle on the process's directory in `/proc`, opened once
-/// and checked against the start identity that the case recorded for the process (the session's
-/// record for the server, the case's own reading for the terminal); a process that has ended is a
-/// failed read, and a failed assertion prints a variable's name only where the name does not hold
-/// the credential, and never a value. And the record of creations that the worker's places of
+/// below the server, each from the process listing, asked for that one process by its number, and
+/// between two readings of the process's start identity that must both equal the one the case
+/// recorded for it (the session's record for the server and for each command it started, the
+/// case's own reading for the terminal), so that a process that has ended, or a number that
+/// another process holds, is a failed read. On Linux, the environment of the terminal and of the
+/// server, each entry whole (names and entries with no `=` too), read through one handle on the
+/// process's directory in `/proc`, opened once and checked against the same recorded identity; a
+/// process that has ended is a failed read, and a failed assertion prints a variable's name only
+/// where it is a short identifier that holds no part of the credential, and never a value. And the record of creations that the worker's places of
 /// creation write before they make a process: in this launch it holds the server's start, the
 /// one creation the case begins the record before, and no probe, question or check, which this
 /// launch does not run. The credential is searched for in all its forms. The control for the
@@ -484,13 +549,11 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_the_terminal_the_server_or_w
             "the search finds the {form} form of a credential"
         );
     }
-    let terminal_process = u64::from(up.launched.child.id());
     // The terminal's start, recorded while the case holds the child, which it does not collect
     // before the launch is dropped.
-    #[cfg(target_os = "linux")]
     let terminal_identity = kr_ipc::identity::process_start_identity(up.launched.child.id())
         .expect("the terminal's start identity");
-    let terminal = arguments_of(terminal_process);
+    let terminal = arguments_of(&terminal_identity);
     let gateway = format!("unix://{}", up.directory().join("gw.sock").display());
     assert!(
         terminal.contains("--remote") && terminal.contains(&gateway),
@@ -498,8 +561,7 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_the_terminal_the_server_or_w
     );
     let servers = up.shell.servers();
     assert_eq!(servers.len(), 1, "{servers:?}");
-    let server_process = servers[0].pid.get();
-    let server = arguments_of(server_process);
+    let server = arguments_of(&servers[0]);
     assert!(
         server.contains("app-server"),
         "the reading is of the server: {server:?}"
@@ -508,7 +570,7 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_the_terminal_the_server_or_w
     let started = up.shell.started_by_servers();
     assert!(!started.is_empty(), "the server started a command");
     for process in &started {
-        let arguments = arguments_of(process.pid.get());
+        let arguments = arguments_of(process);
         assert!(
             !arguments.trim().is_empty(),
             "the command {process:?} is running and has arguments"
