@@ -1585,7 +1585,10 @@ fn each_linux_test_job_checks_the_division_before_its_test_step() {
             "python3 scripts/check-linux-test-division.py self-test",
             "python3 scripts/check-linux-test-division.py check --locked",
         ] {
-            let held = steps_running(&text, tool);
+            let held: Vec<String> = steps_of(&text)
+                .into_iter()
+                .filter(|step| step.lines().any(|line| starts(line, tool)))
+                .collect();
             assert_eq!(held.len(), 1, "one step of the {name} job runs {tool}");
             assert!(
                 !is_disabled(&held[0]),
