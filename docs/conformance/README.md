@@ -960,14 +960,22 @@ command = ['node', '--test', '--test-reporter={node_reporter}', '--test-reporter
   a word of `node --test` that does not start with a dash as a test file, so a value in a word of
   its own would be taken for one. The same holds for every option of the step with a value: write
   `--import=<module>`, not `--import <module>`.
+- The command runs `node` itself and holds no `--`. The command of a test starts with the step's
+  program and puts the test's name pattern among the options, so another program in front of `node`
+  would receive the pattern, and a `--` would turn it into a file. The loader refuses both.
 
 The module writes JSON lines. The first is
 `{"type":"node:version","version":"22.23.2"}`, naming the Node that ran. Each line after it is one of
 Node's `test:start`, `test:pass` and `test:fail` events, as `{"type": ..., "data": {...}}`, with the
 names Node gives its fields: `name`, `nesting`, `line`, `column`, `file`, `skip`, `todo`,
 `details.type` and, for a failed test, `details.error` with `failureType`, `exitCode`, `signal` and
-`message`, the first line of the failure's own message. The Windows form of the reporter's path is
-not tested.
+`message`, the first line of the failure's own message.
+
+Node reads the `--test-reporter` value as a module specifier. It reads the drive letter of an
+absolute Windows path such as `C:/...` as a URL scheme and refuses it (`ERR_UNSUPPORTED_ESM_URL_SCHEME`),
+and it loads the same module as a `file:` URL. A node step on Windows therefore needs the module as a
+`file:` URL, which `{node_reporter}` does not give: the placeholder is a path with forward slashes,
+and no node step has run on Windows.
 
 The reader reads the reports of Node 22.23, every patch release of that line, and refuses any other
 version, a version with no patch number, a patch that is not a number and text after the patch,
@@ -977,8 +985,11 @@ the failure words below against that line. Then add the line to the reader's lis
 
 Each test of the report is a case with the file Node gives it, the line its call starts on and its
 titles, which the reader builds from the events that started before it, by nesting: Node writes a
-test's end after the events of the tests inside it. A report whose events do not nest, as when the
-tests of one file run side by side, is refused, since the reader would guess their titles. A suite
+test's end after the events of the tests inside it. A report whose events do not nest is refused,
+since the reader would guess their titles. The reader refuses each of these with words of its own:
+tests of one file that run side by side; a test that ends twice, or ends with no start; an end at a
+depth where a test inside it is still open; a start over a test that has not ended; and a report that
+ends with a test still open, as a run that stopped early does (a clean exit from inside a suite). A suite
 is no case. The cases of a loop that declares several tests at one line are several cases of one
 key, and the aggregation pairs them by their place, as for the other readers. A case has no
 `identity`, since Node gives a test none, and none is flaky, since Node does not retry a test.
@@ -997,7 +1008,9 @@ A test reads by its events:
 - A suite that failed because a test in it failed (`subtestsFailed`), or because its parent ended,
   adds nothing, since the test holds the failure. Any other failure of a suite is an error.
 - Any other test that Node cancelled (`cancelledByParent`, as for the child of a test that timed
-  out) reads failed, with the reason that its parent ended before it did.
+  out) reads failed, with the reason that its parent ended before it did. A cancellation counts as
+  the set-up's only until a test, or a suite that ended for another reason, ends over the cancelled
+  test: a hook of a suite above that fails later, in its `after` hook for one, does not change it.
 - Node reports each file it runs as a test named by the file's path, on line 1. When the file declares
   no test, or the name pattern selects none in it, that test passes and the reader drops it. When the
   file fails to load, that test fails, and the reader gives the step an error that names the file
