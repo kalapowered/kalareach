@@ -2401,17 +2401,6 @@ fn query_module() -> std::path::PathBuf {
         .collect()
 }
 
-/// The scan's own assertion: the package at `root` holds one file that names the lint for unsafe
-/// code, the module of the one query, and every input of the package is covered by the scan. The
-/// case of the real tree writes the same assertion in its own body.
-fn assert_sole_exemption(root: &Path) {
-    assert_eq!(
-        unsafe_code_holders(root),
-        Ok(vec![query_module()]),
-        "the files of the package that name the lint for unsafe code"
-    );
-}
-
 /// A small package in a scratch folder: a manifest, an empty library and the one module that
 /// relaxes the rule, with the `planted` files beside them (a path that starts with `../` lands
 /// beside the package). The scan takes the package's root, so a case plants in a copy and never
@@ -2439,24 +2428,18 @@ fn scratch_package(planted: &[(&str, &str)]) -> (tempfile::TempDir, std::path::P
     (folder, root)
 }
 
-/// The message that the scan's own assertion fails with on a scratch package with the `planted`
-/// files. When the assertion holds, the message says so, and a case that looks for the planted
-/// file's name in it fails in its own body.
+/// What the scan's own assertion, that a package holds the one module of the query and no other
+/// file that names the lint, would fail with on a scratch package with the `planted` files: the
+/// scan's result when it is not the one module. When it is, the text says that the assertion
+/// holds, and a case that looks for the planted file's name in it fails in its own body. The
+/// assertion is not run and no panic is caught: the case reads the scan's result.
 fn failure_of_the_assertion(planted: &[(&str, &str)]) -> String {
     let (_folder, root) = scratch_package(planted);
-    let caught = std::panic::catch_unwind(|| assert_sole_exemption(&root));
-    let Err(payload) = caught else {
-        return "the assertion held for a package with a planted exemption".to_owned();
-    };
-    payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| {
-            payload
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-        })
-        .unwrap_or_default()
+    let scan = unsafe_code_holders(&root);
+    if scan == Ok(vec![query_module()]) {
+        return "the assertion holds for a package with a planted exemption".to_owned();
+    }
+    format!("the files of the package that name the lint for unsafe code: {scan:?}")
 }
 
 /// KR-REQ-10.02: the crate denies unsafe code, and exactly one module of it relaxes the rule: the
@@ -2464,7 +2447,7 @@ fn failure_of_the_assertion(planted: &[(&str, &str)]) -> String {
 /// names the lint: not a file of `src`, not a test file, not the build script.
 #[test]
 fn only_the_registry_query_module_relaxes_the_crates_unsafe_code_rule() {
-    // The assertion of `assert_sole_exemption`, in the body of the case that holds the real tree.
+    // The scan's assertion on the real tree: the one module, and every input covered.
     assert_eq!(
         unsafe_code_holders(Path::new(env!("CARGO_MANIFEST_DIR"))),
         Ok(vec![query_module()]),
@@ -2616,15 +2599,10 @@ fn a_symbolic_link_fails_the_assertion() {
     let (_folder, root) = scratch_package(&[("../outside.rs", "#![allow(unsafe_code)]\n")]);
     std::os::unix::fs::symlink(root.join("../outside.rs"), root.join("src/linked.rs"))
         .expect("makes the link");
-    let message = std::panic::catch_unwind(|| assert_sole_exemption(&root))
-        .expect_err("the assertion held for a package with a link");
-    let message = message
-        .downcast_ref::<String>()
-        .cloned()
-        .unwrap_or_default();
+    let scan = unsafe_code_holders(&root);
     assert!(
-        message.contains("cannot cover") && message.contains("linked.rs"),
-        "{message}"
+        matches!(&scan, Err(why) if why.contains("cannot cover") && why.contains("linked.rs")),
+        "{scan:?}"
     );
 }
 
