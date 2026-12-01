@@ -29,7 +29,7 @@ impl OrderClock {
     pub fn stamp(&self) -> OrderStamp {
         OrderStamp {
             boot_epoch: self.boot_epoch,
-            boot_ms: self.clock.boot_elapsed_ms(),
+            boot_ms: self.clock.order_elapsed_ms(),
         }
     }
 }
@@ -47,10 +47,14 @@ pub struct OrderStamp {
 impl OrderStamp {
     /// The two cells a record stores the stamp in: the boot's identity as eight bytes, big-endian,
     /// and the reading in milliseconds.
+    ///
+    /// A reading above the largest integer a column holds is stored as `-1`, which a reader takes
+    /// for no evidence: the counter cannot get there in any boot, and a cell that reads as a later
+    /// moment than the one taken would be worse than a cell that reads as none.
     pub(crate) fn columns(&self) -> (Vec<u8>, i64) {
         (
-            self.boot_epoch.get().to_le_bytes().to_vec(),
-            i64::try_from(self.boot_ms).unwrap_or(i64::MAX),
+            self.boot_epoch.get().to_be_bytes().to_vec(),
+            i64::try_from(self.boot_ms).unwrap_or(-1),
         )
     }
 }

@@ -12643,11 +12643,14 @@ impl WorkerService {
         }
     }
 
-    /// Returns the clocks a new question is made at, and where in the order of this boot it is
-    /// made.
+    /// Returns where in the order of this boot a new question is made, and the clocks its deadlines
+    /// are measured on.
+    ///
+    /// The order counter is read first, so that the reading cannot fall after a point the
+    /// question's record preceded. The two clocks follow in the order `question_clock` reads them.
     fn question_reading(&self) -> (crate::questions::Now, crate::production::OrderStamp) {
-        let now = self.question_clock();
-        (now, self.order_clock.stamp())
+        let stamp = self.order_clock.stamp();
+        (self.question_clock(), stamp)
     }
 
     /// Returns the attachment a `session.detach` is about.

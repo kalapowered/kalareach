@@ -230,9 +230,9 @@ impl Store {
                 )));
             }
         }
-        // The feed's two evidence columns, which say where in the order of a boot each transition
-        // was decided. The statement that creates the feed defines them, so a feed made fresh has
-        // them. A feed an earlier build of this version made has neither, and every row it holds is
+        // The feed's two evidence columns, which say where in the order of a boot a question was
+        // created: only a row of a creation holds them, and the rows of its resolutions leave them
+        // empty. The statement that creates the feed defines them, so a feed made fresh has them. A feed an earlier build of this version made has neither, and every row it holds is
         // then no evidence. This runs outside the version, after it has been read, every time the
         // ledger opens: a release that reads the ledger afterwards names the columns it reads, so
         // two more of them do not matter to it, which a version it refuses to read would not
@@ -332,7 +332,6 @@ impl Store {
         now: Now,
         stamp: OrderStamp,
     ) -> Result<Created> {
-        let _unwritten = stamp.columns();
         let key = source.key();
         let digest = payload_digest(params, choices);
         if let Some(existing) = self.by_request(&key, &params.request_id)? {
@@ -499,13 +498,14 @@ impl Store {
                 pending_since_ms: question.created_at_ms,
                 recorded_at_ms: now.utc_ms,
             },
+            Written::Creation(&stamp),
         )?;
         #[cfg(feature = "testing")]
         self.commit_stall.stand();
-        #[cfg(feature = "testing")]
-        self.after_commit_stall.stand();
         crate::input_domain::assert_not_held("a question ledger commit");
         transaction.commit().map_err(QuestionError::unavailable)?;
+        #[cfg(feature = "testing")]
+        self.after_commit_stall.stand();
         Ok(Created {
             question,
             caller_token,
@@ -1035,7 +1035,11 @@ impl Store {
             question: row.question,
             pending_since_ms: row.pending_since_ms,
         };
-        write_event(&transaction, &event_of(kind, &resolved, now))?;
+        write_event(
+            &transaction,
+            &event_of(kind, &resolved, now),
+            Written::Resolution,
+        )?;
         crate::input_domain::assert_not_held("a question ledger commit");
         transaction.commit().map_err(QuestionError::unavailable)?;
         Ok(resolved)
@@ -1211,14 +1215,44 @@ pub struct Row {
     pub source_key: String,
 }
 
+/// What a transition is written to the feed with.
+enum Written<'a> {
+    /// A question's creation, with the stamp it was made at.
+    Creation(&'a OrderStamp),
+    /// A resolution, which is not stamped: only a creation is.
+    Resolution,
+}
+
 /// Writes one transition to the durable feed, inside the caller's transaction.
 ///
 /// The feed is written in the same transaction as the transition it describes, so a crash cannot
-/// leave a question that moved beside a feed that never heard. Each event carries the moment the
-/// question became pending, which is what section 25's five-minute idle reminder measures from.
-fn write_event(transaction: &rusqlite::Transaction<'_>, event: &QuestionEvent) -> Result<()> {
-    transaction
-        .execute(
+/// leave a question that moved beside a feed that never heard, and a creation's stamp is in the row
+/// the commit makes. Each event carries the moment the question became pending, which is what
+/// section 25's five-minute idle reminder measures from.
+fn write_event(
+    transaction: &rusqlite::Transaction<'_>,
+    event: &QuestionEvent,
+    written: Written<'_>,
+) -> Result<()> {
+    match written {
+        Written::Creation(stamp) => {
+            let (boot_epoch, boot_ms) = stamp.columns();
+            transaction.execute(
+                "INSERT INTO question_events (
+                     kind, question_id, record, recorded_at_ms, produced_boot_epoch,
+                     produced_boot_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    event.kind.event_type(),
+                    event.question.question_id.get().as_bytes().as_slice(),
+                    encode(event)?,
+                    millis(event.recorded_at_ms.get()),
+                    boot_epoch.as_slice(),
+                    boot_ms
+                ],
+            )
+        }
+        Written::Resolution => transaction.execute(
             "INSERT INTO question_events (kind, question_id, record, recorded_at_ms)
              VALUES (?1, ?2, ?3, ?4)",
             params![
@@ -1227,8 +1261,9 @@ fn write_event(transaction: &rusqlite::Transaction<'_>, event: &QuestionEvent) -
                 encode(event)?,
                 millis(event.recorded_at_ms.get())
             ],
-        )
-        .map_err(QuestionError::unavailable)?;
+        ),
+    }
+    .map_err(QuestionError::unavailable)?;
     Ok(())
 }
 
