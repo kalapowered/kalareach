@@ -662,6 +662,57 @@ async fn kr_req_11_26_a_disposal_that_waits_keeps_its_room_and_refuses_the_next_
     assert_answers(&helper).await;
 }
 
+/// KR-REQ-11.26: once the helper's thread has run a disposal to its end and waits for work again,
+/// it no longer holds the disposal as the job it runs, so a call offered then is answered and not
+/// refused.
+///
+/// A reservation that stays unused keeps the thread waiting after the disposal instead of ending.
+/// The case counts the thread's waits while the disposal is held, so that the wait it sees next is
+/// the thread's own, after it has cleared the job.
+#[tokio::test]
+async fn kr_req_11_26_a_call_is_answered_once_the_thread_has_cleared_a_disposal_and_waits_again() {
+    let watch = ThreadFault::watching();
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::with_thread_fault(&rooms, Arc::clone(&watch));
+    let kept = helper.reserve().expect("a room for the call");
+    until(
+        || watch.parks() >= 1,
+        BOUND,
+        "the thread waits for the reservation to be used",
+    )
+    .await;
+
+    let gate = Arc::new(Gate::default());
+    helper
+        .reserve()
+        .expect("a room for the disposal")
+        .dispose(Box::new(Blocker {
+            gate: Arc::clone(&gate),
+        }));
+    until(
+        || gate.arrived() == 1,
+        BOUND,
+        "the close is waiting on the helper's thread",
+    )
+    .await;
+    // The thread is inside the disposal and does not wait: each wait counted after this read comes
+    // after the thread has run the disposal and cleared it.
+    let waited = watch.parks();
+    gate.open();
+    until(
+        || watch.parks() > waited,
+        BOUND,
+        "the thread waits for work again after the disposal",
+    )
+    .await;
+
+    assert_eq!(
+        kept.call(far(), |_| 7_u32).await,
+        Reading::Known(7),
+        "a call offered after the disposal had ended was refused: the thread still held the disposal"
+    );
+}
+
 /// KR-REQ-11.26: a value that its caller left unread is closed on the helper's thread, and the room
 /// it holds goes back once that close has ended, not when the caller leaves.
 #[tokio::test]
