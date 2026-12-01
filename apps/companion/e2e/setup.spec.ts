@@ -1752,11 +1752,21 @@ test.describe('the first-start assistant', () => {
     ring: number
     width: number
     scrollY: number
+  }
+
+  /** A stop of the walk: the control where it stood when the walk was done reading it, and what that took. */
+  interface AnsweredBox extends FocusedBox {
     /**
-     * Null when the control read clean in `CLEAN_READINGS` frames in a row. Else the milliseconds
-     * that the walk read it again, frame by frame, before it gave up: the reading is the last one.
+     * Set when the stop had not settled at `ANSWER_WITHIN_MS`: the milliseconds since the key press
+     * returned, the readings taken, and, where the control was in the room and still moving, how it
+     * moved between its last two readings. The box is the last reading.
      */
-    waited: number | null
+    unsettled: { after: number; readings: number; moved: string | null } | null
+    /**
+     * Set when the first reading was not clean and the stop settled: that reading's first finding
+     * and the milliseconds from the key press's return to the first clean reading.
+     */
+    late: { found: string; after: number } | null
   }
 
   /**
@@ -1801,8 +1811,7 @@ test.describe('the first-start assistant', () => {
         lineTop,
         ring,
         width: window.innerWidth,
-        scrollY: window.scrollY,
-        waited: null
+        scrollY: window.scrollY
       }
     })
   }
@@ -1832,42 +1841,76 @@ test.describe('the first-start assistant', () => {
    * An engine can bring a focused control into view after the key press that moved focus has
    * returned: WebKit on Linux did, about 15 ms after the key and 6 ms after a reading taken at once,
    * which then read the place that the control had before the scroll. So a stop is read until it
-   * is clean, which is the state the cases name. It counts as clean only when it reads clean in
-   * `CLEAN_READINGS` frames in a row: a control that stands right for one frame and then leaves the
-   * room is not shown whole.
+   * has settled, which is the state the cases name: `CLEAN_READINGS` readings in a row, a frame
+   * apart, that are clean and the same (`sameReading`). A control that stands right for one frame
+   * and then leaves the room, or is still moving through it, has not settled. Readings that are the
+   * same show the control in its place for the frames that were read and no more: a control that
+   * leaves its place after them is not seen by the walk.
    */
   const CLEAN_READINGS = 3
 
+  /** How far, in pixels, two readings of a control may differ and still be the same reading. */
+  const SAME_WITHIN = 0.5
+  const SAME_READING = ['scrollY', 'left', 'right', 'top', 'bottom', 'fadeTop', 'lineTop'] as const
+
+  /** Whether two readings are of the same control in the same place, between the same room lines. */
+  function sameReading(before: FocusedBox, now: FocusedBox): boolean {
+    return before.label === now.label && SAME_READING.every((key) => Math.abs(before[key] - now[key]) <= SAME_WITHIN)
+  }
+
   /**
-   * The longest that the walk reads one stop again, frame by frame, for it to read clean. The late
-   * scroll came within 15 ms of the key; the slowest round trip of that run's walk took 25 ms. The
-   * bound is ten times the slowest of those, so that a loaded runner is allowed for, and short
-   * enough that a page that never answers costs a quarter of a second a stop and not more than the
-   * test's own time: at the bound the last reading is the finding, with the time that was waited.
+   * How long after the key press returned the walk waits for a stop to answer. At that time a stop
+   * whose last reading is not clean, or is clean but moved since the reading before it, is a finding,
+   * with the readings taken and the time. A stop that has been clean and the same is read on to its
+   * third reading whatever the time, so that a stall of the runner is not a finding. The late scroll
+   * came within 15 ms of the key and the slowest round trip of the hosted walk took 25 ms: 250 ms is
+   * about sixteen times the lateness, for a loaded runner, and a page that never answers costs a
+   * quarter of a second a stop.
    */
   const ANSWER_WITHIN_MS = 250
 
   /**
-   * Reads where the focused control lies once the page has answered the key. `answered` says of a
-   * reading whether the stop is clean (true), is not (false), or is not one that the cases check
-   * (null, which is returned at once). A reading that is not clean is taken again a frame later,
-   * until `CLEAN_READINGS` in a row are clean or `ANSWER_WITHIN_MS` has passed since the key.
+   * Reads where the focused control lies once the page has answered the key. `findingsOf` says what
+   * is wrong with a reading, or is null where the cases do not check the stop (the reading is then
+   * returned at once). A reading that is not settled is taken again a frame later: see
+   * `CLEAN_READINGS` and `ANSWER_WITHIN_MS`. The clock starts when the key press has returned.
    */
   async function focusedBoxAnswered(
     page: Page,
-    answered: (stop: FocusedBox) => boolean | null
-  ): Promise<FocusedBox | null> {
+    findingsOf: (stop: FocusedBox) => string[] | null
+  ): Promise<AnsweredBox | null> {
     const began = performance.now()
-    let clean = 0
+    let before: FocusedBox | null = null
+    let same = 0
+    let readings = 0
+    let first: string | null = null
+    let cleanAt: number | null = null
     for (;;) {
-      const stop = await focusedBox(page)
-      if (stop === null) return null
-      const verdict = answered(stop)
-      if (verdict === null) return stop
-      clean = verdict ? clean + 1 : 0
-      if (clean >= CLEAN_READINGS) return stop
-      const waited = performance.now() - began
-      if (waited >= ANSWER_WITHIN_MS) return { ...stop, waited }
+      const box = await focusedBox(page)
+      if (box === null) return null
+      const found = findingsOf(box)
+      if (found === null) return { ...box, unsettled: null, late: null }
+      readings += 1
+      const after = performance.now() - began
+      if (readings === 1 && found.length > 0) first = found.join('; ')
+      let moved: string | null = null
+      if (found.length === 0) {
+        cleanAt ??= after
+        if (before !== null && !sameReading(before, box)) {
+          moved = `scroll ${String(Math.round(before.scrollY))} to ${String(Math.round(box.scrollY))}, box top ${before.top.toFixed(1)} to ${box.top.toFixed(1)}`
+        }
+        same = before !== null && moved === null ? same + 1 : 1
+        before = box
+        if (same >= CLEAN_READINGS) {
+          return { ...box, unsettled: null, late: first === null ? null : { found: first, after: cleanAt } }
+        }
+      } else {
+        same = 0
+        before = null
+      }
+      if (after >= ANSWER_WITHIN_MS && (found.length > 0 || moved !== null)) {
+        return { ...box, unsettled: { after, readings, moved }, late: null }
+      }
       await nextFrame(page)
     }
   }
@@ -1907,14 +1950,14 @@ test.describe('the first-start assistant', () => {
   /**
    * Moves focus through the whole step with the keyboard and reads every stop: forward from the top
    * of the page to the bar's last control, or back from the bar to the top of the page. Each stop is
-   * read once the page has answered the key (`focusedBoxAnswered`), by what `answered` says of it.
+   * read once the page has answered the key (`focusedBoxAnswered`), by what `findingsOf` says of it.
    */
   async function walkFocus(
     page: Page,
     back: boolean,
     option: boolean,
-    answered: (stop: FocusedBox) => boolean | null
-  ): Promise<FocusedBox[]> {
+    findingsOf: (stop: FocusedBox) => string[] | null
+  ): Promise<AnsweredBox[]> {
     await page.evaluate((towardsTheEnd) => {
       window.scrollTo({ top: towardsTheEnd ? document.documentElement.scrollHeight : 0, behavior: 'instant' })
       if (towardsTheEnd) {
@@ -1928,10 +1971,10 @@ test.describe('the first-start assistant', () => {
         document.querySelector<HTMLElement>('.skip-link')?.focus({ preventScroll: true })
       }
     }, back)
-    const stops: FocusedBox[] = []
+    const stops: AnsweredBox[] = []
     for (let move = 0; move < 80; move += 1) {
       await moveFocus(page, back, option)
-      const stop = await focusedBoxAnswered(page, answered)
+      const stop = await focusedBoxAnswered(page, findingsOf)
       // Going back, the first control of the page is passed and focus leaves the page.
       if (stop === null && back) return stops
       if (stop === null) throw new Error('focus was lost from the page')
@@ -2008,9 +2051,9 @@ test.describe('the first-start assistant', () => {
     expect(expected, 'a control of the step with no test id, no aria-label and no words').not.toContain('')
     for (const direction of ['forward', 'back'] as const) {
       // A stop of the walk that the cases do not check (the sidebar, the bar) is not waited for.
-      const answered = (stop: FocusedBox): boolean | null =>
-        !stop.inMain || stop.inBar ? null : readStop(stop, direction, tallerThanTheRoom, topBarLies).found.length === 0
-      const stops = (await walkFocus(page, direction === 'back', option, answered)).filter(
+      const findingsOf = (stop: FocusedBox): string[] | null =>
+        !stop.inMain || stop.inBar ? null : readStop(stop, direction, tallerThanTheRoom, topBarLies).found
+      const stops = (await walkFocus(page, direction === 'back', option, findingsOf)).filter(
         (each) => each.inMain && !each.inBar
       )
       expect(
@@ -2019,16 +2062,22 @@ test.describe('the first-start assistant', () => {
       ).toEqual(expected)
       for (const stop of stops) {
         const reading = readStop(stop, direction, tallerThanTheRoom, topBarLies)
-        if (stop.waited !== null) {
-          // The walk read this stop again until its bound and it was not clean in `CLEAN_READINGS`
-          // readings in a row: the last reading is the finding, with the time waited. A last reading
-          // that is clean was clean at the end only, and is a finding too.
-          const waited = `read again, frame by frame, for ${stop.waited.toFixed(0)} ms without ${String(CLEAN_READINGS)} clean readings in a row`
+        if (stop.unsettled !== null) {
+          // The stop had not settled at the bound: its last reading is the finding, with the readings
+          // taken and the time. A last reading that is clean is a control still moving in the room.
+          const { after, readings, moved } = stop.unsettled
+          const taken = `read ${String(readings)} times in ${after.toFixed(0)} ms after the key, a frame apart`
           if (reading.found.length === 0) {
-            reading.found.push(`${direction}, ${stop.label}, scroll ${String(Math.round(stop.scrollY))}: did not stand in the room (${waited})`)
+            reading.found.push(`${reading.where}: still moving in the room, ${moved ?? 'not the same as the reading before'} (${taken})`)
           } else {
-            reading.found = reading.found.map((each) => `${each} (${waited})`)
+            reading.found = reading.found.map((each) => `${each} (${taken})`)
           }
+        }
+        if (stop.late !== null) {
+          test.info().annotations.push({
+            type: 'a control that answered the key late',
+            description: `${reading.where}: not clean at the first reading (${stop.late.found}), clean ${stop.late.after.toFixed(0)} ms after the key press returned`
+          })
         }
         found.push(...reading.found)
         test.info().annotations.push(...reading.notes)
@@ -2049,7 +2098,7 @@ test.describe('the first-start assistant', () => {
     direction: 'forward' | 'back',
     tallerThanTheRoom: TallerList,
     topBarLies: boolean
-  ): { found: string[]; notes: { type: string; description: string }[] } {
+  ): { where: string; found: string[]; notes: { type: string; description: string }[] } {
     const found: string[] = []
     const notes: { type: string; description: string }[] = []
     const where = `${direction}, ${stop.label}, scroll ${String(Math.round(stop.scrollY))}`
@@ -2088,7 +2137,7 @@ test.describe('the first-start assistant', () => {
     // control does (it asks for the least of the room and the control, which is not above zero).
     if (!(room > 0.5)) {
       found.push(`${where}: no room is left between ${topLine} and the soft edge or the bar (${sizes})`)
-      return { found, notes }
+      return { where, found, notes }
     }
     const named = tallerThanTheRoom[stop.label]?.[direction]
     const rule = named ?? tallerThanTheRoom[ANY_CONTROL]?.[direction]
@@ -2118,7 +2167,7 @@ test.describe('the first-start assistant', () => {
         found.push(`${where}: the top of its ring is ${(stop.lineTop - stop.top).toFixed(1)} above ${topLine}, and the list says the ring's top is below it (${sizes})`)
       }
     }
-    return { found, notes }
+    return { where, found, notes }
   }
 
   async function expectFocusWhole(
