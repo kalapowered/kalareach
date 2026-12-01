@@ -536,7 +536,7 @@ async fn a_managed_session_with_a_typed_writer_queues_one_description_job() {
         Ok(package) => package,
         Err(reason) => {
             assert!(
-                std::env::var("KR_REQUIRE_SHELL_PACKAGES").is_ok_and(|value| value == "1"),
+                !std::env::var("KR_REQUIRE_SHELL_PACKAGES").is_ok_and(|value| value == "1"),
                 "the managed zsh package is required and is not here: {reason}"
             );
             println!("skipped: no managed zsh package");
