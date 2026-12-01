@@ -66,10 +66,11 @@ system packages of the end-to-end browsers. The step runs `scripts/apt-install.s
 same. With a `sudo` that asks for nothing, the step installs packages on that machine. With no
 `sudo` or no `apt-get` (a machine with another package tool has none), it tries again until its
 deadline of 1,800 seconds and then fails, and a `sudo` that asks for a password where there is no
-terminal takes the same path. From a terminal, the password prompt has no bound and the step has no
-time limit of its own, so the run waits with no limit until you interrupt it. The step runs in a
-process group of its own, so the prompt may not take input. To keep the step from running, name the
-other groups with `--group` and leave out `typescript`.
+terminal takes the same path. From a terminal, the plan gives the step neither a `timeout` nor a
+budget, so the report sets no deadline for it, and the step runs in the report's own process group.
+A `sudo` password prompt therefore appears on your terminal and waits for your answer, unless the
+`passwd_timeout` setting of `sudoers` ends it. To keep the step from running, name the other groups
+with `--group` and leave out `typescript`.
 
 The exit status is 0 when the run passed, 1 when it ran and did not, and 2 when it was refused
 before running anything. A plan file that is missing or refused, and a `--plan` with no path, are
