@@ -1318,23 +1318,33 @@ fn read_reference(
 }
 
 /// Refuses, before anything is written, an apply that would publish a file into a directory that
-/// holds an entry the copy it stages would not carry.
+/// holds an entry the copy it stages would not carry, or into a directory this host cannot read.
 ///
 /// The copy is staged inside a directory this host makes in the destination's directory. An entry
-/// that reaches the files made directly in a directory and is marked not to propagate is an
-/// effective entry of the destination and is not handed to that staging directory, so the copy
-/// never receives it and a rename would publish the file without it, which neither comparison of
-/// the carried protection could see. The directory is refused instead, by the class of the entry
-/// and not by its account.
+/// that reaches a file made directly in a directory and does not reach a file made inside a
+/// directory made there is an effective entry of the destination and is not carried by the copy,
+/// so a rename would publish the file without it, which neither comparison of the carried
+/// protection could see. The directory is refused instead, by the class of the entry and not by its
+/// account. Both parts of the directory's list are classified, its own entries and the ones it is
+/// marked to have inherited: the platform never hands such an entry on, but a descriptor already on
+/// disk may hold one that is marked as inherited all the same.
 ///
 /// Only the directory a file would be published into is read, once, through its own handle and
-/// without creating anything: a directory this apply would create carries no entry of its own that
-/// is marked this way, because the platform clears the inherit flags of an entry marked not to
-/// propagate in the directory that receives it. A path that is not installed (a removal) stages
-/// nothing and is not read. A directory the descent cannot reach is not read either: the install of
-/// that path meets the same failure and settles the path itself, and nothing is published through
-/// it. A directory whose list cannot be read, or holds an entry of a kind this host does not read,
-/// is refused, because it cannot be said that the copy would carry what a file made there does.
+/// without creating anything: a directory that is not there carries no entry of its own, and the
+/// platform clears the inherit flags of an entry marked not to propagate in a directory that
+/// receives it, so one this apply creates carries no such entry either. A path that is not
+/// installed (a removal) stages nothing and is not read.
+///
+/// A directory that cannot be read is refused, because it cannot be said that the copy would carry
+/// what a file made there does: one the descent cannot open for any reason but that it is not there
+/// (a link, a mount, another program holding it open), the work tree itself when its handle cannot
+/// be cloned, one whose list cannot be read and one that holds an entry of a kind this host does
+/// not read. The reason is named so that a person knows what to clear, and a failure that is only
+/// a program holding the directory may clear by itself.
+///
+/// The directory is read once, here. A list that gains such an entry after this read, and a
+/// directory that is not there now and is made by another writer before the install opens it, are
+/// the window this single read leaves: the install reads no list again.
 #[cfg(windows)]
 fn refuse_a_destination_the_copy_would_not_match(
     repository: &OpenedRepository,
@@ -1349,13 +1359,13 @@ fn refuse_a_destination_the_copy_would_not_match(
         Matches,
         /// The directory holds an entry that does not propagate.
         DoesNotPropagate,
+        /// The directory could not be opened, for this reason.
+        Unreachable(String),
         /// The directory's list could not be read, for this reason.
         Unreadable(String),
     }
 
-    let Ok(root) = clone_handle(repository.work_tree()) else {
-        return Ok(());
-    };
+    let root = clone_handle(repository.work_tree());
     let mut read: BTreeMap<String, Option<Read>> = BTreeMap::new();
     for requested in carried {
         // An apply installs the paths the version holds; a revert may put back any path it names.
@@ -1370,24 +1380,31 @@ fn refuse_a_destination_the_copy_would_not_match(
             continue;
         };
         let answer = read.entry(parents.join("/")).or_insert_with(|| {
+            let root = match &root {
+                Ok(root) => root,
+                Err(error) => return Some(Read::Unreachable(error.to_string())),
+            };
             let mut opened: Option<AuthorisedDirectory> = None;
             for component in parents {
-                let component = RelativeName::parse(component).ok()?;
-                opened = Some(
-                    opened
-                        .as_ref()
-                        .unwrap_or(&root)
-                        .subdirectory(&component)
-                        .ok()?,
-                );
+                let component = match RelativeName::parse(component) {
+                    Ok(component) => component,
+                    Err(error) => return Some(Read::Unreachable(error.to_string())),
+                };
+                match opened.as_ref().unwrap_or(root).subdirectory(&component) {
+                    Ok(directory) => opened = Some(directory),
+                    // A directory that is not there carries no entry of its own.
+                    Err(kr_transfer::Escape::NotFound { .. }) => return None,
+                    Err(error) => return Some(Read::Unreachable(error.to_string())),
+                }
             }
-            let directory = opened.as_ref().unwrap_or(&root);
+            let directory = opened.as_ref().unwrap_or(root);
             Some(
                 match kr_transfer::read_access_control(directory.handle().as_handle()) {
                     Ok(list) => {
                         let flags: Vec<u8> = list
                             .explicit()
                             .iter()
+                            .chain(list.inherited())
                             .map(kr_transfer::AclEntry::flags)
                             .collect();
                         if kr_transfer::non_propagating_entries(&flags).is_empty() {
@@ -1403,12 +1420,18 @@ fn refuse_a_destination_the_copy_would_not_match(
         let reason = match answer {
             None | Some(Read::Matches) => continue,
             Some(Read::DoesNotPropagate) => {
-                "the directory it would be published into holds an entry that applies to the files \
-                 directly in the directory and is not handed on to the directory this host stages \
-                 through, so the copy this host stages would not carry that entry and neither \
-                 would the published file"
+                "the directory it would be published into holds an entry that reaches a file made \
+                 directly in the directory and does not reach a file made inside a directory made \
+                 there, which is the copy this host stages, so the copy would not carry that entry \
+                 and neither would the published file"
                     .to_owned()
             }
+            Some(Read::Unreachable(error)) => format!(
+                "this host could not open the directory it would be published into, or one above \
+                 it ({error}), so it cannot read the access-control list that directory holds and \
+                 cannot say the copy it stages would carry what a file made there does; clear \
+                 what holds the directory and apply again, because a retry may succeed"
+            ),
             Some(Read::Unreadable(error)) => format!(
                 "this host could not read the access-control list of the directory it would be \
                  published into, so it cannot say the copy it stages would carry what a file made \
@@ -3154,8 +3177,9 @@ fn carry_permissions(
 /// the destination's would put a second copy of them on the published file. An entry the
 /// destination's directory gives only to the objects directly inside it, one marked not to
 /// propagate, would reach the destination and not the copy, and neither comparison would see that
-/// it is missing: the preflight refuses a directory that holds one, so this function never meets
-/// one. No apply reaches this function while this host runs no repository tool here.
+/// it is missing: the preflight refuses a directory that holds one, so this function meets one only
+/// when a list gains it after that read, which is the window the preflight's single read leaves. No
+/// apply reaches this function while this host runs no repository tool here.
 ///
 /// Returns nothing where the destination is there and its protection cannot be read, cannot be put
 /// on the copy, or is not on the copy afterwards. The path is then left exactly as it was.
