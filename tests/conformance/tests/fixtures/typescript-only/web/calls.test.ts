@@ -22,4 +22,6 @@ describe('every form of a call', () => {
   test.afterAll('a hook after all', async () => {})
   test.afterEach('a hook after each', async () => {})
   controls.describe('a helper with a title', () => {})
+  test.info().attach(`attached-${named}.json`, { body: '{}' })
+  test.info().outputPath('an output path of the test')
 })

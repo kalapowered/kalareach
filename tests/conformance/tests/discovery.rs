@@ -967,8 +967,8 @@ fn a_run_reads_typescript_with_the_compiler_the_command_line_names_given_absolut
 
 /// KR-REQ-29.01, the part about mapping tests to acceptance identifiers, in TypeScript: a call is a
 /// test only when its first argument is a string or a template, or a function follows it. A
-/// condition that `test.skip` takes, a step, the fixtures' `use` and `extend` and the four hooks,
-/// with a title or with none, are not tests.
+/// condition that `test.skip` takes, a step, the fixtures' `use` and `extend`, a call on
+/// `test.info()` and the four hooks, with a title or with none, are not tests.
 #[test]
 #[ignore = "reads TypeScript with the packages' own compiler, which `pnpm install --frozen-lockfile` installs; the report's typescript group runs it"]
 fn a_typescript_call_is_a_test_only_when_it_names_one() {
@@ -1010,6 +1010,16 @@ fn a_typescript_call_is_a_test_only_when_it_names_one() {
         ("a hook with a title", "a hook before each", false),
         ("a hook with a title", "a hook after all", false),
         ("a hook with a title", "a hook after each", false),
+        (
+            "a call on the test's information with a template",
+            "`attached-${named}.json`",
+            false,
+        ),
+        (
+            "a call on the test's information with a string",
+            "an output path of the test",
+            false,
+        ),
     ] {
         assert_eq!(named(text), is_a_call, "{form}");
     }
