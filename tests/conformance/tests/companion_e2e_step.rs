@@ -266,10 +266,112 @@ fn note_and_command(command: &str) -> (Option<&str>, &str) {
     }
 }
 
+/// A step of the TypeScript group that runs on Linux alone, with every field that the three steps of
+/// the end-to-end tests leave out empty.
+fn linux_typescript_step(
+    id: &str,
+    what: &str,
+    command: &[&str],
+    reading: ReadingKind,
+    setup: bool,
+) -> StepDef {
+    StepDef {
+        id: id.to_owned(),
+        group: "typescript".to_owned(),
+        what: what.to_owned(),
+        platforms: vec![Platform::Linux],
+        command: command.iter().map(|word| (*word).to_owned()).collect(),
+        reading,
+        package: None,
+        config: None,
+        covers: None,
+        lane: None,
+        needs: Vec::new(),
+        setup,
+        after: Vec::new(),
+        directory: None,
+        env: BTreeMap::new(),
+        output: None,
+        filter: None,
+        skips: Vec::new(),
+        skips_from: None,
+        timeout: None,
+        budget: None,
+        weight: BTreeMap::new(),
+        weighed: None,
+    }
+}
+
+/// The set-up step that installs the browsers' system packages, as the plan file holds it.
+fn expected_system_packages_step() -> StepDef {
+    linux_typescript_step(
+        SYSTEM_PACKAGES,
+        "the system packages that the browsers of the end-to-end tests need, installed under a deadline",
+        &[
+            "bash",
+            "scripts/apt-install.sh",
+            "--deadline",
+            "1800",
+            "--names-from",
+            "scripts/playwright-system-packages.sh",
+        ],
+        ReadingKind::Exit,
+        true,
+    )
+}
+
+/// The set-up step that installs the browsers, as the plan file holds it.
+fn expected_browsers_step() -> StepDef {
+    linux_typescript_step(
+        BROWSERS,
+        "the browsers that the end-to-end tests drive",
+        &[
+            "pnpm",
+            "--dir",
+            "apps/companion",
+            "exec",
+            "playwright",
+            "install",
+            "chromium",
+            "webkit",
+        ],
+        ReadingKind::Exit,
+        true,
+    )
+}
+
+/// The Playwright step, as the plan file holds it.
+fn expected_playwright_step() -> StepDef {
+    let mut step = linux_typescript_step(
+        END_TO_END,
+        "apps/companion's end-to-end tests, run through the package's wrapper that builds and serves both bundles",
+        &[
+            "pnpm",
+            "--dir",
+            "apps/companion",
+            "run",
+            "e2e",
+            "--reporter=list,json",
+        ],
+        ReadingKind::Playwright,
+        false,
+    );
+    step.package = Some(PACKAGE.to_owned());
+    step.covers = Some(vec![END_TO_END_FILES.to_owned()]);
+    step.after = vec![SYSTEM_PACKAGES.to_owned(), BROWSERS.to_owned()];
+    step.env = BTreeMap::from([(
+        "PLAYWRIGHT_JSON_OUTPUT_FILE".to_owned(),
+        "{output}".to_owned(),
+    )]);
+    step.output = Some("{evidence}/conformance/playwright/apps-companion.json".to_owned());
+    step
+}
+
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: core's
 /// plan runs the companion's end-to-end tests in one Playwright step of the TypeScript group, on
 /// Linux only, which covers the folder of those tests, comes after the two steps that install the
-/// browsers, and states no time of its own.
+/// browsers, and states no time of its own. The step is compared whole, so a changed directory,
+/// package, cover, description or any other field fails here.
 #[test]
 fn the_plan_runs_the_companions_end_to_end_tests_in_one_playwright_step_on_linux() {
     let plan = core_plan();
@@ -281,14 +383,7 @@ fn the_plan_runs_the_companions_end_to_end_tests_in_one_playwright_step_on_linux
             .collect::<Vec<_>>(),
         [END_TO_END]
     );
-    let step = found[0];
-    assert_eq!(step.group, "typescript");
-    assert_eq!(step.platforms, [Platform::Linux]);
-    assert_eq!(step.package.as_deref(), Some(PACKAGE));
-    assert_eq!(step.covers, Some(vec![END_TO_END_FILES.to_owned()]));
-    assert_eq!(step.after, [SYSTEM_PACKAGES, BROWSERS]);
-    assert!(!step.setup, "{step:?}");
-    assert!(step.weight.is_empty() && step.weighed.is_none(), "{step:?}");
+    assert_eq!(found[0], &expected_playwright_step());
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the two
@@ -308,63 +403,27 @@ fn the_two_setup_steps_and_the_playwright_step_follow_the_companions_unit_step()
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
 /// browsers' system packages are installed by a set-up step on Linux through the script that puts
 /// every call that reaches the network under a deadline, from the list that the browsers' own dry run
-/// prints.
+/// prints. The step is compared whole.
 #[test]
 fn the_system_packages_of_the_browsers_are_installed_through_the_bounded_script() {
     let plan = core_plan();
     let Some(step) = definition(&plan, SYSTEM_PACKAGES) else {
         panic!("core's plan has no step `{SYSTEM_PACKAGES}`");
     };
-    assert_eq!(
-        step.command,
-        [
-            "bash",
-            "scripts/apt-install.sh",
-            "--deadline",
-            "1800",
-            "--names-from",
-            "scripts/playwright-system-packages.sh",
-        ]
-    );
-    assert!(step.setup && step.reading == ReadingKind::Exit, "{step:?}");
-    assert_eq!(step.group, "typescript");
-    assert_eq!(step.platforms, [Platform::Linux]);
-    assert!(step.weight.is_empty() && step.weighed.is_none(), "{step:?}");
-    assert!(step.needs.is_empty(), "{step:?}");
-    assert!(step.env.is_empty(), "{step:?}");
-    assert!(step.after.is_empty(), "{step:?}");
+    assert_eq!(step, &expected_system_packages_step());
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
 /// browsers are installed by a set-up step on Linux with their own install command, and no command
 /// of the plan asks for the system packages with `--with-deps` or with `install-deps`, which run
-/// apt with no bound.
+/// apt with no bound. The step is compared whole.
 #[test]
 fn the_browsers_are_installed_by_a_setup_step_and_no_command_installs_with_deps() {
     let plan = core_plan();
     let Some(step) = definition(&plan, BROWSERS) else {
         panic!("core's plan has no step `{BROWSERS}`");
     };
-    assert_eq!(
-        step.command,
-        [
-            "pnpm",
-            "--dir",
-            "apps/companion",
-            "exec",
-            "playwright",
-            "install",
-            "chromium",
-            "webkit",
-        ]
-    );
-    assert!(step.setup && step.reading == ReadingKind::Exit, "{step:?}");
-    assert_eq!(step.group, "typescript");
-    assert_eq!(step.platforms, [Platform::Linux]);
-    assert!(step.weight.is_empty() && step.weighed.is_none(), "{step:?}");
-    assert!(step.needs.is_empty(), "{step:?}");
-    assert!(step.env.is_empty(), "{step:?}");
-    assert!(step.after.is_empty(), "{step:?}");
+    assert_eq!(step, &expected_browsers_step());
     for other in &plan.steps {
         assert!(
             !other
