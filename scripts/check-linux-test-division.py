@@ -624,27 +624,44 @@ def required_targets(packages, names):
     return found
 
 
-def missing_features(required, package, built):
-    """The features in `required` that the build `built` ({(name, version): {features}}) gives
-    `package` less of: a plain name is a feature of the package, `dependency/feature` (also
-    `dependency?/feature`) a feature of one of its dependencies."""
+def normal(name):
+    return name.replace("-", "_")
 
-    def features_of(name):
-        return set().union(
-            *(found for (named, _), found in built.items() if named.replace("_", "-") == name.replace("_", "-"))
-        )
 
+def missing_features(required, package, built, metadata):
+    """The features in `required` that the build `built` ({view: {(name, version): {features}}})
+    gives `package` less of. A plain name is a feature of the package itself. `dependency/feature`
+    (also `dependency?/feature`) is a feature of the package that the package's own dependency
+    `dependency` names, by the name in its manifest (a renamed dependency by its new name), in the
+    version that edge resolves to, and in the copy that edge builds: the host copy when the edge is a
+    build dependency only, the target copy otherwise."""
+    identity = {entry["id"]: (entry["name"], entry["version"]) for entry in metadata["packages"]}
+    owner = next(entry["id"] for entry in metadata["packages"] if entry["name"] == package)
+    edges = {}
+    for node in metadata["resolve"]["nodes"]:
+        if node["id"] == owner:
+            for edge in node["deps"]:
+                edges.setdefault(normal(edge["name"]), []).append(edge)
     missing = []
     for feature in required:
         dependency, slash, own = feature.partition("/")
-        if slash and own not in features_of(dependency.rstrip("?")):
+        if not slash:
+            if feature not in built["target"].get(identity[owner], set()):
+                missing.append(feature)
+            continue
+        found = edges.get(normal(dependency.rstrip("?")), [])
+        if not found:
             missing.append(feature)
-        elif not slash and feature not in features_of(package):
-            missing.append(feature)
+            continue
+        for edge in found:
+            host = all(kind["kind"] == "build" for kind in edge["dep_kinds"])
+            if own not in built["host" if host else "target"].get(identity[edge["pkg"]], set()):
+                missing.append(feature)
+                break
     return missing
 
 
-def target_faults(lists, allowed, packages, cwd=None):
+def target_faults(lists, allowed, metadata, cwd=None):
     """The test targets that the job holding their package skips for want of a required feature,
     which `allowed` does not name, as (sentences, targets seen skipped). Cargo skips a target
     without a failure when any feature it requires is off in the job's build."""
@@ -652,9 +669,9 @@ def target_faults(lists, allowed, packages, cwd=None):
     faults = []
     seen = set()
     for job, names in lists.items():
-        built = resolve(list_arguments(names), cwd, cache)["target"]
-        for package, target, required in required_targets(packages, names):
-            missing = missing_features(required, package, built)
+        built = resolve(list_arguments(names), cwd, cache)
+        for package, target, required in required_targets(metadata["packages"], names):
+            missing = missing_features(required, package, built, metadata)
             if not missing:
                 continue
             seen.add((job, package, target))
@@ -669,8 +686,10 @@ def target_faults(lists, allowed, packages, cwd=None):
 def targets():
     with open(WORKFLOW, encoding="utf-8") as file:
         workflow = file.read()
-    metadata = json.loads(cargo(["metadata", "--no-deps", "--format-version", "1", "--locked"]))
-    faults, seen = target_faults(job_lists(workflow), TARGETS_NOT_BUILT, metadata["packages"])
+    metadata = json.loads(
+        cargo(["metadata", "--format-version", "1", "--locked", "--filter-platform", TRIPLE])
+    )
+    faults, seen = target_faults(job_lists(workflow), TARGETS_NOT_BUILT, metadata)
     for fault in faults:
         print(f"check-linux-test-division: {fault}", file=sys.stderr)
     for entry in sorted(set(TARGETS_NOT_BUILT) - seen):
@@ -1115,16 +1134,42 @@ def resolution_self_test():
             skipped,
             ["tests-3: the target viadep of eta requires `alpha/testing`"],
         ),
+        (
+            "targets: a feature that only another version of the dependency has",
+            "targets",
+            own_edge,
+            skipped,
+            ["rust: the target vialone of sigma requires `dup/x`"],
+        ),
+        ("targets: the version that the target's own dependency reads has it", "targets", own_edge_on, skipped, []),
+        (
+            "targets: a renamed dependency, one version with its feature and one without",
+            "targets",
+            renamed,
+            skipped,
+            ["rust: the target vianew of omicron requires `new/x`"],
+            ["viaold"],
+        ),
+        (
+            "targets: a build dependency whose host copy lacks the feature that the target copy has",
+            "targets",
+            built,
+            skipped,
+            ["rust: the target viabuild of tau requires `dup/x`"],
+        ),
+        ("targets: a build dependency whose host copy has the feature", "targets", built_on, skipped, []),
     ]
     failed = False
     with tempfile.TemporaryDirectory(prefix="check-linux-test-division-") as root:
         write_resolution_fixture(root)
-        metadata = json.loads(cargo(["metadata", "--no-deps", "--format-version", "1", "--locked"], root))
+        metadata = json.loads(
+            cargo(["metadata", "--format-version", "1", "--locked", "--filter-platform", TRIPLE], root)
+        )
         for what, command, lists, allowed, wanted, *unwanted in cases:
             if command == "features":
                 found, _ = feature_faults(lists, allowed, root)
             else:
-                found, _ = target_faults(lists, allowed, metadata["packages"], root)
+                found, _ = target_faults(lists, allowed, metadata, root)
             ok = all(any(want in fault for fault in found) for want in wanted) and bool(found) == bool(wanted)
             ok = ok and not any(word in fault for word in (unwanted[0] if unwanted else []) for fault in found)
             if not ok:
