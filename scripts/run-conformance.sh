@@ -401,7 +401,7 @@ PYTHON
     rm -f "${collected:?}"
 }
 
-arguments=(run --root "$root" --evidence "$evidence")
+arguments=(run --root "$root" --evidence "$evidence" --tool-source tree)
 if [ ${#groups[@]} -gt 0 ]; then
     for group in "${groups[@]}"; do
         arguments+=(--group "$group")

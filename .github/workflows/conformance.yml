@@ -53,10 +53,10 @@ jobs:
     # took 3,526 seconds (59 minutes) on that night, step 32 had run for 125 seconds when the limit
     # ended it, and steps 33 and 34 did not run, so part 2's time is not fully measured; it also
     # compiles what part 1's workspace run compiled for it before, which no step of that night
-    # shows, and the first run of the two parts says it. The report's 240 minutes and the job's 340
-    # are the limits of the single job that they were, and the steps' limits still add up to 326 of
-    # the 340.
-    timeout-minutes: 340
+    # shows, and the first run of the two parts says it. The report's 240 minutes are the limit of
+    # the single job that it was, and the job's own 350 are 10 over the 340 it had before the
+    # summary's four steps took 8 minutes of their own: the steps' limits add up to 344 of the 350.
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
@@ -207,7 +207,8 @@ jobs:
       # in one step took 152 to 207 minutes on the eleven nights of 30 October to 9 November (207 on
       # 8 November), and over 240 on 21 November; part 1 of the two now takes about 179 (see the
       # job's note above), and the job's whole run 155 to 210 on those nights. The limits of the job's
-      # steps add up to 336 of its 340 minutes, the other steps' each at least twice the longest its
+      # steps add up to 344 of its 350 minutes (the summary's four steps carry 2 each), the other
+      # steps' each at least twice the longest its
       # step took in those nights (the disk step, at 2.7 minutes, has 6), the package install's 35
       # minutes the retries of its script, and the two cache steps around it 2 minutes each. The
       # report's 240 minutes are 61 over part 1 as measured, and the fetch's worst case (22 and a
@@ -224,6 +225,59 @@ jobs:
             arguments+=(--group "$name")
           done
           bash scripts/run-conformance.sh --part "$REPORT_PART/2" ${arguments[@]+"${arguments[@]}"}
+
+      # The public summary of the report's result, written by the program the job built into a folder
+      # of its own beside the evidence and never inside it, which the evidence upload keeps whole.
+      # Where the report left no result, nothing is written: the step says so in a warning, ends
+      # green, and the uploads below are skipped through its output, so the job's red stays the
+      # report's own.
+      - name: Write the conformance summary
+        id: conformance-summary
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        env:
+          SUMMARY_DIRECTORY: ${{ runner.temp }}/kr-conformance-summary
+        run: |
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          result="$kr_artifacts/conformance/result.json"
+          if [ ! -f "$result" ]; then
+            echo "::warning title=No summary::The report left no result, so no summary was written."
+            echo "written=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p "$SUMMARY_DIRECTORY"
+          "${CARGO_TARGET_DIR:-$PWD/target}/debug/kr-conformance" summarize --result "$result" --out "$SUMMARY_DIRECTORY/summary.json"
+          echo "written=true" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the conformance summary
+        id: keep-the-conformance-summary
+        if: ${{ !cancelled() && steps.conformance-summary.outputs.written == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: conformance-summary-linux-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/kr-conformance-summary
+          if-no-files-found: error
+
+      # The first try failed: wait, then try once more. A second failure fails the job.
+      - name: Keep the conformance summary, pause before the second try
+        if: ${{ !cancelled() && steps.keep-the-conformance-summary.outcome == 'failure' }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          echo "::warning title=Evidence not kept::The first try failed. Trying once more in 60 seconds."
+          sleep 60
+
+      - name: Keep the conformance summary, second try
+        if: ${{ !cancelled() && steps.keep-the-conformance-summary.outcome == 'failure' }}
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: conformance-summary-linux-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/kr-conformance-summary
+          if-no-files-found: error
 
       # The archives are held when the index the fetch wrote reads, is for this lock, names every
       # program the lock pins, and names none of them as unavailable: an index that is empty, cut
@@ -513,9 +567,10 @@ jobs:
       # the longest their step took in the eleven nights (the disk step, at 3.8 minutes, has 8; the
       # closing report, which also reads the kernel's log for failed writes to the volume, has 4).
       # They include the evidence upload's 5 minutes, the pause's 2 and the second try's 5, so the
-      # limits of the job's steps add up to 312 of its 355 minutes, under GitHub's six hours: when
-      # every step before the upload has used its whole limit, the upload and its second try still
-      # have theirs, and 43 minutes (12 percent of the job's limit) remain, 3 of them for the
+      # limits of the job's steps add up to 320 of its 355 minutes, 8 of them the summary's four
+      # steps, under GitHub's six hours: when every step before the upload has used its whole limit,
+      # the upload and its second try still have theirs, and 35 minutes (10 percent of the job's
+      # limit) remain, 3 of them for the
       # set-up and clean-up that no step limit counts. tests/conformance/tests/ci_evidence.rs fails
       # a job whose steps' limits and those 3 minutes reach the job's own.
       - name: The conformance report
@@ -530,6 +585,59 @@ jobs:
             arguments+=(--group "$name")
           done
           bash scripts/run-conformance.sh --part "$REPORT_PART/3" ${arguments[@]+"${arguments[@]}"}
+
+      # The public summary of the report's result, written by the program the job built into a folder
+      # of its own beside the evidence and never inside it, which the evidence upload keeps whole.
+      # Where the report left no result, nothing is written: the step says so in a warning, ends
+      # green, and the uploads below are skipped through its output, so the job's red stays the
+      # report's own.
+      - name: Write the conformance summary
+        id: conformance-summary
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        env:
+          SUMMARY_DIRECTORY: ${{ runner.temp }}/kr-conformance-summary
+        run: |
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          result="$kr_artifacts/conformance/result.json"
+          if [ ! -f "$result" ]; then
+            echo "::warning title=No summary::The report left no result, so no summary was written."
+            echo "written=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p "$SUMMARY_DIRECTORY"
+          "${CARGO_TARGET_DIR:-$PWD/target}/debug/kr-conformance" summarize --result "$result" --out "$SUMMARY_DIRECTORY/summary.json"
+          echo "written=true" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the conformance summary
+        id: keep-the-conformance-summary
+        if: ${{ !cancelled() && steps.conformance-summary.outputs.written == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: conformance-summary-macos-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/kr-conformance-summary
+          if-no-files-found: error
+
+      # The first try failed: wait, then try once more. A second failure fails the job.
+      - name: Keep the conformance summary, pause before the second try
+        if: ${{ !cancelled() && steps.keep-the-conformance-summary.outcome == 'failure' }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          echo "::warning title=Evidence not kept::The first try failed. Trying once more in 60 seconds."
+          sleep 60
+
+      - name: Keep the conformance summary, second try
+        if: ${{ !cancelled() && steps.keep-the-conformance-summary.outcome == 'failure' }}
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: conformance-summary-macos-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/kr-conformance-summary
+          if-no-files-found: error
 
       # The archives are held when the index the fetch wrote reads, is for this lock, names every
       # program the lock pins, and names none of them as unavailable: an index that is empty, cut
@@ -731,9 +839,10 @@ jobs:
       # than twice the longest of those (2.03 times 128, 2.08 times 125.2); it was 281, which with
       # the other steps' 83 came to 364 minutes, 9 over the job's 355. The other steps' limits
       # include the evidence upload's 10 minutes, the pause's 2 and the second try's 10, so the
-      # limits of the job's steps add up to 343 of its 355 minutes: when every step before the
-      # upload has used its whole limit, the upload and its second try still have theirs, and 12
-      # minutes (3 percent of the job's limit) remain, 3 of them for the set-up and clean-up that no
+      # limits of the job's steps add up to 351 of its 355 minutes, 8 of them the summary's four
+      # steps: when every step before the upload has used its whole limit, the upload and its second
+      # try still have theirs, and 4 minutes (1 percent of the job's limit) remain, 3 of them for the
+      # set-up and clean-up that no
       # step limit counts. tests/conformance/tests/ci_evidence.rs fails a job whose steps' limits and
       # those 3 minutes reach the job's own.
       #
@@ -768,7 +877,7 @@ jobs:
           try {
             $runner = Join-Path $folder 'kr-conformance.exe'
             Copy-Item -LiteralPath $built -Destination $runner
-            & $runner run --root $PWD.Path --evidence $evidence --part "$env:REPORT_PART/2" @arguments
+            & $runner run --root $PWD.Path --evidence $evidence --tool-source tree --part "$env:REPORT_PART/2" @arguments
             $status = $LASTEXITCODE
           } finally {
             if ($folder -and (Split-Path -Leaf $folder).StartsWith('kr-conformance-start-')) {
@@ -776,6 +885,75 @@ jobs:
             }
           }
           exit $status
+
+      # The public summary of the report's result, written by a copy of the program the job built
+      # (a running program cannot be replaced here) into a folder of its own beside the evidence and
+      # never inside it, which the evidence upload keeps whole. Where the report left no result,
+      # nothing is written: the step says so in a warning, ends green, and the uploads below are
+      # skipped through its output, so the job's red stays the report's own.
+      - name: Write the conformance summary
+        id: conformance-summary
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        env:
+          SUMMARY_DIRECTORY: ${{ runner.temp }}/kr-conformance-summary
+        run: |
+          $evidence = & ./scripts/artifacts-dir.ps1
+          $result = Join-Path $evidence 'conformance\result.json'
+          if (-not (Test-Path -LiteralPath $result)) {
+            Write-Output '::warning title=No summary::The report left no result, so no summary was written.'
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'written=false' -Encoding utf8
+            exit 0
+          }
+          New-Item -ItemType Directory -Path $env:SUMMARY_DIRECTORY -Force | Out-Null
+          $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $PWD.Path 'target' }
+          $built = Join-Path $target 'debug\kr-conformance.exe'
+          $folder = Join-Path (Get-Item $env:TEMP).FullName "kr-conformance-summary-run-$([guid]::NewGuid().ToString('N'))"
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          $status = 1
+          try {
+            $runner = Join-Path $folder 'kr-conformance.exe'
+            Copy-Item -LiteralPath $built -Destination $runner
+            & $runner summarize --result $result --out (Join-Path $env:SUMMARY_DIRECTORY 'summary.json')
+            $status = $LASTEXITCODE
+          } finally {
+            if ($folder -and (Split-Path -Leaf $folder).StartsWith('kr-conformance-summary-run-')) {
+              Remove-Item -LiteralPath $folder -Recurse -Force
+            }
+          }
+          if ($status -eq 0) {
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'written=true' -Encoding utf8
+          }
+          exit $status
+
+      - name: Keep the conformance summary
+        id: keep-the-conformance-summary
+        if: ${{ !cancelled() && steps.conformance-summary.outputs.written == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: conformance-summary-windows-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/kr-conformance-summary
+          if-no-files-found: error
+
+      # The first try failed: wait, then try once more. A second failure fails the job.
+      - name: Keep the conformance summary, pause before the second try
+        if: ${{ !cancelled() && steps.keep-the-conformance-summary.outcome == 'failure' }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          echo "::warning title=Evidence not kept::The first try failed. Trying once more in 60 seconds."
+          sleep 60
+
+      - name: Keep the conformance summary, second try
+        if: ${{ !cancelled() && steps.keep-the-conformance-summary.outcome == 'failure' }}
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: conformance-summary-windows-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/kr-conformance-summary
+          if-no-files-found: error
 
       # The drives as the report left them; the change in used space since the first reading is what
       # the job took.

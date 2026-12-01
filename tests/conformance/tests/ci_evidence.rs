@@ -1249,6 +1249,24 @@ const FIRST_TRIES: &[(&str, &str, &str, Option<&str>)] = &[
         "keep-the-result-and-the-evidence",
         Some("${{ !cancelled() }}"),
     ),
+    (
+        "conformance.yml",
+        "linux",
+        "keep-the-conformance-summary",
+        Some("${{ !cancelled() && steps.conformance-summary.outputs.written == 'true' }}"),
+    ),
+    (
+        "conformance.yml",
+        "macos",
+        "keep-the-conformance-summary",
+        Some("${{ !cancelled() && steps.conformance-summary.outputs.written == 'true' }}"),
+    ),
+    (
+        "conformance.yml",
+        "windows",
+        "keep-the-conformance-summary",
+        Some("${{ !cancelled() && steps.conformance-summary.outputs.written == 'true' }}"),
+    ),
     ("keep-evidence-test.yml", "first-try", "first", None),
     ("keep-evidence-test.yml", "second-try", "first", None),
     ("keep-evidence-test.yml", "both-fail", "first", None),
@@ -2659,7 +2677,7 @@ fn every_evidence_upload_has_a_second_try_after_a_pause_and_fails_the_job_when_b
     let mut counted = Vec::new();
     for (file, expected) in [
         ("core-ci.yml", 11),
-        ("conformance.yml", 3),
+        ("conformance.yml", 6),
         ("keep-evidence-test.yml", 3),
     ] {
         let workflow = fs::read_to_string(repository().join(".github/workflows").join(file))
@@ -2888,7 +2906,7 @@ fn every_evidence_upload_keeps_the_directory_the_variable_names_and_says_what_it
     const WHOLE: &str = "${{ env.KR_TEST_ARTIFACTS_DIR }}";
     // The name of the first try, and the rule of both tries. The shell packages' patch sets and the
     // WSL acceptance's Linux set are build outputs, not evidence; each keeps a folder of its own.
-    const RULES: [(&str, Option<&str>); 11] = [
+    const RULES: [(&str, Option<&str>); 12] = [
         ("Keep the deployment legs' logs", Some("warn")),
         ("Keep the performance evidence", Some("error")),
         ("Keep the real-proxy evidence", Some("error")),
@@ -2899,6 +2917,7 @@ fn every_evidence_upload_keeps_the_directory_the_variable_names_and_says_what_it
         ("Publish the patch sets and identity records", None),
         ("Keep the set", None),
         ("Keep the result and the evidence", Some("error")),
+        ("Keep the conformance summary", None),
         ("Keep the acceptance's own record", Some("warn")),
     ];
     let mut seen = 0;
@@ -5429,8 +5448,8 @@ fn every_job_of_the_conformance_workflow_has_a_limit_under_githubs_and_its_steps
     }
     assert_eq!(
         minutes(&header(&job(&workflow, "linux")), 4),
-        Some(340),
-        "the linux job's limit of its own is not its 340 minutes"
+        Some(350),
+        "the linux job's limit of its own is not its 350 minutes"
     );
 }
 
