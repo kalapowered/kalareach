@@ -78,21 +78,28 @@
 //! verdict is kept. So a service's delay, a used-up window of asks or a request on its way never
 //! hides a skew that is found, and a stored skew never outlives the gate: when the gate opens, the
 //! report is the service's own word again, and a dial asks by the rules above. An admission, or an
-//! answer that needs none, that still stands is the service's word until it ends and is not
-//! reported as a skew. The cache's lock is taken first and the gate's second; nothing takes them
+//! answer that needs none, that the cache holds and that has not ended is the service's word until it
+//! ends and is not reported as a skew. The cache's lock is taken first and the gate's second; nothing takes them
 //! in the other order.
 //!
 //! One path still reaches the service's client with the gate closed: a skew that is found after the
 //! cache has looked and before the request's own check, which is the first step of the request
-//! ([`ManagedPairingAdmission::gated_by`]). That check refuses it, and the cache keeps that failure
-//! as it keeps any failed request, with one exception: an admission that has not ended stays the
-//! service's word, as it is for the report. The ask was counted in the locked step, before the
-//! request's task ran, so when it was the third with no connection, no ask is made for the window
-//! of ten minutes after it; otherwise a dial asks again twenty seconds after the failure, as after
-//! any failed request, unless a stop of requests holds the ask back. An answer of the service's
-//! that is held has its time to ask again moved to that moment, and keeps what it said. The report
-//! is not affected: it says skew while the gate is closed and no admission stands, and is the
-//! service's word again when the gate opens.
+//! ([`ManagedPairingAdmission::gated_by`]). That check sends nothing and returns
+//! [`Asked::Withheld`], and it is the only thing the cache takes for the gate's refusal: what the
+//! gate reads when an answer is applied decides nothing, so a refusal or a failure of the service
+//! that lands while the gate is closed is kept as it would be with the gate open, with the delay it
+//! names, and a withheld request is the gate's when the gate has opened again. The cache keeps a
+//! withheld request as a request that failed, with one difference: an admission that is held stays
+//! the service's word, as it is for the report, and the failure's twenty seconds move the time a dial
+//! asks again for it, which the admission's last thirty seconds do not shorten. A failed renewal at
+//! the service, with the gate open or closed, replaces the admission as any failed request does. The
+//! ask was counted in the locked step, before the request's task ran, so when it was the third with
+//! no connection, no ask is made for the window of ten minutes after it; otherwise a dial asks again
+//! twenty seconds after the failure, unless a stop of requests holds the ask back. An unavailable
+//! answer that is held keeps what it said and has its time to ask again moved to that moment; an
+//! answer that needs no admission is replaced, as by any failed request. The report is not affected:
+//! it says skew while the gate is closed and no admission stands, and is the service's word again
+//! when the gate opens.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -466,8 +473,13 @@ struct Key {
 enum Held {
     /// Nothing has answered yet.
     Nothing,
-    /// An admission is installed until then.
-    Admitted { until: Instant },
+    /// An admission is installed until then. `retry_at` is when a dial asks again after a request
+    /// that the client's own release gate withheld, which the admission's last thirty seconds do not
+    /// shorten.
+    Admitted {
+        until: Instant,
+        retry_at: Option<Instant>,
+    },
     /// The service is unable, or failed on its side. `kept_until` is how long the answer explains
     /// a failed dial of itself (a live request for the entry keeps it standing too), and `retry_at` is
     /// when a dial asks again; a request that fails moves `retry_at`
@@ -573,6 +585,7 @@ impl Entry {
                 expires_in_seconds, ..
             }) => Held::Admitted {
                 until: now + named_time(expires_in_seconds),
+                retry_at: None,
             },
             Ok(AdmissionAnswer::NotNeeded) => Held::Needs {
                 until: now + KEEP_NOT_NEEDED,
@@ -604,24 +617,42 @@ impl Entry {
                 answered_at: now,
             },
             Err(error) => {
-                let retry = now + retry_delay(&error);
-                // A request that failed says nothing about what the service last said. A word that
-                // is still held stood as the request was made (one that had stopped was dropped
-                // then), so it is kept as it is until a dial asks again, and only that time moves.
-                // It moves later: a request is made only once the word's own retry time has come.
-                if let Held::Unavailable {
-                    kept_until,
-                    retry_at,
-                    ..
-                } = &mut self.held
-                {
-                    *retry_at = retry;
-                    *kept_until = (*kept_until).max(retry);
-                    return;
-                }
-                Held::Failed { retry_at: retry }
+                self.failed(retry_delay(&error), now);
+                return;
             }
         };
+    }
+
+    /// Keeps a request that failed, read at `now`, and a dial asks again after `delay`. A request
+    /// that failed says nothing about what the service last said. A word that is still held stood as
+    /// the request was made (one that had stopped was dropped then), so it is kept as it is until a
+    /// dial asks again, and only that time moves. It moves later: a request is made only once the
+    /// word's own retry time has come.
+    fn failed(&mut self, delay: Duration, now: Instant) {
+        let retry = now + delay;
+        if let Held::Unavailable {
+            kept_until,
+            retry_at,
+            ..
+        } = &mut self.held
+        {
+            *retry_at = retry;
+            *kept_until = (*kept_until).max(retry);
+            return;
+        }
+        self.held = Held::Failed { retry_at: retry };
+    }
+
+    /// Keeps a request that the client's own release gate withheld, read at `now`: no request left,
+    /// so the service said nothing. It is a request that failed, with one difference: an admission
+    /// stays as it is, and the failure's delay moves the time a dial asks again for it, which the
+    /// admission's last thirty seconds do not shorten.
+    fn withheld(&mut self, now: Instant) {
+        if let Held::Admitted { retry_at, .. } = &mut self.held {
+            *retry_at = Some(now + DOUBT_AFTER);
+        } else {
+            self.failed(DOUBT_AFTER, now);
+        }
     }
 
     /// Whether a dial that starts `now` asks for this entry again. Never while the request for it
@@ -634,12 +665,13 @@ impl Entry {
         }
         match self.held {
             Held::Nothing => true,
-            Held::Admitted { until } => {
-                now + ENDS_SOON >= until
-                    || (self.in_doubt
-                        && self.asked_at.is_some_and(|asked| {
-                            now.saturating_duration_since(asked) >= DOUBT_AFTER
-                        }))
+            Held::Admitted { until, retry_at } => {
+                retry_at.is_none_or(|retry| now >= retry)
+                    && (now + ENDS_SOON >= until
+                        || (self.in_doubt
+                            && self.asked_at.is_some_and(|asked| {
+                                now.saturating_duration_since(asked) >= DOUBT_AFTER
+                            })))
             }
             Held::Unavailable { retry_at, .. } | Held::Failed { retry_at } => now >= retry_at,
             Held::Needs { until } => now >= until,
@@ -913,19 +945,27 @@ impl PairingAdmissions {
 
     /// Asks the service, and keeps what it answers.
     async fn ask(&self, key: Key, request: AdmissionRequest) {
-        let answer = match self.service.admit(&request).await {
-            Ok(Asked::Answered(answer)) => Ok(answer),
-            Ok(Asked::Withheld) => Err(ClientError::refusal(
-                ErrorCode::UnsupportedCapability,
-                crate::shown!("the release gate is closed"),
-            )),
-            Err(error) => Err(error),
-        };
+        let asked = self.service.admit(&request).await;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         // The time is read under the lock, so that answers are applied at times that are in order: a
         // task that was paused between the answer and the lock cannot bring back an answer that has
         // stopped, and an earlier stop cannot replace the end of a later one.
         let now = self.clock.now();
+        let answer = match asked {
+            Ok(Asked::Answered(answer)) => Ok(answer),
+            // The request's own check of the release gate refused it, because the gate closed after
+            // the cache looked. The service was not asked and said nothing, whatever the gate reads
+            // now, so no refusal of the service starts a stop and an admission that is held stays.
+            // The ask stays counted, so the retry controls hold as for any failed request.
+            Ok(Asked::Withheld) => {
+                if let Some(entry) = state.entries.get_mut(&key) {
+                    entry.withheld(now);
+                }
+                state.keep_for_the_stop(now);
+                return;
+            }
+            Err(error) => Err(error),
+        };
         let refused = match &answer {
             Err(error) => Some(error.code()),
             Ok(AdmissionAnswer::Faulted { code, .. }) => Some(*code),
@@ -941,15 +981,8 @@ impl PairingAdmissions {
         }) {
             state.suspended_until = Some(now + SUSPEND);
         }
-        // A request that the client's own gate refused, because the gate closed after the cache
-        // looked, says nothing of the service: an admission that has not ended stays its word until
-        // it ends. The ask stays counted, so the retry controls hold as for any failed request.
-        let gate_refused = answer.is_err() && self.gate_is_closed();
         if let Some(entry) = state.entries.get_mut(&key) {
-            let standing = matches!(entry.held, Held::Admitted { until } if now < until);
-            if !(gate_refused && standing) {
-                entry.settle(answer, now);
-            }
+            entry.settle(answer, now);
         }
         state.keep_for_the_stop(now);
     }
@@ -991,7 +1024,7 @@ impl PairingAdmissions {
             let standing = state.entries.get(&key).is_some_and(|entry| {
                 matches!(
                     entry.held,
-                    Held::Admitted { until } | Held::Needs { until } if now < until
+                    Held::Admitted { until, .. } | Held::Needs { until } if now < until
                 )
             });
             if !standing {
