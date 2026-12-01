@@ -165,6 +165,8 @@ fn assembled_in(plan: Plan, line: usize, title: &str, executed: &[Executed]) -> 
         lister: PathBuf::from("/tmp/l"),
         environment: Vec::new(),
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: PathBuf::new(),
     };
     report::assemble(

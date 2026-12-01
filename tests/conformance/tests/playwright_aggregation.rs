@@ -181,6 +181,8 @@ fn assembled_over(
         lister: PathBuf::from("/tmp/l"),
         environment: Vec::new(),
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: PathBuf::new(),
     };
     report::assemble(

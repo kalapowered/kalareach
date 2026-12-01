@@ -97,6 +97,8 @@ fn run_over(file: &str) -> Ran {
         environment: Vec::new(),
         lister: PathBuf::from(env!("CARGO_BIN_EXE_kr-conformance")),
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.path().to_path_buf(),
     };
     let document =
