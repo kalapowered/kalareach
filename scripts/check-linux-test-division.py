@@ -250,6 +250,19 @@ def leg_test_faults(workflow):
         elif len(held[leg]) > 1:
             faults.append(f"the {leg} leg has {len(held[leg])} steps called {TEST_STEP}")
         for step in held[leg]:
+            for line in step[1:]:
+                matched = re.match(r"        (continue-on-error|shell):\s*(.*)$", line)
+                if not matched:
+                    continue
+                value = re.sub(r"\s+#.*$", "", matched.group(2)).strip().strip("'\"")
+                if matched.group(1) == "shell":
+                    faults.append(
+                        f"the {leg} leg's {TEST_STEP} step names a shell (`{value}`), which can change what its command does"
+                    )
+                elif value != "false":
+                    faults.append(
+                        f"the {leg} leg's {TEST_STEP} step has `continue-on-error: {value}`, so a failure of its tests passes"
+                    )
             words = run_words(step)
             if words != LEG_COMMAND.split():
                 shown = " ".join(words) if words is not None else "no `run:` text"
@@ -361,11 +374,11 @@ def fixture(
     `legs` (a map of a part to the commands of its Test steps, one step for each, by default the
     command the check holds each leg to), and `raw_steps` after them."""
     legs = {part: [LEG_COMMAND] for part in LEGS} | (legs or {})
-    leg_steps = "".join(
-        f"      - name: Test\n        if: ${{{{ matrix.part == '{part}' }}}}\n        run: {command}\n"
-        for part in LEGS
-        for command in legs[part]
-    )
+    def leg_step(part, item):
+        command, extra = item if isinstance(item, tuple) else (item, "")
+        return f"      - name: Test\n        if: ${{{{ matrix.part == '{part}' }}}}\n{extra}        run: {command}\n"
+
+    leg_steps = "".join(leg_step(part, item) for part in LEGS for item in legs[part])
 
     def entry(part, names):
         words = " ".join(f"-p {name}" for name in names)
@@ -677,6 +690,26 @@ def self_test():
             "a leg with two Test steps",
             fixture(*holds, legs={"tests-3": [LEG_COMMAND, LEG_COMMAND]}),
             ["the tests-3 leg has 2 steps called Test"],
+        ),
+        (
+            "a leg's Test step that lets its failure pass",
+            fixture(*holds, legs={"tests-2": [(LEG_COMMAND, "        continue-on-error: true\n")]}),
+            ["the tests-2 leg's Test step has `continue-on-error: true`"],
+        ),
+        (
+            "a leg's Test step with continue-on-error false",
+            fixture(*holds, legs={"tests-2": [(LEG_COMMAND, "        continue-on-error: false\n")]}),
+            [],
+        ),
+        (
+            "a leg's Test step that names a shell",
+            fixture(*holds, legs={"tests-3": [(LEG_COMMAND, "        shell: bash\n")]}),
+            ["the tests-3 leg's Test step names a shell (`bash`)"],
+        ),
+        (
+            "a leg's Test step that is disabled",
+            fixture(*holds, raw_steps="      - name: Test\n        if: false\n        run: cargo test --locked ${{ matrix.packages }}\n"),
+            ["a Test step of the rust-tests job does not run on one leg: its condition is `false`"],
         ),
         (
             "a Test step of the matrix job that names no leg",
