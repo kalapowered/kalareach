@@ -1935,4 +1935,236 @@ mod tests {
         assert!(said[0].contains("cannot be read"), "{}", said[0]);
         assert!(looked(&reading).refusals.is_empty());
     }
+
+    /// KR-REQ-10.02: a release that lists the configuration store below the version where the
+    /// platform proxy switch arrived refuses a document with the `platform_proxy` member in
+    /// `network` whole, in any form, so a switch to it is refused for a configuration file that has
+    /// the member. A file without it, one that names the owner's limits and nothing else, and a
+    /// release that lists the version where the switch arrived, are not refused. A release that
+    /// reads neither member refuses a file that holds both once, for the member it met first.
+    #[test]
+    fn a_release_that_does_not_read_the_platform_proxy_switch_is_refused_for_a_configuration_file_that_names_it()
+     {
+        let directory = tempfile::tempdir().expect("a directory");
+        let store = kr_ipc::install::Store::at(directory.path().join("host"));
+        store.create_directories().expect("the store");
+        let temp = kr_ipc::testing::TempHost::create();
+        let environment = environment_of(&temp);
+        let writers = store
+            .try_lock_writers()
+            .expect("asks")
+            .expect("no command is writing");
+        let without = target_reading_configuration(5, 6);
+        let reading = target_reading_configuration(6, 7);
+        let looked =
+            |target: &ReleaseManifest| check(target, &store, &[&environment], &[], false, &writers);
+        let file = environment.paths.state_dir().join("config.json");
+        let write = |text: &str| {
+            kr_ipc::paths::write_owner_only_file(&file, text.as_bytes()).expect("a document");
+        };
+
+        for text in [
+            r#"{"version": 6}"#,
+            r#"{"version": 6, "network": {}}"#,
+            r#"{"version": 6, "ceilings": {"limits": {"outstanding_mutations": 8}}}"#,
+            r#"{"version": 6, "voice": {"platform_proxy": true}}"#,
+        ] {
+            write(text);
+            let checked = looked(&without);
+            assert!(
+                checked.refusals.is_empty(),
+                "{text} names no switch: {:?}",
+                told(&checked, &without)
+            );
+        }
+
+        // The member in a form each: a value either way, null, an empty object, and with no version
+        // and with the version before it arrived.
+        for text in [
+            r#"{"version": 6, "network": {"platform_proxy": true}}"#,
+            r#"{"version": 6, "network": {"platform_proxy": false}}"#,
+            r#"{"version": 6, "network": {"platform_proxy": null}}"#,
+            r#"{"version": 6, "network": {"platform_proxy": {}}}"#,
+            r#"{"network": {"platform_proxy": true}}"#,
+            r#"{"version": 5, "ceilings": {"session_limit": 2}, "network": {"platform_proxy": true}}"#,
+        ] {
+            write(text);
+            let checked = looked(&without);
+            let said = told(&checked, &without);
+            assert_eq!(checked.refusals.len(), 1, "{text}: {said:?}");
+            for part in [
+                format!(
+                    "configuration of environment {} at ",
+                    environment.environment_id
+                ),
+                file.display().to_string(),
+                "sets the platform proxy switch (network.platform_proxy)".to_owned(),
+                "0.2.0+bbbbbbbbbbbb".to_owned(),
+                "run `kr doctor` with the control daemon running".to_owned(),
+            ] {
+                assert!(said[0].contains(&part), "{part}: {}", said[0]);
+            }
+            let checked = looked(&reading);
+            assert!(
+                checked.refusals.is_empty(),
+                "a release that lists the version where the switch arrived reads it: {:?}",
+                told(&checked, &reading)
+            );
+        }
+
+        write(r#"{"version": 5, "ceilings": {"limits": {}}, "network": {"platform_proxy": true}}"#);
+        let neither = target_reading_configuration(4, 5);
+        let checked = looked(&neither);
+        let said = told(&checked, &neither);
+        assert_eq!(checked.refusals.len(), 1, "once for the file: {said:?}");
+        assert!(
+            said[0].contains("sets limits (ceilings.limits)"),
+            "the member met first: {}",
+            said[0]
+        );
+        let checked = looked(&without);
+        let said = told(&checked, &without);
+        assert_eq!(checked.refusals.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("sets the platform proxy switch (network.platform_proxy)"),
+            "{}",
+            said[0]
+        );
+    }
+
+    /// KR-REQ-10.02: a release that does not read the platform proxy switch is refused for the
+    /// accepted copy that the registry records when it names the member, as it is for the file: the
+    /// daemon of that release would refuse the copy whole and not start. A copy without the member,
+    /// no copy, a copy that names only the owner's limits and a release that reads the member are
+    /// not refused.
+    #[test]
+    fn a_release_that_does_not_read_the_platform_proxy_switch_is_refused_for_an_accepted_copy_that_names_it()
+     {
+        use kr_controller::registry::{AcceptedConfiguration, Registry};
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let store = kr_ipc::install::Store::at(directory.path().join("host"));
+        store.create_directories().expect("the store");
+        let temp = kr_ipc::testing::TempHost::create();
+        let environment = environment_of(&temp);
+        let database = environment.paths.registry_database();
+        let writers = store
+            .try_lock_writers()
+            .expect("asks")
+            .expect("no command is writing");
+        let without = target_reading_configuration(5, 6);
+        let reading = target_reading_configuration(6, 7);
+        let looked =
+            |target: &ReleaseManifest| check(target, &store, &[&environment], &[], false, &writers);
+        let accept = |document: Option<&str>| {
+            let mut registry =
+                Registry::open(&database, environment.environment_id).expect("a registry");
+            registry
+                .record_accepted_configuration(&AcceptedConfiguration {
+                    revision: 1,
+                    document: document.map(str::to_owned),
+                })
+                .expect("records the copy");
+        };
+
+        accept(None);
+        assert!(looked(&without).refusals.is_empty(), "no copy");
+        for copy in [
+            r#"{"version": 6, "ceilings": {"session_limit": 2}}"#,
+            r#"{"version": 6, "ceilings": {"limits": {"outstanding_mutations": 8}}}"#,
+        ] {
+            accept(Some(copy));
+            assert!(
+                looked(&without).refusals.is_empty(),
+                "{copy} names no switch"
+            );
+        }
+
+        accept(Some(
+            r#"{"version": 6, "network": {"platform_proxy": false}}"#,
+        ));
+        let checked = looked(&without);
+        let said = told(&checked, &without);
+        assert_eq!(checked.refusals.len(), 1, "{said:?}");
+        for part in [
+            format!("registry of environment {} at ", environment.environment_id),
+            database.display().to_string(),
+            "records an accepted configuration that sets the platform proxy switch \
+             (network.platform_proxy)"
+                .to_owned(),
+            "0.2.0+bbbbbbbbbbbb".to_owned(),
+            "the control daemon would not start".to_owned(),
+            "records the file as accepted".to_owned(),
+        ] {
+            assert!(said[0].contains(&part), "{part}: {}", said[0]);
+        }
+        assert!(
+            looked(&reading).refusals.is_empty(),
+            "a release that reads the member is not refused"
+        );
+    }
+
+    /// KR-REQ-10.02: a source that cannot be checked for the platform proxy switch is refused, and
+    /// never taken to have none: a configuration file and an accepted copy that are not JSON.
+    #[test]
+    fn a_source_that_cannot_be_checked_for_the_platform_proxy_switch_is_refused() {
+        use kr_controller::registry::{AcceptedConfiguration, Registry};
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let store = kr_ipc::install::Store::at(directory.path().join("host"));
+        store.create_directories().expect("the store");
+        let temp = kr_ipc::testing::TempHost::create();
+        let environment = environment_of(&temp);
+        let writers = store
+            .try_lock_writers()
+            .expect("asks")
+            .expect("no command is writing");
+        let without = target_reading_configuration(5, 6);
+        let reading = target_reading_configuration(6, 7);
+        let looked =
+            |target: &ReleaseManifest| check(target, &store, &[&environment], &[], false, &writers);
+        let file = environment.paths.state_dir().join("config.json");
+        let database = environment.paths.registry_database();
+        let unknown =
+            "whether it sets the platform proxy switch (network.platform_proxy) is not known";
+
+        kr_ipc::paths::write_owner_only_file(&file, b"{ not a document").expect("a file");
+        let checked = looked(&without);
+        let said = told(&checked, &without);
+        assert_eq!(checked.refusals.len(), 1, "{said:?}");
+        for part in [
+            file.display().to_string(),
+            "cannot be read".to_owned(),
+            unknown.to_owned(),
+        ] {
+            assert!(said[0].contains(&part), "{part}: {}", said[0]);
+        }
+        assert!(
+            looked(&reading).refusals.is_empty(),
+            "a release that reads the member does not need to know"
+        );
+        std::fs::remove_file(&file).expect("the file goes");
+        assert!(looked(&without).refusals.is_empty(), "no file, no refusal");
+
+        let mut registry =
+            Registry::open(&database, environment.environment_id).expect("a registry");
+        registry
+            .record_accepted_configuration(&AcceptedConfiguration {
+                revision: 1,
+                document: Some("{ not a document".to_owned()),
+            })
+            .expect("records the copy");
+        drop(registry);
+        let checked = looked(&without);
+        let said = told(&checked, &without);
+        assert_eq!(checked.refusals.len(), 1, "{said:?}");
+        for part in [
+            database.display().to_string(),
+            "cannot be read".to_owned(),
+            unknown.to_owned(),
+        ] {
+            assert!(said[0].contains(&part), "{part}: {}", said[0]);
+        }
+        assert!(looked(&reading).refusals.is_empty());
+    }
 }
