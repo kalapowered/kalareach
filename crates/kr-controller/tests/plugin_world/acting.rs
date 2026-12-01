@@ -13,12 +13,14 @@
 //!   the catalogue. Of the calls that set them, `bind_descriptor`, `pin_reading` and
 //!   `ship_component` exist only under the `testing` feature; the others are every build's. The
 //!   component is registered on a connection of the test's own, or by the worker's own link where
-//!   a start says so. In `Acting::start_installed` the binding, its grants, its declared actions
-//!   and its component are the broker's own: `bind` makes them from the admissions the daemon sent
-//!   for a package installed from a repository the host's owner enrolled. There the test still
-//!   registers the instance, calls `bind` where the worker's detection of a program would, pins
-//!   the tables, and opens the transport with `open_native_connection`, which exists only under
-//!   the `testing` feature;
+//!   a start says so. In `Acting::start_installed` the binding, its grants and its declared
+//!   actions are the broker's own: `bind` makes them from the admissions the daemon sent for a
+//!   package installed from a repository the host's owner enrolled, and the worker's `link`
+//!   registers its component. There the test still registers the instance, calls `bind` where the
+//!   worker's detection of a program would, records the instance's capabilities through the
+//!   production `record_capability`, pins the tables, pins what the connector spells with
+//!   `pin_reading`, which exists only under the `testing` feature, and opens the transport with
+//!   `open_native_connection`, which exists only under the `testing` feature;
 //! * the connection: the broker takes a native connection (`open_native_connection`, which exists
 //!   only under the `testing` feature) and a dispatch over an in-process pipe that the test
 //!   makes, where a gateway run admits a launched program's connection and binds the dispatch;
