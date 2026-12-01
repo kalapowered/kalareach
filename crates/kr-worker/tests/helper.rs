@@ -6,6 +6,7 @@
 //! at a gate until the case opens it. Each case begins with a job that answers, so that it cannot
 //! pass when nothing runs.
 
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
@@ -13,7 +14,7 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use kr_worker::testing::{
-    HELPER_ROOM, Helper, OwnedRuntime, RUNTIME_END, Reading, Rooms, ThreadFault,
+    HELPER_ROOM, Helper, OwnedRuntime, RUNTIME_END, Reading, Rooms, ThreadFault, Within,
 };
 use tokio::time::Instant;
 
@@ -136,6 +137,27 @@ async fn assert_answers(helper: &Helper) {
     );
 }
 
+/// A caller's future that a case has polled once by hand: the first poll queues its job, and
+/// nothing polls the future again until the case does.
+type Call<'a, T> = Pin<Box<dyn Future<Output = Reading<T>> + 'a>>;
+
+/// Offers `job` and polls the call once, so that its job is queued behind what the thread holds
+/// and its caller has not left.
+fn offer<'a, T: Send + 'static>(
+    helper: &'a Helper,
+    deadline: Instant,
+    job: impl FnOnce(Within) -> T + Send + 'static,
+) -> Call<'a, T> {
+    let mut call: Call<'a, T> = Box::pin(helper.call(deadline, job));
+    let waker = Waker::from(Arc::new(Woken::default()));
+    let polled = call.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(
+        polled.is_pending(),
+        "a call that waits for its job answered at once"
+    );
+    call
+}
+
 /// KR-REQ-11.26: a job that starts after its caller's deadline does nothing, and a disposal that
 /// is queued after a deadline still runs.
 #[tokio::test]
@@ -195,6 +217,121 @@ async fn kr_req_11_26_a_job_that_starts_after_its_callers_deadline_does_nothing(
         .dispose(Box::new(Probe(Arc::clone(&drops))));
     until(|| drops.count() == 1, BOUND, "the disposal ran").await;
     assert!(drops.none_here(), "the disposal ran on the caller's thread");
+}
+
+/// KR-REQ-11.26: a job that the thread reaches after its deadline does nothing even when its caller
+/// has not yet left. The caller is polled once and not again until the case ends, so its departure
+/// is not what skips the job.
+#[tokio::test]
+async fn kr_req_11_26_a_job_reached_after_its_deadline_does_nothing_though_its_caller_waits() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let held = offer(&helper, far(), move |_| {
+        at_gate.wait();
+        1_u32
+    });
+    until(
+        || gate.arrived() == 1,
+        BOUND,
+        "the first job holds the thread",
+    )
+    .await;
+
+    // Two jobs wait behind it: one whose time passes while it waits, and a control with time to
+    // spare, which shows that a job that is reached in time runs.
+    let effects = Arc::new(AtomicUsize::new(0));
+    let late_effects = Arc::clone(&effects);
+    let time = brief();
+    let late = offer(&helper, time, move |_| {
+        late_effects.fetch_add(1, Ordering::SeqCst);
+        2_u32
+    });
+    let control_effects = Arc::new(AtomicUsize::new(0));
+    let control_ran = Arc::clone(&control_effects);
+    let control = offer(&helper, far(), move |_| {
+        control_ran.fetch_add(1, Ordering::SeqCst);
+        3_u32
+    });
+    until(
+        || Instant::now() >= time,
+        BOUND,
+        "the time of the second job has passed",
+    )
+    .await;
+    gate.open();
+    assert_eq!(held.await, Reading::Known(1), "the held job answers");
+    assert_eq!(
+        control.await,
+        Reading::Known(3),
+        "the job behind the late one answers"
+    );
+    assert_eq!(
+        control_effects.load(Ordering::SeqCst),
+        1,
+        "a job that was reached in time did not run"
+    );
+    assert_eq!(
+        effects.load(Ordering::SeqCst),
+        0,
+        "a job that was reached after its time did something"
+    );
+    drop(late);
+}
+
+/// KR-REQ-11.26: a value that its job makes after the caller's deadline, while the caller has not
+/// yet left, is dropped by the thread and never published, and the caller is told that nothing is
+/// known.
+#[tokio::test]
+async fn kr_req_11_26_a_value_made_after_its_deadline_is_dropped_not_published() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+
+    let drops = Arc::new(Drops::default());
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let value = Arc::clone(&drops);
+    let time = brief();
+    let mut late = offer(&helper, time, move |_| {
+        at_gate.wait();
+        Probe(value)
+    });
+    until(|| gate.arrived() == 1, BOUND, "the job is held").await;
+    // A call behind it answers only once the first job's value has been settled.
+    let behind = offer(&helper, far(), |_| 3_u32);
+    until(
+        || Instant::now() >= time,
+        BOUND,
+        "the time of the held job has passed",
+    )
+    .await;
+    gate.open();
+    assert_eq!(
+        behind.await,
+        Reading::Known(3),
+        "the job behind the held one answers"
+    );
+    assert_eq!(
+        drops.count(),
+        1,
+        "a value made after its caller's time was kept for the caller"
+    );
+    assert!(
+        drops.none_here(),
+        "a value made late was dropped on the caller's thread"
+    );
+    assert_eq!(rooms.free(), HELPER_ROOM, "a value made late kept its room");
+
+    let waker = Waker::from(Arc::new(Woken::default()));
+    let told = late.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(
+        matches!(told, Poll::Ready(Reading::Unknown)),
+        "the caller of a value made late was not told that nothing is known"
+    );
 }
 
 /// KR-REQ-11.26: a job that takes its lock at the edge of its deadline reads the clock again and
@@ -454,6 +591,108 @@ async fn kr_req_11_26_a_disposal_that_waits_keeps_its_room_and_refuses_the_next_
     )
     .await;
     assert_answers(&helper).await;
+}
+
+/// KR-REQ-11.26: a value that its caller left unread is closed on the helper's thread, and the room
+/// it holds goes back once that close has ended, not when the caller leaves.
+#[tokio::test]
+async fn kr_req_11_26_a_value_left_unread_keeps_its_room_until_its_close_has_ended() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+
+    // The job's value is a close that waits at a gate of its own. The caller polls once, so it is
+    // told when the value is published, and leaves without taking it.
+    let job_gate = Arc::new(Gate::default());
+    let close_gate = Arc::new(Gate::default());
+    let at_job = Arc::clone(&job_gate);
+    let at_close = Arc::clone(&close_gate);
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut call = Box::pin(helper.call(far(), move |_| {
+        at_job.wait();
+        Blocker { gate: at_close }
+    }));
+    assert!(matches!(
+        call.as_mut().poll(&mut Context::from_waker(&waker)),
+        Poll::Pending
+    ));
+    until(|| job_gate.arrived() == 1, BOUND, "the job is held").await;
+    job_gate.open();
+    until(
+        || woken.0.load(Ordering::SeqCst),
+        BOUND,
+        "the value was published",
+    )
+    .await;
+    drop(call);
+    until(
+        || close_gate.arrived() == 1,
+        BOUND,
+        "the value's close is waiting on the helper's thread",
+    )
+    .await;
+    assert_eq!(
+        rooms.free(),
+        HELPER_ROOM - 1,
+        "a room went back before the value's close had ended"
+    );
+    close_gate.open();
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the close ended and the room went back",
+    )
+    .await;
+    assert_answers(&helper).await;
+}
+
+/// KR-REQ-11.26: jobs run one at a time and in the order they were offered: with one job held and
+/// two more queued behind it (the worker's three rooms), the held job ends first and the others
+/// follow, oldest first.
+#[tokio::test]
+async fn kr_req_11_26_jobs_run_in_the_order_they_were_offered() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+
+    // Each job answers with its own place in the order the thread ran the jobs.
+    let places = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let held_place = Arc::clone(&places);
+    let held = offer(&helper, far(), move |_| {
+        at_gate.wait();
+        held_place.fetch_add(1, Ordering::SeqCst)
+    });
+    until(
+        || gate.arrived() == 1,
+        BOUND,
+        "the first job holds the thread",
+    )
+    .await;
+
+    // Each call is polled once, in turn, so each job is queued before the next is offered.
+    let first_place = Arc::clone(&places);
+    let first = offer(&helper, far(), move |_| {
+        first_place.fetch_add(1, Ordering::SeqCst)
+    });
+    let second_place = Arc::clone(&places);
+    let second = offer(&helper, far(), move |_| {
+        second_place.fetch_add(1, Ordering::SeqCst)
+    });
+    gate.open();
+    assert_eq!(held.await, Reading::Known(0), "the held job ran first");
+    assert_eq!(
+        first.await,
+        Reading::Known(1),
+        "the job offered first did not run next"
+    );
+    assert_eq!(
+        second.await,
+        Reading::Known(2),
+        "the job offered second did not run last"
+    );
 }
 
 /// KR-REQ-11.26: the rooms are the worker's, not a helper's: one more call than there are rooms,
