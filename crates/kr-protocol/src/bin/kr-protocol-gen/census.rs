@@ -64,22 +64,18 @@ use std::path::Path;
 use kr_protocol::retained::{Difference, DifferenceKind};
 use serde_json::{Map, Value, json};
 
-use crate::in_level::{SCHEMA_PATH, SDK_SCHEMA_PATH};
+use crate::in_level::{SCHEMA_PATH, SDK_CONTRACT_PATH, SDK_SCHEMA_PATH};
 use crate::public_contract::all_differences;
 use crate::releases::{Release, agree_with_origin, file_at, git_in, inventory, release_of};
+use crate::retained;
+
+const WORKER_PATH: &str = "crates/kr-protocol/worker-surface.json";
+const AUTHORITY_PATH: &str = "packages/protocol/schema/method-authority.json";
+const WIT_PATH: &str = "packages/plugin-sdk/wit/kalareach-plugin.wit";
+const MAJORS_PATH: &str = "crates/kr-protocol/src/hello.rs";
 
 /// The inputs the census does not read.
-const NOT_IMPLEMENTED: [&str; 9] = [
-    "worker-table",
-    "method-authority",
-    "package-contract",
-    "wit",
-    "plugin-host",
-    "public-majors",
-    "lock",
-    "limits",
-    "command-line",
-];
+const NOT_IMPLEMENTED: [&str; 3] = ["lock", "limits", "command-line"];
 
 /// What the census does not see, in the words the output prints.
 const NOT_SEEN: [&str; 4] = [
@@ -176,6 +172,7 @@ impl CensusKind {
 /// How a value that one side lacks or both have differently is named.
 #[derive(Clone, Copy)]
 enum Group {
+    Plain,
     Definition,
     RootEntry,
 }
@@ -183,6 +180,7 @@ enum Group {
 /// The kind of the difference between `before` and `after`, when there is one.
 fn change_kind(group: Group, before: Option<&Value>, after: Option<&Value>) -> Option<CensusKind> {
     let (added, removed, changed) = match group {
+        Group::Plain => (CensusKind::Added, CensusKind::Removed, CensusKind::Changed),
         Group::Definition => (
             CensusKind::DefinitionAdded,
             CensusKind::DefinitionRemoved,
@@ -527,6 +525,193 @@ fn schema_lines(input: &'static str, old: &Value, new: &Value) -> Result<Vec<Cen
 }
 
 /* -------------------------------------------------------------------------------------------- */
+/* Tables                                                                                       */
+/* -------------------------------------------------------------------------------------------- */
+
+/// How a table's members are compared: which are lists of rows with a name, which are lists of names.
+struct Shape {
+    keyed: &'static [(&'static str, &'static str)],
+    names: &'static [&'static str],
+}
+
+const WORKER_SHAPE: Shape = Shape {
+    keyed: &[("methods", "name"), ("events", "name")],
+    names: &["surface_roots", "peer_roots"],
+};
+
+const AUTHORITY_SHAPE: Shape = Shape {
+    keyed: &[("methods", "method")],
+    names: &[],
+};
+
+const CONTRACT_SHAPE: Shape = Shape {
+    keyed: &[],
+    names: &[],
+};
+
+/// The rows of a keyed list by the text in their `field`; none where the member is not there.
+fn rows_of<'a>(
+    member: &str,
+    value: Option<&'a Value>,
+    field: &str,
+) -> Result<BTreeMap<&'a str, &'a Value>, String> {
+    let mut rows = BTreeMap::new();
+    let Some(value) = value else {
+        return Ok(rows);
+    };
+    let list = value
+        .as_array()
+        .ok_or_else(|| format!("{member} is not a list"))?;
+    for row in list {
+        let name = row
+            .get(field)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("a row of {member} has no {field} that is a text"))?;
+        if rows.insert(name, row).is_some() {
+            return Err(format!("{member} lists {name} twice"));
+        }
+    }
+    Ok(rows)
+}
+
+/// The names of a list of texts; none where the member is not there.
+fn names_of<'a>(member: &str, value: Option<&'a Value>) -> Result<BTreeSet<&'a str>, String> {
+    let mut names = BTreeSet::new();
+    let Some(value) = value else {
+        return Ok(names);
+    };
+    let list = value
+        .as_array()
+        .ok_or_else(|| format!("{member} is not a list"))?;
+    for item in list {
+        let name = item
+            .as_str()
+            .ok_or_else(|| format!("{member} holds something that is not a text"))?;
+        if !names.insert(name) {
+            return Err(format!("{member} lists {name} twice"));
+        }
+    }
+    Ok(names)
+}
+
+/// A line for each member, row or name that `old` and `new` have differently, as `shape` says.
+fn table_lines(
+    input: &'static str,
+    old: &Value,
+    new: &Value,
+    shape: &Shape,
+) -> Result<Vec<CensusLine>, String> {
+    let (Some(old), Some(new)) = (old.as_object(), new.as_object()) else {
+        return Err("the document is not an object of members".to_owned());
+    };
+    let members: BTreeSet<&str> = old.keys().chain(new.keys()).map(String::as_str).collect();
+    let mut lines = Vec::new();
+    for member in members {
+        let (before, after) = (old.get(member), new.get(member));
+        if let Some((_, field)) = shape.keyed.iter().find(|(name, _)| *name == member) {
+            let (old_rows, new_rows) = (
+                rows_of(member, before, field)?,
+                rows_of(member, after, field)?,
+            );
+            let names: BTreeSet<&str> = old_rows.keys().chain(new_rows.keys()).copied().collect();
+            for name in names {
+                let (old_row, new_row) = (old_rows.get(name).copied(), new_rows.get(name).copied());
+                if let Some(kind) = change_kind(Group::Plain, old_row, new_row) {
+                    lines.push(CensusLine::new(
+                        input,
+                        format!("{member}:{name}"),
+                        kind,
+                        old_row,
+                        new_row,
+                    ));
+                }
+            }
+        } else if shape.names.contains(&member) {
+            let (old_names, new_names) = (names_of(member, before)?, names_of(member, after)?);
+            for name in old_names.symmetric_difference(&new_names) {
+                let (kind, before, after) = if old_names.contains(name) {
+                    (CensusKind::Removed, Some(Value::from(*name)), None)
+                } else {
+                    (CensusKind::Added, None, Some(Value::from(*name)))
+                };
+                lines.push(CensusLine::new(
+                    input,
+                    format!("{member}:{name}"),
+                    kind,
+                    before.as_ref(),
+                    after.as_ref(),
+                ));
+            }
+        } else if let Some(kind) = change_kind(Group::Plain, before, after) {
+            lines.push(CensusLine::new(
+                input,
+                member.to_owned(),
+                kind,
+                before,
+                after,
+            ));
+        }
+    }
+    Ok(lines)
+}
+
+/// A line for each name that one side's plugin host lacks.
+fn host_lines(old: &[String], new: &[String]) -> Vec<CensusLine> {
+    let (old, new): (BTreeSet<&String>, BTreeSet<&String>) =
+        (old.iter().collect(), new.iter().collect());
+    old.symmetric_difference(&new)
+        .map(|name| {
+            let value = Value::from(name.as_str());
+            let (kind, before, after) = if old.contains(*name) {
+                (CensusKind::Removed, Some(&value), None)
+            } else {
+                (CensusKind::Added, None, Some(&value))
+            };
+            CensusLine::new("plugin-host", (*name).clone(), kind, before, after)
+        })
+        .collect()
+}
+
+/// The rows of a record of public majors, by the key each is printed with: `major:<number>` for a
+/// row, `digest` for the digest of the table's source.
+fn record_rows(record: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut rows = BTreeMap::new();
+    for line in record.lines() {
+        let key = if let Some(rest) = line.strip_prefix("major=") {
+            format!("major:{}", rest.split(' ').next().unwrap_or_default())
+        } else if line.starts_with("digest=") {
+            "digest".to_owned()
+        } else {
+            return Err(format!("a line that is no major and no digest: {line}"));
+        };
+        if rows.insert(key.clone(), line.to_owned()).is_some() {
+            return Err(format!("{key} is in the record twice"));
+        }
+    }
+    Ok(rows)
+}
+
+fn majors_lines(old: &str, new: &str) -> Result<Vec<CensusLine>, String> {
+    let (old, new) = (record_rows(old)?, record_rows(new)?);
+    let keys: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    let mut lines = Vec::new();
+    for key in keys {
+        let before = old.get(key).map(|row| Value::from(row.as_str()));
+        let after = new.get(key).map(|row| Value::from(row.as_str()));
+        if let Some(kind) = change_kind(Group::Plain, before.as_ref(), after.as_ref()) {
+            lines.push(CensusLine::new(
+                "public-majors",
+                key.clone(),
+                kind,
+                before.as_ref(),
+                after.as_ref(),
+            ));
+        }
+    }
+    Ok(lines)
+}
+
+/* -------------------------------------------------------------------------------------------- */
 /* Inputs                                                                                       */
 /* -------------------------------------------------------------------------------------------- */
 
@@ -622,11 +807,108 @@ impl Commits<'_> {
         })
     }
 
+    fn table(&self, input: &'static str, path: &str, shape: &Shape) -> Result<ReadInput, String> {
+        let (old, new, detail) = self.json_pair(path)?;
+        Ok(ReadInput {
+            detail,
+            lines: table_lines(input, &old, &new, shape)?,
+            comments: Vec::new(),
+        })
+    }
+
+    fn wit(&self) -> Result<ReadInput, String> {
+        let (old, new) = self.both(WIT_PATH)?;
+        let detail = self.detail(WIT_PATH, &old, &new);
+        if old == new {
+            return Ok(ReadInput {
+                detail,
+                lines: Vec::new(),
+                comments: Vec::new(),
+            });
+        }
+        let line = CensusLine::new(
+            "wit",
+            "kalareach-plugin.wit".to_owned(),
+            CensusKind::Changed,
+            Some(&Value::from(old)),
+            Some(&Value::from(new)),
+        );
+        let diff = git_in(
+            self.repository,
+            &[
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "-U3",
+                self.base,
+                self.head,
+                "--",
+                WIT_PATH,
+            ],
+        )?;
+        Ok(ReadInput {
+            detail,
+            lines: vec![line],
+            comments: diff.lines().map(|line| format!("# {line}")).collect(),
+        })
+    }
+
+    fn plugin_host(&self) -> Result<ReadInput, String> {
+        let old = retained::plugin_host_in(self.repository, self.base)?;
+        let new = retained::plugin_host_in(self.repository, self.head)?;
+        Ok(ReadInput {
+            detail: format!(
+                "the plugin host names at {} and {} ({} and {} names)",
+                short(self.base),
+                short(self.head),
+                old.len(),
+                new.len()
+            ),
+            lines: host_lines(&old, &new),
+            comments: Vec::new(),
+        })
+    }
+
+    fn public_majors(&self) -> Result<ReadInput, String> {
+        let old = retained::expected_public_majors_in(self.repository, self.base)?;
+        let new = retained::expected_public_majors_in(self.repository, self.head)?;
+        Ok(ReadInput {
+            detail: format!(
+                "the table of public majors in {MAJORS_PATH} at {} and {} ({} and {} bytes of record)",
+                short(self.base),
+                short(self.head),
+                old.len(),
+                new.len()
+            ),
+            lines: majors_lines(&old, &new)?,
+            comments: Vec::new(),
+        })
+    }
+
     /// Every input, in the order of the output.
     fn inputs(&self) -> Vec<InputReport> {
         let mut inputs = vec![
             report_of("protocol", self.schema("protocol", SCHEMA_PATH)),
+            report_of(
+                "worker-table",
+                self.table("worker-table", WORKER_PATH, &WORKER_SHAPE),
+            ),
+            report_of(
+                "method-authority",
+                self.table("method-authority", AUTHORITY_PATH, &AUTHORITY_SHAPE),
+            ),
             report_of("sdk", self.schema("sdk", SDK_SCHEMA_PATH)),
+            report_of(
+                "package-contract",
+                self.table("package-contract", SDK_CONTRACT_PATH, &CONTRACT_SHAPE),
+            ),
+            report_of("wit", self.wit()),
+            report_of("plugin-host", self.plugin_host()),
+            report_of("public-majors", self.public_majors()),
         ];
         inputs.extend(NOT_IMPLEMENTED.map(|name| InputReport {
             name,
