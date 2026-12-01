@@ -554,6 +554,9 @@ async fn kr_req_11_26_a_late_value_is_dropped_once_by_the_helpers_thread() {
     until(|| drops.count() == 1, BOUND, "the late value was dropped").await;
     assert!(drops.none_here(), "the caller dropped a late value");
     until(|| rooms.free() == HELPER_ROOM, BOUND, "the room went back").await;
+    // The room goes back before the thread has cleared the job it ran, and a call made in between
+    // is refused: a note, run after that job, shows that the thread has gone on.
+    barrier(&helper).await.open();
 
     // The caller was cancelled before the value was published.
     let drops = Arc::new(Drops::default());
@@ -578,6 +581,8 @@ async fn kr_req_11_26_a_late_value_is_dropped_once_by_the_helpers_thread() {
     until(|| drops.count() == 1, BOUND, "the value was dropped").await;
     assert!(drops.none_here(), "a cancelled caller dropped the value");
     until(|| rooms.free() == HELPER_ROOM, BOUND, "the room went back").await;
+    // As above: the call that follows is offered after the thread has cleared the job.
+    barrier(&helper).await.open();
 
     // The caller's future was dropped after the value was published and before it was taken.
     let drops = Arc::new(Drops::default());
