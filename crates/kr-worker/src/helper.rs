@@ -817,10 +817,10 @@ impl Helper {
 
     /// Runs `job` on the helper's thread and waits for its answer until `deadline`: the answer, or
     /// that it is not known. The room is taken and the job queued when this is called. A call that
-    /// finds no room answers at once, and drops `job` on the caller's thread, because no room is
-    /// left to give it to the helper's thread with: a caller that has an input to protect reserves
-    /// first, then makes the input and calls [`Reservation::call`], whose refused job goes to the
-    /// thread.
+    /// finds no room, or no thread that can be started, answers at once and drops `job` on the
+    /// caller's thread, because nothing is there to give it to: a caller that has an input to
+    /// protect reserves first, then makes the input and calls [`Reservation::call`], whose refused
+    /// job goes to the thread.
     pub fn call<T: Send + 'static>(
         &self,
         deadline: Instant,
