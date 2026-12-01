@@ -45,9 +45,9 @@
 //! An item keeps a [`Text::Record`] naming the retained record its text comes from, and whoever
 //! serves the item reads the text from that record's owner at the moment it is served, under that
 //! session's privacy state then. Only the host's own words, about its own journal, are kept as
-//! [`Text::Host`], with one exception that this build reads and never makes: a store at schema 14,
-//! which a later release writes, can hold the words a workflow's author wrote as [`Text::Host`] for
-//! the rule `attention.automation_notice`. They are served in the inbox and nowhere else.
+//! [`Text::Host`], with one exception: the engine keeps the words a workflow's author wrote, clipped
+//! to the bound one summary carries, as [`Text::Host`] for the rule `attention.automation_notice`.
+//! They are served in the inbox and nowhere else.
 //!
 //! # What the engine will not do
 //!
@@ -89,7 +89,7 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Text {
     /// The host's own words, about its own journal, kept here and served whole. The exception is
-    /// the words of a workflow's notice, which a store at schema 14 can hold for the rule
+    /// the words a workflow's author wrote, which the engine keeps clipped for the rule
     /// `attention.automation_notice`: they are served in the inbox only.
     Host(String),
     /// A session's retained record, which the text is read from when it is served.
@@ -1504,7 +1504,26 @@ impl Engine {
                 let (keyed, _) = automation_subject(subject);
                 self.resolve(AttentionRule::AutomationPaused, &keyed)
             }
-            EventKind::AutomationNotice { .. } => Vec::new(),
+            EventKind::AutomationNotice {
+                run_id,
+                node_id,
+                subject,
+                summary,
+                grant_id,
+            } => {
+                let mut notice = raise(
+                    AttentionRule::AutomationNotice,
+                    Subject::workflow_notice(*run_id, node_id),
+                    None,
+                    // What the workflow's author wrote for the person, clipped to the bound one
+                    // summary carries. It is served in the inbox and nowhere else.
+                    Text::Host(clip_summary(summary)),
+                    AttentionRouting::OwnerPolicy,
+                );
+                notice.grant = *grant_id;
+                notice.automation = Some(subject.clone());
+                self.raise(notice, reading, mode)
+            }
         }
     }
 
