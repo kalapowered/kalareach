@@ -432,6 +432,13 @@ fn a_program_the_shell_cannot_find_is_the_shells_own_message_in_bash_zsh_and_fis
     shellpkg::a_program_the_shell_cannot_find_is_the_shells_own_message_in_bash_zsh_and_fish(ZSH);
 }
 
+/// A trap that runs `emulate` in the middle of another `emulate` leaves that one every option it sets.
+#[test]
+#[ignore = "drives this tree's built Zsh package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]
+fn an_emulate_that_a_trap_interrupts_leaves_every_option_it_sets() {
+    shellpkg::an_emulate_that_a_trap_interrupts_leaves_every_option_it_sets();
+}
+
 /// The line that proves a shell works, typed after the keys that put a reader back, keeps its first
 /// byte when the shell is slow to run.
 #[cfg(target_os = "linux")]

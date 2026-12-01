@@ -3820,6 +3820,7 @@ mod cases;
 mod commands;
 mod confinement;
 mod dialect;
+mod emulation;
 mod identity;
 mod inbox;
 mod launch;
@@ -3837,6 +3838,8 @@ pub use commands::*;
 #[allow(unused_imports)]
 pub use confinement::*;
 pub use dialect::*;
+#[allow(unused_imports)]
+pub use emulation::*;
 #[allow(unused_imports)]
 pub use inbox::*;
 #[allow(unused_imports)]
