@@ -5,19 +5,27 @@
  * press arms the page, and each reading of it, which is a call of the page's own function, takes the
  * next step of a plan (scrolls the page to a place and sets the ring) before it measures the
  * control's box. So what a reading finds is the same in an engine that answers at once and in one
- * that answers late, whatever a frame or a round trip costs, and no case here holds a timer. A case
- * that has to pass the bound lets the page's own function hold its thread for longer than the bound,
- * as a stalled runner does. The control stands at 2000 px from the top of a tall page, 40 px high,
- * between a bar that covers the top 100 px and a window that ends at 700 px: a scroll of 1700 puts
- * it at 300 px, in its room, and a scroll of 1000 puts it far below the window's foot.
+ * that answers late. No case counts readings against time, so a runner that is slow cannot fail one
+ * where the helper is right: a case that does not need the end of the time given to a stop gives it
+ * none (`NEVER`), and a case that does lets the page's own function hold its thread past `BOUND`, as
+ * a stalled runner does, and asks only what is true at any frame rate. The control stands at 2000 px
+ * from the top of a tall page, 40 px high, between a bar that covers the top 100 px and a window that
+ * ends at 700 px: a scroll of 1700 puts it at 300 px, in its room, and a scroll of 1000 puts it far
+ * below the window's foot.
  */
 
 import { expect, test, type Page } from '@playwright/test'
 
-import { ANSWER_WITHIN_MS, CLEAN_READINGS, settle, type Figures, type Settled } from './focus-settle'
+import { CLEAN_READINGS, settle, type Figures, type Settled } from './focus-settle'
 
 const BAR = 100
 const FOOT = 700
+
+/** The time a case that has to pass the bound gives a stop, and that the page holds its thread past. */
+const BOUND = 1_000
+
+/** The time a case that must not meet the bound gives a stop: it never ends. */
+const NEVER = Number.POSITIVE_INFINITY
 
 /**
  * How long the page's own function holds its thread at the reading that settles a late stop: the
@@ -28,6 +36,8 @@ const HELD_AT_SETTLING = 400
 
 /** What the page's own function gives back for one reading. */
 interface Reading {
+  label: string
+  frame: number
   scroll: number
   top: number
   bottom: number
@@ -46,8 +56,15 @@ const PAGE = `<!doctype html>
 <button id="control">the control</button>
 <script>
   const control = document.getElementById('control')
+  // The page counts its own frames, so that a case can say in which frame a reading was taken.
+  let frame = 0
+  const tick = () => {
+    frame += 1
+    requestAnimationFrame(tick)
+  }
+  requestAnimationFrame(tick)
   // A plan gives the step of the n-th reading since the key: where the page is scrolled to, the ring,
-  // and how long the function holds the thread before it measures.
+  // the control's name, and how long the function holds the thread before it measures.
   const plans = {
     // Cut at the first two readings, then in its room and still, with the thread held at the reading that settles it.
     late: (n) => ({ scroll: n <= 2 ? 1000 : 1700, ring: 2, hold: n === ${String(2 + CLEAN_READINGS)} ? ${String(HELD_AT_SETTLING)} : 0 }),
@@ -55,14 +72,18 @@ const PAGE = `<!doctype html>
     movedInTheRoom: (n) => ({ scroll: n <= 2 ? 1700 : 1650, ring: 2 }),
     // In its room and still.
     still: () => ({ scroll: 1700, ring: 2 }),
-    // Cut, and a little further on at every reading.
-    cut: (n) => ({ scroll: 1000 + 10 * n, ring: 2 }),
+    // In its room and still, and the control of the first two readings is another than the one after.
+    relabelled: (n) => ({ scroll: 1700, ring: 2, label: n <= 2 ? 'the first control' : 'the second control' }),
+    // Cut, and a little further on at every reading, and back at the start after twenty: it stays cut however long it is read.
+    cut: (n) => ({ scroll: 1000 + 10 * (n % 20), ring: 2 }),
+    // Cut, and in the same place at every reading: nothing moves.
+    cutStill: () => ({ scroll: 1000, ring: 2 }),
     // In its room and moving at every reading: its scroll, its box and its ring.
     wobble: (n) => (n % 2 === 1 ? { scroll: 1650, ring: 2 } : { scroll: 1750, ring: 3 }),
     // In its room and still, with the thread held at the first reading for longer than the bound.
-    stalledInTheRoom: (n) => ({ scroll: 1700, ring: 2, hold: n === 1 ? ${String(ANSWER_WITHIN_MS + 100)} : 0 }),
+    stalledInTheRoom: (n) => ({ scroll: 1700, ring: 2, hold: n === 1 ? ${String(BOUND + 100)} : 0 }),
     // Cut at the first reading, then in its room and still, with the thread held at the second.
-    stalledAfterCut: (n) => ({ scroll: n === 1 ? 1000 : 1700, ring: 2, hold: n === 2 ? ${String(ANSWER_WITHIN_MS + 100)} : 0 })
+    stalledAfterCut: (n) => ({ scroll: n === 1 ? 1000 : 1700, ring: 2, hold: n === 2 ? ${String(BOUND + 100)} : 0 })
   }
   let plan = 'still'
   let readings = 0
@@ -84,7 +105,15 @@ const PAGE = `<!doctype html>
     window.scrollTo({ top: step.scroll, behavior: 'instant' })
     control.style.outlineWidth = String(step.ring) + 'px'
     const box = control.getBoundingClientRect()
-    return { scroll: window.scrollY, top: box.top - step.ring, bottom: box.bottom + step.ring, ring: step.ring, pane: -Infinity }
+    return {
+      label: step.label ?? 'the control',
+      frame,
+      scroll: window.scrollY,
+      top: box.top - step.ring,
+      bottom: box.bottom + step.ring,
+      ring: step.ring,
+      pane: -Infinity
+    }
   }
 </script>`
 
@@ -103,8 +132,10 @@ function measure(page: Page): Promise<Reading | null> {
   return page.evaluate(() => (window as unknown as { measure: () => Reading | null }).measure())
 }
 
+/** What `settle` compares: the control and where it stands. The frame of a reading is not among them. */
 function figures(reading: Reading): Figures {
-  return { label: 'the control', at: { ...reading } }
+  const { scroll, top, bottom, ring, pane } = reading
+  return { label: reading.label, at: { scroll, top, bottom, ring, pane } }
 }
 
 /** The room: the control's box with its ring lies below the bar and above the window's foot. */
@@ -115,8 +146,15 @@ function findingsOf(reading: Reading): string[] {
   return found
 }
 
-async function settled(page: Page, frameWithin?: number): Promise<Settled<Reading>> {
-  const answered = await settle(page, { read: () => measure(page), figures, findingsOf, frameWithin })
+const SITE = 'the case'
+
+/** Settles the stop that the key reached, with the bounds the case gives (the helper's own where it gives none). */
+async function settled(
+  page: Page,
+  bounds: { answerWithin?: number; pageWithin?: number } = {},
+  read: () => Promise<Reading | null> = () => measure(page)
+): Promise<Settled<Reading>> {
+  const answered = await settle(page, { site: SITE, read, figures, findingsOf, ...bounds })
   if (answered === null) throw new Error('nothing held focus')
   return answered
 }
@@ -132,7 +170,7 @@ test.describe('settling a stop', () => {
     page
   }) => {
     await pressedOn(page, 'late')
-    const answered = await settled(page)
+    const answered = await settled(page, { answerWithin: NEVER })
     expect(answered.found, 'what is wrong with the stop once it stood in its room').toEqual([])
     expect(answered.reading.scroll, 'the place the page left it in').toBe(1700)
     expect(answered.readings, 'two readings of the cut control and then the readings that settle it').toBe(2 + CLEAN_READINGS)
@@ -149,7 +187,7 @@ test.describe('settling a stop', () => {
 
   test('does not settle a stop on readings that are clean and differ, and notes it late', async ({ page }) => {
     await pressedOn(page, 'movedInTheRoom')
-    const answered = await settled(page)
+    const answered = await settled(page, { answerWithin: NEVER })
     expect(answered.found).toEqual([])
     expect(answered.reading.scroll, 'the place the control settled in').toBe(1650)
     expect(answered.readings, 'two readings in one place, then the readings that settle it in the other').toBe(2 + CLEAN_READINGS)
@@ -157,20 +195,44 @@ test.describe('settling a stop', () => {
     expect(lateNotes(), 'the notes of the run').toHaveLength(1)
   })
 
+  test('does not settle a stop on readings of two controls, however still the page is', async ({ page }) => {
+    await pressedOn(page, 'relabelled')
+    const answered = await settled(page, { answerWithin: NEVER })
+    expect(answered.found).toEqual([])
+    expect(answered.reading.label, 'the control that the stop settled on').toBe('the second control')
+    expect(answered.readings, 'two readings of the first control, then the readings that settle the second').toBe(2 + CLEAN_READINGS)
+    expect(lateNotes(), 'the notes of the run').toEqual([expect.stringMatching(/^the second control: read /)])
+  })
+
   test('settles a stop that is clean and still on its first three readings, and notes nothing', async ({ page }) => {
     await pressedOn(page, 'still')
-    const answered = await settled(page)
+    const answered = await settled(page, { answerWithin: NEVER })
     expect(answered.found).toEqual([])
     expect(answered.readings).toBe(CLEAN_READINGS)
     expect(answered.late).toBeNull()
     expect(lateNotes()).toEqual([])
   })
 
+  test('takes each reading that settles a stop in a frame of its own', async ({ page }) => {
+    await pressedOn(page, 'still')
+    const frames: number[] = []
+    const answered = await settled(page, { answerWithin: NEVER }, async () => {
+      const reading = await measure(page)
+      if (reading !== null) frames.push(reading.frame)
+      return reading
+    })
+    expect(answered.readings).toBe(CLEAN_READINGS)
+    expect(frames, 'the page frame of each reading').toHaveLength(CLEAN_READINGS)
+    for (const [at, frame] of frames.entries()) {
+      if (at > 0) expect(frame, `the frame of reading ${String(at + 1)} against the one before`).toBeGreaterThan(frames[at - 1])
+    }
+  })
+
   test('ends a stop that is still cut at the bound, with the first reading, how it moved and how long it was read', async ({
     page
   }) => {
     await pressedOn(page, 'cut')
-    const answered = await settled(page)
+    const answered = await settled(page, { answerWithin: BOUND })
     expect(answered.found, 'one finding: the control stands below the window').toHaveLength(1)
     const [found] = answered.found
     expect(found, 'what is wrong with the last reading').toMatch(/^its ring ends .* below the window's foot \(/)
@@ -178,14 +240,24 @@ test.describe('settling a stop', () => {
     expect(found, 'every quantity that moved since the reading before').toMatch(
       /moved since the reading before: scroll \d+ to \d+, top -?[\d.]+ to -?[\d.]+, bottom -?[\d.]+ to -?[\d.]+\)$/
     )
-    expect(Number(/in (\d+) ms after the key/.exec(found)?.[1]), 'the time it was read for').toBeGreaterThanOrEqual(ANSWER_WITHIN_MS)
-    expect(answered.readings, 'it was read more than it takes to settle').toBeGreaterThan(CLEAN_READINGS)
+    expect(Number(/in (\d+) ms after the key/.exec(found)?.[1]), 'the time it was read for').toBeGreaterThanOrEqual(BOUND)
+    expect(answered.late).toBeNull()
+  })
+
+  test('ends a stop that stays cut in one place at the bound, though no reading differs from the one before', async ({ page }) => {
+    await pressedOn(page, 'cutStill')
+    const answered = await settled(page, { answerWithin: BOUND })
+    expect(answered.found, 'one finding: the control stands below the window').toHaveLength(1)
+    const [found] = answered.found
+    expect(found, 'what is wrong with the last reading').toMatch(/^its ring ends .* below the window's foot \(read \d+ times in \d+ ms/)
+    expect(found, 'nothing moved').not.toContain('moved since the reading before')
+    expect(Number(/in (\d+) ms after the key/.exec(found)?.[1]), 'the time it was read for').toBeGreaterThanOrEqual(BOUND)
     expect(answered.late).toBeNull()
   })
 
   test('ends a stop that keeps moving in its room as still moving, and names every quantity that moved', async ({ page }) => {
     await pressedOn(page, 'wobble')
-    const answered = await settled(page)
+    const answered = await settled(page, { answerWithin: BOUND })
     expect(answered.found, 'one finding: the control is still moving').toHaveLength(1)
     const [found] = answered.found
     expect(found).toMatch(/^the control: still moving in the room, /)
@@ -200,14 +272,14 @@ test.describe('settling a stop', () => {
     page
   }) => {
     await pressedOn(page, 'stalledInTheRoom')
-    const answered = await settled(page)
+    const answered = await settled(page, { answerWithin: BOUND })
     expect(answered.found, 'a stop that stood still in its room before and after the stall').toEqual([])
     expect(answered.readings).toBe(CLEAN_READINGS)
   })
 
   test('fails no stop that was cut before a stall and stands in its room after it', async ({ page }) => {
     await pressedOn(page, 'stalledAfterCut')
-    const answered = await settled(page)
+    const answered = await settled(page, { answerWithin: BOUND })
     expect(answered.found, 'a stop that was cut, then stood in its room after the page was held past the bound').toEqual([])
     expect(answered.readings, 'the cut reading and the readings that settle it').toBe(1 + CLEAN_READINGS)
     expect(answered.late).not.toBeNull()
@@ -215,17 +287,44 @@ test.describe('settling a stop', () => {
 
   test('says that no frame came where the page draws none, within the time it is given', async ({ page }) => {
     test.setTimeout(10_000)
-    await pressedOn(page, 'cut')
+    await pressedOn(page, 'still')
     await page.evaluate(() => {
       window.requestAnimationFrame = () => 0
     })
-    await expect(settled(page, 300)).rejects.toThrow(/the page drew no frame in 300 ms while its focus was being read/)
+    await expect(settled(page, { answerWithin: NEVER, pageWithin: 300 })).rejects.toThrow(
+      /^the case: the page drew no frame in 300 ms after its reading 1, the control, while its focus was being read/
+    )
+  })
+
+  test('says which stop it was reading where the page gives no answer to its first read', async ({ page }) => {
+    test.setTimeout(10_000)
+    await pressedOn(page, 'still')
+    await expect(
+      settled(page, { pageWithin: 300 }, () => new Promise<Reading | null>(() => undefined))
+    ).rejects.toThrow(/^the case: the page gave no answer to a read in 300 ms, before its first reading, while its focus was being read/)
+  })
+
+  test('says which stop and which control it was reading where the page gives no answer to a later read', async ({ page }) => {
+    test.setTimeout(10_000)
+    await pressedOn(page, 'still')
+    // The frames come at once, so that what the case waits for is the read and not a frame.
+    await page.evaluate(() => {
+      window.requestAnimationFrame = (call) => window.setTimeout(() => { call(0) }, 0)
+    })
+    let taken = 0
+    await expect(
+      settled(page, { answerWithin: NEVER, pageWithin: 300 }, () => {
+        taken += 1
+        return taken === 1 ? measure(page) : new Promise<Reading | null>(() => undefined)
+      })
+    ).rejects.toThrow(/^the case: the page gave no answer to a read in 300 ms, after its reading 1, the control, while its focus was being read/)
   })
 
   test('reads a stop that the case does not check once, and gives null where nothing holds focus', async ({ page }) => {
     await pressedOn(page, 'cut')
     let taken = 0
     const unchecked = await settle(page, {
+      site: SITE,
       read: () => {
         taken += 1
         return measure(page)
@@ -236,6 +335,6 @@ test.describe('settling a stop', () => {
     expect(taken, 'a stop that is not checked is read once').toBe(1)
     expect(unchecked?.readings).toBe(1)
     expect(unchecked?.found).toEqual([])
-    expect(await settle(page, { read: () => Promise.resolve(null), figures, findingsOf })).toBeNull()
+    expect(await settle<Reading>(page, { site: SITE, read: () => Promise.resolve(null), figures, findingsOf })).toBeNull()
   })
 })

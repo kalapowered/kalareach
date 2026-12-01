@@ -1890,14 +1890,16 @@ test.describe('the first-start assistant', () => {
     const stops: Settled<FocusedBox>[] = []
     for (let move = 0; move < 80; move += 1) {
       await moveFocus(page, back, option)
+      const site = `the setup step's walk ${back ? 'back' : 'forward'}, after key ${String(move + 1)}`
       const stop = await settle(page, {
+        site,
         read: () => focusedBox(page),
         figures: (box) => boxFigures(box, back ? 'back' : 'forward'),
         findingsOf
       })
       // Going back, the first control of the page is passed and focus leaves the page.
       if (stop === null && back) return stops
-      if (stop === null) throw new Error('focus was lost from the page')
+      if (stop === null) throw new Error(`${site}: focus was lost from the page`)
       stops.push(stop)
       if (back ? !stop.reading.inMain : stop.reading.last) return stops
     }

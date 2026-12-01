@@ -36,10 +36,10 @@ const SAME_WITHIN = 0.5
  * cut before it and stands in its room after it. It does fail a stop that is clean in one place
  * before the stall and in another after it, which cannot be told from a control that keeps moving,
  * and a stop that is still cut at its first reading after the stall. After the time has passed a
- * stop ends within `CLEAN_READINGS` more readings, unless a frame never comes (`frameWithin`). The
- * late scroll came within 15 ms of the key and the slowest round trip of the hosted walk took 25 ms:
- * 250 ms is about sixteen times the lateness, for a loaded runner, and a page that never answers
- * costs a quarter of a second a stop.
+ * stop ends within `CLEAN_READINGS` more readings, unless the page does not answer a read or draw a
+ * frame (`pageWithin`). The late scroll came within 15 ms of the key and the slowest round trip of
+ * the hosted walk took 25 ms: 250 ms is about sixteen times the lateness, for a loaded runner, and a
+ * page that never answers costs a quarter of a second a stop.
  */
 export const ANSWER_WITHIN_MS = 250
 
@@ -57,6 +57,11 @@ export interface Figures {
 
 /** What `settle` is given. */
 export interface Settling<T> {
+  /**
+   * Where the read is taken, in words that a failure says first: the case's own name for the stop
+   * (the walk, its direction and the key that moved focus; the control a focus call moved focus to).
+   */
+  site: string
   /** Reads the page now, or gives null where nothing holds focus. */
   read: () => Promise<T | null>
   /** The figures of a reading. */
@@ -67,10 +72,16 @@ export interface Settling<T> {
    */
   findingsOf: (reading: T) => string[] | null
   /**
-   * How long one frame is given to come, in milliseconds. The default is the browser tests' liveness
-   * limit; a case of this module's own gives a shorter one to see what a lost frame says.
+   * How long the page is given to answer one read, and how long one frame is given to come, in
+   * milliseconds. The default is the browser tests' liveness limit; a case of this module's own gives
+   * a shorter one to see what a lost answer says.
    */
-  frameWithin?: number
+  pageWithin?: number
+  /**
+   * How long a stop is given to settle (`ANSWER_WITHIN_MS`, unless a case of this module's own needs
+   * the end of that time to come sooner or never, whatever a frame or a round trip costs).
+   */
+  answerWithin?: number
 }
 
 /** A stop, once `settle` is done with it. */
@@ -121,22 +132,29 @@ function standing(figures: Figures): string {
 }
 
 /**
- * One frame of the page: what the engine applies at its next update has been applied. A frame that
- * does not come in `within` ms is an error that says so, whether the page draws none or its thread
- * is held, so that a lost frame ends the run in these words and not in the test's own time limit.
+ * Waits for a call into the page for at most `within` ms. A call that does not answer in that time is
+ * an error in `words`, whether the page draws no frame or its thread is held, so that a page that has
+ * stopped ends the run in words that name the stop and not in the test's own time limit.
  */
-async function nextFrame(page: Page, within: number): Promise<void> {
+async function answeredWithin<T>(call: Promise<T>, within: number, words: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const lost = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(
-        new Error(
-          `the page drew no frame in ${String(within)} ms while its focus was being read: it has stopped drawing, or its thread is held`
-        )
-      )
+      reject(new Error(words))
     }, within)
   })
-  const drawn = page.evaluate(
+  // An answer that comes after the wait was given up is of no one: its failure is not reported twice.
+  call.catch(() => undefined)
+  try {
+    return await Promise.race([call, lost])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** One frame of the page: what the engine applies at its next update has been applied. */
+function frameOf(page: Page): Promise<void> {
+  return page.evaluate(
     () =>
       new Promise<void>((resolve) => {
         requestAnimationFrame(() => {
@@ -144,13 +162,6 @@ async function nextFrame(page: Page, within: number): Promise<void> {
         })
       })
   )
-  // A frame that comes after the wait was given up is of no one: its failure is not reported twice.
-  drawn.catch(() => undefined)
-  try {
-    await Promise.race([drawn, lost])
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 /**
@@ -162,16 +173,29 @@ async function nextFrame(page: Page, within: number): Promise<void> {
  * that moved since the reading before, the first reading's quantities, how often it was read and
  * how long after the key or the call. The clock starts when `settle` starts, so the caller starts
  * it as soon as the key press or the focus call has returned. Null where nothing holds focus.
+ *
+ * What the bounds guarantee: a stop that has not settled is ended at the first reading taken at or
+ * after `ANSWER_WITHIN_MS` that is not clean or is still moving, or at the third clean reading in a
+ * row, which comes at most `CLEAN_READINGS` readings later, a frame apart. Each read of the page and
+ * each frame is given `pageWithin`; one that does not come ends the run with an error that names
+ * the site, the reading and the control last read, never in the test's own time limit unless less
+ * than `pageWithin` of that limit is left. What no bound gives: a control that leaves its place
+ * after the readings, or moves less than half a pixel a frame, is not seen.
  */
 export async function settle<T>(page: Page, how: Settling<T>): Promise<Settled<T> | null> {
-  const { read, figures, findingsOf, frameWithin = PRESENTATION_DEADLINE } = how
+  const { site, read, figures, findingsOf, pageWithin = PRESENTATION_DEADLINE, answerWithin = ANSWER_WITHIN_MS } = how
   const began = performance.now()
   let first: { findings: string[]; figures: Figures } | null = null
   let before: Figures | null = null
   let run = 0
   let readings = 0
   for (;;) {
-    const reading = await read()
+    const lastRead = before === null ? 'before its first reading' : `after its reading ${String(readings)}, ${before.label}`
+    const reading = await answeredWithin(
+      read(),
+      pageWithin,
+      `${site}: the page gave no answer to a read in ${String(pageWithin)} ms, ${lastRead}, while its focus was being read: its thread is held, or it has stopped answering`
+    )
     if (reading === null) return null
     const findings = findingsOf(reading)
     if (findings === null) return { reading, found: [], readings: 1, late: null }
@@ -194,7 +218,7 @@ export async function settle<T>(page: Page, how: Settling<T>): Promise<Settled<T
       })
       return { reading, found: [], readings, late }
     }
-    if (after >= ANSWER_WITHIN_MS && (!clean || stillMoving)) {
+    if (after >= answerWithin && (!clean || stillMoving)) {
       const taken = `read ${String(readings)} times in ${after.toFixed(0)} ms after the key or the focus call returned, a frame apart; the first reading ${firstWords}`
       const found = stillMoving
         ? [`${now.label}: still moving in the room, ${moved.join(', ')} (${taken})`]
@@ -202,6 +226,10 @@ export async function settle<T>(page: Page, how: Settling<T>): Promise<Settled<T
       return { reading, found, readings, late: null }
     }
     before = now
-    await nextFrame(page, frameWithin)
+    await answeredWithin(
+      frameOf(page),
+      pageWithin,
+      `${site}: the page drew no frame in ${String(pageWithin)} ms after its reading ${String(readings)}, ${now.label}, while its focus was being read: it has stopped drawing, or its thread is held`
+    )
   }
 }

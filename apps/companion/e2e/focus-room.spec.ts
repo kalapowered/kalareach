@@ -272,7 +272,7 @@ function stopFigures(stop: Stop, label = stop.label): Figures {
  */
 async function answered<T>(page: Page, how: Settling<T>): Promise<Settled<T>> {
   const stop = await settle(page, how)
-  if (stop === null) throw new Error('focus was lost from the page')
+  if (stop === null) throw new Error(`${how.site}: focus was lost from the page`)
   return stop
 }
 
@@ -330,6 +330,7 @@ async function walkFocus(
     await page.keyboard.press(`${option ? 'Alt+' : ''}${back ? 'Shift+Tab' : 'Tab'}`)
     // A stop outside `main` is not checked and is read once; one in it is read once the page has answered.
     const stop = await answered(page, {
+      site: `the walk of main ${back ? 'back' : 'forward'}, after key ${String(move + 1)}`,
       read: () => focusedStop(page),
       figures: (each) => stopFigures(each, `${back ? 'back' : 'forward'}, ${each.label}`),
       findingsOf: (each) => (each.inMain ? findingsOf(each) : null)
@@ -510,6 +511,7 @@ test.describe('keyboard focus below the sticky top bar', () => {
         await page.locator('.skip-link').focus()
         await page.keyboard.press('Enter')
         const start = await answered(page, {
+          site: `the start of the ${view.name} view after the skip link, ${String(width)} wide`,
           read: () =>
             page.evaluate(() => {
               const main = document.getElementById('main')
@@ -719,7 +721,12 @@ test.describe('keyboard focus below the sticky top bar', () => {
       const cancel = card.getByRole('button', { name: 'Cancel the download' })
       await expect(cancel).toBeFocused()
       // The key moved focus to the button that stops the fetch: where the page leaves it is read once it stands still.
-      await answered(page, { read: () => focusedStop(page), figures: stopFigures, findingsOf: () => [] })
+      await answered(page, {
+        site: 'the button that stops the download, after Enter',
+        read: () => focusedStop(page),
+        figures: stopFigures,
+        findingsOf: () => []
+      })
       // The view is scrolled until the card's first control lies wholly above the top line, with the
       // button that the person is on still in the window: the person has read on down the card.
       const first = await band()
@@ -745,6 +752,7 @@ test.describe('keyboard focus below the sticky top bar', () => {
       await expect(cancel).toHaveCount(0)
       await expect(enable).toBeFocused()
       const after = await answered(page, {
+        site: "the descriptions card's first control, after the download button went",
         read: band,
         figures: (each) => ({
           label: "the descriptions card's first control",
@@ -851,6 +859,7 @@ test.describe('keyboard focus below the sticky top bar', () => {
       await page.keyboard.press('Tab')
       await expect(page.getByTestId('terminal-keyboard')).toBeFocused()
       const cell = await answered(page, {
+        site: `the terminal's cursor cell, reached from ${where}`,
         read: () =>
           page.evaluate(() => {
             const bar = document.querySelector('.topbar')
@@ -925,6 +934,7 @@ test.describe('keyboard focus below the sticky top bar', () => {
     // WebKit on a Mac reaches a button with Option held, as in the walks.
     await page.keyboard.press(`${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Tab`)
     const stop = await answered(page, {
+      site: "the conversation pane's control, after Tab",
       read: () => focusedStop(page),
       figures: stopFigures,
       findingsOf: (each) => paneFindings(each, 'control')
@@ -984,6 +994,7 @@ test.describe('keyboard focus below the sticky top bar', () => {
     await page.keyboard.press(`${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Tab`)
     await expect(page.getByTestId('pane-field')).toBeFocused()
     const field = await answered(page, {
+      site: 'the field in the conversation pane, after Tab',
       read: async () => {
         const stop = await focusedStop(page)
         if (stop === null) return null
@@ -1045,6 +1056,7 @@ test.describe('keyboard focus below the sticky top bar', () => {
     await page.keyboard.press(`${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Tab`)
     await expect(page.getByTestId('pane-field')).toBeFocused()
     const stop = await answered(page, {
+      site: "the field at the conversation pane's lower edge, after Tab",
       read: () => focusedStop(page),
       figures: stopFigures,
       findingsOf: (each) => paneFindings(each, 'field')
@@ -1081,6 +1093,7 @@ test.describe('keyboard focus below the sticky top bar', () => {
     await page.keyboard.press(`${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Tab`)
     await expect(page.locator('#pairing-code')).toBeFocused()
     const stop = await answered(page, {
+      site: 'the pairing code field, after Tab',
       read: () => focusedStop(page),
       figures: stopFigures,
       findingsOf: (each) => {
