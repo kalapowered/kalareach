@@ -637,7 +637,7 @@ struct ClassOfTest {
     when: Option<&'static str>,
 }
 
-const CLASSES: [ClassOfTest; 10] = [
+const CLASSES: [ClassOfTest; 12] = [
     ClassOfTest {
         class: "browser behaviour, on both kinds of runner",
         job: "companion",
@@ -713,13 +713,34 @@ const CLASSES: [ClassOfTest; 10] = [
         when: None,
     },
     ClassOfTest {
-        class: "a Linux machine",
+        class: "a Linux machine, the packages no further job lists",
         job: "rust",
         runner: &["runs-on: ubuntu-24.04"],
         runs_on: "ubuntu-24.04",
         job_when: None,
-        tool: "cargo test --locked --workspace",
+        // The step's command line to the first package of its list: the list is the `rust` job's
+        // own, as `-p` words, and `scripts/check-linux-test-division.py` holds the three Linux
+        // lists to the workspace's members.
+        tool: RUST_TEST_TOOL,
         when: None,
+    },
+    ClassOfTest {
+        class: "a Linux machine, the controller",
+        job: "rust-tests",
+        runner: &["runs-on: ubuntu-24.04"],
+        runs_on: "ubuntu-24.04",
+        job_when: None,
+        tool: LINUX_TEST_TOOL,
+        when: Some("${{ matrix.part == 'tests-2' }}"),
+    },
+    ClassOfTest {
+        class: "a Linux machine, the command line and the worker",
+        job: "rust-tests",
+        runner: &["runs-on: ubuntu-24.04"],
+        runs_on: "ubuntu-24.04",
+        job_when: None,
+        tool: LINUX_TEST_TOOL,
+        when: Some("${{ matrix.part == 'tests-3' }}"),
     },
     ClassOfTest {
         class: "a macOS machine",
@@ -763,6 +784,10 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
         when,
     } in CLASSES
     {
+        assert!(
+            jobs_of(&workflow).iter().any(|known| known == name),
+            "{class}: the landing workflow has no {name} job"
+        );
         let text = job(&workflow, name);
         assert!(
             !is_disabled(&header(&text)),
@@ -796,7 +821,27 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
                 "{class}: the {name} job has no {expected}"
             );
         }
-        for held in steps_running(&text, tool) {
+        assert!(
+            steps_of(&text)
+                .iter()
+                .any(|step| step.lines().any(|line| starts(line, tool))),
+            "{class}: no step of the {name} job runs {tool}"
+        );
+        // The two legs of the Linux matrix job each have a Test step of their own, with the same
+        // command: the class holds the one that runs on the leg its condition names.
+        let steps = steps_running(&text, tool);
+        let steps: Vec<String> = match when.and_then(leg_named) {
+            Some((leg, false)) if name == "rust-tests" => steps
+                .into_iter()
+                .filter(|step| runs_on_leg(step, &leg))
+                .collect(),
+            _ => steps,
+        };
+        assert!(
+            !steps.is_empty(),
+            "{class}: no step of the {name} job runs {tool} on the leg the class names"
+        );
+        for held in steps {
             assert!(
                 !is_disabled(&held),
                 "{class}: a step that runs {tool} is disabled"
@@ -1134,6 +1179,12 @@ const FIRST_TRIES: &[(&str, &str, &str, Option<&str>)] = &[
     ),
     (
         "core-ci.yml",
+        "rust-tests",
+        "keep-the-test-evidence",
+        Some("${{ !cancelled() }}"),
+    ),
+    (
+        "core-ci.yml",
         "real-proxy",
         "keep-the-real-proxy-evidence",
         Some("${{ !cancelled() }}"),
@@ -1280,6 +1331,849 @@ fn each_macos_test_leg_that_resolves_a_package_offline_fetches_every_targets_cra
     }
 }
 
+// The Linux division. The workspace's tests run in three jobs, so that no one step runs into its
+// limit: the `rust` job, which runs the packages that no other job lists and every step after the
+// tests that is not named for another job, and the two legs of the `rust-tests` job, `tests-2` (the
+// controller) and `tests-3` (the command line and the worker). Each leg's packages are its matrix
+// entry's, and `scripts/check-linux-test-division.py` holds the three lists to the workspace's
+// members.
+
+/// The `part` of each leg of the `rust-tests` job, and the name of each leg's job.
+const LINUX_PARTS: [&str; 2] = ["tests-2", "tests-3"];
+const LINUX_LEG_NAMES: [&str; 2] = ["rust-tests-2", "rust-tests-3"];
+
+/// The command that starts the tests of a leg of the `rust-tests` job, which both legs' Test steps
+/// share: the packages are the matrix entry's.
+const LINUX_TEST_TOOL: &str = "cargo test --locked ${{ matrix.packages }}";
+
+/// The first words of the `rust` job's Test step, whose packages follow as `-p` words.
+const RUST_TEST_TOOL: &str = "cargo test --locked -p companion-platform ";
+
+/// The command that builds the programs a Linux job's suites start.
+const LINUX_PROGRAM_BUILD: &str = "cargo build --locked --workspace --examples";
+
+/// The programs each Linux job builds before its Test step: the ones its suites find beside their
+/// test program and that no package of its own list builds. The `rust` job's suites start the
+/// command line, its restoration guard, the controller and the worker; the controller's start the
+/// worker, the plugin host, the forwarder, the Codex stand-in and the description process; the
+/// command line's and the worker's start the controller with its held build and its stub
+/// inference process, the forwarder, the stand-in service manager, the plugin host, the
+/// description process and the Codex stand-in.
+const LINUX_PROGRAMS: [(&str, Option<&str>, &[&str]); 3] = [
+    (
+        "rust",
+        None,
+        &["kr", "kr-attach-guard", "kr-controller", "kr-worker"],
+    ),
+    (
+        "rust-tests",
+        Some("tests-2"),
+        &[
+            "kr-worker",
+            "kr-plugin-host",
+            "kr-hook",
+            "codex-stand-in",
+            "kr-describe-inference",
+        ],
+    ),
+    (
+        "rust-tests",
+        Some("tests-3"),
+        &[
+            "kr-controller",
+            "kr-controller-held",
+            "kr-stub-inference",
+            "kr-hook",
+            "kr-manager-stand-in",
+            "kr-plugin-host",
+            "kr-describe-inference",
+            "codex-stand-in",
+        ],
+    ),
+];
+
+/// The steps of a job that have exactly this name.
+fn steps_called(job: &str, name: &str) -> Vec<String> {
+    let first = format!("      - name: {name}");
+    steps_of(job)
+        .into_iter()
+        .filter(|step| {
+            step.lines()
+                .next()
+                .is_some_and(|line| without_comment(line) == first)
+        })
+        .collect()
+}
+
+/// Where in the job's steps the first step with this exact name stands.
+fn position_called(job: &str, name: &str) -> Option<usize> {
+    let first = format!("      - name: {name}");
+    steps_of(job).iter().position(|step| {
+        step.lines()
+            .next()
+            .is_some_and(|line| without_comment(line) == first)
+    })
+}
+
+/// The words of a step's `run:` text, from the key's own line to the next key of the step.
+fn run_words(step: &str) -> Vec<String> {
+    let lines: Vec<&str> = step.lines().collect();
+    let Some(at) = lines.iter().position(|line| {
+        key_value(line).is_some_and(|(indent, key, _)| indent == 8 && key == "run")
+    }) else {
+        return Vec::new();
+    };
+    let mut words: Vec<String> = Vec::new();
+    let on_the_key = key_value(lines[at]).map_or("", |(.., value)| value);
+    words.extend(
+        on_the_key
+            .split_whitespace()
+            .filter(|word| *word != ">-" && *word != "|")
+            .map(str::to_owned),
+    );
+    for line in &lines[at + 1..] {
+        let indent = line.len() - line.trim_start().len();
+        if !line.trim().is_empty() && indent <= 8 {
+            break;
+        }
+        words.extend(line.split_whitespace().map(str::to_owned));
+    }
+    words
+}
+
+/// The packages a list of command words names, each after a `-p`.
+fn packages_after_p(words: &[String]) -> Vec<String> {
+    words
+        .windows(2)
+        .filter(|pair| pair[0] == "-p")
+        .map(|pair| pair[1].clone())
+        .collect()
+}
+
+/// The packages the `rust` job's Test step runs, as the `-p` words of its command.
+fn rust_packages(workflow: &str) -> Vec<String> {
+    let tests = steps_called(&job(workflow, "rust"), "Test");
+    assert_eq!(tests.len(), 1, "the rust job has not one step called Test");
+    packages_after_p(&run_words(&tests[0]))
+}
+
+/// Each entry of a job's matrix as its own text, from the `- name:` line to the line after it that
+/// stands further left than the entry's keys, the entries that name a `part`.
+fn matrix_entries(job: &str) -> Vec<String> {
+    let lines: Vec<&str> = job.lines().collect();
+    (0..lines.len())
+        .filter(|&index| {
+            lines[index].starts_with("          - name:")
+                && lines
+                    .get(index + 1)
+                    .is_some_and(|next| next.trim_start().starts_with("part:"))
+        })
+        .map(|start| {
+            let end = lines[start + 1..]
+                .iter()
+                .position(|line| {
+                    !line.trim().is_empty() && line.len() - line.trim_start().len() < 12
+                })
+                .map_or(lines.len(), |offset| start + 1 + offset);
+            lines[start..end].join("\n")
+        })
+        .collect()
+}
+
+/// The steps of the `rust-tests` job that run on the leg `part`, in the order they run.
+fn steps_on_leg(job: &str, part: &str) -> Vec<String> {
+    steps_of(job)
+        .into_iter()
+        .filter(|step| runs_on_leg(step, part))
+        .collect()
+}
+
+/// The landing workflow's text.
+fn landing_workflow() -> String {
+    fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
+        .expect("the landing workflow")
+}
+
+/// The workspace's tests run in the `rust` job and in the two legs of the `rust-tests` job, each on
+/// a hosted Linux runner, none of them disabled, conditional or waiting for another job, so that
+/// no job can be left out of a run, and a failure in one leg does not end the other.
+#[test]
+fn the_linux_tests_run_in_the_rust_job_and_in_two_legs_of_the_rust_tests_job() {
+    let workflow = landing_workflow();
+    let names = jobs_of(&workflow);
+    for name in ["rust", "rust-tests"] {
+        assert!(
+            names.iter().any(|read| read == name),
+            "the landing workflow has no {name} job"
+        );
+        let text = job(&workflow, name);
+        let head = header(&text);
+        assert!(
+            !is_disabled(&head),
+            "the {name} job is disabled or lets its failure pass"
+        );
+        assert_eq!(
+            value_at(&head, 4, "runs-on").as_deref(),
+            Some("ubuntu-24.04"),
+            "the {name} job runs on a runner other than ubuntu-24.04"
+        );
+        assert_eq!(
+            job_condition(&text),
+            None,
+            "the {name} job runs under a condition"
+        );
+        assert!(
+            head.lines()
+                .all(|line| key_value(line)
+                    .is_none_or(|(indent, key, _)| indent != 4 || key != "needs")),
+            "the {name} job waits for another, which can leave it skipped"
+        );
+        assert!(
+            text.lines()
+                .all(|line| key_value(line).is_none_or(|(_, key, _)| key != "exclude")),
+            "the {name} job's matrix leaves a leg out"
+        );
+    }
+    assert_eq!(
+        value_at(&job(&workflow, "rust"), 4, "name").as_deref(),
+        Some("rust"),
+        "the rust job is not named rust"
+    );
+    let text = job(&workflow, "rust-tests");
+    assert_eq!(
+        value_at(&text, 4, "name").as_deref(),
+        Some("${{ matrix.name }}"),
+        "the rust-tests job is not named for its leg"
+    );
+    assert_eq!(
+        value_at(&text, 6, "fail-fast").as_deref(),
+        Some("false"),
+        "a failed leg of the rust-tests job ends the other"
+    );
+    let mut parts = legs(&text);
+    parts.sort();
+    assert_eq!(
+        parts, LINUX_PARTS,
+        "the rust-tests job's matrix is not the two legs it is meant to have, each once"
+    );
+    let named: Vec<Option<String>> = matrix_entries(&text)
+        .iter()
+        .map(|entry| value_at(entry, 12, "name"))
+        .collect();
+    assert_eq!(
+        named,
+        LINUX_LEG_NAMES.map(|name| Some(name.to_owned())),
+        "the rust-tests job's legs are not named rust-tests-2 and rust-tests-3"
+    );
+}
+
+/// The division's check runs, put through its own cases first and then against the workspace, in a
+/// step that is not disabled and that stands before the Test step of each of the three jobs, so that
+/// removing a leg, or the check, cannot leave packages that run in no job and still pass.
+#[test]
+fn each_linux_test_job_checks_the_division_before_its_test_step() {
+    let workflow = landing_workflow();
+    assert!(
+        jobs_of(&workflow).iter().any(|name| name == "rust-tests"),
+        "the landing workflow has no rust-tests job"
+    );
+    for name in ["rust", "rust-tests"] {
+        let text = job(&workflow, name);
+        let test = position_called(&text, "Test")
+            .unwrap_or_else(|| panic!("the {name} job has no step called Test"));
+        for tool in [
+            "python3 scripts/check-linux-test-division.py self-test",
+            "python3 scripts/check-linux-test-division.py check --locked",
+        ] {
+            let held = steps_running(&text, tool);
+            assert_eq!(held.len(), 1, "one step of the {name} job runs {tool}");
+            assert!(
+                !is_disabled(&held[0]),
+                "the {name} job's step that runs {tool} is disabled"
+            );
+            assert_eq!(
+                step_condition(&held[0]),
+                None,
+                "the {name} job's step that runs {tool} runs under a condition the job does not"
+            );
+            assert!(
+                position_of_tool(&text, tool).is_some_and(|check| check < test),
+                "the {name} job's step that runs {tool} comes after its Test step"
+            );
+        }
+    }
+}
+
+/// Each job's Test step has a limit of its own, which is its estimate and half as much again,
+/// rounded up to 5 minutes: the build counted at the longest build seen, 28.4 minutes, and each
+/// package's programs at the slower measurement, so that on a runner as slow as that the estimate
+/// is two thirds of the limit. The `rust` job's step takes 140, and the two legs' take their
+/// entry's `minutes`, 140 and 155.
+#[test]
+fn each_linux_test_steps_limit_is_its_estimate_and_half_as_much_again() {
+    const ESTIMATES: [(&str, f64, u32); 3] = [
+        ("rust", 91.5, 140),
+        ("tests-2", 92.2, 140),
+        ("tests-3", 102.2, 155),
+    ];
+    let workflow = landing_workflow();
+    assert!(
+        jobs_of(&workflow).iter().any(|name| name == "rust-tests"),
+        "the landing workflow has no rust-tests job"
+    );
+    for (_, estimate, limit) in ESTIMATES {
+        assert_eq!(
+            limit,
+            (estimate * 1.5 / 5.0).ceil() as u32 * 5,
+            "{limit} is not the estimate {estimate} and half as much again, rounded up to 5"
+        );
+    }
+    let rust = steps_called(&job(&workflow, "rust"), "Test");
+    assert_eq!(rust.len(), 1, "the rust job has not one step called Test");
+    assert_eq!(
+        step_limit(&rust[0], None),
+        Some(ESTIMATES[0].2),
+        "the rust job's Test step has a limit other than {}",
+        ESTIMATES[0].2
+    );
+    let text = job(&workflow, "rust-tests");
+    let matrix = matrix_legs(&text);
+    for (part, _, limit) in &ESTIMATES[1..] {
+        let leg = matrix
+            .iter()
+            .find(|leg| leg.part == *part)
+            .unwrap_or_else(|| panic!("the rust-tests job has no {part} leg"));
+        assert_eq!(
+            leg.minutes,
+            Some(*limit),
+            "the {part} leg has minutes other than {limit}"
+        );
+        let tests: Vec<String> = steps_called(&text, "Test")
+            .into_iter()
+            .filter(|step| runs_on_leg(step, part))
+            .collect();
+        assert_eq!(
+            tests.len(),
+            1,
+            "the {part} leg has not one step called Test"
+        );
+        assert_eq!(
+            value_at(&tests[0], 8, "timeout-minutes").map(|value| compact(&value)),
+            Some("${{matrix.minutes}}".to_owned()),
+            "the {part} leg's Test step does not take its limit from the entry's minutes"
+        );
+    }
+    // The matrix job has a limit of its own that the legs' steps fit in (the case that reads every
+    // job's limits holds the sums); it is under the 360 minutes at which GitHub ends a hosted job.
+    let limit = value_at(&header(&text), 4, "timeout-minutes")
+        .and_then(|value| value.parse::<u32>().ok())
+        .expect("the rust-tests job has a limit of its own");
+    assert!(
+        limit < HOSTED_JOB_MINUTES,
+        "the rust-tests job's limit of {limit} is not under the {HOSTED_JOB_MINUTES} GitHub ends a hosted job at"
+    );
+}
+
+/// Each step that tests or builds a package stands in the job whose list holds that package: the
+/// boundary, the mount checks, the credential store, the two release perf steps and the deployment
+/// legs with the pairing leg in the `rust` job, whose list holds the packages they test, the
+/// controller's teardown step in the leg that has `kr-controller`, and the command line's stub-daemon
+/// step in the leg that has `kr-cli`. The pairing leg's script builds three programs that no
+/// package of the `rust` job's list holds, in a step of its own that stands before the leg, under
+/// the leg's condition and with a limit of its own, and the leg keeps its own limit of 30.
+#[test]
+fn each_step_after_the_linux_tests_stands_in_the_job_whose_packages_it_tests() {
+    let workflow = landing_workflow();
+    assert!(
+        jobs_of(&workflow).iter().any(|name| name == "rust-tests"),
+        "the landing workflow has no rust-tests job"
+    );
+    let rust = job(&workflow, "rust");
+    let listed = rust_packages(&workflow);
+    let tests = job(&workflow, "rust-tests");
+    let matrix = matrix_legs(&tests);
+    for (step, packages) in [
+        ("Repository boundary", &["kr-project"][..]),
+        (
+            "Mount checks inside a mount namespace of this account's own",
+            &["kr-changeset", "kr-project", "kr-transfer"][..],
+        ),
+        (
+            "A collection key is kept in this runner's credential store",
+            &["kr-client"][..],
+        ),
+        ("Terminal output handling", &["kr-term"][..]),
+        ("Transport scheduling and reconnect", &["kr-transport"][..]),
+        (
+            "The deployment answers every leg",
+            &["kr-sync-integration", "kr-e2e-m1b"][..],
+        ),
+        ("The checkpoint's pairing leg", &["kr-e2e-m1b"][..]),
+    ] {
+        assert_eq!(
+            steps_called(&rust, step).len(),
+            1,
+            "the rust job has not one step called {step}"
+        );
+        assert!(
+            steps_called(&tests, step).is_empty(),
+            "the rust-tests job has a step called {step}, which tests packages of the rust job"
+        );
+        for package in packages {
+            assert!(
+                listed.iter().any(|listed| listed == package),
+                "the step {step} tests {package}, which the rust job's Test step does not run"
+            );
+            assert!(
+                matrix
+                    .iter()
+                    .all(|leg| !leg.packages.iter().any(|word| word == package)),
+                "a leg of the rust-tests job runs {package}, which the step {step} of the rust job tests"
+            );
+        }
+    }
+    for (step, part, package) in [
+        (
+            "A test tree made without a service manager calls none",
+            "tests-2",
+            "kr-controller",
+        ),
+        (
+            "A standalone start says why a stub daemon ended",
+            "tests-3",
+            "kr-cli",
+        ),
+    ] {
+        let named = steps_called(&tests, step);
+        assert_eq!(
+            named.len(),
+            1,
+            "the rust-tests job has not one step called {step}"
+        );
+        assert!(
+            steps_called(&rust, step).is_empty(),
+            "the rust job still has the step {step}"
+        );
+        assert!(
+            !is_disabled(&named[0]),
+            "the step {step} is disabled or lets its failure pass"
+        );
+        for leg in &matrix {
+            let holds = leg.packages.iter().any(|word| word == package);
+            assert_eq!(
+                holds,
+                leg.part == part,
+                "the {} leg's packages do not fit the step {step}, which tests {package}",
+                leg.part
+            );
+            assert_eq!(
+                runs_on_leg(&named[0], &leg.part),
+                holds,
+                "the step {step} does not run on the leg that has {package}, and on no other"
+            );
+        }
+    }
+    let pairing = steps_called(&rust, "The checkpoint's pairing leg");
+    let build = steps_called(&rust, "Build the programs the pairing leg starts");
+    assert_eq!(
+        build.len(),
+        1,
+        "the rust job has not one step that builds the programs the pairing leg starts"
+    );
+    assert!(
+        !is_disabled(&build[0]),
+        "the step that builds the pairing leg's programs is disabled"
+    );
+    assert_eq!(
+        step_condition(&build[0]),
+        step_condition(&pairing[0]),
+        "the step that builds the pairing leg's programs runs under another condition than the leg"
+    );
+    assert_eq!(
+        value_at(&build[0], 8, "timeout-minutes").as_deref(),
+        Some("20"),
+        "the step that builds the pairing leg's programs has a limit other than 20"
+    );
+    assert_eq!(
+        value_at(&pairing[0], 8, "timeout-minutes").as_deref(),
+        Some("30"),
+        "the pairing leg has a limit other than 30"
+    );
+    let command = "cargo build --locked --quiet -p kr-cli -p kr-controller -p kr-worker --bins";
+    assert_eq!(
+        run_words(&build[0]).join(" "),
+        command,
+        "the step that builds the pairing leg's programs does not run the script's own build"
+    );
+    let script = fs::read_to_string(repository().join("scripts/e2e-m1b.sh"))
+        .expect("the pairing leg's script");
+    assert!(
+        script.contains(command),
+        "the pairing leg's script does not build its programs by `{command}`"
+    );
+    let at = |name| position_called(&rust, name).unwrap_or_else(|| panic!("no step called {name}"));
+    assert!(
+        at("The deployment answers every leg") < at("Build the programs the pairing leg starts")
+            && at("Build the programs the pairing leg starts") < at("The checkpoint's pairing leg"),
+        "the step that builds the pairing leg's programs does not stand between the deployment legs and the pairing leg"
+    );
+}
+
+/// The `rust` job keeps the steps its callers read, in this order: the one that runs the packages
+/// of its list, the deployment legs and the pairing leg. Its Test step runs a plain list of
+/// packages, as `-p` words, and no flag but `--locked`: no `--workspace`, no `--exclude`, and no
+/// `--no-fail-fast`.
+#[test]
+fn the_rust_job_keeps_the_steps_the_deploy_window_reads_and_tests_a_list_of_packages() {
+    let workflow = landing_workflow();
+    let text = job(&workflow, "rust");
+    let mut at = Vec::new();
+    for name in [
+        "Test",
+        "The deployment answers every leg",
+        "The checkpoint's pairing leg",
+    ] {
+        assert_eq!(
+            steps_called(&text, name).len(),
+            1,
+            "the rust job has not one step called {name}"
+        );
+        at.push(position_called(&text, name).expect("a step"));
+    }
+    assert!(
+        at.windows(2).all(|pair| pair[0] < pair[1]),
+        "the rust job's Test step, deployment legs and pairing leg are not in this order"
+    );
+    let test = &steps_called(&text, "Test")[0];
+    let words = run_words(test);
+    assert!(
+        words.join(" ").starts_with(RUST_TEST_TOOL),
+        "the rust job's Test step does not start with {RUST_TEST_TOOL}"
+    );
+    assert!(
+        words[..3] == ["cargo", "test", "--locked"]
+            && words[3..]
+                .iter()
+                .enumerate()
+                .all(|(index, word)| if index % 2 == 0 {
+                    word == "-p"
+                } else {
+                    !word.starts_with('-')
+                }),
+        "the rust job's Test step is not a plain list of -p words: {}",
+        words.join(" ")
+    );
+    assert!(
+        !is_disabled(test),
+        "the rust job's Test step is disabled or lets its failure pass"
+    );
+}
+
+/// Each Linux job builds, before its Test step, each program that its suites start and that its own
+/// Test step does not build, by the form that gives the programs the features of the whole
+/// workspace (`--workspace --examples`, each program named by `--bin`, so that one a missing
+/// feature leaves out fails the step), in a step with a limit of 20 minutes.
+#[test]
+fn each_linux_test_job_builds_the_programs_its_suites_start_before_its_test_step() {
+    let workflow = landing_workflow();
+    for (name, leg, programs) in LINUX_PROGRAMS {
+        let text = job(&workflow, name);
+        let here = match leg {
+            Some(part) => format!("the {part} leg of the {name} job"),
+            None => format!("the {name} job"),
+        };
+        let builds: Vec<String> = steps_of(&text)
+            .into_iter()
+            .filter(|step| step.lines().any(|line| starts(line, LINUX_PROGRAM_BUILD)))
+            .filter(|step| leg.is_none_or(|part| runs_on_leg(step, part)))
+            .collect();
+        assert_eq!(
+            builds.len(),
+            1,
+            "{here} has not one step that runs {LINUX_PROGRAM_BUILD}"
+        );
+        assert!(
+            !is_disabled(&builds[0]),
+            "{here}: the program build is disabled"
+        );
+        assert_eq!(
+            value_at(&builds[0], 8, "timeout-minutes").as_deref(),
+            Some("20"),
+            "{here}: the program build has a limit other than 20"
+        );
+        let words = run_words(&builds[0]);
+        assert_eq!(
+            words[..5],
+            ["cargo", "build", "--locked", "--workspace", "--examples"],
+            "{here}: the program build is not made by the whole workspace's form"
+        );
+        let mut named: Vec<&str> = words[5..]
+            .chunks(2)
+            .map(|pair| {
+                assert!(
+                    pair[0] == "--bin" && pair.len() == 2,
+                    "{here}: the program build has a word beyond its --bin flags: {pair:?}"
+                );
+                pair[1].as_str()
+            })
+            .collect();
+        named.sort_unstable();
+        let mut expected = programs.to_vec();
+        expected.sort_unstable();
+        assert_eq!(
+            named, expected,
+            "{here}: the program build does not name the programs the suites start, each by --bin"
+        );
+        let tests: Vec<usize> = (0..steps_of(&text).len())
+            .filter(|&at| {
+                let step = &steps_of(&text)[at];
+                step.lines()
+                    .next()
+                    .is_some_and(|line| line == "      - name: Test")
+                    && leg.is_none_or(|part| runs_on_leg(step, part))
+            })
+            .collect();
+        assert_eq!(tests.len(), 1, "{here} has not one Test step");
+        assert!(
+            position_of_step(&text, &builds[0]).is_some_and(|built| built < tests[0]),
+            "{here}: the program build comes after the Test step"
+        );
+    }
+}
+
+/// Each job sets up what its packages read and no more. The Test step of each job sets the
+/// `KR_REQUIRE_*` variables that its packages read: `kr-ipc` and `kr-transfer` read the filesystem
+/// one and `kr-transport` the segmentation one (the `rust` job), `kr-controller` the filesystem one,
+/// `kr-cli` the service manager one and, with `kr-worker`, the SSH one, and `kr-worker` the
+/// multiplexer one. A step installs a program for a job when a package of its list starts it: the
+/// command line's login-item cases start the desktop file validator and read the entry with GLib's
+/// own parser, so its leg takes the desktop packages whole, and the suite that resolves a Windows
+/// build takes the cross compiler with it; the SSH server and tmux go with the command line and the
+/// worker; the controller's mount cases take the filesystem helper, as `kr-ipc` and `kr-transfer`
+/// do in the `rust` job, which also keeps the desktop packages, for the companion's backend, and zsh,
+/// for the agents' end-to-end crate.
+#[test]
+fn each_linux_test_job_sets_up_what_its_packages_read() {
+    let workflow = landing_workflow();
+    assert!(
+        jobs_of(&workflow).iter().any(|name| name == "rust-tests"),
+        "the landing workflow has no rust-tests job"
+    );
+    let rust = job(&workflow, "rust");
+    let tests = job(&workflow, "rust-tests");
+    let rust_test = &steps_called(&rust, "Test")[0];
+    let leg_test = |part: &str| -> String {
+        let held: Vec<String> = steps_called(&tests, "Test")
+            .into_iter()
+            .filter(|step| runs_on_leg(step, part))
+            .collect();
+        assert_eq!(held.len(), 1, "the {part} leg has not one Test step");
+        held[0].clone()
+    };
+    let variables = [
+        "KR_REQUIRE_SSHD",
+        "KR_REQUIRE_FUSE",
+        "KR_REQUIRE_SERVICE_MANAGER",
+        "KR_REQUIRE_MULTIPLEXERS",
+        "KR_REQUIRE_SEGMENTATION",
+    ];
+    for (label, step, expected) in [
+        (
+            "the rust job",
+            rust_test.clone(),
+            ["KR_REQUIRE_FUSE", "KR_REQUIRE_SEGMENTATION"].as_slice(),
+        ),
+        (
+            "the tests-2 leg",
+            leg_test("tests-2"),
+            ["KR_REQUIRE_FUSE"].as_slice(),
+        ),
+        (
+            "the tests-3 leg",
+            leg_test("tests-3"),
+            [
+                "KR_REQUIRE_SSHD",
+                "KR_REQUIRE_SERVICE_MANAGER",
+                "KR_REQUIRE_MULTIPLEXERS",
+            ]
+            .as_slice(),
+        ),
+    ] {
+        for variable in variables {
+            let set = step
+                .lines()
+                .any(|line| line.trim() == format!("{variable}: \"1\""));
+            assert_eq!(
+                set,
+                expected.contains(&variable),
+                "{label}'s Test step does not set exactly the variables its packages read: {variable}"
+            );
+        }
+    }
+    // What each job installs, by a word of the step that does it: the number of steps in the rust
+    // job, the tests-2 leg and the tests-3 leg that hold it.
+    let steps_with = |text: &str, needle: &str, part: Option<&str>| -> usize {
+        steps_of(text)
+            .iter()
+            .filter(|step| step.contains(needle) && part.is_none_or(|part| runs_on_leg(step, part)))
+            .count()
+    };
+    for (needle, counts) in [
+        ("libwebkit2gtk-4.1-dev", [1, 0, 1]),
+        ("path: ~/.cache/kalareach/apt/desktop", [2, 0, 2]),
+        ("apt-install.sh --deadline 300 openssh-server", [0, 0, 1]),
+        ("apt-install.sh --deadline 300 tmux", [0, 0, 1]),
+        ("apt-install.sh --deadline 300 zsh", [1, 0, 0]),
+        ("apt-install.sh --deadline 300 fuse3", [1, 1, 0]),
+        ("gcc-mingw-w64-x86-64", [0, 0, 1]),
+        ("path: ~/.cache/kalareach/apt/mingw", [0, 0, 2]),
+        ("rustup target add wasm32-wasip2", [1, 1, 1]),
+        ("rustup target add x86_64-pc-windows-gnu", [0, 0, 1]),
+        ("bash scripts/build-plugin-fixtures.sh", [1, 1, 1]),
+        ("cargo fetch --locked", [1, 1, 1]),
+    ] {
+        assert_eq!(
+            [
+                steps_with(&rust, needle, None),
+                steps_with(&tests, needle, Some("tests-2")),
+                steps_with(&tests, needle, Some("tests-3")),
+            ],
+            counts,
+            "the jobs that hold `{needle}` are not the rust job, the tests-2 leg and the tests-3 leg as {counts:?}"
+        );
+    }
+}
+
+/// Each leg of the `rust-tests` job restores a cargo cache entry of its own and saves it on main,
+/// starting from the `linux` entry until main has saved its own, fetches the crates of every target
+/// before its Test step (`kr-cli`'s retained-surface reading resolves every target's packages
+/// offline, and this job builds for Linux alone), and keeps its test evidence in an artifact named
+/// for the leg, apart from the performance evidence and the deployment legs' logs.
+#[test]
+fn each_leg_of_the_rust_tests_job_has_its_own_cache_entry_fetches_every_target_and_keeps_its_evidence()
+ {
+    let workflow = landing_workflow();
+    assert!(
+        jobs_of(&workflow).iter().any(|name| name == "rust-tests"),
+        "the landing workflow has no rust-tests job"
+    );
+    let text = job(&workflow, "rust-tests");
+    let entries = matrix_entries(&text);
+    for (entry, name) in entries.iter().zip(LINUX_LEG_NAMES) {
+        assert_eq!(
+            value_at(entry, 12, "cache").as_deref(),
+            Some(name),
+            "the {name} leg restores a cache entry other than its own"
+        );
+        assert_eq!(
+            value_at(entry, 12, "fallback").as_deref(),
+            Some("linux"),
+            "the {name} leg does not start from the linux entry until its own is saved"
+        );
+    }
+    let restore = steps_called(&text, "Restore the cargo cache");
+    assert_eq!(
+        restore.len(),
+        1,
+        "the job has not one step that restores the cache"
+    );
+    let inputs = inputs_of(&restore[0]).expect("the restore has inputs");
+    assert_eq!(
+        value_at(inputs, 10, "name").map(|value| compact(&value)),
+        Some("${{matrix.cache}}".to_owned()),
+        "the restore does not name the leg's entry"
+    );
+    assert_eq!(
+        value_at(inputs, 10, "fallback-name").map(|value| compact(&value)),
+        Some("${{matrix.fallback}}".to_owned()),
+        "the restore does not name the entry to start from"
+    );
+    assert_eq!(
+        value_at(&restore[0], 8, "uses").as_deref(),
+        Some("./.github/actions/cargo-cache-restore"),
+        "the restore is not made by the cache action"
+    );
+    assert!(
+        position_of_id(&text, "cargo-cache").is_some(),
+        "no step has the id cargo-cache"
+    );
+    let save = steps_called(&text, "Save the cargo cache");
+    assert_eq!(
+        save.len(),
+        1,
+        "the job has not one step that saves the cache"
+    );
+    assert!(
+        save[0].contains("uses: ./.github/actions/cargo-cache-save")
+            && save[0].contains("primary-key: ${{ steps.cargo-cache.outputs.primary-key }}"),
+        "the save does not keep the key the restore returned"
+    );
+    for part in LINUX_PARTS {
+        let steps = steps_on_leg(&text, part);
+        let test = steps
+            .iter()
+            .position(|step| step.lines().next() == Some("      - name: Test"))
+            .unwrap_or_else(|| panic!("the {part} leg has no Test step"));
+        assert!(
+            steps.iter().take(test).any(|step| {
+                step.lines()
+                    .any(|line| starts(line, "cargo fetch --locked"))
+                    && !is_disabled(step)
+                    && value_at(step, 8, "timeout-minutes").as_deref() == Some("10")
+            }),
+            "no step before the Test step fetches the crates of every target on the {part} leg"
+        );
+    }
+    let first = steps_called(&text, "Keep the test evidence");
+    let second = steps_called(&text, "Keep the test evidence, second try");
+    assert_eq!(first.len(), 1, "the job has not one upload of its evidence");
+    assert_eq!(
+        second.len(),
+        1,
+        "the job has not a second try of the upload"
+    );
+    for step in [&first[0], &second[0]] {
+        let inputs = inputs_of(step).expect("an upload has inputs");
+        assert_eq!(
+            value_at(inputs, 10, "name").map(|value| compact(&value)),
+            Some("test-evidence-${{matrix.name}}".to_owned()),
+            "the upload's artifact is not named for the leg"
+        );
+        assert_eq!(
+            value_at(inputs, 10, "path").as_deref(),
+            Some("${{ env.KR_TEST_ARTIFACTS_DIR }}"),
+            "the upload keeps a directory other than the one the variable names"
+        );
+    }
+}
+
+/// The division's check script holds the three lists to the workspace: it passes its own cases, one
+/// for each fault it names and one division that holds, and it passes on the workflow and the
+/// workspace as they stand. A row that changes a list, the matrix or the script ends here.
+#[test]
+fn the_linux_test_division_holds_every_package_once() {
+    let script = repository().join("scripts/check-linux-test-division.py");
+    assert!(
+        script.is_file(),
+        "scripts/check-linux-test-division.py does not exist"
+    );
+    for arguments in [&["self-test"][..], &["check", "--locked"][..]] {
+        let output = Command::new("python3")
+            .arg(&script)
+            .args(arguments)
+            .current_dir(repository())
+            .output()
+            .expect("python3 runs");
+        assert!(
+            output.status.success(),
+            "scripts/check-linux-test-division.py {arguments:?} ended {:?}:\n{}{}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 /// KR-REQ-21.01, the second try of every evidence upload: the landing and conformance workflows
 /// keep a job's evidence by the upload action, and a name lookup or a connection that fails for
 /// a moment would fail a job whose every other step passed, hours of tests included. Each upload
@@ -1298,7 +2192,7 @@ fn each_macos_test_leg_that_resolves_a_package_offline_fetches_every_targets_cra
 fn every_evidence_upload_has_a_second_try_after_a_pause_and_fails_the_job_when_both_fail() {
     let mut counted = Vec::new();
     for (file, expected) in [
-        ("core-ci.yml", 10),
+        ("core-ci.yml", 11),
         ("conformance.yml", 3),
         ("keep-evidence-test.yml", 3),
     ] {
@@ -1591,9 +2485,9 @@ fn every_evidence_upload_keeps_the_directory_the_variable_names_and_says_what_it
             }
         }
     }
-    // Every site is read: the landing workflow's 18 uploads, the conformance workflow's 6 and the
+    // Every site is read: the landing workflow's 20 uploads, the conformance workflow's 6 and the
     // WSL acceptance's one.
-    assert_eq!(seen, 25, "the number of evidence uploads read");
+    assert_eq!(seen, 27, "the number of evidence uploads read");
 }
 
 /// KR-REQ-27.02, the WSL2 run: the release's WSL2 acceptance has a workflow of its own, started by
@@ -1888,12 +2782,41 @@ fn the_linux_runs_of_the_workspace_tests_require_a_user_service_manager() {
     let variable = "KR_REQUIRE_SERVICE_MANAGER: \"1\"";
     let landing = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
         .expect("the landing workflow");
-    let tests = steps_running(&job(&landing, "rust"), "cargo test --locked --workspace");
+    // The suites that start a daemon through the manager are `kr-cli`'s, so the Test steps that run
+    // them are the ones of the legs whose packages hold `-p kr-cli`.
+    assert!(
+        jobs_of(&landing).iter().any(|name| name == "rust-tests"),
+        "the landing workflow has no rust-tests job"
+    );
+    let linux = job(&landing, "rust-tests");
+    let holding: Vec<String> = matrix_legs(&linux)
+        .into_iter()
+        .filter(|leg| {
+            leg.packages
+                .windows(2)
+                .any(|pair| pair[0] == "-p" && pair[1] == "kr-cli")
+        })
+        .map(|leg| leg.part)
+        .collect();
+    assert_eq!(
+        holding.len(),
+        1,
+        "not one leg of the landing workflow's rust-tests job runs kr-cli"
+    );
+    let tests: Vec<String> = steps_running(&linux, LINUX_TEST_TOOL)
+        .into_iter()
+        .filter(|step| runs_on_leg(step, &holding[0]))
+        .collect();
+    assert_eq!(
+        tests.len(),
+        1,
+        "the leg that runs kr-cli has not one step that runs its tests"
+    );
     assert!(
         tests
             .iter()
             .all(|step| step.lines().any(|line| line.trim() == variable)),
-        "the step of the landing workflow's rust job that runs the workspace's tests does not \
+        "the step of the landing workflow's rust-tests job that runs kr-cli's tests does not \
          require a user service manager"
     );
     let report = fs::read_to_string(repository().join(".github/workflows/conformance.yml"))
@@ -2143,22 +3066,30 @@ type SuiteJob<'a> = (String, String, Option<&'a str>, &'a str, Option<&'a str>);
 /// without them the suite's Windows build fails. Each job that runs the suite installs them before
 /// its test step, by one step that is not disabled and runs on every leg that runs the suite. Some
 /// jobs run it as part of the workspace's tests, which hold it without naming it, so those are
-/// listed: in the landing workflow, the rust job and the macOS job's `tests-2` leg, which holds
-/// `kr-cli`; in the conformance workflow, the linux and macos jobs, whose plan runs the workspace's
+/// listed: in the landing workflow, the rust-tests job's `tests-3` leg and the macOS job's
+/// `tests-2` leg, each of which holds `kr-cli`; in the conformance workflow, the linux and macos jobs, whose plan runs the workspace's
 /// tests. The others are found by what their steps run, in every workflow: a `cargo test` of the
 /// suite's target, or the contract script's `fast` mode, which runs the suite. The package-release
 /// workflow's release job needs none: its cut's check sets `KR_RELEASE_TREE`, so the suite reads
 /// the release's source and builds nothing for Windows.
 #[test]
 fn the_jobs_that_run_the_retained_surface_suite_install_the_windows_cross_compiler_first() {
+    // The suite is `kr-cli`'s, so in the landing workflow the job that runs it is the leg of the
+    // `rust-tests` job that holds `kr-cli`; the `rust` job runs no suite of the command line.
+    assert!(
+        jobs_of(&landing_workflow())
+            .iter()
+            .any(|name| name == "rust-tests"),
+        "the landing workflow has no rust-tests job"
+    );
     // The jobs that run the workspace's tests: the command that starts them, which holds the suite.
     let mut jobs: Vec<SuiteJob> = [
         (
             "core-ci.yml",
-            "rust",
-            "cargo test --locked --workspace",
+            "rust-tests",
+            LINUX_TEST_TOOL,
             "gcc-mingw-w64-x86-64",
-            None,
+            Some("${{ matrix.part == 'tests-3' }}"),
         ),
         (
             "core-ci.yml",
@@ -2297,6 +3228,39 @@ fn the_jobs_that_run_the_retained_surface_suite_install_the_windows_cross_compil
         installing, holding,
         "the legs of the macOS job that install the cross compiler are not the legs whose packages hold `-p kr-cli`"
     );
+    // The same for the Linux job's legs, and the `rust` job installs none: no package of its list
+    // starts the suite.
+    let linux = job(&workflow, "rust-tests");
+    let install = steps_holding(&linux, "gcc-mingw-w64-x86-64").remove(0);
+    let holding: Vec<String> = matrix_legs(&linux)
+        .into_iter()
+        .filter(|leg| {
+            leg.packages
+                .windows(2)
+                .any(|pair| pair[0] == "-p" && pair[1] == "kr-cli")
+        })
+        .map(|leg| leg.part)
+        .collect();
+    assert_eq!(
+        holding.len(),
+        1,
+        "not one leg of the rust-tests job has `-p kr-cli` in its packages"
+    );
+    let installing: Vec<String> = LINUX_PARTS
+        .into_iter()
+        .filter(|part| runs_on_leg(&install, part))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        installing, holding,
+        "the legs of the rust-tests job that install the cross compiler are not the legs whose packages hold `-p kr-cli`"
+    );
+    assert!(
+        steps_of(&job(&workflow, "rust"))
+            .iter()
+            .all(|step| !step.contains("gcc-mingw-w64-x86-64")),
+        "the rust job installs the Windows cross compiler, though no package of its list starts the suite"
+    );
 }
 
 /// The programs `kr-cli`'s startup suite looks for beside its test program, by name, each once, in
@@ -2318,7 +3282,7 @@ fn programs_the_startup_suite_looks_for() -> Vec<String> {
     programs
 }
 
-/// The rust job's step that runs `kr-cli`'s stub-daemon cases by name runs after a failed step too,
+/// The step of the `rust-tests` job that runs `kr-cli`'s stub-daemon cases by name runs after a failed step too,
 /// so it cannot count on the test step before it having built what the cases start: the suite looks
 /// for the held daemon and the worker beside its test program, and `cargo test -p kr-cli` builds
 /// neither. The step builds each program the suite looks for, by the command the suite's own
@@ -2339,7 +3303,12 @@ fn the_rust_jobs_stub_daemon_step_builds_the_programs_its_cases_start_before_it_
     );
     let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
         .expect("the landing workflow");
-    let text = job(&workflow, "rust");
+    // The step stands in the `rust-tests` job, on the leg that has `kr-cli`.
+    assert!(
+        jobs_of(&workflow).iter().any(|name| name == "rust-tests"),
+        "the landing workflow has no rust-tests job"
+    );
+    let text = job(&workflow, "rust-tests");
     let steps: Vec<String> = steps_of(&text)
         .into_iter()
         .filter(|step| {
@@ -2356,11 +3325,17 @@ fn the_rust_jobs_stub_daemon_step_builds_the_programs_its_cases_start_before_it_
     assert_eq!(
         steps.len(),
         1,
-        "the rust job has not one step that runs the startup suite"
+        "the rust-tests job has not one step that runs the startup suite"
     );
     assert!(
         !is_disabled(&steps[0]),
-        "the rust job's step that runs the startup suite is disabled or lets its failure pass"
+        "the rust-tests job's step that runs the startup suite is disabled or lets its failure pass"
+    );
+    assert!(
+        steps_of(&job(&workflow, "rust"))
+            .iter()
+            .all(|step| !step.contains("--test startup")),
+        "the rust job still runs the startup suite"
     );
     let lines: Vec<&str> = steps[0].lines().map(str::trim).collect();
     let runs = lines
@@ -2370,7 +3345,7 @@ fn the_rust_jobs_stub_daemon_step_builds_the_programs_its_cases_start_before_it_
     for (program, command) in builds {
         assert!(
             lines[..runs].contains(&command),
-            "{program}: the rust job's step that runs the startup suite does not build it first, by `{command}`"
+            "{program}: the rust-tests job's step that runs the startup suite does not build it first, by `{command}`"
         );
     }
 }
@@ -3178,6 +4153,7 @@ fn every_job_of_the_workflows_the_gate_runs_has_step_limits_that_fit_in_the_jobs
     // A reading that finds no jobs would pass for every job: the jobs that must be read are named.
     for name in [
         "rust",
+        "rust-tests",
         "shipped-hold",
         "contract-tests",
         "android-app",
@@ -4043,24 +5019,32 @@ fn every_job_of_the_conformance_workflow_builds_without_debug_information() {
     }
 }
 
-/// The landing workflow's rust job builds every test program of the workspace and keeps them all in
-/// one target directory, and the symbol tables are the greater part of what those programs hold. Its
-/// profiles drop them, so that the disk the job runs on has room for the tests as the workspace
+/// The landing workflow's rust job and the legs of its rust-tests job build their test programs and
+/// keep them in a target directory each, and the symbol tables are the greater part of what those
+/// programs hold. Their profiles drop them, so that the disk the job runs on has room for the tests as the workspace
 /// grows. Taking the two settings out is a decision about that room, so they are held here, in the
 /// job's own `env` map, where every step that builds has them.
 #[test]
 fn the_rust_job_builds_its_test_programs_without_symbol_tables() {
     let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
         .expect("the landing workflow");
-    let environment = job_environment(&job(&workflow, "rust"));
-    for variable in [
-        "CARGO_PROFILE_DEV_STRIP: symbols",
-        "CARGO_PROFILE_TEST_STRIP: symbols",
-    ] {
-        assert!(
-            environment.iter().any(|line| line == variable),
-            "the rust job of the landing workflow does not set {variable} in its own environment"
-        );
+    assert!(
+        jobs_of(&workflow).iter().any(|name| name == "rust-tests"),
+        "the landing workflow has no rust-tests job"
+    );
+    // The `rust-tests` job builds its own test programs, in its own target directory, so it sets
+    // the same two lines in its own `env` as the `rust` job does.
+    for name in ["rust", "rust-tests"] {
+        let environment = job_environment(&job(&workflow, name));
+        for variable in [
+            "CARGO_PROFILE_DEV_STRIP: symbols",
+            "CARGO_PROFILE_TEST_STRIP: symbols",
+        ] {
+            assert!(
+                environment.iter().any(|line| line == variable),
+                "the {name} job of the landing workflow does not set {variable} in its own environment"
+            );
+        }
     }
 }
 
