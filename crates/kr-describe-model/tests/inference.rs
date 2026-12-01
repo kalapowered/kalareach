@@ -282,9 +282,15 @@ fn the_description_process_runs_the_real_model() {
     );
 }
 
-/// The daemon's description service and driver over the real description process, built as the
-/// daemon builds them for a native host: the shipped profile, the default settings and the process
-/// placed beside the weights.
+/// The daemon's description service and driver over the real description process: the shipped
+/// profile, the default settings and the process placed beside the weights.
+///
+/// The daemon's host differs from this in three ways, and none of them is on the sampler's path on
+/// macOS or Linux. It builds the service with `DescriptionService::sharing`, with a gate on
+/// publication, it keeps its store on disk and it turns the system memory limit on. The limit is
+/// off here because on Windows it puts the process in a job object that refuses the process memory
+/// past the ceiling, and the case is about the daemon's own reading of the process and not about
+/// the system refusing it memory. On macOS and Linux the setting has no effect.
 fn real_model_driver(placed: &Placed) -> Driver {
     let service = DescriptionService::new(
         HostPlacement {
@@ -315,27 +321,51 @@ fn real_model_driver(placed: &Placed) -> Driver {
     )
 }
 
-/// One reading period of the daemon's sampler. A process that passes the ceiling is ended by the
-/// first reading after it did, and a reading is due a period after the last one.
+/// One reading period of the daemon's sampler. A reading is due a period after the last one, so the
+/// reading that follows a change of the ceiling is due at most a period after the change.
 const SAMPLER_PERIOD: Duration = Duration::from_millis(SAMPLE_MS);
 
 /// How long the sampler case waits between two turns of the driver. A reading that falls due just
-/// after a turn is taken at the next one, so the end can come this much later than the period.
+/// after a turn is taken at the next one.
 const BETWEEN_TURNS: Duration = Duration::from_millis(100);
 
-/// What is added to the period for the turn that takes the reading, and for a host that is busy:
-/// the case's thread shares the processors with the model's four threads and with whatever else
-/// runs there. It is a margin and not a figure of the product, whose documented bound is the
-/// period and the turn.
+/// What is added to the period and the wait between turns to make the case's give-up, for the turn
+/// that takes the reading and for a host that is busy: the case's thread shares the processors with
+/// the model's four threads and with whatever else runs there. The end of the process is decided by
+/// the driver's schedule and not by this time, which is a margin and not a figure of the product.
 const BUSY_HOST_MARGIN: Duration = Duration::from_secs(3);
 
-/// How long the sampler case reads the process's resident set for a figure above the profile's
-/// itemised total. The job holds the process no longer than its deadline and the grace after it,
-/// and the wait ends sooner when the job leaves the process.
+/// How long the sampler case waits for the process's resident set to stand above a figure. The job
+/// holds the process no longer than its deadline and the grace after it, and the wait ends sooner
+/// when the job leaves the process.
 const RESIDENT_WAIT: Duration = Duration::from_secs(60);
 
+/// The resident set of a process, read from outside it with the call the daemon's sampler makes.
+fn resident_set(pid: u32) -> Option<u64> {
+    let pid = sysinfo::Pid::from_u32(pid);
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    system.process(pid).map(sysinfo::Process::memory)
+}
+
+/// Waits until the process's resident set is over `bytes`, which is a fact about the process and
+/// not a length of time. A machine under memory pressure takes back the file pages of a process
+/// that it can read again, the resident set falls with them, and a reading that finds the set under
+/// the ceiling rightly leaves the process; so the case reads the set before the turn that takes the
+/// reading and turns only when it is over.
+fn wait_until_resident_over(pid: u32, bytes: u64) {
+    let give_up = Instant::now() + RESIDENT_WAIT;
+    while resident_set(pid).unwrap_or(0) <= bytes {
+        assert!(
+            Instant::now() < give_up,
+            "the process's resident set did not stand over {bytes} bytes within {RESIDENT_WAIT:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// KR-REQ-22.10: a real description process, running the real weights, that passes an owner's
-/// ceiling is ended by the daemon's sampler within its bound, and the service reports memory
+/// ceiling is ended by the daemon's sampler at its next reading, and the service reports memory
 /// pressure: the job is not published and not queued again, and the process is gone.
 ///
 /// The job is sent under section 22's ceiling of 4 GiB. While it is in the process, and the
@@ -347,6 +377,18 @@ const RESIDENT_WAIT: Duration = Duration::from_secs(60);
 /// finishes while the lowered ceiling stands is published and pauses inference with no process
 /// ended. The job must therefore still be in the process at the change and outlast one reading
 /// period, and a case that sees it published, or ended by the process, shows nothing and fails.
+/// The job is the largest context the product admits, in the script that costs twice the tokens of
+/// the Latin one, so that a host that reads its prompt fast still has it in the process at the
+/// first reading.
+///
+/// The driver's own schedule decides when the process is ended, and not the clock. At the change
+/// the case takes the time the driver next has something to do, which with a job in the process is
+/// its next reading, and checks that it is at most one period after the change. The first turn at
+/// or after that time must end the process for the ceiling, and no turn before it may. The
+/// wall-clock bound, a period, the wait between turns and a margin for a busy host, is only the
+/// case's give-up. Before the turn that takes the reading, the case waits until the process's
+/// resident set is over the lowered ceiling, so that memory the system took back from the process
+/// cannot make the reading leave it.
 ///
 /// The case shows the sampler ending the real process past an owner's ceiling that admits the job.
 /// It does not show the shipped estimate to be right, and no figure of it is a reference figure.
@@ -376,16 +418,13 @@ fn the_real_model_process_past_an_owners_ceiling_is_ended_by_the_daemons_sampler
             .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
         Reading::new(2_000 + elapsed, wall)
     };
-    // The resident set of a process, read from outside it with the call the daemon's sampler makes.
-    let resident_set = |pid: u32| {
-        let pid = sysinfo::Pid::from_u32(pid);
-        let mut system = sysinfo::System::new();
-        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
-        system.process(pid).map(sysinfo::Process::memory)
-    };
 
     // The model loads and the job is sent to the process, under the ceiling that admits it.
-    queue(driver.service_mut(), session(1), "check the pairing flow");
+    queue_largest(
+        driver.service_mut(),
+        session(1),
+        kr_describe_model::fixtures::ARABIC,
+    );
     let mut reports = run_until(
         &mut driver,
         &now,
@@ -435,38 +474,64 @@ fn the_real_model_process_past_an_owners_ceiling_is_ended_by_the_daemons_sampler
         "the job is still in the process when the ceiling changes: {reports:?}"
     );
 
-    // The owner's ceiling is lowered to the total, and the driver is turned until the process is
-    // ended or the bound has passed.
+    // The owner's ceiling is lowered to the total. The driver says when it next has something to
+    // do, which with the job in the process is its next reading, and the driver is turned until the
+    // first turn at or after that time, which ends the process.
     let lowered = Instant::now();
+    let changed = now();
     driver.service_mut().set_owner_budgets(Some(total), None);
     assert_eq!(
         driver.service().ceiling_bytes(),
         total,
         "the owner's ceiling is in force"
     );
-    let bound = SAMPLER_PERIOD + BETWEEN_TURNS + BUSY_HOST_MARGIN;
-    let ended_after = loop {
-        reports.extend(driver.turn(&roomy(), now()).expect("a turn"));
+    let due = driver
+        .due_ms()
+        .expect("the driver has a reading to take while the job is in the process");
+    assert!(
+        due <= changed.monotonic_ms() + SAMPLE_MS,
+        "the next reading is due at {due} ms, more than one period of {SAMPLE_MS} ms after the \
+         change at {} ms",
+        changed.monotonic_ms()
+    );
+    let give_up_after = SAMPLER_PERIOD + BETWEEN_TURNS + BUSY_HOST_MARGIN;
+    let (ended_after, reading_turn) = loop {
+        let mut at = now();
+        let reading_turn = at.monotonic_ms() >= due;
+        if reading_turn {
+            if let Some(pid) = driver.pid() {
+                wait_until_resident_over(pid, total);
+            }
+            at = now();
+        }
+        reports.extend(driver.turn(&roomy(), at).expect("a turn"));
         let after = lowered.elapsed();
-        if the_process_ended(&reports) || driver.service().in_flight() != 1 || after > bound {
-            break after;
+        if reading_turn
+            || the_process_ended(&reports)
+            || driver.service().in_flight() != 1
+            || after > give_up_after
+        {
+            break (after, reading_turn);
         }
         driver.wait(BETWEEN_TURNS);
     };
     println!(
-        "owner's ceiling set to {total} bytes; the process was ended {ended_after:?} after the change (bound {bound:?})"
+        "owner's ceiling set to {total} bytes; the reading was due {} ms after the change; the \
+         process was ended {ended_after:?} after the change (give-up {give_up_after:?})",
+        due.saturating_sub(changed.monotonic_ms())
     );
 
+    assert!(
+        reading_turn,
+        "the process was ended, or the job left it, in a turn before the reading was due at {due} \
+         ms, or the give-up of {give_up_after:?} came first: {reports:?}"
+    );
     assert!(
         reports.contains(&Report::Outcome(Outcome::ProcessEnded {
             why: ProcessEnd::MemoryCeiling
         })),
-        "the daemon's sampler did not end the process for the ceiling within {bound:?} of the \
-         change: {reports:?}"
-    );
-    assert!(
-        ended_after <= bound,
-        "the process was ended {ended_after:?} after the change, past the bound of {bound:?}"
+        "the first turn at or after the reading's due time of {due} ms did not end the process for \
+         the ceiling: {reports:?}"
     );
     assert!(
         reports.iter().any(|report| matches!(
