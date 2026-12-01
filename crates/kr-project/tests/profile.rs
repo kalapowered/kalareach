@@ -462,6 +462,107 @@ fn no_planted_pager_runs_when_the_profile_gives_git_a_terminal() {
     );
 }
 
+/// The helper that gives the pager case its terminal fails a run that outlives a limit: it ends the
+/// program's group once, closes the terminal, reaps the program and panics, and a run that had to
+/// do that never returns.
+///
+/// A run that returns normally has sent no signal, and that holds only because a group that was
+/// ended is always followed by a panic, whatever the group's end did to what was holding the run
+/// up. The case runs a shell that starts a `sleep` and then keeps its own place by waiting for it,
+/// and the same shell without the wait, so that it has ended when the `sleep` still holds the
+/// terminal. Both are run with limits of three seconds. In each, the panic names the limit that was
+/// reached and what the shell wrote, the program that held the terminal is gone, and, in the first,
+/// the terminal's master end is closed, which a held copy of its other end shows by finding the
+/// terminal's end where it found nothing to read before the run. The shell and the `sleep` both
+/// hold the write end of a FIFO, which reads its end only when neither is left.
+///
+/// Each program ends within thirty seconds of its own accord, so that a helper that did not end
+/// them leaves nothing running for long, and the case fails by its own assertion.
+#[cfg(unix)]
+#[test]
+fn a_terminal_run_that_outlives_its_limit_ends_its_group_and_fails() {
+    use std::path::Path;
+    use std::time::Duration;
+
+    let directory = tempfile::TempDir::new().expect("a directory on the internal disk");
+    let limits = support::TerminalLimits {
+        run: Duration::from_secs(3),
+        hand_back: Duration::from_secs(3),
+    };
+    let environment = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
+    // The shell holds the write end of the FIFO as its own descriptor 3 before it prints, and the
+    // `sleep` it starts inherits it, so `started` is printed only after both hold it.
+    let holder = "exec 3>\"$1\"; sleep 30 & echo started";
+    let arguments = |script: &str, fifo: &Path| -> Vec<OsString> {
+        vec!["-c".into(), script.into(), "sh".into(), fifo.into()]
+    };
+    let shell = Path::new("/bin/sh");
+
+    // The first run: the shell is still waiting when the limit on its run is reached.
+    let alive = directory.path().join("alive");
+    let alive_reader = support::fifo_for_reading(&alive);
+    let master = support::open_terminal_master();
+    let slave = support::open_slave_end(&master);
+    assert!(
+        !support::master_is_closed(&slave),
+        "the master end is open before the run, so a held copy of the other end finds nothing to read"
+    );
+    let said = support::the_panic_of(|| {
+        support::run_on_a_terminal_within(
+            master,
+            limits,
+            shell,
+            directory.path(),
+            &arguments(&format!("{holder}; wait"), &alive),
+            &environment,
+        )
+    })
+    .expect("a shell that outlived its limit made the run panic and not return");
+    assert!(
+        said.contains("did not end within 3s"),
+        "the panic names the limit that was reached: {said}"
+    );
+    assert!(
+        said.contains("started") && said.contains("its group was ended"),
+        "the panic carries what the shell wrote and says its group was ended: {said}"
+    );
+    assert!(
+        support::fifo_has_no_writer(&alive_reader, Duration::from_secs(10)),
+        "neither the shell nor the program it started holds anything after the run: {said}"
+    );
+    assert!(
+        support::master_is_closed(&slave),
+        "the terminal's master end is closed after the run: {said}"
+    );
+
+    // The second run: the shell has ended, and the program it started holds the terminal.
+    let gone = directory.path().join("gone");
+    let gone_reader = support::fifo_for_reading(&gone);
+    let said = support::the_panic_of(|| {
+        support::run_on_a_terminal_within(
+            support::open_terminal_master(),
+            limits,
+            shell,
+            directory.path(),
+            &arguments(holder, &gone),
+            &environment,
+        )
+    })
+    .expect("a terminal held open after the shell ended made the run panic and not return");
+    assert!(
+        said.contains("was still open 3s later"),
+        "the panic names the limit that was reached: {said}"
+    );
+    assert!(
+        said.contains("started") && said.contains("its group was ended"),
+        "the panic carries what the shell wrote and says its group was ended: {said}"
+    );
+    assert!(
+        support::fifo_has_no_writer(&gone_reader, Duration::from_secs(10)),
+        "the program that held the terminal is gone after the run: {said}"
+    );
+}
+
 /// KR-REQ-19.05: cloning or adopting a repository runs nothing its content planted, and a clone
 /// copies none of its hooks.
 ///
