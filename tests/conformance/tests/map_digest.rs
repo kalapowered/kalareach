@@ -18,7 +18,7 @@ fn repository() -> PathBuf {
 /// same map. Source lines are part of each key, so a change to a file between the two trees shows as
 /// a difference to read by name.
 #[test]
-#[ignore = "writes the key map to the file named by KR_KEY_MAP_OUT; run by hand"]
+#[ignore = "writes the key map to the file named by KR_KEY_MAP_OUT; the plan's typescript group runs it"]
 fn the_key_map_is_written_whole_to_the_file_named_by_the_variable() {
     let out = std::env::var_os("KR_KEY_MAP_OUT").expect("KR_KEY_MAP_OUT names the file to write");
     let out = PathBuf::from(out);
@@ -65,7 +65,7 @@ fn the_key_map_is_written_whole_to_the_file_named_by_the_variable() {
 /// The file lies outside the repository; two files, one from each tree of the code, are equal when
 /// the code selects the same command lines.
 #[test]
-#[ignore = "writes every selection's command lines to the file named by KR_COMMAND_LINES_OUT; run by hand"]
+#[ignore = "writes every selection's command lines to the file named by KR_COMMAND_LINES_OUT; the plan's typescript group runs it"]
 fn the_command_lines_of_every_selection_are_written_whole_to_the_file_named_by_the_variable() {
     let out = std::env::var_os("KR_COMMAND_LINES_OUT")
         .expect("KR_COMMAND_LINES_OUT names the file to write");
