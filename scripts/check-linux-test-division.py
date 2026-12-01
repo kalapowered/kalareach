@@ -441,9 +441,9 @@ ALL_EDGES = "normal,build,dev"
 # A line of `cargo tree -f "{p} {f}"`: the name, `v` and the version, any of `(proc-macro)` and a
 # source in parentheses, and the package's features.
 NODE = re.compile(r"^(\S+) v(\S+)(?: \([^)]*\))*(?: (\S+))?$")
-# The lead of a line of the indented listing: four columns for each level, the last four of a
+# The leading columns of a line of the indented listing: four columns for each level, the last four of a
 # package's line being its branch; a `[build-dependencies]` or `[dev-dependencies]` line has none.
-LEAD = re.compile(r"^((?:│   |    )*)((?:├── |└── )?)(.*)$")
+INDENT = re.compile(r"^((?:│   |    )*)((?:├── |└── )?)(.*)$")
 
 
 def read_node(text):
@@ -481,9 +481,9 @@ def host_features(tree, target):
     edge = {}
     taken = set()
     for line in tree.splitlines():
-        lead, branch, text = LEAD.match(line.rstrip()).groups()
+        indent, branch, text = INDENT.match(line.rstrip()).groups()
         if text.startswith("["):
-            level = len(lead) // 4 + 1
+            level = len(indent) // 4 + 1
             for deeper in [known for known in edge if known > level]:
                 del edge[deeper]
             edge[level] = text
@@ -492,7 +492,7 @@ def host_features(tree, target):
         if not node:
             continue
         name, version, found, macro = node
-        level = len(lead) // 4 + (1 if branch else 0)
+        level = len(indent) // 4 + (1 if branch else 0)
         for deeper in [known for known in edge if known > level]:
             del edge[deeper]
         key = (name, version)
