@@ -191,18 +191,25 @@ own check between tokens, which looks at its resident set every eight tokens, an
 a profile only when its itemised cost fits under the ceiling.
 
 A case in `kr-describe-model` shows the sampler on the real process, with the real weights, on a
-host that holds them. It sends one job to the description process under the 4 GiB ceiling and reads
-the process's resident set from outside until it is above the profile's itemised total. Then it sets
+host that holds them. It sends the largest context the product admits to the description process
+under the 4 GiB ceiling, so that the job is still running at the first reading, and reads the
+process's resident set from outside until it is above the profile's itemised total. Then it sets
 the owner's ceiling to that total, which still admits the profile. The sampler ends the process at
-its next reading, within the bound above plus a margin for a busy host. The job fails and is not
+its next reading. The case takes that time from the driver's own schedule, checks that it is at most
+one period after the change, and requires the first turn at or after it to end the process. Before
+that turn it waits for the resident set to stand above the new ceiling, because a host under memory
+pressure can take pages back from the process. The case gives up after one period, the wait between
+its turns and a margin for a busy host, and that time decides nothing else. The job fails and is not
 published or queued again, the process is gone, and the service reports `memory_pressure` and not a
 pause at admission. The case does not show the shipped estimate to be right, and no reference figure
 comes from it.
 
 The service takes an owner's ceiling below 4 GiB and never one above it, and admits a profile only
-when its itemised cost fits under whichever ceiling is in force. No configuration setting carries
-an owner's ceiling in this build. The process reports `sampler` as the mechanism when it starts,
-on every platform.
+when its itemised cost fits under whichever ceiling is in force. The owner writes the ceiling as a
+number of bytes in the `description_budgets` member of the configuration document, and no command
+sets it. A document that leaves it out or writes `null` takes the default, and a document that
+holds a ceiling of 0 or above 4 GiB is refused whole when the host reads it. The process reports
+`sampler` as the mechanism when it starts, on every platform.
 
 On macOS and Linux no operating-system limit backs either figure: the daemon's reading and the
 process's own check are the whole mechanism. On Windows the daemon also creates the process held,
@@ -748,13 +755,15 @@ priority of every thread of the benchmark's process, where the terminal workload
 description process it started. Neither can answer whether the text is any good, and
 that is what the benchmark is for.
 
-One real-weights case covers the memory ceiling on the real process. It sends a job to the
-description process under the 4 GiB ceiling, reads the process's resident set from outside until it
-is above the profile's itemised total, and then sets the owner's ceiling to that total. The sampler
-ends the process within its bound, the job fails with nothing published, and the service reports
-memory pressure. The case shows the sampler's decision on the real process and does not show the
-shipped estimate to be right. The figures it prints belong to the host it ran on, and no reference
-figure comes from it.
+One real-weights case covers the memory ceiling on the real process. It sends the largest context
+the product admits to the description process under the 4 GiB ceiling, reads the process's resident
+set from outside until it is above the profile's itemised total, and then sets the owner's ceiling
+to that total. The sampler ends the process at its next reading, which the case takes from the
+driver's schedule. The case gives up after one period, the wait between its turns and a margin for
+a busy host, and that time decides nothing else. The job fails with nothing published, and the
+service reports memory pressure. The case shows the sampler's decision on the real process and does
+not show the shipped estimate to be right. The figures it prints belong to the host it ran on, and
+no reference figure comes from it.
 
 ## The qualification matrix
 
