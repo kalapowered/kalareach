@@ -364,13 +364,16 @@ impl Shared {
         let left = Arc::new(AtomicBool::new(false));
         state.unaccepted += 1;
         let queued = Arc::clone(&slot);
+        let departed = Arc::clone(&left);
         let deadline_std = deadline.into_std();
         state.queue.push_back(Entry {
             meta: Meta {
                 kind: Kind::Waited,
                 left: Some(Arc::clone(&left)),
             },
-            run: Box::new(move |shared: &Shared| run_waited(shared, &queued, deadline_std, job)),
+            run: Box::new(move |shared: &Shared| {
+                run_waited(shared, &queued, &departed, deadline_std, job);
+            }),
         });
         drop(state);
         self.wake.notify_all();
@@ -586,9 +589,14 @@ impl<T> Slot<T> {
 }
 
 /// Runs a waited job on the thread, and decides who owns its value.
+///
+/// `left` is the flag a call offered behind this job reads. It is set before the thread drops what
+/// the caller will not take, because that drop may wait and the caller can be told that nothing is
+/// known before it ends.
 fn run_waited<T: Send + 'static>(
     shared: &Shared,
     slot: &Slot<T>,
+    left: &AtomicBool,
     deadline: std::time::Instant,
     job: impl FnOnce(Within) -> T,
 ) {
@@ -596,6 +604,7 @@ fn run_waited<T: Send + 'static>(
     let value = if abandoned || std::time::Instant::now() >= deadline {
         // Nothing is done after the deadline, and what the job owns is dropped here. A drop that
         // fails is caught, so that the call below is settled whatever a destructor does.
+        left.store(true, Ordering::SeqCst);
         let _ = catch_unwind(AssertUnwindSafe(|| drop(job)));
         None
     } else {
@@ -615,6 +624,11 @@ fn run_waited<T: Send + 'static>(
         }
         (_, value) => value,
     };
+    // Set under the slot's lock, before the slot is closed: a caller that finds it closed has
+    // found `left` set.
+    if value.is_some() {
+        left.store(true, Ordering::SeqCst);
+    }
     *state = SlotState::Closed;
     drop(state);
     // A drop that fails is caught: the call's claim on the thread and its room end exactly once.
