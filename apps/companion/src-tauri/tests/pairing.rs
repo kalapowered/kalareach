@@ -5634,7 +5634,12 @@ async fn w11_a_restart_asks_the_pairings_that_owe_a_checkpoint_and_no_settled_on
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w13_a_host_that_publishes_after_the_first_read_is_asked_again_and_settles() {
     let owner_keys = DeviceKeys::generate().expect("keys");
-    let host = Host::start_in_one_key_store(&owner_keys).await;
+    let started = tokio::time::timeout(AWAITED, Host::start_in_one_key_store(&owner_keys)).await;
+    assert!(
+        started.is_ok(),
+        "the stage reached is the daemon's start: it did not start within {AWAITED:?}"
+    );
+    let host = started.expect("the daemon started");
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
     store_device_keys(&*secrets, "device", &owner_keys).expect("the owner's keys are kept");
     let data = tempfile::tempdir().expect("a directory");
@@ -5649,9 +5654,19 @@ async fn w13_a_host_that_publishes_after_the_first_read_is_asked_again_and_settl
     assert_eq!(owned.len(), 1, "this computer owns the one host");
     let record = owned.remove(0);
 
-    let session = dialled(&owner, &record).await;
-    let answer = read_checkpoint(&session, &record)
-        .await
+    let dial = tokio::time::timeout(AWAITED, dialled(&owner, &record)).await;
+    assert!(
+        dial.is_ok(),
+        "the stage reached is the first dial: the daemon took no connection within {AWAITED:?}"
+    );
+    let session = dial.expect("a session to the daemon");
+    let read = tokio::time::timeout(AWAITED, read_checkpoint(&session, &record)).await;
+    assert!(
+        read.is_ok(),
+        "the stage reached is the first read: the daemon gave no answer within {AWAITED:?}"
+    );
+    let answer = read
+        .expect("the first read ended")
         .expect("the host answers the first read");
     assert!(
         matches!(
@@ -5687,7 +5702,9 @@ async fn w13_a_host_that_publishes_after_the_first_read_is_asked_again_and_settl
     watcher.start();
     assert!(
         says(&owner, &record, Acquisition::Told).await,
-        "the watcher settles the pairing to the generation that the host published after the first read"
+        "the stage reached is the watcher's settle: the file says {:?} {AWAITED:?} after the \
+         host published a generation, where the watcher settles the pairing to it",
+        state_of(&owner, &record)
     );
     let kr_client::pairing::checkpoint::Held::Read { entries, owed, .. } =
         owner.pairing().hosts.checkpoints().held_checkpoints()
