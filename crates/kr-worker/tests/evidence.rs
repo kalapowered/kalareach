@@ -404,8 +404,9 @@ const FOLDER: &str = "KR_EVIDENCE_FOLDER";
 /// The application half of the cases that ask a question from inside a session. It does nothing,
 /// and passes, unless the session of one of those cases started it.
 #[test]
-#[ignore = "the application half of the cases a_questions_stamp_is_read_before_the_ledger_holds_it \
-            and a_questions_stamp_is_read_from_the_order_counter_before_the_continuous_clock, \
+#[ignore = "the application half of the cases \
+            a_question_s_stamp_is_read_before_the_ledger_holds_it_and_before_any_other_clock_read \
+            and a_question_s_stamp_is_read_from_the_order_counter_before_the_continuous_clock, \
             which start it in their own session"]
 fn ask_a_question_from_inside_the_session() {
     let (Some(endpoint), Ok(environment_id), Ok(session_id), Some(folder)) = (
