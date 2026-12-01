@@ -12,6 +12,8 @@ import { platform } from 'node:os'
 
 import { expect, test, type Page } from '@playwright/test'
 
+import { settle, type Figures, type Settled, type Settling } from './focus-settle'
+
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17
 
@@ -243,6 +245,38 @@ function focusedStop(page: Page): Promise<Stop | null> {
 }
 
 /**
+ * What `settle` compares of a stop: the control, and every quantity that says where it stands and
+ * what bounds its room: the scroll, the lines of its box with its ring, the top bar's lower edge, the
+ * visible box of the pane that holds it, and the window's height. `label` names the stop in a finding.
+ */
+function stopFigures(stop: Stop, label = stop.label): Figures {
+  return {
+    label,
+    at: {
+      scroll: stop.scrollY,
+      top: stop.top,
+      bottom: stop.bottom,
+      ring: stop.ring,
+      'room top': stop.lineTop,
+      'pane top': stop.clipTop,
+      'pane bottom': stop.clipBottom,
+      'window height': stop.innerHeight
+    }
+  }
+}
+
+/**
+ * Reads what a key or a focus call has moved focus to once the page has answered it (`settle`). A
+ * case that reads where a control stands goes through this, not through a wait of its own, and takes
+ * the stop's findings from `found`: nothing, where the stop settled in its room.
+ */
+async function answered<T>(page: Page, how: Settling<T>): Promise<Settled<T>> {
+  const stop = await settle(page, how)
+  if (stop === null) throw new Error('focus was lost from the page')
+  return stop
+}
+
+/**
  * Every control of `main` that the keyboard reaches, by its text, in the page's order. A radio is
  * left out: the keyboard stops at one radio of a group, which one depends on the engine and on the
  * choice made, and a walk leaves the rest to the arrow keys. The walk still reads where it stops.
@@ -274,24 +308,33 @@ function reachableInMain(page: Page): Promise<string[]> {
 /**
  * Moves focus through the whole page with the keyboard and reads every stop in `main`: forward from
  * the skip link to the first control after `main`, or back from the harness's own control, which
- * stands after the shell, to the first control before `main`. WebKit on a Mac moves through buttons
+ * stands after the shell, to the first control before `main`. Each stop in `main` is read once the
+ * page has answered the key, by what `findingsOf` says of it. WebKit on a Mac moves through buttons
  * only with Option held, as Safari does; no other engine or platform does.
  */
-async function walkFocus(page: Page, back: boolean, option: boolean): Promise<Stop[]> {
+async function walkFocus(
+  page: Page,
+  back: boolean,
+  option: boolean,
+  findingsOf: (stop: Stop) => string[]
+): Promise<Settled<Stop>[]> {
   await page.evaluate((towardsTheEnd) => {
     window.scrollTo({ top: towardsTheEnd ? document.documentElement.scrollHeight : 0, behavior: 'instant' })
     const from = towardsTheEnd ? document.getElementById('kr-strip-toggle') : document.querySelector('.skip-link')
     if (!(from instanceof HTMLElement)) throw new Error('the walk has nowhere to start')
     from.focus({ preventScroll: true })
   }, back)
-  const stops: Stop[] = []
+  const stops: Settled<Stop>[] = []
   let entered = false
   for (let move = 0; move < 120; move += 1) {
     await page.keyboard.press(`${option ? 'Alt+' : ''}${back ? 'Shift+Tab' : 'Tab'}`)
-    await frames(page)
-    const stop = await focusedStop(page)
-    if (stop === null) throw new Error('focus was lost from the page')
-    if (stop.inMain) {
+    // A stop outside `main` is not checked and is read once; one in it is read once the page has answered.
+    const stop = await answered(page, {
+      read: () => focusedStop(page),
+      figures: (each) => stopFigures(each, `${back ? 'back' : 'forward'}, ${each.label}`),
+      findingsOf: (each) => (each.inMain ? findingsOf(each) : null)
+    })
+    if (stop.reading.inMain) {
       entered = true
       stops.push(stop)
     } else if (entered) {
@@ -318,36 +361,43 @@ async function expectFocusWhole(page: Page, browserName: string, topBarLies: boo
   expect(expected.length, 'the controls of the view that the page holds').toBeGreaterThan(0)
   const found: string[] = []
   for (const direction of ['forward', 'back'] as const) {
-    const stops = await walkFocus(page, direction === 'back', option)
+    const stops = await walkFocus(page, direction === 'back', option, (stop) =>
+      wholeFindings(stop, direction, browserName, topBarLies)
+    )
     expect(
       stops
-        .filter((each) => !each.radio)
-        .map((each) => each.label)
+        .filter((each) => !each.reading.radio)
+        .map((each) => each.reading.label)
         .sort(),
       `the controls that focus reached going ${direction}, against the enabled controls of the view`
     ).toEqual(expected)
-    for (const stop of stops) {
-      const where = `${direction}, ${stop.label}, scroll ${String(Math.round(stop.scrollY))}`
-      if ((stop.lineTop > 0) !== topBarLies) {
-        found.push(`${where}: the top bar ${topBarLies ? 'does not lie' : 'lies'} over the page (its lower edge ${stop.lineTop.toFixed(1)})`)
-      }
-      const sizes = `ring box ${stop.top.toFixed(1)} to ${stop.bottom.toFixed(1)}, the line at ${stop.lineTop.toFixed(1)}, the window ${String(stop.innerHeight)} high`
-      if (stop.top < stop.lineTop - 0.5) {
-        found.push(`${where}: its ring starts ${(stop.lineTop - stop.top).toFixed(1)} px above the top bar's lower edge (${sizes})`)
-      }
-      const atTheFoot = stop.scrolls && browserName === 'chromium' ? 2 : 0.5
-      if (stop.bottom > stop.innerHeight + atTheFoot) {
-        found.push(`${where}: its ring ends ${(stop.bottom - stop.innerHeight).toFixed(1)} px below the window's foot (${sizes})`)
-      }
-      if (stop.top < stop.clipTop - 0.5) {
-        found.push(`${where}: its ring starts ${(stop.clipTop - stop.top).toFixed(1)} px above the visible box of the pane it lies in (${sizes}, the pane from ${stop.clipTop.toFixed(1)})`)
-      }
-      if (stop.bottom > stop.clipBottom + 0.5) {
-        found.push(`${where}: its ring ends ${(stop.bottom - stop.clipBottom).toFixed(1)} px below the visible box of the pane it lies in (${sizes}, the pane to ${stop.clipBottom.toFixed(1)})`)
-      }
-    }
+    for (const stop of stops) found.push(...stop.found)
   }
   expect(found, 'where a control that took focus is not whole below the top bar').toEqual([])
+}
+
+/** What is wrong with one stop of the walk: a function of the stop alone, which `settle` asks of every reading. */
+function wholeFindings(stop: Stop, direction: 'forward' | 'back', browserName: string, topBarLies: boolean): string[] {
+  const found: string[] = []
+  const where = `${direction}, ${stop.label}, scroll ${String(Math.round(stop.scrollY))}`
+  if ((stop.lineTop > 0) !== topBarLies) {
+    found.push(`${where}: the top bar ${topBarLies ? 'does not lie' : 'lies'} over the page (its lower edge ${stop.lineTop.toFixed(1)})`)
+  }
+  const sizes = `ring box ${stop.top.toFixed(1)} to ${stop.bottom.toFixed(1)}, the line at ${stop.lineTop.toFixed(1)}, the window ${String(stop.innerHeight)} high`
+  if (stop.top < stop.lineTop - 0.5) {
+    found.push(`${where}: its ring starts ${(stop.lineTop - stop.top).toFixed(1)} px above the top bar's lower edge (${sizes})`)
+  }
+  const atTheFoot = stop.scrolls && browserName === 'chromium' ? 2 : 0.5
+  if (stop.bottom > stop.innerHeight + atTheFoot) {
+    found.push(`${where}: its ring ends ${(stop.bottom - stop.innerHeight).toFixed(1)} px below the window's foot (${sizes})`)
+  }
+  if (stop.top < stop.clipTop - 0.5) {
+    found.push(`${where}: its ring starts ${(stop.clipTop - stop.top).toFixed(1)} px above the visible box of the pane it lies in (${sizes}, the pane from ${stop.clipTop.toFixed(1)})`)
+  }
+  if (stop.bottom > stop.clipBottom + 0.5) {
+    found.push(`${where}: its ring ends ${(stop.bottom - stop.clipBottom).toFixed(1)} px below the visible box of the pane it lies in (${sizes}, the pane to ${stop.clipBottom.toFixed(1)})`)
+  }
+  return found
 }
 
 /** Where the page stands once what a focus scheduled for a later frame has run: a few frames and a beat. */
@@ -416,6 +466,23 @@ async function focusBefore(page: Page, selector: string): Promise<void> {
   }, selector)
 }
 
+/**
+ * What is wrong with a control that the keyboard has brought to a pane that scrolls inside the page:
+ * its ring starts above the top bar's lower edge or the pane's top edge, or ends below the window's
+ * foot or the pane's lower edge. A function of the stop alone, which `settle` asks of every reading.
+ */
+function paneFindings(stop: Stop, thing: string): string[] {
+  const found: string[] = []
+  const sizes = `ring box ${stop.top.toFixed(1)} to ${stop.bottom.toFixed(1)}, the bar's lower edge ${stop.lineTop.toFixed(1)}, the pane shows ${stop.clipTop.toFixed(1)} to ${stop.clipBottom.toFixed(1)}, the window ${String(stop.innerHeight)} high`
+  const top = Math.max(stop.lineTop, stop.clipTop)
+  if (stop.top < top - 0.5) found.push(`the ${thing}'s ring starts ${(top - stop.top).toFixed(1)} px above the top bar or the pane (${sizes})`)
+  const bottom = Math.min(stop.innerHeight, stop.clipBottom)
+  if (stop.bottom > bottom + 0.5) {
+    found.push(`the ${thing}'s ring ends ${(stop.bottom - bottom).toFixed(1)} px below the window's foot or the pane (${sizes})`)
+  }
+  return found
+}
+
 test.describe('keyboard focus below the sticky top bar', () => {
   for (const view of VIEWS) {
     for (const width of WIDTHS) {
@@ -442,23 +509,35 @@ test.describe('keyboard focus below the sticky top bar', () => {
         })
         await page.locator('.skip-link').focus()
         await page.keyboard.press('Enter')
-        await frames(page)
-        const read = await page.evaluate(() => {
-          const main = document.getElementById('main')
-          const bar = document.querySelector('.topbar')
-          if (!main || !bar) throw new Error('the page has no main region or top bar')
-          return {
-            focused: document.activeElement === main,
-            mainTop: main.getBoundingClientRect().top,
-            barBottom: bar.getBoundingClientRect().bottom,
-            sticky: getComputedStyle(bar).position === 'sticky'
+        const start = await answered(page, {
+          read: () =>
+            page.evaluate(() => {
+              const main = document.getElementById('main')
+              const bar = document.querySelector('.topbar')
+              if (!main || !bar) throw new Error('the page has no main region or top bar')
+              return {
+                focused: document.activeElement === main,
+                mainTop: main.getBoundingClientRect().top,
+                barBottom: bar.getBoundingClientRect().bottom,
+                sticky: getComputedStyle(bar).position === 'sticky',
+                scrollY: window.scrollY
+              }
+            }),
+          figures: (each) => ({
+            label: 'the start of the view',
+            at: { scroll: each.scrollY, 'page top': each.mainTop, 'bar bottom': each.barBottom }
+          }),
+          findingsOf: (each) => {
+            const found: string[] = []
+            if (!each.sticky) found.push('the top bar does not lie over the page')
+            if (!each.focused) found.push('the page did not take focus')
+            if (each.mainTop < each.barBottom - 0.5) {
+              found.push(`the page's top ${each.mainTop.toFixed(1)} lies above the bar's lower edge ${each.barBottom.toFixed(1)}`)
+            }
+            return found
           }
         })
-        expect(read.sticky, 'the top bar lies over the page').toBe(true)
-        expect(read.focused, 'the page took focus').toBe(true)
-        expect(read.mainTop, `the page's top (the bar's lower edge ${read.barBottom.toFixed(1)})`).toBeGreaterThanOrEqual(
-          read.barBottom - 0.5
-        )
+        expect(start.found, 'where the start of the view is not below the top bar once the skip link is followed').toEqual([])
       })
     }
   }
@@ -607,7 +686,14 @@ test.describe('keyboard focus below the sticky top bar', () => {
       await settled(page)
       const card = page.getByTestId('setup-model')
       const enable = card.getByRole('switch', { name: 'Describe my sessions' })
-      const band = (): Promise<{ top: number; bottom: number; lineTop: number; barTop: number; innerHeight: number }> =>
+      const band = (): Promise<{
+        top: number
+        bottom: number
+        lineTop: number
+        barTop: number
+        innerHeight: number
+        scrollY: number
+      }> =>
         page.evaluate(() => {
           const control = Array.from(document.querySelectorAll('[data-testid="setup-model"] [role="switch"]')).find(
             (each) => each.getAttribute('aria-label') === 'Describe my sessions' || /Describe my sessions/.test(each.textContent ?? '')
@@ -623,7 +709,8 @@ test.describe('keyboard focus below the sticky top bar', () => {
             bottom: box.bottom + ring,
             lineTop: getComputedStyle(topBar).position === 'sticky' ? topBar.getBoundingClientRect().bottom : 0,
             barTop: bar.getBoundingClientRect().top,
-            innerHeight: window.innerHeight
+            innerHeight: window.innerHeight,
+            scrollY: window.scrollY
           }
         })
       // The person is on the button that stops a fetch, which is further down the card than its first control.
@@ -631,7 +718,8 @@ test.describe('keyboard focus below the sticky top bar', () => {
       await page.keyboard.press('Enter')
       const cancel = card.getByRole('button', { name: 'Cancel the download' })
       await expect(cancel).toBeFocused()
-      await frames(page)
+      // The key moved focus to the button that stops the fetch: where the page leaves it is read once it stands still.
+      await answered(page, { read: () => focusedStop(page), figures: stopFigures, findingsOf: () => [] })
       // The view is scrolled until the card's first control lies wholly above the top line, with the
       // button that the person is on still in the window: the person has read on down the card.
       const first = await band()
@@ -656,12 +744,35 @@ test.describe('keyboard focus below the sticky top bar', () => {
       })
       await expect(cancel).toHaveCount(0)
       await expect(enable).toBeFocused()
-      await frames(page)
-      const after = await band()
-      const where = `ring box ${after.top.toFixed(1)} to ${after.bottom.toFixed(1)}, the top line at ${after.lineTop.toFixed(1)}, the setup bar at ${after.barTop.toFixed(1)}, the window ${String(after.innerHeight)} high`
-      expect(after.top, `the first control's ring starts below the top line (${where})`).toBeGreaterThanOrEqual(after.lineTop - 0.5)
-      expect(after.bottom, `the first control's ring ends above the setup bar (${where})`).toBeLessThanOrEqual(after.barTop + 0.5)
-      expect(after.bottom, `the first control is inside the window (${where})`).toBeLessThanOrEqual(after.innerHeight + 0.5)
+      const after = await answered(page, {
+        read: band,
+        figures: (each) => ({
+          label: "the descriptions card's first control",
+          at: {
+            scroll: each.scrollY,
+            top: each.top,
+            bottom: each.bottom,
+            'room top': each.lineTop,
+            'bar top': each.barTop,
+            'window height': each.innerHeight
+          }
+        }),
+        findingsOf: (each) => {
+          const found: string[] = []
+          const where = `ring box ${each.top.toFixed(1)} to ${each.bottom.toFixed(1)}, the top line at ${each.lineTop.toFixed(1)}, the setup bar at ${each.barTop.toFixed(1)}, the window ${String(each.innerHeight)} high`
+          if (each.top < each.lineTop - 0.5) {
+            found.push(`the first control's ring starts ${(each.lineTop - each.top).toFixed(1)} px above the top line (${where})`)
+          }
+          if (each.bottom > each.barTop + 0.5) {
+            found.push(`the first control's ring ends ${(each.bottom - each.barTop).toFixed(1)} px below the top of the setup bar (${where})`)
+          }
+          if (each.bottom > each.innerHeight + 0.5) {
+            found.push(`the first control ends ${(each.bottom - each.innerHeight).toFixed(1)} px below the window (${where})`)
+          }
+          return found
+        }
+      })
+      expect(after.found, "where the first control's ring is not below the top line and above the setup bar, inside the window").toEqual([])
     })
   }
 
@@ -739,15 +850,36 @@ test.describe('keyboard focus below the sticky top bar', () => {
       ).toBe(true)
       await page.keyboard.press('Tab')
       await expect(page.getByTestId('terminal-keyboard')).toBeFocused()
-      await restingScroll(page)
-      const read = await page.evaluate(() => {
-        const bar = document.querySelector('.topbar')
-        const box = document.querySelector('[data-testid="terminal-keyboard"]')?.getBoundingClientRect()
-        if (!bar || !box) throw new Error('the page has no top bar or program keyboard')
-        return { line: bar.getBoundingClientRect().bottom, top: box.top, bottom: box.bottom, height: window.innerHeight }
+      const cell = await answered(page, {
+        read: () =>
+          page.evaluate(() => {
+            const bar = document.querySelector('.topbar')
+            const box = document.querySelector('[data-testid="terminal-keyboard"]')?.getBoundingClientRect()
+            if (!bar || !box) throw new Error('the page has no top bar or program keyboard')
+            return {
+              line: bar.getBoundingClientRect().bottom,
+              top: box.top,
+              bottom: box.bottom,
+              height: window.innerHeight,
+              scrollY: window.scrollY
+            }
+          }),
+        figures: (each) => ({
+          label: "the cursor's cell",
+          at: { scroll: each.scrollY, top: each.top, bottom: each.bottom, 'room top': each.line, 'window height': each.height }
+        }),
+        findingsOf: (each) => {
+          const found: string[] = []
+          if (each.top < each.line - 0.5) {
+            found.push(`the cursor's cell starts ${(each.line - each.top).toFixed(1)} px above the top bar's lower edge`)
+          }
+          if (each.bottom > each.height + 0.5) {
+            found.push(`the cursor's cell ends ${(each.bottom - each.height).toFixed(1)} px below the window's foot`)
+          }
+          return found
+        }
       })
-      expect(read.top, "the cursor's cell lies below the top bar").toBeGreaterThanOrEqual(read.line - 0.5)
-      expect(read.bottom, "the cursor's cell lies above the window's foot").toBeLessThanOrEqual(read.height + 0.5)
+      expect(cell.found, "where the cursor's cell is not below the top bar and above the window's foot").toEqual([])
     })
   }
 
@@ -792,17 +924,13 @@ test.describe('keyboard focus below the sticky top bar', () => {
     expect(under.control, 'the control lies under the top bar before the key').toBeLessThan(under.line)
     // WebKit on a Mac reaches a button with Option held, as in the walks.
     await page.keyboard.press(`${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Tab`)
-    await frames(page)
-    const stop = await focusedStop(page)
-    expect(stop?.label, 'the control that the key reached').toBe('the reconnect notes')
-    if (stop === null) throw new Error('focus was lost from the page')
-    const sizes = `ring box ${stop.top.toFixed(1)} to ${stop.bottom.toFixed(1)}, the bar's lower edge ${stop.lineTop.toFixed(1)}, the pane shows ${stop.clipTop.toFixed(1)} to ${stop.clipBottom.toFixed(1)}`
-    expect(stop.top, `the control's ring starts below the top bar and inside the pane (${sizes})`).toBeGreaterThanOrEqual(
-      Math.max(stop.lineTop, stop.clipTop) - 0.5
-    )
-    expect(stop.bottom, `the control's ring ends above the window's foot and inside the pane (${sizes})`).toBeLessThanOrEqual(
-      Math.min(stop.innerHeight, stop.clipBottom) + 0.5
-    )
+    const stop = await answered(page, {
+      read: () => focusedStop(page),
+      figures: stopFigures,
+      findingsOf: (each) => paneFindings(each, 'control')
+    })
+    expect(stop.reading.label, 'the control that the key reached').toBe('the reconnect notes')
+    expect(stop.found, "where the control's ring is not below the top bar, above the window's foot and inside the pane").toEqual([])
   })
 
   // The conversation of the harness holds no text field of its own (its form nodes come from a
@@ -855,22 +983,29 @@ test.describe('keyboard focus below the sticky top bar', () => {
     }))
     await page.keyboard.press(`${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Tab`)
     await expect(page.getByTestId('pane-field')).toBeFocused()
-    await restingScroll(page)
-    const after = await page.evaluate(() => ({
-      pane: document.querySelector('[data-testid="conversation-scroll"]')?.scrollTop ?? -1,
-      page: window.scrollY
-    }))
-    if (browserName === 'webkit') {
-      expect(after, 'the pane and the page after the key reached a field that was in view').toEqual(scrolled)
-    }
-    const stop = await focusedStop(page)
-    if (stop === null) throw new Error('focus was lost from the page')
-    expect(stop.top, 'the field lies below the top bar and inside the pane').toBeGreaterThanOrEqual(
-      Math.max(stop.lineTop, stop.clipTop) - 0.5
-    )
-    expect(stop.bottom, 'the field lies above the foot and inside the pane').toBeLessThanOrEqual(
-      Math.min(stop.innerHeight, stop.clipBottom) + 0.5
-    )
+    const field = await answered(page, {
+      read: async () => {
+        const stop = await focusedStop(page)
+        if (stop === null) return null
+        const pane = await page.evaluate(() => document.querySelector('[data-testid="conversation-scroll"]')?.scrollTop ?? -1)
+        return { stop, pane }
+      },
+      figures: (each) => {
+        const figures = stopFigures(each.stop)
+        return { ...figures, at: { ...figures.at, 'pane scroll': each.pane } }
+      },
+      findingsOf: (each) => {
+        const found = paneFindings(each.stop, 'field')
+        // WebKit has revealed the caret of a field that was in view, and the shell moves nothing a frame later.
+        if (browserName === 'webkit' && (each.pane !== scrolled.pane || each.stop.scrollY !== scrolled.page)) {
+          found.push(
+            `the pane (scrolled ${String(scrolled.pane)} to ${String(each.pane)}) or the page (${String(scrolled.page)} to ${String(each.stop.scrollY)}) moved when the key reached a field that was in view`
+          )
+        }
+        return found
+      }
+    })
+    expect(field.found, 'where the field is not below the top bar, above the foot and inside the pane, or the page moved').toEqual([])
   })
 
   // The same pane with the text field across its lower edge: the edge cuts the field's lower padding
@@ -909,16 +1044,12 @@ test.describe('keyboard focus below the sticky top bar', () => {
     expect(cut.foot, 'the pane lies clear of the window foot before the key').toBeGreaterThan(40)
     await page.keyboard.press(`${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Tab`)
     await expect(page.getByTestId('pane-field')).toBeFocused()
-    await restingScroll(page)
-    const stop = await focusedStop(page)
-    if (stop === null) throw new Error('focus was lost from the page')
-    const sizes = `ring box ${stop.top.toFixed(1)} to ${stop.bottom.toFixed(1)}, the bar's lower edge ${stop.lineTop.toFixed(1)}, the pane shows ${stop.clipTop.toFixed(1)} to ${stop.clipBottom.toFixed(1)}`
-    expect(stop.top, `the field's ring starts below the top bar and inside the pane (${sizes})`).toBeGreaterThanOrEqual(
-      Math.max(stop.lineTop, stop.clipTop) - 0.5
-    )
-    expect(stop.bottom, `the field's ring ends above the window's foot and inside the pane (${sizes})`).toBeLessThanOrEqual(
-      Math.min(stop.innerHeight, stop.clipBottom) + 0.5
-    )
+    const stop = await answered(page, {
+      read: () => focusedStop(page),
+      figures: stopFigures,
+      findingsOf: (each) => paneFindings(each, 'field')
+    })
+    expect(stop.found, "where the field's ring is not below the top bar, above the window's foot and inside the pane").toEqual([])
   })
 
   // The margins apply in the wide form too, and so does WebKit's way of placing a text field by its
@@ -949,12 +1080,20 @@ test.describe('keyboard focus below the sticky top bar', () => {
     expect(before.bottom, 'the field ends past the window before the key').toBeGreaterThan(before.height + 10)
     await page.keyboard.press(`${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Tab`)
     await expect(page.locator('#pairing-code')).toBeFocused()
-    await restingScroll(page)
-    const stop = await focusedStop(page)
-    if (stop === null) throw new Error('focus was lost from the page')
-    const sizes = `ring box ${stop.top.toFixed(1)} to ${stop.bottom.toFixed(1)}, the window ${String(stop.innerHeight)} high`
-    expect(stop.top, `the field's ring starts inside the window (${sizes})`).toBeGreaterThanOrEqual(-0.5)
-    expect(stop.bottom, `the field's ring ends above the window's foot (${sizes})`).toBeLessThanOrEqual(stop.innerHeight + 0.5)
+    const stop = await answered(page, {
+      read: () => focusedStop(page),
+      figures: stopFigures,
+      findingsOf: (each) => {
+        const found: string[] = []
+        const sizes = `ring box ${each.top.toFixed(1)} to ${each.bottom.toFixed(1)}, the window ${String(each.innerHeight)} high`
+        if (each.top < -0.5) found.push(`the field's ring starts ${(-each.top).toFixed(1)} px above the window (${sizes})`)
+        if (each.bottom > each.innerHeight + 0.5) {
+          found.push(`the field's ring ends ${(each.bottom - each.innerHeight).toFixed(1)} px below the window's foot (${sizes})`)
+        }
+        return found
+      }
+    })
+    expect(stop.found, "where the field's ring is not inside the window").toEqual([])
   })
 
   // A sheet lies over the page and the top bar and scrolls inside itself: what is in one keeps no room
