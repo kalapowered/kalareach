@@ -2456,6 +2456,163 @@ fn a_torn_tail_is_dropped_and_the_rows_before_it_stand() {
     assert_eq!(found.standing, Standing::Unfinished);
 }
 
+// The cases that follow read the file a group of rows leaves after a stop of the process that cuts
+// the group's write. A stop of the process is all they show: a loss of power may leave other bytes.
+
+/// The grants numbered from one to `last`, in order.
+fn grants(last: u64) -> Vec<Row> {
+    (1..=last).map(grant).collect()
+}
+
+/// How many grants a writer's tracker takes after the Begin row when its budget is `limit`.
+fn granted_with(limit: usize) -> usize {
+    let mut tracker = Tracker::bounded(limit);
+    tracker.apply(&begin()).unwrap();
+    (1..=50_u64)
+        .take_while(|n| tracker.apply(&grant(*n)).is_ok())
+        .count()
+}
+
+/// A budget that takes the Begin row and exactly `count` grants after it and refuses the next.
+fn room_for(count: usize) -> usize {
+    (0..4096)
+        .map(|step| step * 64)
+        .find(|limit| granted_with(*limit) == count)
+        .expect("a budget takes exactly that many grants")
+}
+
+/// The length of a row's record in the file.
+fn framed_len(row: &Row) -> usize {
+    framing::encode(&row.to_bytes()).unwrap().len()
+}
+
+/// Control: a row whose checksum fails with a non-zero byte after it makes the invocation
+/// unreadable and keeps the rows before it, whether the byte comes right after the row or far into
+/// the zeros: a hole is never read as a cut.
+#[test]
+fn a_failed_row_with_a_non_zero_byte_after_it_makes_the_invocation_unreadable_in_a_journal() {
+    let whole = file_of(&[begin(), grant(1)]);
+    let mut failed = framing::encode(&grant(2).to_bytes()).unwrap();
+    *failed.last_mut().unwrap() ^= 0x01;
+    let zeros = failed.len() + 64;
+    for offset in [0, 1, 40, zeros - 1] {
+        let mut bytes = whole.clone();
+        bytes.extend_from_slice(&failed);
+        let end = bytes.len();
+        bytes.resize(end + zeros, 0);
+        bytes[end + offset] = 0x01;
+        let found = invocation(&bytes, BOOT);
+        assert_eq!(
+            found.standing,
+            Standing::Unreadable,
+            "byte {offset} after the row"
+        );
+        assert!(found.damage.is_some(), "byte {offset} after the row");
+        assert_eq!(
+            found.rows,
+            [begin(), grant(1)],
+            "byte {offset} after the row"
+        );
+        assert_eq!(found.valid_len, whole.len(), "byte {offset} after the row");
+        assert_eq!(found.torn_bytes, 0);
+    }
+}
+
+/// A group cut inside a row at any offset, the file keeping the group's length with zeros after
+/// the cut, is a torn tail: the rows before the cut row are read, the invocation is not damaged,
+/// and the file is cut back to the cut row's start.
+#[test]
+fn a_group_cut_inside_a_row_and_zero_filled_after_it_is_a_torn_tail_in_a_journal() {
+    let rows = [begin(), grant(1), grant(2), grant(3)];
+    let whole = file_of(&rows);
+    let cut_row = file_of(&rows[..2]).len();
+    for cut in cut_row + 1..cut_row + framed_len(&rows[2]) {
+        let mut bytes = whole.clone();
+        bytes[cut..].fill(0);
+        let found = invocation(&bytes, BOOT);
+        assert_eq!(found.damage, None, "cut {cut}");
+        assert_eq!(found.rows, rows[..2], "cut {cut}");
+        assert_eq!(found.valid_len, cut_row, "cut {cut}");
+        assert_eq!(found.torn_bytes, bytes.len() - cut_row, "cut {cut}");
+        assert_eq!(found.standing, Standing::Unfinished, "cut {cut}");
+    }
+}
+
+/// Control: a hole in an earlier row with a later row intact makes the invocation unreadable
+/// through the limited reader too, and the rows before the hole are kept.
+#[test]
+fn a_hole_in_an_earlier_row_with_a_later_row_intact_is_unreadable_through_the_limited_reader() {
+    let rows = [begin(), grant(1), grant(2), grant(3)];
+    let hole = file_of(&rows[..2]).len() + 10;
+    let mut bytes = file_of(&rows);
+    bytes[hole..hole + 6].fill(0);
+    let Reading::Invocation(found) = replay::read_file_limited(ID, &bytes, BOOT, bytes.len())
+    else {
+        panic!("the file holds an invocation");
+    };
+    assert_eq!(found.standing, Standing::Unreadable);
+    assert!(found.damage.is_some());
+    assert_eq!(found.rows, rows[..2]);
+    assert_eq!(found.valid_len, file_of(&rows[..2]).len());
+}
+
+/// Control: a writer taken up from a file whose rows of a group had none of their lists written
+/// counts every row of the file: its budget and its bytes are the sums over the rows.
+#[test]
+fn a_resumed_writer_counts_the_rows_of_a_group_whose_lists_were_never_written() {
+    let rows: Vec<Row> = [begin()].into_iter().chain(grants(3)).collect();
+    let bytes = file_of(&rows);
+    let found = invocation(&bytes, BOOT);
+    assert_eq!(found.damage, None);
+    assert_eq!(found.rows, rows);
+    let resumed = found.tracker.clone().into_writer();
+    let mut sums = Tracker::new();
+    for row in &rows {
+        sums.apply(row).unwrap();
+    }
+    assert_eq!(resumed.budget(), sums.budget());
+    assert_eq!(resumed.bytes(), sums.bytes());
+    assert_eq!(resumed.bytes(), bytes.len());
+}
+
+/// Control: a writer's tracker that refuses a row of a group keeps the rows before it and takes
+/// nothing of the refused row, which it refuses again whenever it is offered.
+#[test]
+fn a_writers_tracker_refuses_row_k_of_a_group_and_keeps_the_rows_before_it() {
+    let mut tracker = Tracker::bounded(room_for(3));
+    tracker.apply(&begin()).unwrap();
+    let group = grants(5);
+    let mut taken = 0;
+    let mut refusal = None;
+    for row in &group {
+        match tracker.apply_framed(row, framed_len(row)) {
+            Ok(applied) => {
+                assert!(applied == Applied::Written);
+                taken += 1;
+            }
+            Err(error) => {
+                refusal = Some(error);
+                break;
+            }
+        }
+    }
+    assert_eq!(taken, 3);
+    assert!(
+        matches!(refusal, Some(OrderError::NoRoom(_))),
+        "{refusal:?}"
+    );
+    let held = (tracker.budget(), tracker.bytes());
+    assert!(
+        tracker
+            .apply_framed(&group[3], framed_len(&group[3]))
+            .is_err()
+    );
+    assert_eq!((tracker.budget(), tracker.bytes()), held);
+    let written: usize = [begin()].iter().chain(&group[..3]).map(framed_len).sum();
+    assert_eq!(held.1, written);
+    tracker.apply(&Row::GrantComplete { count: 3 }).unwrap();
+}
+
 #[test]
 fn a_damaged_record_that_is_not_the_last_makes_the_invocation_unreadable_and_keeps_the_rows_before_it()
  {
@@ -2706,7 +2863,9 @@ mod native {
     };
     use kr_boundary_windows::win::launch::InvocationId;
 
-    use super::{BOOT, ID, begin, framing, root_name, snapshot};
+    #[cfg(feature = "testing")]
+    use super::grants;
+    use super::{BOOT, ID, begin, file_of, framing, grant, root_name, snapshot};
 
     fn id() -> InvocationId {
         let mut bytes = [0_u8; 16];
@@ -3043,6 +3202,215 @@ mod native {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         // A row refused before any byte was written does not close the journal.
         journal.append(&snapshot(1, SnapshotKind::Initial)).unwrap();
+    }
+
+    /// A group of rows is written in one write and flushed once, and every row is in the file when
+    /// the call returns. The counts are the process's, so the case runs alone, as the guest runs it.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_group_of_rows_is_one_write_and_one_sync_and_reads_back_row_for_row() {
+        use kr_boundary_windows::win::journal::testing;
+        let dir = Dir::new();
+        let mut journal = Journal::create(&dir.0, id()).unwrap();
+        journal.append(&begin()).unwrap();
+        let group = grants(8);
+        let before = testing::file_calls();
+        let durable = journal.append_group(&group).unwrap();
+        let after = testing::file_calls();
+        assert_eq!(durable.rows, 1 + group.len());
+        assert_eq!(after.writes - before.writes, 1, "the group is written once");
+        assert_eq!(after.syncs - before.syncs, 1, "the group is flushed once");
+        // Read through a second handle while the journal stays open: every row is already there.
+        let bytes = std::fs::read(journal.path()).unwrap();
+        let reading = framing::read_all(&bytes);
+        assert_eq!(reading.damage, None);
+        let rows: Vec<Row> = reading
+            .records
+            .iter()
+            .map(|record| Row::from_bytes(record).unwrap())
+            .collect();
+        let expected: Vec<Row> = [begin()].into_iter().chain(group).collect();
+        assert_eq!(rows, expected);
+        assert_eq!(reading.torn_len(bytes.len()), 0);
+    }
+
+    /// A row of a group that may not come is refused with the number of rows before it, which are
+    /// written and flushed together, and the journal stays open with the refused row taken by no one.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_refused_row_in_a_group_writes_the_rows_before_it_and_returns_how_many() {
+        use kr_boundary_windows::journal::replay::OrderError;
+        use kr_boundary_windows::win::journal::{GroupError, testing};
+        let dir = Dir::new();
+        let mut journal = testing::create_with_budget(&dir.0, id(), super::room_for(3)).unwrap();
+        journal.append(&begin()).unwrap();
+        let group = grants(5);
+        let before = testing::file_calls();
+        let refused = journal.append_group(&group);
+        let after = testing::file_calls();
+        assert!(
+            matches!(
+                refused,
+                Err(GroupError::Refused {
+                    taken: 3,
+                    error: JournalError::Order(OrderError::NoRoom(_))
+                })
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            after.writes - before.writes,
+            1,
+            "the rows before the refused one are written once"
+        );
+        assert_eq!(
+            after.syncs - before.syncs,
+            1,
+            "the rows before the refused one are flushed once"
+        );
+        // The journal is open, and the refused row changed nothing: the grant is complete with the
+        // three grants that were taken.
+        assert!(journal.tracker().is_ok());
+        journal.append(&Row::GrantComplete { count: 3 }).unwrap();
+        drop(journal);
+        let (_journal, found) = Journal::resume(&dir.0, id(), BOOT).unwrap();
+        let expected: Vec<Row> = [begin()]
+            .into_iter()
+            .chain(group[..3].iter().cloned())
+            .chain([Row::GrantComplete { count: 3 }])
+            .collect();
+        assert_eq!(found.rows, expected);
+    }
+
+    /// A flush of a group that fails, after the write landed, closes the journal, and taking the
+    /// journal up again reads every row of the group, which is in the file.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_failed_flush_of_a_group_closes_the_journal_and_resume_reads_every_row_written() {
+        use kr_boundary_windows::win::journal::{GroupError, testing};
+        let dir = Dir::new();
+        let mut journal = Journal::create(&dir.0, id()).unwrap();
+        journal.append(&begin()).unwrap();
+        let group = grants(4);
+        testing::fail_next_flush();
+        let failed = journal.append_group(&group).unwrap_err();
+        assert!(
+            matches!(failed, GroupError::Failed(JournalError::Io(_))),
+            "{failed:?}"
+        );
+        assert!(matches!(journal.tracker(), Err(JournalError::Closed)));
+        assert!(matches!(
+            journal.append(&grant(5)),
+            Err(JournalError::Closed)
+        ));
+        assert!(matches!(
+            journal.append_group(&[grant(5)]),
+            Err(GroupError::Failed(JournalError::Closed))
+        ));
+        // The old handle is dropped first: taking the file up again excludes another writer.
+        drop(journal);
+        let (_journal, found) = Journal::resume(&dir.0, id(), BOOT).unwrap();
+        let expected: Vec<Row> = [begin()].into_iter().chain(group).collect();
+        assert_eq!(found.rows, expected);
+    }
+
+    /// Control: a write of a group that fails closes the journal, and none of the group's rows is
+    /// in the file.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_failed_write_of_a_group_closes_the_journal_and_leaves_none_of_its_rows() {
+        use kr_boundary_windows::win::journal::{GroupError, testing};
+        let dir = Dir::new();
+        let mut journal = Journal::create(&dir.0, id()).unwrap();
+        journal.append(&begin()).unwrap();
+        testing::fail_next_write();
+        let failed = journal.append_group(&grants(4)).unwrap_err();
+        assert!(
+            matches!(failed, GroupError::Failed(JournalError::Io(_))),
+            "{failed:?}"
+        );
+        assert!(matches!(journal.tracker(), Err(JournalError::Closed)));
+        assert!(matches!(
+            journal.append(&grant(5)),
+            Err(JournalError::Closed)
+        ));
+        drop(journal);
+        let (_journal, found) = Journal::resume(&dir.0, id(), BOOT).unwrap();
+        assert_eq!(found.rows, [begin()]);
+    }
+
+    /// The bound on the file counts the bytes of the rows already in the group's buffer: with room
+    /// for the first of two rows of one size and not for both, the second is refused.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn the_file_bound_counts_the_bytes_already_in_the_groups_buffer() {
+        use kr_boundary_windows::journal::limits::MAX_FILE;
+        use kr_boundary_windows::journal::replay::OrderError;
+        use kr_boundary_windows::win::journal::{GroupError, testing};
+        let dir = Dir::new();
+        let mut journal = Journal::create(&dir.0, id()).unwrap();
+        journal.append(&begin()).unwrap();
+        let rows_end = std::fs::metadata(journal.path()).unwrap().len();
+        let (first, second) = (grant(1), grant(2));
+        let framed = framing::encode(&first.to_bytes()).unwrap().len();
+        assert_eq!(framed, framing::encode(&second.to_bytes()).unwrap().len());
+        // The file is as long as the first row allows: the second row would take it past the bound,
+        // and a check against the file's length alone would not see it.
+        let length = (MAX_FILE - framed - 1) as u64;
+        testing::set_file_length(&journal, length).unwrap();
+        let refused = journal.append_group(&[first.clone(), second.clone()]);
+        assert!(
+            matches!(
+                refused,
+                Err(GroupError::Refused {
+                    taken: 1,
+                    error: JournalError::Order(OrderError::NoRoom(_))
+                })
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            std::fs::metadata(journal.path()).unwrap().len(),
+            length,
+            "the file was not made longer"
+        );
+        let bytes = std::fs::read(journal.path()).unwrap();
+        let reading = framing::read_all(&bytes);
+        assert_eq!(reading.damage, None);
+        assert_eq!(reading.records.len(), 2, "the Begin row and the first row");
+        // The journal is open, and the refused row changed nothing: once the file is as long as its
+        // rows, the row is taken.
+        testing::set_file_length(&journal, rows_end + framed as u64).unwrap();
+        journal.append(&second).unwrap();
+    }
+
+    /// A stop of the process that cut a group inside a row and left the file at its full length with
+    /// zeros after the cut: the journal is taken up again with the rows before the cut row, the file
+    /// is cut at that row's start, and the rows go on from there.
+    #[test]
+    fn resume_cuts_a_group_that_was_cut_inside_a_row_and_zero_filled_after_it() {
+        let dir = Dir::new();
+        let path = dir.0.join(file_name(id()));
+        let rows = [begin(), grant(1), grant(2), grant(3)];
+        let cut_row = file_of(&rows[..2]).len();
+        let cut = cut_row + framing::encode(&rows[2].to_bytes()).unwrap().len() / 2;
+        let mut bytes = file_of(&rows);
+        let length = bytes.len();
+        bytes[cut..].fill(0);
+        std::fs::write(&path, &bytes).unwrap();
+        let (mut journal, found) = Journal::resume(&dir.0, id(), BOOT).unwrap();
+        assert_eq!(found.damage, None);
+        assert_eq!(found.rows, rows[..2]);
+        assert_eq!(found.valid_len, cut_row);
+        assert_eq!(found.torn_bytes, length - cut_row);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), cut_row as u64);
+        journal.append(&rows[2]).unwrap();
+        journal.append(&rows[3]).unwrap();
+        let after = std::fs::read(&path).unwrap();
+        let reading = framing::read_all(&after);
+        assert_eq!(reading.damage, None);
+        assert_eq!(reading.records.len(), 4);
+        assert_eq!(reading.torn_len(after.len()), 0);
     }
 }
 

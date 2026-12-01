@@ -26,17 +26,83 @@ use super::root::{RootError, RootRows};
 /// Seams for the test build.
 #[cfg(feature = "testing")]
 pub mod testing {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use super::{InvocationId, Journal, JournalError, Tracker};
 
     static FAIL_NEXT_WRITE: AtomicBool = AtomicBool::new(false);
+    static FAIL_NEXT_FLUSH: AtomicBool = AtomicBool::new(false);
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+    static SYNCS: AtomicUsize = AtomicUsize::new(0);
 
-    /// Makes the next row's write fail, after the tracker has taken the row, as a full disk would.
+    /// Makes the next write of rows fail, after the tracker has taken them, as a full disk would:
+    /// none of the rows reaches the file.
     pub fn fail_next_write() {
         FAIL_NEXT_WRITE.store(true, Ordering::SeqCst);
     }
 
-    pub(super) fn take_failure() -> bool {
-        FAIL_NEXT_WRITE.swap(false, Ordering::SeqCst)
+    /// Makes the next flush of rows fail, after the tracker has taken them and the write has landed,
+    /// as a disk that fails to flush would: the rows are in the file and the journal is closed.
+    pub fn fail_next_flush() {
+        FAIL_NEXT_FLUSH.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn fail_write() -> std::io::Result<()> {
+        if FAIL_NEXT_WRITE.swap(false, Ordering::SeqCst) {
+            return Err(std::io::Error::other("a write failed, as a case asked"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn fail_flush() -> std::io::Result<()> {
+        if FAIL_NEXT_FLUSH.swap(false, Ordering::SeqCst) {
+            return Err(std::io::Error::other("a flush failed, as a case asked"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn count_write() {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(super) fn count_sync() {
+        SYNCS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How many times a journal has written rows to its file and flushed them, in this process.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct FileCalls {
+        /// Writes of rows.
+        pub writes: usize,
+        /// Flushes of rows.
+        pub syncs: usize,
+    }
+
+    /// The counts so far. A case reads them before and after the call it watches and compares the
+    /// difference; the counts are shared by every journal of the process, so such a case runs alone.
+    #[must_use]
+    pub fn file_calls() -> FileCalls {
+        FileCalls {
+            writes: WRITES.load(Ordering::SeqCst),
+            syncs: SYNCS.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Makes the journal of an invocation whose tracker holds the rows of objects to `limit` bytes,
+    /// so that a case reaches the refusal of a row for want of room with a few rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file cannot be made.
+    pub fn create_with_budget(
+        dir: &Path,
+        invocation: InvocationId,
+        limit: usize,
+    ) -> Result<Journal, JournalError> {
+        let mut journal = Journal::create(dir, invocation)?;
+        journal.tracker = Tracker::bounded(limit);
+        Ok(journal)
     }
 
     /// Sets the length of the journal's file without a row, as a file that something else made
@@ -85,6 +151,46 @@ pub enum JournalError {
     /// The file cannot be taken up again.
     #[error("the journal cannot be taken up: {0}")]
     Unusable(String),
+}
+
+/// Why a group of rows was not written whole.
+#[derive(Debug)]
+pub enum GroupError {
+    /// A row may not come: the rows before it, `taken` of them, are on the disk, the row and those
+    /// after it are not, and the journal is open.
+    Refused {
+        /// How many rows of the group are durable: the position of the refused row, counted from
+        /// zero.
+        taken: usize,
+        /// Why the row was refused.
+        error: JournalError,
+    },
+    /// The journal is closed, or the file's length could not be read, or a write or flush failed:
+    /// nothing of the group is known to be durable. The journal is closed after a failed write or
+    /// flush and stays open after a failed read of the length.
+    Failed(JournalError),
+}
+
+impl GroupError {
+    /// The error of the row or of the file.
+    #[must_use]
+    pub fn error(&self) -> &JournalError {
+        match self {
+            GroupError::Refused { error, .. } | GroupError::Failed(error) => error,
+        }
+    }
+}
+
+impl std::fmt::Display for GroupError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.error(), formatter)
+    }
+}
+
+impl std::error::Error for GroupError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error())
+    }
 }
 
 /// Proof that a row is on the disk.
@@ -251,22 +357,47 @@ impl Journal {
             Applied::AlreadyRecorded => return Err(JournalError::AlreadyRecorded),
             Applied::Differs => return Err(JournalError::DiffersFromRecorded),
         }
-        #[cfg(feature = "testing")]
-        let injected = testing::take_failure();
-        #[cfg(not(feature = "testing"))]
-        let injected = false;
-        if let Err(error) = if injected {
-            Err(std::io::Error::other("a write failed, as a case asked"))
-        } else {
-            self.file
-                .write_all(&framed)
-                .and_then(|()| self.file.sync_all())
-        } {
+        if let Err(error) = self.flush(&framed) {
             self.closed = true;
             return Err(error.into());
         }
         self.rows += 1;
         Ok(DurableRow { rows: self.rows })
+    }
+
+    /// Writes framed rows to the file in one write and flushes them to the disk.
+    fn flush(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        #[cfg(feature = "testing")]
+        testing::count_write();
+        #[cfg(feature = "testing")]
+        testing::fail_write()?;
+        self.file.write_all(bytes)?;
+        #[cfg(feature = "testing")]
+        testing::count_sync();
+        #[cfg(feature = "testing")]
+        testing::fail_flush()?;
+        self.file.sync_all()
+    }
+
+    /// Writes rows one at a time, each flushed before the next.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::Refused`] with the number of rows written when a row may not come, and
+    /// [`GroupError::Failed`] when the journal is closed or a write or flush fails.
+    pub fn append_group(&mut self, rows: &[Row]) -> Result<DurableRow, GroupError> {
+        if self.closed {
+            return Err(GroupError::Failed(JournalError::Closed));
+        }
+        let mut last = DurableRow { rows: self.rows };
+        for (taken, row) in rows.iter().enumerate() {
+            match self.append(row) {
+                Ok(durable) => last = durable,
+                Err(error) if self.closed => return Err(GroupError::Failed(error)),
+                Err(error) => return Err(GroupError::Refused { taken, error }),
+            }
+        }
+        Ok(last)
     }
 
     /// Writes the primary child's row and, once it is durable, makes the leave to resume that child.
