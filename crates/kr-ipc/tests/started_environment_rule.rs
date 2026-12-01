@@ -300,6 +300,13 @@ const KEPT: &[Row] = &[
                   script",
     },
     Row {
+        file: "crates/kr-describe/tests/companion_links.rs",
+        reason: "the string is the daemon's crate name in the list of crates that no phone build of the \
+                 companion may link, which the case compares with the crates the companion's \
+                 manifests reach; it starts no program",
+        removal: "none while the file starts no program; the row goes when it does",
+    },
+    Row {
         file: "crates/kr-shell-integration/tests/qualification.rs",
         reason: NAMES_ONLY,
         removal: NAMES_ONLY_REMOVAL,
