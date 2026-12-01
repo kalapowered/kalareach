@@ -88,6 +88,14 @@ pub enum Reading {
         /// The files, as patterns relative to the repository, whose tests the step runs.
         covers: Vec<String>,
     },
+    /// A package's tests run by Node's own test runner and reported to the step's output by the
+    /// reporter module that the tool embeds, for the package in the directory named.
+    Node {
+        /// The package's directory, relative to the repository.
+        directory: String,
+        /// The files, as patterns relative to the repository, whose tests the step runs.
+        covers: Vec<String>,
+    },
     /// A phone application's unit tests, which the step's script runs and leaves the results of at
     /// the step's output.
     Lane(Tests),

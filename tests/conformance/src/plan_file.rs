@@ -69,6 +69,8 @@ pub enum ReadingKind {
     Vitest,
     /// A package's end-to-end tests, run by Playwright and reporting in JSON.
     Playwright,
+    /// A package's tests run by Node's own test runner and reported by the tool's reporter module.
+    Node,
     /// A phone application's unit tests.
     Lane,
     /// A command whose exit status is all there is to record: a set-up step reads so.
@@ -1621,11 +1623,13 @@ impl Plan {
                         Reading::Exit => ReadingKind::Exit,
                         Reading::Vitest { .. } => ReadingKind::Vitest,
                         Reading::Playwright { .. } => ReadingKind::Playwright,
+                        Reading::Node { .. } => ReadingKind::Node,
                         Reading::Lane(_) => ReadingKind::Lane,
                     },
                     package: match &step.reading {
                         Reading::Vitest { directory, .. }
-                        | Reading::Playwright { directory, .. } => Some(directory.clone()),
+                        | Reading::Playwright { directory, .. }
+                        | Reading::Node { directory, .. } => Some(directory.clone()),
                         _ => None,
                     },
                     config: match &step.reading {
@@ -1633,9 +1637,9 @@ impl Plan {
                         _ => None,
                     },
                     covers: match &step.reading {
-                        Reading::Vitest { covers, .. } | Reading::Playwright { covers, .. } => {
-                            Some(covers.clone())
-                        }
+                        Reading::Vitest { covers, .. }
+                        | Reading::Playwright { covers, .. }
+                        | Reading::Node { covers, .. } => Some(covers.clone()),
                         _ => None,
                     },
                     lane: match step.reading {
@@ -1738,6 +1742,10 @@ impl Plan {
                             covers: covered(definition),
                         },
                         ReadingKind::Playwright => Reading::Playwright {
+                            directory: definition.package.clone().unwrap_or_default(),
+                            covers: covered(definition),
+                        },
+                        ReadingKind::Node => Reading::Node {
                             directory: definition.package.clone().unwrap_or_default(),
                             covers: covered(definition),
                         },

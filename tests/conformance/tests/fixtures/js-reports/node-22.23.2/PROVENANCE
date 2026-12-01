@@ -1,0 +1,12 @@
+tool: node (the built-in test runner, `node --test`)
+version: 22.23.2
+node: v22.23.2
+date: 2026-12-01
+reporter: tests/conformance/node-reporter.mjs, copied beside the capture as ${MODULE}; each report is the file it wrote to ${OUT}/<name>.jsonl
+command outcomes: node --test --test-reporter=${MODULE} --test-reporter-destination=${OUT}/outcomes.jsonl pkg/outcomes.mjs, run in ${ROOT}
+command hooks: node --test --test-reporter=${MODULE} --test-reporter-destination=${OUT}/hooks.jsonl pkg/hooks.mjs, run in ${ROOT}
+command crash: node --test --test-reporter=${MODULE} --test-reporter-destination=${OUT}/crash.jsonl pkg/crash.mjs, run in ${ROOT}
+command empty: node --test --test-reporter=${MODULE} --test-reporter-destination=${OUT}/empty.jsonl pkg/empty.mjs, run in ${ROOT}
+command all: node --test --test-reporter=${MODULE} --test-reporter-destination=${OUT}/all.jsonl pkg/outcomes.mjs pkg/hooks.mjs pkg/crash.mjs pkg/empty.mjs, run in ${ROOT}
+sources: ../node-sources/{outcomes,hooks,crash,empty}.mjs, copied into ${ROOT}/pkg unchanged
+edits: the capture root is written as ${ROOT}; nothing else changes

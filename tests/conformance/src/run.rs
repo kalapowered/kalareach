@@ -37,6 +37,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::js;
 use crate::lane;
 use crate::libtest::{self, Binary, Recording};
+use crate::node;
 use crate::plan::{Reading, Step, Tests};
 use crate::playwright;
 use crate::tree::{self, Deadline, Waited};
@@ -314,26 +315,28 @@ pub fn execute(step: &Step, number: usize, place: &Place<'_>, packages: &[Packag
             }
         }
         Reading::Build | Reading::Exit => {}
-        Reading::Vitest { .. } | Reading::Playwright { .. } => match step.output.as_deref() {
-            Some(path) => match if matches!(step.reading, Reading::Playwright { .. }) {
-                playwright::read(Path::new(path), place.root)
-            } else {
-                vitest::read(Path::new(path), place.root)
-            } {
-                Ok(report) => {
-                    // A report that holds an error is read, and its step has failed all the same.
-                    if !report.errors.is_empty() {
-                        executed.error = Some(format!(
-                            "the report holds errors: {}",
-                            report.errors.join("; ")
-                        ));
+        Reading::Vitest { .. } | Reading::Playwright { .. } | Reading::Node { .. } => {
+            match step.output.as_deref() {
+                Some(path) => match match step.reading {
+                    Reading::Playwright { .. } => playwright::read(Path::new(path), place.root),
+                    Reading::Node { .. } => node::read(Path::new(path), place.root),
+                    _ => vitest::read(Path::new(path), place.root),
+                } {
+                    Ok(report) => {
+                        // A report that holds an error is read, and its step has failed all the same.
+                        if !report.errors.is_empty() {
+                            executed.error = Some(format!(
+                                "the report holds errors: {}",
+                                report.errors.join("; ")
+                            ));
+                        }
+                        executed.js = Some(report);
                     }
-                    executed.js = Some(report);
-                }
-                Err(error) => executed.error = Some(error),
-            },
-            None => executed.error = Some("the step names no output".to_owned()),
-        },
+                    Err(error) => executed.error = Some(error),
+                },
+                None => executed.error = Some("the step names no output".to_owned()),
+            }
+        }
         Reading::Lane(tests) => {
             let read = match (step.output.as_deref(), tests) {
                 (Some(path), Tests::Junit) => lane::read_junit(Path::new(path)),

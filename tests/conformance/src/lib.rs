@@ -21,6 +21,7 @@ pub mod lane;
 pub mod libtest;
 pub mod limits;
 pub mod map;
+pub mod node;
 pub mod observe;
 pub mod plan;
 pub mod plan_file;

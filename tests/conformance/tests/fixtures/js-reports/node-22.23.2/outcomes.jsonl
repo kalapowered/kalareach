@@ -1,0 +1,45 @@
+{"type":"node:version","version":"22.23.2"}
+{"type":"test:start","data":{"name":"passes","nesting":0,"line":4,"column":1,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"passes","nesting":0,"line":4,"column":1,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test"}}}
+{"type":"test:start","data":{"name":"fails","nesting":0,"line":6,"column":1,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:fail","data":{"name":"fails","nesting":0,"line":6,"column":1,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test","error":{"failureType":"testCodeFailure","message":"1 == 2"}}}}
+{"type":"test:start","data":{"name":"skipped with text","nesting":0,"line":10,"column":1,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"skipped with text","nesting":0,"line":10,"column":1,"file":"${ROOT}/pkg/outcomes.mjs","skip":"not now","details":{"type":"test"}}}
+{"type":"test:start","data":{"name":"skipped plainly","nesting":0,"line":12,"column":1,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"skipped plainly","nesting":0,"line":12,"column":1,"file":"${ROOT}/pkg/outcomes.mjs","skip":true,"details":{"type":"test"}}}
+{"type":"test:start","data":{"name":"todo that passes","nesting":0,"line":14,"column":1,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"todo that passes","nesting":0,"line":14,"column":1,"file":"${ROOT}/pkg/outcomes.mjs","todo":"later","details":{"type":"test"}}}
+{"type":"test:start","data":{"name":"todo that fails","nesting":0,"line":16,"column":1,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:fail","data":{"name":"todo that fails","nesting":0,"line":16,"column":1,"file":"${ROOT}/pkg/outcomes.mjs","todo":true,"details":{"type":"test","error":{"failureType":"testCodeFailure","message":"still to do"}}}}
+{"type":"test:start","data":{"name":"skip that would fail","nesting":0,"line":20,"column":1,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"skip that would fail","nesting":0,"line":20,"column":1,"file":"${ROOT}/pkg/outcomes.mjs","skip":"why","details":{"type":"test"}}}
+{"type":"test:start","data":{"name":"outer","nesting":0,"line":24,"column":1,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:start","data":{"name":"deep","nesting":1,"line":25,"column":3,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:start","data":{"name":"inner one","nesting":2,"line":26,"column":5,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"inner one","nesting":2,"line":26,"column":5,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test"}}}
+{"type":"test:start","data":{"name":"inner two","nesting":2,"line":27,"column":5,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:fail","data":{"name":"inner two","nesting":2,"line":27,"column":5,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test","error":{"failureType":"testCodeFailure","message":"1 == 2"}}}}
+{"type":"test:fail","data":{"name":"deep","nesting":1,"line":25,"column":3,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"suite","error":{"failureType":"subtestsFailed","message":"1 subtest failed"}}}}
+{"type":"test:start","data":{"name":"sibling","nesting":1,"line":31,"column":3,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"sibling","nesting":1,"line":31,"column":3,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test"}}}
+{"type":"test:fail","data":{"name":"outer","nesting":0,"line":24,"column":1,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"suite","error":{"failureType":"subtestsFailed","message":"1 subtest failed"}}}}
+{"type":"test:start","data":{"name":"row alpha","nesting":0,"line":35,"column":3,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"row alpha","nesting":0,"line":35,"column":3,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test"}}}
+{"type":"test:start","data":{"name":"row alpha","nesting":0,"line":35,"column":3,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"row alpha","nesting":0,"line":35,"column":3,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test"}}}
+{"type":"test:start","data":{"name":"row beta","nesting":0,"line":35,"column":3,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"row beta","nesting":0,"line":35,"column":3,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test"}}}
+{"type":"test:start","data":{"name":"same title","nesting":0,"line":39,"column":3,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"same title","nesting":0,"line":39,"column":3,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test"}}}
+{"type":"test:start","data":{"name":"same title","nesting":0,"line":39,"column":3,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:fail","data":{"name":"same title","nesting":0,"line":39,"column":3,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test","error":{"failureType":"testCodeFailure","message":"second row"}}}}
+{"type":"test:start","data":{"name":"with subtests","nesting":0,"line":44,"column":1,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:start","data":{"name":"first subtest","nesting":1,"line":45,"column":11,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"first subtest","nesting":1,"line":45,"column":11,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test"}}}
+{"type":"test:start","data":{"name":"second subtest","nesting":1,"line":46,"column":11,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"second subtest","nesting":1,"line":46,"column":11,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test"}}}
+{"type":"test:pass","data":{"name":"with subtests","nesting":0,"line":44,"column":1,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test"}}}
+{"type":"test:start","data":{"name":"call split across lines","nesting":0,"line":49,"column":1,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"call split across lines","nesting":0,"line":49,"column":1,"file":"${ROOT}/pkg/outcomes.mjs","details":{"type":"test"}}}
+{"type":"test:start","data":{"name":"chained skip","nesting":0,"line":53,"column":4,"file":"${ROOT}/pkg/outcomes.mjs"}}
+{"type":"test:pass","data":{"name":"chained skip","nesting":0,"line":53,"column":4,"file":"${ROOT}/pkg/outcomes.mjs","skip":true,"details":{"type":"test"}}}
