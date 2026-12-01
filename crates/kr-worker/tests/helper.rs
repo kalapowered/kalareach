@@ -1356,7 +1356,20 @@ where
 async fn kr_req_11_26_the_thread_ends_after_a_waited_calls_result_is_taken() {
     thread_ends_after(
         "the thread did not end after a call's result was taken",
-        |helper| async move { assert_answers(&helper).await },
+        |helper| async move {
+            assert_answers(&helper).await;
+            // The result is taken after a pause, so that the thread is parked waiting for it when
+            // it is taken: the take is what wakes the thread.
+            let ran = Arc::new(AtomicBool::new(false));
+            let marked = Arc::clone(&ran);
+            let call = offer(&helper, far(), move |_| {
+                marked.store(true, Ordering::SeqCst);
+                3_u32
+            });
+            until(|| ran.load(Ordering::SeqCst), BOUND, "the job ran").await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(call.await, Reading::Known(3), "the call answers");
+        },
     )
     .await;
 }
