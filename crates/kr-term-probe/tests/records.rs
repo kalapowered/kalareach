@@ -653,8 +653,8 @@ fn damaged_copies(reference: &str) -> Vec<(&'static str, String, &'static str)> 
             "a separator cell of colons",
             replaced(
                 reference,
-                "| --- | --- | --- | --- |",
-                "| --- | --- | ::: | --- |",
+                "| --- | --- | --- | --- | --- | --- | --- |",
+                "| --- | --- | ::: | --- | --- | --- | --- |",
             ),
             "separator",
         ),
