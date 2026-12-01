@@ -64,8 +64,9 @@ into a temporary folder and puts `features` and `targets` through Cargo on it: t
 holds, a feature that only the whole workspace unifies (named for its job, and for another job), a
 target that no build gives its feature (with and without its entry), a target moved into a job
 whose build lacks its feature (with an entry for the job it left, which does not hold, and for the
-job it moved to), a target that needs a feature of a dependency, an example that is no test target,
-and the reading of a listing of the graph. Each fault must be refused and named, and the division
+job it moved to), a target whose feature only the host copy of its package has, a target that needs
+a feature of a dependency, an example that is no test target, and the reading of a listing of the
+graph. Each fault must be refused and named, and the division
 that holds must pass.
 """
 
@@ -810,8 +811,9 @@ def fixture(
 # without `beta` skips it; `eta`'s needs the same feature of its dependency; `zeta`'s needs a feature
 # that nothing turns on, and its example (not a test target) needs the same; `gamma`'s `wide` feature
 # is turned on by `epsilon`'s development dependency, and `delta` depends on `gamma` without it.
+# `iota` turns `testing` on for `alpha` in a build dependency, which only the host copy of `alpha` has.
 RESOLUTION_FIXTURE = {
-    "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"]\nresolver = "3"\n',
+    "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota"]\nresolver = "3"\n',
     "alpha/Cargo.toml": '[package]\nname = "alpha"\nversion = "0.1.0"\nedition = "2021"\n[features]\ntesting = []\n'
     '[[test]]\nname = "seam"\npath = "tests/seam.rs"\nrequired-features = ["testing"]\n',
     "beta/Cargo.toml": '[package]\nname = "beta"\nversion = "0.1.0"\nedition = "2021"\n'
@@ -824,11 +826,13 @@ RESOLUTION_FIXTURE = {
     "zeta/Cargo.toml": '[package]\nname = "zeta"\nversion = "0.1.0"\nedition = "2021"\n[features]\nopt = []\n'
     '[[test]]\nname = "never"\npath = "tests/never.rs"\nrequired-features = ["opt"]\n'
     '[[example]]\nname = "demo"\npath = "examples/demo.rs"\nrequired-features = ["opt"]\n',
+    "iota/Cargo.toml": '[package]\nname = "iota"\nversion = "0.1.0"\nedition = "2021"\n'
+    '[build-dependencies]\nalpha = { path = "../alpha", features = ["testing"] }\n',
     "eta/Cargo.toml": '[package]\nname = "eta"\nversion = "0.1.0"\nedition = "2021"\n'
     '[dependencies]\nalpha = { path = "../alpha" }\n'
     '[[test]]\nname = "viadep"\npath = "tests/viadep.rs"\nrequired-features = ["alpha/testing"]\n',
 }
-for _member in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"):
+for _member in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota"):
     RESOLUTION_FIXTURE[f"{_member}/src/lib.rs"] = ""
 for _path in ("alpha/tests/seam.rs", "zeta/tests/never.rs", "zeta/examples/demo.rs", "eta/tests/viadep.rs"):
     RESOLUTION_FIXTURE[_path] = ""
@@ -858,6 +862,7 @@ def resolution_self_test():
     unified = {RUST_JOB: ["alpha", "beta", "eta", "epsilon"], "tests-2": ["gamma", "delta"], "tests-3": ["zeta"]}
     moved = {RUST_JOB: ["beta", "eta"], "tests-2": ["gamma", "delta", "epsilon"], "tests-3": ["zeta", "alpha"]}
     apart = {RUST_JOB: ["alpha", "beta"], "tests-2": ["gamma", "delta", "epsilon"], "tests-3": ["zeta", "eta"]}
+    host_only = {RUST_JOB: ["alpha", "iota"], "tests-2": ["gamma", "delta", "epsilon", "beta", "eta"], "tests-3": ["zeta"]}
     cases = [
         ("features: the division that holds", "features", holds, {}, []),
         (
@@ -915,6 +920,13 @@ def resolution_self_test():
             moved,
             skipped | {("tests-3", "alpha", "seam"): "named"},
             [],
+        ),
+        (
+            "targets: a feature that only the host copy of the package has",
+            "targets",
+            host_only,
+            skipped,
+            ["rust: the target seam of alpha requires `testing`"],
         ),
         (
             "targets: a feature of a dependency that the job lacks",
