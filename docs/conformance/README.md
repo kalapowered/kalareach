@@ -76,7 +76,7 @@ plan names the groups and the steps of each; the table is core's.
 | `rust` | `cargo test --locked --workspace --no-fail-fast` | The same, leaving out by name the cases the landing workflow's macOS job leaves out (podman, a second filesystem), each with its reason | The suites qualified on Windows, one command each, as the landing workflow's Windows job runs them, after building the control daemon and the worker they start; the host tests run once, under Cargo. The case that writes the credential store runs with `--ignored` and needs `KR_TEST_PLATFORM_SECRET_STORE=1`, which the conformance workflow's runner sets; a run without it fails that step, naming the variable |
 | `end-to-end` | The suites `scripts/end-to-end.sh` runs, one test at a time, the network suite with its ignored tests | As on Linux | Not run: these drive Unix pseudo-terminals |
 | `performance` | The measurements `scripts/performance.sh` takes, and the release-build terminal and transport measurements | As on Linux | Not run: these drive Unix pseudo-terminals |
-| `typescript` | Each package's `test` script with vitest's JSON report, and the report's own TypeScript reading test | As on Linux | Not run |
+| `typescript` | Each package's `test` script with vitest's JSON report, the report's own TypeScript reading test, and the companion's end-to-end tests: two set-up steps install the browsers' system packages, under a deadline, and then the browsers, and Playwright runs through the companion's wrapper | As on Linux without the end-to-end tests, which run in the Linux report; a keyed one reads not run and says where it runs | Not run |
 | `applications` | The application matrix | As on Linux | Not run: each program is recorded with its reason |
 | `phones` | `scripts/android-unit-tests.sh`: the Android application's Kotlin unit tests, run by Gradle on a JDK; the Android SDK is not needed | `scripts/ios-unit-tests.sh`: the iOS application's Swift unit tests, run by Xcode in an iPhone simulator; `scripts/ios-session-tests.sh`: the unit tests of the Swift package that holds the application's session, call link and QR reading code, run by Xcode on the Mac itself | Not run: the Kotlin tests run in the Linux report and the Swift tests in the macOS report |
 
@@ -798,8 +798,10 @@ combine as for any test, with failed before not run:
 Each reason begins with the step's number when more than one step covers the test. A test that one
 step attempted and could not read reads failed even when another step never started. A test that no
 step covers is not run, with the reason of the first selected group that has a Vitest or Playwright
-step and runs nothing on this platform (its `[[group_absent]]` entry) or, when there is none, the
-plan's `[unrun] typescript` text.
+step and a `[[group_absent]]` entry for this platform or, when there is none, the plan's `[unrun]
+typescript` text. The entry fits a group that runs nothing on the platform, as on Windows, and a
+group that runs only some of its tests there: core's plan gives macOS an entry for the `typescript`
+group that says the companion's end-to-end tests run in the Linux report.
 
 ### What a Playwright step reports
 
@@ -920,7 +922,6 @@ tree with a Playwright step names no lane for the files that step covers.
 | `apps/companion/native/android/src/test/**` | The `phones` group in the Linux report, with Gradle |
 | `apps/companion/native/ios/Tests/**` | The `phones` group in the macOS report, with Xcode in an iPhone simulator |
 | `apps/companion/native/platform/ios/Session/Tests/**` | The `phones` group in the macOS report, with Xcode on the Mac itself |
-| `apps/companion/e2e/**` | Playwright over the built interface: the landing workflow's companion job runs it |
 
 A lane that a step reads names that step in its `step` key, the `id` of a step that reads a lane,
 and the report reads the lane's tests from the results of that step and no other: the two Xcode
@@ -976,7 +977,8 @@ with the platform that does: one record for each key, a test, a class or a file.
 does, a key whose test, class or file the results hold no case of is failed: the lane ran, and
 nothing it keys ran with it. The record of each case has the command
 that runs it alone, which is the script with the tool's own filter after `--`. A Playwright test is
-keyed as any TypeScript test is, and shown as not built with the lane's reason.
+keyed as any TypeScript test is, and its result comes from the Playwright step that covers its file;
+only a `[[lane]]` entry that names the file shows it as not built, with the lane's reason.
 
 ## Outcomes and verdicts
 
@@ -988,7 +990,7 @@ Each keyed test has one outcome on this platform:
 | `failed` | A step ran it and it failed, or the run of its binary could not be read, and the reason says why |
 | `ignored` | Every step that listed it left it out, with the reason its `#[ignore]` gives |
 | `not_run` | No step of this run ran it here: a step's own flags left it out, no step of the selection covers its target, no selected group runs its target on this platform, another platform's report runs its lane, the step that built it failed before a run of it could be read, it returned early and said why, or it is a TypeScript test whose step never started, whose report lacks it, or whose file failed before it ran. The reason says which |
-| `not_built` | A step ran its target and this platform's build of it has no such test, or a Playwright test, which only the landing workflow's companion job builds |
+| `not_built` | A step ran its target and this platform's build of it has no such test, or a TypeScript test in a file that a `[[lane]]` entry names, which another toolchain builds |
 | `known_difference` | It ran and held what the profile defines, and it recorded that the application it is about reads the same thing differently |
 
 A test that returns early, because what it needs is absent, passes as far as the harness is
