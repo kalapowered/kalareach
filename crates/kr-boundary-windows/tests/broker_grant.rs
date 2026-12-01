@@ -1759,8 +1759,9 @@ fn broker_grant_stopped_halfway_leaves_a_protected_file_in_the_unvisited_half_by
 /// `open_beneath_shared`), so a rename, which asks for the right to delete, is refused for as long
 /// as the grant's handle is open. The object is then still at its place, the grant is complete, and
 /// the journal holds every row. A rename that succeeds fails this case: the grant's handles would
-/// not hold what the code says. Once the grant has ended, the same rename succeeds and the case
-/// moves the object back: the refusal came from the grant's own handle.
+/// not hold what the code says. Once the grant has ended, with the hold of the tree still standing,
+/// the same rename succeeds and the case moves the object back: the refusal came from the grant's
+/// own handle and from neither the hold nor any other holder.
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_holds_an_object_against_a_rename_out_between_its_row_and_its_write() {
@@ -1793,6 +1794,15 @@ fn broker_grant_holds_an_object_against_a_rename_out_between_its_row_and_its_wri
         }
     });
     let (hold, rows) = started.finish();
+    let at_its_place = target.exists() && !moved_to.exists();
+    // The control: the grant has ended and the hold of the tree still stands. The same rename now
+    // succeeds, so the sharing violation in the grant came from the grant's own handle and from
+    // neither the hold nor any other holder. The case moves the object back before it reads the tree.
+    let control = fs::rename(&target, &moved_to);
+    let moved_out = control.is_ok() && !target.exists() && moved_to.exists();
+    if moved_out {
+        fs::rename(&moved_to, &target).expect("the object moves back to its place");
+    }
     drop(hold);
     let after = scan(&project.root);
     let given = given_by(&rows);
@@ -1802,10 +1812,7 @@ fn broker_grant_holds_an_object_against_a_rename_out_between_its_row_and_its_wri
         [Some(SHARING_VIOLATION)],
         "the rename of the object out of the tree, once, between its row and its write"
     );
-    assert!(
-        target.exists() && !moved_to.exists(),
-        "the object is not at its place"
-    );
+    assert!(at_its_place, "the object is not at its place");
     assert!(
         outcome.is_ok(),
         "the tree is granted: {:?}",
@@ -1838,16 +1845,11 @@ fn broker_grant_holds_an_object_against_a_rename_out_between_its_row_and_its_wri
         scan(&outside) == outside_before,
         "an object outside the tree was changed"
     );
-    // The control: with the grant over and its handles closed, the same rename succeeds, so the
-    // sharing violation above came from the grant's own handle and from no other holder. The case
-    // moves the object back.
-    fs::rename(&target, &moved_to)
-        .expect("the same rename succeeds once the grant's handles are closed");
     assert!(
-        !target.exists() && moved_to.exists(),
-        "the control rename did not move the object out"
+        control.is_ok(),
+        "the same rename fails once the grant has ended, with the hold still standing: {control:?}"
     );
-    fs::rename(&moved_to, &target).expect("the object moves back to its place");
+    assert!(moved_out, "the control rename did not move the object out");
     assert!(
         target.exists() && !moved_to.exists(),
         "the object is not back at its place"
