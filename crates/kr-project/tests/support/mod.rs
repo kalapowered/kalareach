@@ -784,24 +784,55 @@ pub fn plain_git_on_a_terminal(
     run_on_a_terminal(Path::new("git"), directory, &arguments, &variables)
 }
 
-/// The words of the panic that `run` ended with, or nothing when `run` returned.
+/// How a run that a case expects to panic ended.
+pub enum HowItEnded {
+    /// It returned.
+    Returned,
+    /// It panicked, with these words.
+    Panicked(String),
+    /// It was still going when the case's patience ran out.
+    NotOver,
+}
+
+/// Runs `run` on a thread of its own and says how it ended, waiting at most `patience` for that.
 ///
 /// A case that expects a panic asks for it here instead of catching it in its own body, so that
-/// what the case asserts about it stays in the case.
+/// what the case asserts about it stays in the case, and a run that never ends fails the case at
+/// its patience and not at the harness's. A run that is still going then stays on its thread until
+/// this process ends.
+///
+/// # Panics
+///
+/// Panics when the thread cannot be started.
 #[must_use]
-pub fn the_panic_of<R>(run: impl FnOnce() -> R) -> Option<String> {
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).err()?;
-    Some(
-        payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| {
-                payload
-                    .downcast_ref::<&str>()
-                    .map(|words| (*words).to_owned())
-            })
-            .unwrap_or_else(|| "a panic that carried no words".to_owned()),
-    )
+pub fn how_it_ended<R>(
+    patience: std::time::Duration,
+    run: impl FnOnce() -> R + Send + 'static,
+) -> HowItEnded {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("a run a case expects to panic".to_owned())
+        .spawn(move || {
+            let ended = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+                Ok(_) => HowItEnded::Returned,
+                Err(payload) => HowItEnded::Panicked(
+                    payload
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| {
+                            payload
+                                .downcast_ref::<&str>()
+                                .map(|words| (*words).to_owned())
+                        })
+                        .unwrap_or_else(|| "a panic that carried no words".to_owned()),
+                ),
+            };
+            let _ = sender.send(ended);
+        })
+        .expect("the thread starts");
+    receiver
+        .recv_timeout(patience)
+        .unwrap_or(HowItEnded::NotOver)
 }
 
 /// Makes a FIFO at `path` and opens it for reading without waiting for a writer.
