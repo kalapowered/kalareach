@@ -478,8 +478,9 @@ fn no_planted_pager_runs_when_the_profile_gives_git_a_terminal() {
 /// terminal's end where it found nothing to read before the run. The shell and the `sleep` both
 /// hold the write end of a FIFO, which reads its end only when neither is left.
 ///
-/// Each program ends within thirty seconds of its own accord, so that a helper that did not end
-/// them leaves nothing running for long, and the case fails by its own assertion.
+/// Each program ends within thirty seconds of its own accord, and the case waits forty-five for a
+/// run, so that a helper with no limit fails the case by its own assertion and leaves nothing
+/// running for long.
 #[cfg(unix)]
 #[test]
 fn a_terminal_run_that_outlives_its_limit_ends_its_group_and_fails() {
@@ -491,14 +492,35 @@ fn a_terminal_run_that_outlives_its_limit_ends_its_group_and_fails() {
         run: Duration::from_secs(3),
         hand_back: Duration::from_secs(3),
     };
-    let environment = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
+    let patience = Duration::from_secs(45);
     // The shell holds the write end of the FIFO as its own descriptor 3 before it prints, and the
     // `sleep` it starts inherits it, so `started` is printed only after both hold it.
     let holder = "exec 3>\"$1\"; sleep 30 & echo started";
-    let arguments = |script: &str, fifo: &Path| -> Vec<OsString> {
-        vec!["-c".into(), script.into(), "sh".into(), fifo.into()]
+    // The words of the panic that running the shell on `master` with `script` must end with.
+    let panic_of = |master: rustix::fd::OwnedFd, script: String, fifo: &Path| -> String {
+        let arguments: Vec<OsString> = vec!["-c".into(), script.into(), "sh".into(), fifo.into()];
+        let environment = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
+        let directory = directory.path().to_path_buf();
+        let ended = support::how_it_ended(patience, move || {
+            support::run_on_a_terminal_within(
+                master,
+                limits,
+                Path::new("/bin/sh"),
+                &directory,
+                &arguments,
+                &environment,
+            )
+        });
+        match ended {
+            support::HowItEnded::Panicked(said) => said,
+            support::HowItEnded::Returned => {
+                panic!("a run that outlived its limit returned and did not fail")
+            }
+            support::HowItEnded::NotOver => {
+                panic!("a run that outlived its limit was still going after {patience:?}")
+            }
+        }
     };
-    let shell = Path::new("/bin/sh");
 
     // The first run: the shell is still waiting when the limit on its run is reached.
     let alive = directory.path().join("alive");
@@ -509,17 +531,7 @@ fn a_terminal_run_that_outlives_its_limit_ends_its_group_and_fails() {
         !support::master_is_closed(&slave),
         "the master end is open before the run, so a held copy of the other end finds nothing to read"
     );
-    let said = support::the_panic_of(|| {
-        support::run_on_a_terminal_within(
-            master,
-            limits,
-            shell,
-            directory.path(),
-            &arguments(&format!("{holder}; wait"), &alive),
-            &environment,
-        )
-    })
-    .expect("a shell that outlived its limit made the run panic and not return");
+    let said = panic_of(master, format!("{holder}; wait"), &alive);
     assert!(
         said.contains("did not end within 3s"),
         "the panic names the limit that was reached: {said}"
@@ -540,17 +552,7 @@ fn a_terminal_run_that_outlives_its_limit_ends_its_group_and_fails() {
     // The second run: the shell has ended, and the program it started holds the terminal.
     let gone = directory.path().join("gone");
     let gone_reader = support::fifo_for_reading(&gone);
-    let said = support::the_panic_of(|| {
-        support::run_on_a_terminal_within(
-            support::open_terminal_master(),
-            limits,
-            shell,
-            directory.path(),
-            &arguments(holder, &gone),
-            &environment,
-        )
-    })
-    .expect("a terminal held open after the shell ended made the run panic and not return");
+    let said = panic_of(support::open_terminal_master(), holder.to_owned(), &gone);
     assert!(
         said.contains("still open 3s later"),
         "the panic names the limit that was reached: {said}"
