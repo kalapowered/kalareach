@@ -7704,6 +7704,14 @@ mod tests {
             !refused_in("src/planted.rs", source).is_empty(),
             "a statement after a string that holds a comment opener is read"
         );
+        // The closer in another string further on does not close it: a comment is stripped only
+        // inside the text of one statement, never across the source.
+        let closed_later = "fn made() { let open = \"/*\"; db.execute(\"DELETE FROM host_events\"); \
+                            let close = \"*/\"; }\n";
+        assert!(
+            !refused_in("src/planted.rs", closed_later).is_empty(),
+            "a statement between a string that holds an opener and one that holds a closer is read"
+        );
         // The control: a comment that is closed hides what stands inside it and nothing more.
         let closed = "fn made() { db.execute(\"SELECT 1 /* DELETE FROM host_events */\"); }\n";
         assert!(
