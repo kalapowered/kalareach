@@ -1,0 +1,413 @@
+# Runs the programs that the macOS legs of core-ci have not shown cases of on this platform, and nothing
+# else. A push to a `proof/**` branch starts only the `macos` job below. Its set-up steps are copied line
+# for line from core-ci's `macos` job and the shell packages job, with the same `env` blocks, so that the
+# runner, the toolchain, the cache entry and the launchd setting are the gate's. Each program runs in a
+# step of its own that prints its result lines and fails when a named case has none.
+name: proof-macos-programs
+
+on:
+  push:
+    branches: ["proof/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-macos-programs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The plugin runtime's tests run real components. A run that has not built them would skip those
+  # cases with a printed reason, which is right on a developer's machine and wrong here: the build
+  # step below is part of this job, so an absent component is a failure.
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  # Section 27 puts every test artefact in one platform-resolved directory and asks for a release
+  # run's evidence to be retained. Each performance measurement writes its host, its figure and its
+  # verdict here before it asserts anything, so a run the target failed on keeps the number.
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  # The deployment the checkpoint step reports on. It is an address and not a credential, so it is
+  # named here in the open rather than kept as a secret: the legs sign with keys they make for the
+  # run and spend nothing, so an address is the whole of what that step needs. They take back what
+  # they published, but not what each key's principal made in the service's directory: mailboxes,
+  # ledgers, sync collections and authority feeds stay, with their billing rows, and nothing
+  # removes them. So the legs run only at a push to main and at a manual run that sets
+  # `deployment_legs`. It is deliberately not KR_DEPLOYED_ORIGIN, which would turn the offline
+  # legs in every other job's test run into calls on this deployment as well.
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  # This workspace's test build is large: a debug build of every crate's test targets, and for the
+  # timed measurements an optimised one, in one directory. Debug information is the greater part of
+  # that and nothing a job here reads - a panic still names its file and its line - so the
+  # profiles the jobs build in carry none. It is set for every job rather than for some, because
+  # the settings are part of what a built crate is: jobs that differ in them cannot use one
+  # another's build output, and the caches below are made of it.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # No job has a reason to keep incremental artefacts between steps, and the cache would hold them.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  macos:
+    name: macos-proof
+    runs-on: macos-15
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-proof
+            part: tests-2
+            cache: macos-tests-2
+            fallback: macos
+    env:
+      KR_ALLOW_ACCOUNT_LAUNCHD: "1"
+    steps:
+
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # The runner image carries a simulator runtime for each Xcode platform and release, 113 GB of
+      # disk images. This job runs the workspace's tests, demonstrations and measurements on the
+      # host: none of them builds with xcodebuild or starts a simulator, so none of the runtimes is
+      # used and all of them are removed. The workspace's tests take more than 40 GB of the disk at
+      # their peak, and the image leaves 42 GB free; with the runtimes gone it leaves about 140 GB.
+      # Freeing the disk is best effort and the job goes on if it fails, with the free space of
+      # the reports around it to show what was left.
+      - name: Free the disk the build needs
+        continue-on-error: true
+        timeout-minutes: 8
+        run: bash scripts/free-simulator-runtimes.sh
+
+      # What this runner is, printed before anything asserts on it, so a pass or a failure below
+      # names the system, the login session, the keychain and the disk it happened on. The two
+      # scripts start four build jobs unless told otherwise, and this runner has fewer processors
+      # and less memory than that assumes, so every build here is given one job per processor.
+      - name: What this runner is
+        timeout-minutes: 2
+        run: |
+          sw_vers
+          uname -srm
+          echo "processors: $(sysctl -n hw.logicalcpu) logical, $(sysctl -n machdep.cpu.brand_string)"
+          echo "memory: $(( $(sysctl -n hw.memsize) / 1073741824 )) GiB"
+          echo "account: $(id -un), uid $(id -u); launchd session: $(launchctl managername)"
+          security show-keychain-info "$HOME/Library/Keychains/login.keychain-db" 2>&1 || true
+          df -h /System/Volumes/Data
+          echo "CARGO_BUILD_JOBS=$(sysctl -n hw.logicalcpu)" >> "$GITHUB_ENV"
+
+      # The host runs the first Git on PATH, and on this runner that is Homebrew's. These steps run
+      # Apple's own Git instead, the newest of those in the Xcodes this runner has: the Git of a Mac
+      # with Xcode. It goes first on PATH as a two-line script that runs it by its own path, so the
+      # Git that runs finds its helper directory and templates where Xcode put them, and the host,
+      # which asks the copy of Git in that helper directory whether it is the same program, runs
+      # that copy itself.
+      - name: Put Apple's Git first
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          newest=""
+          newest_version=""
+          for developer in /Applications/Xcode_*.app/Contents/Developer; do
+            application="${developer%/Contents/Developer}"
+            # The image gives each Xcode more than one name; the others are links to the same one.
+            if [ -L "$application" ] || [ ! -x "$developer/usr/bin/git" ]; then
+              continue
+            fi
+            version="$("$developer/usr/bin/git" --version | awk '{ print $3 }')"
+            later="$(printf '%s\n%s\n' "${newest_version:-0}" "$version" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+            if [ -z "$newest" ] || { [ "$later" = "$version" ] && [ "$version" != "$newest_version" ]; }; then
+              newest="$developer/usr/bin/git"
+              newest_version="$version"
+            fi
+          done
+          if [ -z "$newest" ]; then
+            echo "no Xcode on this runner has a Git in it" >&2
+            exit 1
+          fi
+          directory="$RUNNER_TEMP/apple-git"
+          mkdir -p "$directory"
+          printf '%s\n' '#!/bin/sh' "exec \"$newest\" \"\$@\"" > "$directory/git"
+          chmod +x "$directory/git"
+          echo "$directory" >> "$GITHUB_PATH"
+          cat "$directory/git"
+          "$directory/git" --version
+          "$directory/git" --exec-path
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      # The plugin runtime's test components, which KR_REQUIRE_PLUGIN_FIXTURES makes a failure to
+      # leave out rather than a skip. `kr-cli`'s retained_surface suite, which the test step runs, also
+      # builds its fixture trees for x86_64-pc-windows-gnu, and a cross check needs the standard library
+      # of its target.
+      - name: Install the component target
+        timeout-minutes: 5
+        run: rustup target add wasm32-wasip2 x86_64-pc-windows-gnu
+
+      # The worker's pseudo-terminal suite starts each shell section 3 names as a session's root
+      # shell. The runner has Bash and Zsh; Fish is installed here, and the test step names all
+      # three as required, so a shell that is missing fails rather than being skipped. The worker's
+      # terminfo suite also runs tmux inside a managed session, and the runner image lists none, so
+      # tmux is installed in the same step, and the Test step below requires it.
+      - name: Install the shells the worker's suite drives
+        timeout-minutes: 5
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install fish tmux
+          for shell in bash zsh fish; do
+            echo "$shell: $(command -v "$shell")"
+          done
+          fish --version
+          tmux -V
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        timeout-minutes: 10
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: ${{ matrix.cache }}
+          # Only a run on main saves a cache. Main has saved `macos-tests-1` and `macos-tests-2`
+          # since the workspace's tests ran in two legs, and a run on another ref restores the
+          # newest of them; `macos-tests-3` is new, so until main's first run after the split saves
+          # it, `tests-3`, 28 of whose 33 packages come from `tests-2`, starts from
+          # `macos-tests-2`. The one job that the two legs replaced saved its debug build output as
+          # `macos`, of the same settings, and `tests-1` and `tests-2` start from that one when
+          # they find no entry of their own. A run on main restores an entry of the same week only,
+          # so the first run of a week starts every leg from nothing. Remove this line, the
+          # `fallback` keys and the input in the action, once main has saved all three entries.
+          fallback-name: ${{ matrix.fallback }}
+
+      # The narrower reading in `kr-cli`'s retained_surface suite (`tests-2`) and the release
+      # crate's check of the companion bundle workflow (`tests-3`) resolve packages offline for
+      # every target, and this job builds for macOS alone, which downloads no crate of another
+      # target, so the registry is filled for every target. A leg that starts with no cache entry
+      # has none of them there. Every test leg runs the step, so that a package that moves from one
+      # test leg to another keeps its registry.
+      - name: Fetch the crates of every target
+        if: ${{ startsWith(matrix.part, 'tests') }}
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      - name: Build the test components
+        timeout-minutes: 10
+        run: bash scripts/build-plugin-fixtures.sh
+
+      # A graphical login domain in which this account can bootstrap and start a job, in the
+      # background domain as well, done here the way the host starts a worker for a desktop-bound
+      # and for a headless session: a definition that starts nothing when it is loaded, bootstrapped
+      # into the domain, started once and then booted out. Several suites below take a different
+      # branch on a host without that domain (a supervisor that is not launchd, or a case with
+      # nothing to observe that returns early), so the job shows the domain works before them.
+      - name: This account can start per-user launchd jobs
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          uid="$(id -u)"
+          if ! launchctl print "gui/$uid" > /dev/null; then
+            echo "gui/$uid: this account has no graphical login domain" >&2
+            exit 1
+          fi
+          echo "gui/$uid: this account has a graphical login domain"
+          definitions="$(mktemp -d)"
+          loaded=""
+          take_them_away() {
+            for target in $loaded; do
+              launchctl bootout "$target" 2>/dev/null || true
+            done
+            rm -rf -- "${definitions:?}"
+          }
+          trap take_them_away EXIT
+          start() {
+            domain="$1" session="$2"
+            label="kr-launchd-check-$session-$$"
+            definition="$definitions/$label.plist"
+            printf '%s\n' \
+              '<?xml version="1.0" encoding="UTF-8"?>' \
+              '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+              '<plist version="1.0"><dict>' \
+              "<key>Label</key><string>$label</string>" \
+              '<key>ProgramArguments</key><array><string>/bin/sleep</string><string>120</string></array>' \
+              '<key>RunAtLoad</key><false/><key>KeepAlive</key><false/>' \
+              '<key>ProcessType</key><string>Interactive</string>' \
+              "<key>LimitLoadToSessionType</key><string>$session</string>" \
+              '</dict></plist>' > "$definition"
+            launchctl bootstrap "$domain" "$definition"
+            loaded="$loaded $domain/$label"
+            spawned="$(launchctl kickstart -p "$domain/$label")"
+            pid="$(printf '%s\n' "$spawned" | { grep -Eo '[0-9]+' || true; } | tail -n 1)"
+            if [ -z "$pid" ] || ! ps -p "$pid" -o pid=,command=; then
+              echo "$domain: the $session job reported no running process: $spawned" >&2
+              exit 1
+            fi
+            launchctl bootout "$domain/$label"
+            echo "$domain: a $session job was bootstrapped, started as process $pid and booted out"
+          }
+          start "gui/$uid" Aqua
+          start "user/$uid" Background
+
+      # What the shells need to configure and build from their own release tarballs: the fish package
+      # is a Rust shell built through CMake, whose build turns the message catalogues with gettext.
+      - name: Install the shells' build dependencies
+        timeout-minutes: 10
+        run: |
+          command -v cmake >/dev/null 2>&1 || brew install cmake
+          if ! command -v msgfmt >/dev/null 2>&1; then
+            brew install gettext
+            echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
+          fi
+
+      # What the shells are built from is pinned: the upstream sources are placed by digest, and the
+      # fish package then builds offline, with proxy variables that point at a port nothing listens
+      # on so that a client which obeys them and still tries a server fails here at once.
+      - name: Place the upstream sources
+        timeout-minutes: 10
+        run: |
+          echo "KR_SHELL_PREFIX=$RUNNER_TEMP/shells" >> "$GITHUB_ENV"
+          KR_SHELL_PREFIX="$RUNNER_TEMP/shells" bash scripts/place-shell-sources.sh --all
+
+      # The managed zsh package, built from the placed sources into the prefix that the step above set, which
+      # the gateway program's host resolves its sessions' shell from.
+      - name: Build the managed zsh package
+        timeout-minutes: 30
+        run: bash scripts/build-shells.sh --zsh --no-upstream-tests
+
+      # The programs that the programs below start: the union of what the three test legs build, as their own steps name them,
+      # and `kr`, which the gateway program starts and which a leg gets from the package kr-cli.
+      - name: Build the programs the proof's suites start
+        timeout-minutes: 40
+        run: >-
+          cargo build --locked --workspace --exclude kr-sync-integration --examples
+          --bin kr-worker
+          --bin kr-plugin-host
+          --bin codex-stand-in
+          --bin codex-stand-in-newer
+          --bin kr-hook
+          --bin kr-controller
+          --bin kr-controller-held
+          --bin kr-stub-inference
+          --bin kr-manager-stand-in
+          --bin kr-describe-inference
+          --bin kr
+
+      # the cases of the launch probe's cleanup: the process group is ended and collected, and the probe's start identity is read
+      - name: kr-worker launch_probe
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        env:
+          KR_REQUIRE_MULTIPLEXERS: "1"
+        run: |
+          set +e
+          log="$RUNNER_TEMP/kr-worker-launch_probe.log"
+          cargo test --locked -p kr-worker --test launch_probe --no-fail-fast 2>&1 | tee "$log"
+          status="${PIPESTATUS[0]}"
+          echo "== the result lines of kr-worker launch_probe"
+          grep -E "^test result: " "$log" || status=1
+          need() { grep -F -e "test $1 ... " -e "::$1 ... " "$log" || { echo "no result line for the case $1"; status=1; }; }
+          need kr_req_07_64_an_answer_is_returned_while_the_process_is_still_running
+          need kr_req_07_64_a_cleanup_that_outlasts_the_bound_keeps_what_the_call_kept_until_it_ends
+          need kr_req_07_64_the_call_that_waits_for_the_cleanup_still_waits_and_counts_its_time
+          need kr_req_07_64_a_call_that_starts_no_thread_says_that_no_process_was_made
+          need kr_req_07_64_a_job_that_keeps_a_process_is_told_apart_from_an_empty_one_and_an_unreadable_one
+          exit "$status"
+
+      # the sweep of a run's directory by file locks, and the worker an earlier run left behind (the shared test support's new sweep)
+      - name: kr-cli closed_session
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        env:
+          KR_REQUIRE_MULTIPLEXERS: "1"
+        run: |
+          set +e
+          log="$RUNNER_TEMP/kr-cli-closed_session.log"
+          cargo test --locked -p kr-cli --test closed_session --no-fail-fast 2>&1 | tee "$log"
+          status="${PIPESTATUS[0]}"
+          echo "== the result lines of kr-cli closed_session"
+          grep -E "^test result: " "$log" || status=1
+          need() { grep -F -e "test $1 ... " -e "::$1 ... " "$log" || { echo "no result line for the case $1"; status=1; }; }
+          need a_worker_an_earlier_run_left_is_ended_when_its_directory_is_swept
+          need the_directory_of_a_run_that_is_going_is_left_alone_whatever_number_its_name_carries
+          need a_directory_the_sweep_cannot_judge_is_left_alone
+          need a_link_named_as_a_runs_directory_is_left_alone_with_what_it_points_at
+          need a_run_does_not_take_a_directory_that_is_already_there
+          need the_directory_of_this_run_is_held_for_as_long_as_the_run_goes
+          exit "$status"
+
+      # the setup command's questions on a real terminal: an interrupt, and a line typed before the question
+      - name: kr-cli backup_setup
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        env:
+          KR_REQUIRE_MULTIPLEXERS: "1"
+        run: |
+          set +e
+          log="$RUNNER_TEMP/kr-cli-backup_setup.log"
+          cargo test --locked -p kr-cli --test backup_setup --no-fail-fast 2>&1 | tee "$log"
+          status="${PIPESTATUS[0]}"
+          echo "== the result lines of kr-cli backup_setup"
+          grep -E "^test result: " "$log" || status=1
+          need() { grep -F -e "test $1 ... " -e "::$1 ... " "$log" || { echo "no result line for the case $1"; status=1; }; }
+          need an_interrupt_at_each_question_leaves_the_next_line_to_the_shell
+          need a_line_typed_before_the_question_is_shown_does_not_answer_it
+          need the_identifier_the_observer_said_is_found_after_the_test_programs_own_text
+          exit "$status"
+
+      # the mouse reader's follow-ups, a program the train changes
+      - name: kr-cli mouse_worker
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        env:
+          KR_REQUIRE_MULTIPLEXERS: "1"
+        run: |
+          set +e
+          log="$RUNNER_TEMP/kr-cli-mouse_worker.log"
+          cargo test --locked -p kr-cli --test mouse_worker --no-fail-fast 2>&1 | tee "$log"
+          status="${PIPESTATUS[0]}"
+          echo "== the result lines of kr-cli mouse_worker"
+          grep -E "^test result: " "$log" || status=1
+          exit "$status"
+
+      # a session's closure ends the backend's server and what it started: the macOS sentence of the claim
+      - name: kr-hook gateway_launch
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        env:
+          KR_REQUIRE_MULTIPLEXERS: "1"
+        run: |
+          set +e
+          log="$RUNNER_TEMP/kr-hook-gateway_launch.log"
+          cargo test --locked -p kr-hook --test gateway_launch --no-fail-fast 2>&1 | tee "$log"
+          status="${PIPESTATUS[0]}"
+          echo "== the result lines of kr-hook gateway_launch"
+          grep -E "^test result: " "$log" || status=1
+          need() { grep -F -e "test $1 ... " -e "::$1 ... " "$log" || { echo "no result line for the case $1"; status=1; }; }
+          need kr_req_07_60_a_close_ends_the_server_and_what_it_started_after_the_acceptance
+          exit "$status"
+
+      # a program in the worker's terminal outlives the last detach and ends at the typed interrupt, in the managed zsh package
+      - name: kr-e2e-m1b gateway
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        env:
+          KR_REQUIRE_MULTIPLEXERS: "1"
+          KR_REQUIRE_SHELL_PACKAGES: "1"
+        run: |
+          set +e
+          log="$RUNNER_TEMP/kr-e2e-m1b-gateway.log"
+          cargo test --locked -p kr-e2e-m1b --test gateway --no-fail-fast -- --nocapture --test-threads=1 2>&1 | tee "$log"
+          status="${PIPESTATUS[0]}"
+          echo "== the result lines of kr-e2e-m1b gateway"
+          grep -E "^test result: " "$log" || status=1
+          need() { grep -F -e "test $1 ... " -e "::$1 ... " "$log" || { echo "no result line for the case $1"; status=1; }; }
+          need kr_req_07_67_a_program_in_the_workers_terminal_outlives_the_last_detach_and_ends_at_the_typed_interrupt
+          if grep -E 'skipped: the .* leg did not run' "$log"; then
+            echo "a case of the gateway program stood down"; status=1
+          fi
+          exit "$status"
