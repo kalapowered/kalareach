@@ -38,7 +38,9 @@ use support::{
 /// the index), and the post-index-change hook in a status that writes the index. Not shown here:
 /// the driver's clean and smudge filters, which its process filter takes the place of. The refresh
 /// is a names-only diff asked not to run an external diff program or a text conversion, and the
-/// child has no terminal to page to, so what those three do under the profile is shown by
+/// child has no terminal to page to, so what the profile does about an external diff program, a
+/// driver's own program and a text conversion that a repository plants, and about the pagers that
+/// it plants for a diff and a status, is shown by
 /// `no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_produces` and
 /// `no_planted_pager_runs_when_the_profile_gives_git_a_terminal`.
 #[test]
@@ -324,34 +326,42 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
     );
 }
 
-/// KR-REQ-14.23 and KR-ACC-030, the part about a pager: with a pager planted as `core.pager`, as
-/// `pager.diff` and as `pager.status`, and a terminal as Git's standard output, the profile's own
-/// argument vector and environment start none of them for a patch or a status, and installed Git on
-/// a terminal starts each.
+/// KR-REQ-14.23 and KR-ACC-030, the part about a pager: with a pager planted as `core.pager` and
+/// reached through `pager.diff` and `pager.status`, and then planted as `pager.diff` and
+/// `pager.status` of their own, and a terminal as Git's standard output, the profile's own argument
+/// vector and environment start none of them for a patch or a status, and installed Git on a
+/// terminal starts each.
 ///
 /// Git starts a pager only when its standard output is a terminal, and the host gives it pipes, so
 /// none of the other cases can show a pager disabled. This one runs the real Git with the profile's
 /// arguments and environment and a pseudo-terminal for its standard output, which is the one
 /// condition under which a planted pager would start, and requires that Git wrote to that terminal.
+///
+/// A pager that `pager.<command>` names takes the place of `core.pager` for that command, so the
+/// pagers are planted in two phases. In the first, `pager.diff` and `pager.status` are true, which
+/// turns paging on for the command and leaves the program to `core.pager`: that is how the
+/// `core.pager` the repository plants is reached by the two commands. In the second, the two keys
+/// name the marker program themselves. In each phase installed Git runs the same subcommands on a
+/// terminal with the same settings and must leave the sentinel of the pager the phase armed; in the
+/// second phase it is also given `GIT_PAGER` on its own command, which takes the place of
+/// `pager.diff`. The profile's environment is built from nothing, so this case cannot hand the
+/// profile that variable.
+///
 /// The profile bars a pager three ways: `--no-pager`, `GIT_PAGER=cat` and `core.pager=cat`. Either
-/// of the first two stops every pager planted here, and the third stops only `core.pager`, because a
-/// pager that `pager.<command>` names takes the place of it, so the case holds the three together
-/// and does not show each alone. `GIT_PAGER` cannot be planted into the profile's environment,
-/// which is built from nothing, so the control sets it on the plain Git's own command.
+/// of the first two stops every pager planted here, and the third stops only what `core.pager`
+/// names, so the case holds the three together and does not show each alone.
 #[cfg(unix)]
 #[test]
 fn no_planted_pager_runs_when_the_profile_gives_git_a_terminal() {
     let fixture = Fixture::create();
-    // The fixture plants `core.pager`. A pager that a command's own key names takes the place of
-    // it for that command, so the two commands below are planted as well.
+    // The fixture plants `core.pager`. A pager that a command's own key names takes the place of it
+    // for that command, so the two commands below are planted in two phases, each with its own
+    // pagers: first as the booleans that leave the program to `core.pager`, then as pagers of
+    // their own.
     let planted = planted_repository(fixture.work(), "terminal", false);
-    for (key, name) in [
-        ("pager.diff", "pager-diff"),
-        ("pager.status", "pager-status"),
-    ] {
-        let value = format!("{} {name}", planted.marker.display());
-        git_raw(&planted.path, ["config", "--local", key, value.as_str()]);
-    }
+    let set = |key: &str, value: &str| {
+        git_raw(&planted.path, ["config", "--local", key, value]);
+    };
     write(&planted.path, "README.md", "changed after the commit\n");
     let profile = fixture.service().profile();
     let audit = ConfigurationAudit::take(profile, &planted.path, None, None, None)
@@ -360,32 +370,36 @@ fn no_planted_pager_runs_when_the_profile_gives_git_a_terminal() {
     std::fs::create_dir_all(&temporary).expect("the invocation's temporary directory");
 
     // A patch told to skip the programs the profile blanks, so that it prints one, and a status.
-    let asked: [&[&str]; 2] = [&["diff", "--no-ext-diff", "--no-textconv"], &["status"]];
-    for subcommand in asked {
-        let arguments: Vec<&OsStr> = subcommand.iter().map(OsStr::new).collect();
-        let request =
-            GitRequest::read(&planted.path, &arguments).with_drivers(audit.drivers.clone());
-        let run = profile_command(profile, &request, &temporary).on_a_terminal(&planted.path);
+    let patch = ["diff", "--no-ext-diff", "--no-textconv"];
+    let status = ["status"];
+    // What the profile's own commands start on a terminal, in the phase the settings are in.
+    let profile_runs = |phase: &str| {
+        empty_the_sentinels(&planted.sentinels);
+        for subcommand in [&patch[..], &status[..]] {
+            let arguments: Vec<&OsStr> = subcommand.iter().map(OsStr::new).collect();
+            let request =
+                GitRequest::read(&planted.path, &arguments).with_drivers(audit.drivers.clone());
+            let run = profile_command(profile, &request, &temporary).on_a_terminal(&planted.path);
+            assert_eq!(
+                run.status,
+                Some(0),
+                "`git {subcommand:?}` ran on a terminal, {phase}: {}",
+                run.stderr
+            );
+            assert!(
+                run.terminal.contains("README.md"),
+                "`git {subcommand:?}` wrote to the terminal, which is the condition that starts a \
+                 pager, {phase}: {:?}",
+                run.terminal
+            );
+        }
         assert_eq!(
-            run.status,
-            Some(0),
-            "`git {subcommand:?}` ran on a terminal: {}",
-            run.stderr
+            planted.escaped(),
+            Vec::<String>::new(),
+            "no planted pager ran when the profile gave Git a terminal, {phase}"
         );
-        assert!(
-            run.terminal.contains("README.md"),
-            "`git {subcommand:?}` wrote to the terminal, which is the condition that starts a \
-             pager: {:?}",
-            run.terminal
-        );
-    }
-    assert_eq!(
-        planted.escaped(),
-        Vec::<String>::new(),
-        "no planted pager ran when the profile gave Git a terminal"
-    );
-
-    // The control: installed Git on a terminal, over the same repository.
+    };
+    // The control: installed Git on a terminal, over the same repository and with the same settings.
     let on_installed_git = |arguments: &[&str], environment: &[(&str, &OsStr)]| -> Vec<String> {
         empty_the_sentinels(&planted.sentinels);
         let run = support::plain_git_on_a_terminal(&planted.path, arguments, environment);
@@ -396,27 +410,55 @@ fn no_planted_pager_runs_when_the_profile_gives_git_a_terminal() {
         );
         planted.escaped()
     };
-    let patch = ["diff", "--no-ext-diff", "--no-textconv"];
+
+    // The first phase: `pager.diff` and `pager.status` turn paging on and leave the program to
+    // `core.pager`.
+    let first = "in the first phase, with `pager.diff` and `pager.status` true and the planted \
+                 `core.pager`";
+    set("pager.diff", "true");
+    set("pager.status", "true");
+    profile_runs(first);
+    let left = on_installed_git(&patch, &[]);
+    assert!(
+        left.contains(&"pager".to_owned()),
+        "installed Git pages a diff through `core.pager` on a terminal, {first}: {left:?}"
+    );
+    let left = on_installed_git(&status, &[]);
+    assert!(
+        left.contains(&"pager".to_owned()),
+        "installed Git pages a status through `core.pager` on a terminal, {first}: {left:?}"
+    );
+
+    // The second phase: the two keys name the marker program themselves.
+    let second = "in the second phase, with `pager.diff` and `pager.status` planted as pagers of \
+                  their own";
+    for (key, name) in [
+        ("pager.diff", "pager-diff"),
+        ("pager.status", "pager-status"),
+    ] {
+        let value = format!("{} {name}", planted.marker.display());
+        set(key, value.as_str());
+    }
+    profile_runs(second);
     let left = on_installed_git(&patch, &[]);
     assert!(
         left.contains(&"pager-diff".to_owned()),
-        "installed Git pages a diff through `pager.diff` on a terminal: {left:?}"
+        "installed Git pages a diff through `pager.diff` on a terminal, {second}: {left:?}"
     );
-    let left = on_installed_git(&["status"], &[]);
+    let left = on_installed_git(&status, &[]);
     assert!(
         left.contains(&"pager-status".to_owned()),
-        "installed Git pages a status through `pager.status` on a terminal: {left:?}"
+        "installed Git pages a status through `pager.status` on a terminal, {second}: {left:?}"
     );
     let from_the_environment = OsString::from(format!("{} pager-env", planted.marker.display()));
     let left = on_installed_git(&patch, &[("GIT_PAGER", from_the_environment.as_os_str())]);
     assert!(
         left.contains(&"pager-env".to_owned()),
-        "installed Git pages through the `GIT_PAGER` its environment names: {left:?}"
+        "installed Git pages through the `GIT_PAGER` its environment names, {second}: {left:?}"
     );
-    let left = on_installed_git(&["log", "-1"], &[]);
     assert!(
-        left.contains(&"pager".to_owned()),
-        "installed Git pages a log through `core.pager` on a terminal: {left:?}"
+        !left.contains(&"pager-diff".to_owned()),
+        "`GIT_PAGER` takes the place of `pager.diff`, {second}: {left:?}"
     );
 }
 
