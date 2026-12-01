@@ -895,6 +895,20 @@ fn a_cancelled_test_under_a_suite_that_ended_for_another_reason_reads_failed() {
     let case = one(&report, PLANTED, &["outer", "inner", "test"]);
     assert_eq!(case.outcome, Outcome::Failed);
     assert!(text_of(case).contains("parent"), "{case:?}");
+    // A suite that passed settles the test cancelled in it the same way.
+    let passed = planted(&[
+        start("outer", 0, 3),
+        start("inner", 1, 4),
+        start("test", 2, 5),
+        fail("test", 2, 5, "cancelledByParent"),
+        pass_suite("inner", 1, 4),
+        fail_suite("outer", 0, 3, "hookFailed"),
+    ])
+    .expect("the report is read");
+    assert_eq!(
+        one(&passed, PLANTED, &["outer", "inner", "test"]).outcome,
+        Outcome::Failed
+    );
 }
 
 /// The event `event` as it stands in another file.
