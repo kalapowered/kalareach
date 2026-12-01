@@ -168,7 +168,8 @@ fn kr_req_12_14_no_published_address_has_a_network_form_and_the_socket_and_folde
         .expect("the record names the gateway socket");
     assert!(
         gateway.starts_with("unix:///"),
-        "the terminal's address is a URL of the unix scheme and has no host: {gateway}"
+        "the terminal's address is a URL of the unix scheme and has no host: {}",
+        shown(&up.credential, gateway)
     );
     let gateway_path = gateway.strip_prefix("unix://").expect("the scheme");
 
@@ -189,7 +190,11 @@ fn kr_req_12_14_no_published_address_has_a_network_form_and_the_socket_and_folde
         ("the gateway socket", gateway_path),
     ] {
         let path = Path::new(address);
-        assert!(path.is_absolute(), "{what} is an absolute path: {address}");
+        assert!(
+            path.is_absolute(),
+            "{what} is an absolute path: {}",
+            shown(&up.credential, address)
+        );
         assert_eq!(
             path.parent(),
             Some(directory.as_path()),
@@ -206,12 +211,14 @@ fn kr_req_12_14_no_published_address_has_a_network_form_and_the_socket_and_folde
         for network in ['@', '?', '#', ' '] {
             assert!(
                 !address.contains(network),
-                "{what} has no user, query, fragment or host part: {address}"
+                "{what} has no user, query, fragment or host part: {}",
+                shown(&up.credential, address)
             );
         }
         assert!(
             !address.contains("://"),
-            "{what} has no scheme of its own: {address}"
+            "{what} has no scheme of its own: {}",
+            shown(&up.credential, address)
         );
     }
 }
@@ -278,6 +285,7 @@ fn kr_req_12_14_no_registration_record_or_address_a_launch_publishes_carries_its
                 continue;
             };
             urls += 1;
+            let token = shown(&up.credential, token);
             assert_eq!(scheme, "unix", "{what}: {token}");
             assert!(
                 rest.starts_with('/'),
@@ -433,6 +441,87 @@ fn entry_label(credential: &LaunchCredential, index: usize, entry: &[u8]) -> Str
     }
 }
 
+/// `text` as a failure may print it. A text that holds the credential in one of its forms, or a run
+/// of 20 bytes of one, is not printed: what stands in its place is that it holds it, the form's
+/// name where a whole form is found, and the text's length in bytes. Any other text is printed
+/// whole. A message that prints a text that a case read goes through this, so that a text that
+/// holds the credential, and a control that fails at the same time, print the credential in no log.
+fn shown(credential: &LaunchCredential, text: &str) -> String {
+    let bytes = text.as_bytes();
+    if let Some(form) = credential.found_in(bytes) {
+        format!(
+            "(not printed, {} bytes: it holds the credential in its {form} form)",
+            bytes.len()
+        )
+    } else if credential.holds_part(bytes, PART) {
+        format!(
+            "(not printed, {} bytes: it holds a part of the credential)",
+            bytes.len()
+        )
+    } else {
+        text.to_owned()
+    }
+}
+
+/// KR-REQ-12.14: a text that a failed control prints is printed whole only where it holds no part
+/// of the credential, and otherwise as what it is.
+///
+/// What is read: `shown`, as the cases' messages use it, for each form of a credential planted in a
+/// text that is text (the raw bytes of a credential are not text, so that form is not among them),
+/// for 30 characters of the hexadecimal form planted in a text, and for a text that holds nothing of
+/// the credential. A text that holds a form gives a message that names the form and the text's
+/// length and holds no run of 20 bytes of the credential; a text that holds part of one gives a
+/// message that says so, with the same two properties; any other text is given back unchanged. The
+/// control is that a form is among those planted. The case starts no process.
+#[test]
+fn kr_req_12_14_a_failed_control_prints_no_text_that_holds_the_credential() {
+    const PLANTED: &str = "a9c29c465995faa0778d4f55a6d9d702571b7cee7ad18a4cec374e9ddca72dc4";
+    let credential = LaunchCredential::from_hexadecimal(PLANTED);
+    let mut forms = 0_usize;
+    for (form, planted) in credential.planted() {
+        let Ok(text) = String::from_utf8(planted) else {
+            continue;
+        };
+        forms += 1;
+        let message = shown(&credential, &text);
+        assert!(
+            message
+                == format!(
+                    "(not printed, {} bytes: it holds the credential in its {form} form)",
+                    text.len()
+                ),
+            "the message for a text that holds the {form} form is not the one expected"
+        );
+        assert!(
+            !credential.holds_part(message.as_bytes(), 20),
+            "the message for a text that holds the {form} form holds a run of the credential"
+        );
+    }
+    assert!(
+        forms >= 5,
+        "the control: the forms that are text were planted"
+    );
+    let part = format!("before {} after", &PLANTED[..30]);
+    let message = shown(&credential, &part);
+    assert!(
+        message
+            == format!(
+                "(not printed, {} bytes: it holds a part of the credential)",
+                part.len()
+            ),
+        "the message for a text that holds part of the credential is not the one expected"
+    );
+    assert!(
+        !credential.holds_part(message.as_bytes(), 20),
+        "the message for a text that holds part of the credential holds a run of it"
+    );
+    let clean = "unix:///a/folder/gw.sock --remote";
+    assert!(
+        shown(&credential, clean) == clean,
+        "a text with nothing of the credential is printed whole"
+    );
+}
+
 /// KR-REQ-12.14: a failure that names an environment entry holding the credential names it by its
 /// index, and by its name only where the name is an identifier of at most 40 bytes that holds no
 /// part of the credential, so that the message never holds 20 consecutive characters of it.
@@ -557,14 +646,16 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_the_terminal_the_server_or_w
     let gateway = format!("unix://{}", up.directory().join("gw.sock").display());
     assert!(
         terminal.contains("--remote") && terminal.contains(&gateway),
-        "the reading is of the terminal, which is given the gateway's address: {terminal:?}"
+        "the reading is of the terminal, which is given the gateway's address: {:?}",
+        shown(&up.credential, &terminal)
     );
     let servers = up.shell.servers();
     assert_eq!(servers.len(), 1, "{servers:?}");
     let server = arguments_of(&servers[0]);
     assert!(
         server.contains("app-server"),
-        "the reading is of the server: {server:?}"
+        "the reading is of the server: {:?}",
+        shown(&up.credential, &server)
     );
     let mut read = vec![("the terminal", terminal), ("the server", server)];
     let started = up.shell.started_by_servers();
@@ -786,8 +877,8 @@ fn kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_launch() {
     let instance = began[0].instance.application_instance_id;
     assert!(
         !began[0].instance.ended_at.is_present(),
-        "the first announcement is of the instance running: {:?}",
-        began[0]
+        "the first announcement is of the instance running: {}",
+        shown(&up.credential, &format!("{:?}", began[0]))
     );
     let profile = up
         .shell
@@ -797,8 +888,8 @@ fn kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_launch() {
     let gateway = format!("unix://{}", up.directory().join("gw.sock").display());
     assert!(
         profile.arguments.contains(&gateway),
-        "the profile holds the arguments the program ran: {:?}",
-        profile.arguments
+        "the profile holds the arguments the program ran: {}",
+        shown(&up.credential, &format!("{:?}", profile.arguments))
     );
     let held: Vec<(&str, Vec<u8>)> = vec![
         (
