@@ -1321,9 +1321,18 @@ mod first_frame {
         })
     }
 
-    /// What the endpoint's own bridge accept answers for a connection that reached it and whose
-    /// peer wrote `bytes` and then waited: how long it took, in words, and what it said.
-    pub fn bridged(bytes: &str) -> String {
+    /// What the endpoint's own bridge accept did with a connection that reached it and whose peer
+    /// wrote `bytes` and then waited.
+    pub struct Bridged {
+        /// What it said, in words.
+        pub said: String,
+        /// Whether the peer's end of the connection read end of file at once after the answer: the
+        /// accept closed the connection, and did not keep it open.
+        pub closed: bool,
+    }
+
+    /// Offers the endpoint's bridge accept a connection whose peer wrote `bytes` and then waited.
+    pub fn bridged(bytes: &str) -> Bridged {
         let directory = Directory::make();
         super::run(async {
             let gateway = gateway(&directory);
@@ -1335,12 +1344,17 @@ mod first_frame {
                 .await
                 .expect("the frame is written");
             let answered = tokio::time::timeout(super::BOUND, gateway.accept_bridge()).await;
-            drop(launcher);
-            match answered {
+            let said = match answered {
                 Err(_) => "no answer".to_owned(),
                 Ok(Ok(_)) => "admitted".to_owned(),
                 Ok(Err(error)) => error.to_string(),
-            }
+            };
+            // A plain read of the std socket: it asks the kernel and not the reactor, which has
+            // not been polled since the answer. The end of file is there at once when the accept
+            // closed its end, and a read of a connection left open would block.
+            let mut launcher = launcher.into_std().expect("the launcher's socket");
+            let closed = matches!(std::io::Read::read(&mut launcher, &mut [0_u8; 1]), Ok(0));
+            Bridged { said, closed }
         })
     }
 }
@@ -1401,8 +1415,9 @@ fn kr_req_11_26_a_launchers_opening_keeps_the_wire_the_release_and_the_hello() {
     );
 }
 
-/// KR-REQ-11.26: the endpoint's bridge accept refuses a launcher's connection, and says why, where
-/// it would admit a bridge. It does not wait for more from a connection it has no use for.
+/// KR-REQ-11.26: the endpoint's bridge accept refuses a launcher's connection, says why, and closes
+/// the connection, where it would admit a bridge. It does not wait for more from a connection it
+/// has no use for, and does not keep it open.
 ///
 /// The same frame opens as a launcher first, and a frame with a byte after it is refused for that
 /// byte, so that an accept that refuses everything in the same words does not pass.
@@ -1413,12 +1428,18 @@ fn kr_req_11_26_the_bridge_accept_refuses_a_launchers_connection() {
         .expect("a launcher's first frame with nothing after it is accepted");
     let with_a_byte = first_frame::bridged(&format!("{}x", first_frame::FRAME));
     assert!(
-        !with_a_byte.contains("presents a launcher"),
-        "a frame with a byte after it was refused as a launcher's: {with_a_byte}"
+        !with_a_byte.said.contains("presents a launcher"),
+        "a frame with a byte after it was refused as a launcher's: {}",
+        with_a_byte.said
     );
-    let answer = first_frame::bridged(first_frame::FRAME);
+    let launcher = first_frame::bridged(first_frame::FRAME);
     assert!(
-        answer.contains("presents a launcher"),
-        "the bridge accept answered {answer:?} to a launcher's connection"
+        launcher.said.contains("presents a launcher"),
+        "the bridge accept answered {:?} to a launcher's connection",
+        launcher.said
+    );
+    assert!(
+        launcher.closed,
+        "the bridge accept left a launcher's connection open after it refused it"
     );
 }
