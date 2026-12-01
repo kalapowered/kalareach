@@ -2062,7 +2062,7 @@ fn required_names(text: &str) -> Vec<String> {
 }
 
 /// The `KR_REQUIRE_*` names that the sources of the crates, the tests and the applications hold and
-/// that no Linux job's Test step sets, each with the reason. The five that the undivided Test step
+/// that no Linux job's Test step sets, each with the reason. The seven that the undivided Test step
 /// set are derived in the case that reads this list, from the packages that read them; a source that
 /// names any other fails that case until the name stands here with its reason or a job sets it.
 const NOT_SET_BY_A_LINUX_TEST_STEP: [(&str, &str); 12] = [
@@ -2125,7 +2125,7 @@ fn leg_packages(job: &str, part: &str) -> Vec<String> {
     packages_after_p(&leg.packages)
 }
 
-/// Each job sets up what its packages read and no more. Variables: for each of the five
+/// Each job sets up what its packages read and no more. Variables: for each of the seven
 /// `KR_REQUIRE_*` variables that the undivided Test step set, every `.rs` file under `apps`,
 /// `crates` and `tests` (the folders that hold the workspace's members, less this suite's own file)
 /// that names it belongs to the package of the nearest manifest above it, that package is in one of
@@ -2169,6 +2169,8 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
         "KR_REQUIRE_SERVICE_MANAGER",
         "KR_REQUIRE_MULTIPLEXERS",
         "KR_REQUIRE_SEGMENTATION",
+        "KR_REQUIRE_SECOND_GROUP",
+        "KR_REQUIRE_CONTAINER_RUNTIME",
     ];
     let jobs = [
         ("the rust job", rust_packages(&workflow), rust_test.clone()),
@@ -2190,7 +2192,7 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
         rust_sources(&repository().join(folder), &mut sources);
     }
     sources.retain(|path| !path.ends_with("tests/conformance/tests/ci_evidence.rs"));
-    // Every name the sources hold is one of the five above, or on the list of names no Linux Test
+    // Every name the sources hold is one of the seven above, or on the list of names no Linux Test
     // step sets, and nothing on that list is set by a Linux Test step or is held by no source.
     let mut names: Vec<String> = sources
         .iter()
@@ -2204,7 +2206,7 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
                 || NOT_SET_BY_A_LINUX_TEST_STEP
                     .iter()
                     .any(|(listed, _)| listed == name),
-            "a source names {name}, which is not one of the five variables whose job is derived and is on no list of names that no Linux Test step sets: say which job sets it, or why none does"
+            "a source names {name}, which is not one of the seven variables whose job is derived and is on no list of names that no Linux Test step sets: say which job sets it, or why none does"
         );
     }
     for (listed, reason) in NOT_SET_BY_A_LINUX_TEST_STEP {
@@ -3182,7 +3184,9 @@ fn the_linux_runs_of_the_workspace_tests_require_a_user_service_manager() {
 /// containers, stand down, and pass, on a machine that lacks what they need. The Linux runs that
 /// report on the workspace's tests set `KR_REQUIRE_SECOND_GROUP` and `KR_REQUIRE_CONTAINER_RUNTIME`,
 /// which turn that standing down into a failure: the hosted Linux runner has both, so a runner that
-/// loses one does not report those cases as passed without having run them.
+/// loses one does not report those cases as passed without having run them. The landing workflow's
+/// `rust` job reads both, through `kr-ipc`, so its Test step sets both; the case that derives each
+/// job's variables from the packages that read them holds the two legs.
 #[test]
 fn the_linux_runs_of_the_workspace_tests_require_a_second_group_and_a_container_runtime() {
     let variables = [
@@ -3191,7 +3195,7 @@ fn the_linux_runs_of_the_workspace_tests_require_a_second_group_and_a_container_
     ];
     let landing = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
         .expect("the landing workflow");
-    let tests = steps_running(&job(&landing, "rust"), "cargo test --locked --workspace");
+    let tests = steps_called(&job(&landing, "rust"), "Test");
     let report = fs::read_to_string(repository().join(".github/workflows/conformance.yml"))
         .expect("the conformance workflow");
     let report_environment = job_environment(&job(&report, "linux"));
@@ -3200,8 +3204,7 @@ fn the_linux_runs_of_the_workspace_tests_require_a_second_group_and_a_container_
             tests
                 .iter()
                 .all(|step| step.lines().any(|line| line.trim() == variable)),
-            "the step of the landing workflow's rust job that runs the workspace's tests does not \
-             set {variable}"
+            "the Test step of the landing workflow's rust job does not set {variable}"
         );
         assert!(
             report_environment.iter().any(|line| line == variable),
