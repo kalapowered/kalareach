@@ -1312,6 +1312,29 @@ mod first_frame {
             opening
         })
     }
+
+    /// What the endpoint's own bridge accept answers for a connection that reached it and whose
+    /// peer wrote `bytes` and then waited: how long it took, in words, and what it said.
+    pub fn bridged(bytes: &str) -> String {
+        let directory = Directory::make();
+        super::run(async {
+            let gateway = gateway(&directory);
+            let mut launcher = tokio::net::UnixStream::connect(gateway.address().for_diagnostics())
+                .await
+                .expect("the launcher connects to the endpoint");
+            launcher
+                .write_all(bytes.as_bytes())
+                .await
+                .expect("the frame is written");
+            let answered = tokio::time::timeout(super::BOUND, gateway.accept_bridge()).await;
+            drop(launcher);
+            match answered {
+                Err(_) => "no answer".to_owned(),
+                Ok(Ok(_)) => "admitted".to_owned(),
+                Ok(Err(error)) => error.to_string(),
+            }
+        })
+    }
 }
 
 /// KR-REQ-11.26: a launcher's first frame with nothing after it is read and not taken for a
@@ -1339,5 +1362,27 @@ fn kr_req_11_26_a_launchers_first_frame_with_a_byte_after_it_is_refused() {
     assert!(
         first_frame::opened(&with_a_byte).is_err(),
         "a launcher's first frame with a byte after it was accepted"
+    );
+}
+
+/// KR-REQ-11.26: the endpoint's bridge accept refuses a launcher's connection, and says why, where
+/// it would admit a bridge. It does not wait for more from a connection it has no use for.
+///
+/// The same frame opens as a launcher first, and a frame with a byte after it is refused for that
+/// byte, so that an accept that refuses everything in the same words does not pass.
+#[test]
+fn kr_req_11_26_the_bridge_accept_refuses_a_launchers_connection() {
+    let _turn = turn();
+    first_frame::opened(first_frame::FRAME)
+        .expect("a launcher's first frame with nothing after it is accepted");
+    let with_a_byte = first_frame::bridged(&format!("{}x", first_frame::FRAME));
+    assert!(
+        !with_a_byte.contains("presents a launcher"),
+        "a frame with a byte after it was refused as a launcher's: {with_a_byte}"
+    );
+    let answer = first_frame::bridged(first_frame::FRAME);
+    assert!(
+        answer.contains("presents a launcher"),
+        "the bridge accept answered {answer:?} to a launcher's connection"
     );
 }
