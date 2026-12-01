@@ -60,6 +60,16 @@ Each run takes an evidence directory of its own. The report makes `<evidence>/co
 the run, and refuses a directory that already holds one, so no log, test report or result of an
 earlier run can be read as this run's.
 
+On Linux, a run of the `typescript` group starts with a set-up step that installs the system
+packages of the end-to-end browsers. The step runs `scripts/apt-install.sh`, which runs the system's
+package tool through `sudo`, so a run of `scripts/run-conformance.sh` on your own machine does the
+same. With a `sudo` that asks for nothing, the step installs packages on that machine. With no
+`sudo` or no package tool, it tries again until its deadline of 1,800 seconds and then fails, and a
+`sudo` that asks for a password where there is no terminal takes the same path. From a terminal, the
+password prompt has no bound and the step has no time limit of its own, so the run waits until you
+answer or interrupt it. To keep the step from running, name the other groups with `--group` and
+leave out `typescript`.
+
 The exit status is 0 when the run passed, 1 when it ran and did not, and 2 when it was refused
 before running anything. A plan file that is missing or refused, and a `--plan` with no path, are
 refused with status 2 and their reason; the report never falls back to another plan. A run passes when no identifier failed, every step exited 0 and its output
@@ -76,7 +86,7 @@ plan names the groups and the steps of each; the table is core's.
 | `rust` | `cargo test --locked --workspace --no-fail-fast` | The same, leaving out by name the cases the landing workflow's macOS job leaves out (podman, a second filesystem), each with its reason | The suites qualified on Windows, one command each, as the landing workflow's Windows job runs them, after building the control daemon and the worker they start; the host tests run once, under Cargo. The case that writes the credential store runs with `--ignored` and needs `KR_TEST_PLATFORM_SECRET_STORE=1`, which the conformance workflow's runner sets; a run without it fails that step, naming the variable |
 | `end-to-end` | The suites `scripts/end-to-end.sh` runs, one test at a time, the network suite with its ignored tests | As on Linux | Not run: these drive Unix pseudo-terminals |
 | `performance` | The measurements `scripts/performance.sh` takes, and the release-build terminal and transport measurements | As on Linux | Not run: these drive Unix pseudo-terminals |
-| `typescript` | Each package's `test` script with vitest's JSON report, the report's own TypeScript reading test, and the companion's end-to-end tests: two set-up steps install the browsers' system packages, under a deadline, and then the browsers, and Playwright runs through the companion's wrapper | As on Linux without the end-to-end tests, which run in the Linux report; a keyed one reads not run and says where it runs | Not run |
+| `typescript` | Each package's `test` script with vitest's JSON report, the report's own TypeScript reading test, and the companion's end-to-end tests: two set-up steps install the browsers' system packages, under a deadline, and then the browsers, and Playwright runs through the companion's wrapper | As on Linux without the end-to-end tests, which run in the Linux report; a keyed test that no step of the run executed reads not run, and its reason says where the unit tests and the end-to-end tests run | Not run |
 | `applications` | The application matrix | As on Linux | Not run: each program is recorded with its reason |
 | `phones` | `scripts/android-unit-tests.sh`: the Android application's Kotlin unit tests, run by Gradle on a JDK; the Android SDK is not needed | `scripts/ios-unit-tests.sh`: the iOS application's Swift unit tests, run by Xcode in an iPhone simulator; `scripts/ios-session-tests.sh`: the unit tests of the Swift package that holds the application's session, call link and QR reading code, run by Xcode on the Mac itself | Not run: the Kotlin tests run in the Linux report and the Swift tests in the macOS report |
 
@@ -800,8 +810,10 @@ step attempted and could not read reads failed even when another step never star
 step covers is not run, with the reason of the first selected group that has a Vitest or Playwright
 step and a `[[group_absent]]` entry for this platform or, when there is none, the plan's `[unrun]
 typescript` text. The entry fits a group that runs nothing on the platform, as on Windows, and a
-group that runs only some of its tests there: core's plan gives macOS an entry for the `typescript`
-group that says the companion's end-to-end tests run in the Linux report.
+group that runs only some of its tests there. Core's plan gives macOS an entry for the `typescript`
+group, and a macOS run reads it for every keyed TypeScript test that no step the run executed
+covers: an end-to-end test, which only the Linux report runs, and a unit test in a part of the run
+that holds none of the group's steps. The text of the entry says both.
 
 ### What a Playwright step reports
 
