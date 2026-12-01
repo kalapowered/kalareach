@@ -387,8 +387,8 @@ pub struct ManagedService {
     pub after_the_look: Option<AfterTheLook>,
 }
 
-/// What a test runs after the admission cache has looked at a dial, given the candidate the dial was
-/// made with.
+/// What a test runs after the admission cache has looked at a dial, given the candidate the dial
+/// was made with.
 #[cfg(feature = "testing")]
 pub type AfterTheLook = Arc<
     dyn Fn(kr_protocol::scalars::EndpointKey) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>>
@@ -612,8 +612,8 @@ impl Device {
             }
         });
         if self.matrix.is_some() {
-            // The reader reads at once and nothing here waits for it. It follows this device through
-            // a weak handle, so a device that is dropped ends the reader's task.
+            // The reader reads at once and nothing here waits for it. It follows this device
+            // through a weak handle, so a device that is dropped ends the reader's task.
             let device = Arc::downgrade(self);
             tauri::async_runtime::spawn(async move {
                 if let Some(device) = device.upgrade()
@@ -650,8 +650,8 @@ impl Device {
     ///
     /// A copy is due when none of this origin is held, when another build read it, when it was read
     /// a period ago or more, and when it is dated later than the clock (a copy from another device,
-    /// or a clock set back). The reader itself does not begin a read within a minute of the last, so
-    /// however often this is asked, one computer makes at most one request a minute.
+    /// or a clock set back). The reader itself does not begin a read within a minute of the last,
+    /// so however often this is asked, one computer makes at most one request a minute.
     pub async fn read_if_due(&self) {
         let Some(matrix) = &self.matrix else {
             return;

@@ -313,8 +313,8 @@ impl Setup {
     }
 }
 
-/// The stand-in, the key its matrix is signed with and the device pins, the device's folder, and the
-/// device, which is not started.
+/// The stand-in, the key its matrix is signed with and the device pins, the device's folder, and
+/// the device, which is not started.
 struct Rig {
     web: Arc<ServiceWeb>,
     /// Keeps the loopback socket up.
@@ -657,8 +657,8 @@ async fn a_companion_with_no_kept_copy_reads_the_matrix_when_it_starts_and_keeps
 /* --------------------------- what does not close the gate --------------------------- */
 
 /// KR-REQ-17.46: no copy, a copy another build read and a copy that is not verified by a pinned key
-/// close nothing: the request for an admission is sent. Each row is a device that is not started, so
-/// that no read of this build comes before the dial and sets the copy's reader.
+/// close nothing: the request for an admission is sent. Each row is a device that is not started,
+/// so that no read of this build comes before the dial and sets the copy's reader.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admission_is_sent_when_no_copy_another_builds_copy_or_an_unverified_copy_stands() {
     for (row, setup) in [
@@ -847,8 +847,8 @@ async fn a_return_to_the_foreground_reads_the_matrix_when_the_copy_is_due() {
     rig.matrix_requested(1).await;
 }
 
-/// KR-REQ-17.46: the start of an attempt reads the matrix when the copy is due, and the attempt goes
-/// on to its end.
+/// KR-REQ-17.46: the start of an attempt reads the matrix when the copy is due, and the attempt
+/// goes on to its end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_start_of_an_attempt_reads_the_matrix_when_the_copy_is_due() {
     let rig = Rig::new(Setup::served().keeping(stale()).publishing(supporting("5"))).await;

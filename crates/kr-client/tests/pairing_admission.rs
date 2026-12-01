@@ -3290,8 +3290,8 @@ async fn a_standing_admission_is_the_services_own_word_and_is_not_reported_as_a_
     }
 }
 
-/// A service that withholds a request as the managed client's own gate does, before it asks anything:
-/// with the gate closed the outcome is `Withheld`, and with it open `inner` answers.
+/// A service that withholds a request as the managed client's own gate does, before it asks
+/// anything: with the gate closed the outcome is `Withheld`, and with it open `inner` answers.
 #[derive(Debug)]
 struct GateChecked {
     gate: Arc<ReleaseGate>,
@@ -3334,8 +3334,8 @@ impl GateChecked {
         self.withheld.load(Ordering::SeqCst)
     }
 
-    /// Lets the request that waits return its outcome, and gives the cache the turn it needs to keep
-    /// it: it keeps an outcome in the same turn of the task that read it.
+    /// Lets the request that waits return its outcome, and gives the cache the turn it needs to
+    /// keep it: it keeps an outcome in the same turn of the task that read it.
     async fn let_withheld_through(&self) {
         self.hold.as_ref().expect("a hold").notify_one();
         tokio::task::yield_now().await;
@@ -3359,8 +3359,8 @@ impl PairingAdmissionService for GateChecked {
 }
 
 /// Admissions over `checked`, whose hook closes the gate at the dials named by `closing`: the dial
-/// counted from 0, and the revision the gate closes at. The hook runs after the cache has decided to
-/// ask and before the request's task runs, which is when the dial waits for it.
+/// counted from 0, and the revision the gate closes at. The hook runs after the cache has decided
+/// to ask and before the request's task runs, which is when the dial waits for it.
 fn raced(
     checked: &Arc<GateChecked>,
     clock: &AdmissionClock,
@@ -3514,8 +3514,8 @@ async fn a_withheld_renewal_keeps_the_admission_and_the_failures_delay_through_i
 }
 
 /// KR-REQ-17.46: a refusal of the service that lands while the gate is closed is the service's own
-/// failure, not the gate's: it replaces the admission and keeps the delay it names, as with the gate
-/// open. The gate's state when the answer is applied identifies nothing.
+/// failure, not the gate's: it replaces the admission and keeps the delay it names, as with the
+/// gate open. The gate's state when the answer is applied identifies nothing.
 #[tokio::test]
 async fn a_refusal_of_the_service_that_lands_while_the_gate_is_closed_keeps_its_delay_and_replaces_the_admission()
  {
@@ -3535,8 +3535,9 @@ async fn a_refusal_of_the_service_that_lands_while_the_gate_is_closed_keeps_its_
     admissions.before_dial(&relays, &host, key(0x22)).await;
     service.answered_to(1).await;
 
-    // The admission is renewed in its last thirty seconds. The request is on its way to the service,
-    // past the client's own check, when the gate closes, and the service refuses it for 900 seconds.
+    // The admission is renewed in its last thirty seconds. The request is on its way to the
+    // service, past the client's own check, when the gate closes, and the service refuses it for
+    // 900 seconds.
     clock.advance(Duration::from_secs(570));
     admissions.before_dial(&relays, &host, key(0x22)).await;
     service.asked_to(2).await;

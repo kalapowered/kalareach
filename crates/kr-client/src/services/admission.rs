@@ -78,9 +78,9 @@
 //! verdict is kept. So a service's delay, a used-up window of asks or a request on its way never
 //! hides a skew that is found, and a stored skew never outlives the gate: when the gate opens, the
 //! report is the service's own word again, and a dial asks by the rules above. An admission, or an
-//! answer that needs none, that the cache holds and that has not ended is the service's word until it
-//! ends and is not reported as a skew. The cache's lock is taken first and the gate's second; nothing takes them
-//! in the other order.
+//! answer that needs none, that the cache holds and that has not ended is the service's word until
+//! it ends and is not reported as a skew. The cache's lock is taken first and the gate's second;
+//! nothing takes them in the other order.
 //!
 //! One path still reaches the service's client with the gate closed: a skew that is found after the
 //! cache has looked and before the request's own check, which is the first step of the request
@@ -90,16 +90,16 @@
 //! that lands while the gate is closed is kept as it would be with the gate open, with the delay it
 //! names, and a withheld request is the gate's when the gate has opened again. The cache keeps a
 //! withheld request as a request that failed, with one difference: an admission that is held stays
-//! the service's word, as it is for the report, and the failure's twenty seconds move the time a dial
-//! asks again for it, which the admission's last thirty seconds do not shorten. A failed renewal at
-//! the service, with the gate open or closed, replaces the admission as any failed request does. The
-//! ask was counted in the locked step, before the request's task ran, so when it was the third with
-//! no connection, no ask is made for the window of ten minutes after it; otherwise a dial asks again
-//! twenty seconds after the failure, unless a stop of requests holds the ask back. An unavailable
-//! answer that is held keeps what it said and has its time to ask again moved to that moment; an
-//! answer that needs no admission is replaced, as by any failed request. The report is not affected:
-//! it says skew while the gate is closed and no admission stands, and is the service's word again
-//! when the gate opens.
+//! the service's word, as it is for the report, and the failure's twenty seconds move the time a
+//! dial asks again for it, which the admission's last thirty seconds do not shorten. A failed
+//! renewal at the service, with the gate open or closed, replaces the admission as any failed
+//! request does. The ask was counted in the locked step, before the request's task ran, so when it
+//! was the third with no connection, no ask is made for the window of ten minutes after it;
+//! otherwise a dial asks again twenty seconds after the failure, unless a stop of requests holds
+//! the ask back. An unavailable answer that is held keeps what it said and has its time to ask
+//! again moved to that moment; an answer that needs no admission is replaced, as by any failed
+//! request. The report is not affected: it says skew while the gate is closed and no admission
+//! stands, and is the service's word again when the gate opens.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -474,8 +474,8 @@ enum Held {
     /// Nothing has answered yet.
     Nothing,
     /// An admission is installed until then. `retry_at` is when a dial asks again after a request
-    /// that the client's own release gate withheld, which the admission's last thirty seconds do not
-    /// shorten.
+    /// that the client's own release gate withheld, which the admission's last thirty seconds do
+    /// not shorten.
     Admitted {
         until: Instant,
         retry_at: Option<Instant>,
@@ -624,10 +624,10 @@ impl Entry {
     }
 
     /// Keeps a request that failed, read at `now`, and a dial asks again after `delay`. A request
-    /// that failed says nothing about what the service last said. A word that is still held stood as
-    /// the request was made (one that had stopped was dropped then), so it is kept as it is until a
-    /// dial asks again, and only that time moves. It moves later: a request is made only once the
-    /// word's own retry time has come.
+    /// that failed says nothing about what the service last said. A word that is still held stood
+    /// as the request was made (one that had stopped was dropped then), so it is kept as it is
+    /// until a dial asks again, and only that time moves. It moves later: a request is made only
+    /// once the word's own retry time has come.
     fn failed(&mut self, delay: Duration, now: Instant) {
         let retry = now + delay;
         if let Held::Unavailable {
