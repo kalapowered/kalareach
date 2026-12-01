@@ -5109,7 +5109,8 @@ async fn a_device_reaches_no_working_copy_in_the_owners_location_or_a_withdrawn_
 enum WithdrawnAt {
     /// Between two paths, once the first is written and confirmed.
     BetweenPaths,
-    /// While the first path is staged, immediately before it would be published.
+    /// Once the first path is staged and before this host asks any question about its
+    /// destination.
     BeforePublishing,
 }
 
@@ -5198,11 +5199,11 @@ async fn apply_two_paths_while_the_owner_withdraws_the_location(
             after_paths: usize::MAX,
             act: None,
             stop: false,
-            before_rename: Some(std::sync::Arc::new(move |_| {
+            before_rename: None,
+            before_checks: Some(std::sync::Arc::new(move |_| {
                 withdraw();
                 true
             })),
-            before_checks: None,
             trace: None,
             after_claim: None,
             refuse_staging_record: false,
@@ -5425,11 +5426,11 @@ async fn a_location_withdrawn_before_a_removal_leaves_the_path_where_it_is() {
         after_paths: usize::MAX,
         act: None,
         stop: false,
-        before_rename: Some(std::sync::Arc::new(move |_| {
+        before_rename: None,
+        before_checks: Some(std::sync::Arc::new(move |_| {
             withdraw();
             true
         })),
-        before_checks: None,
         trace: None,
         after_claim: None,
         refuse_staging_record: false,

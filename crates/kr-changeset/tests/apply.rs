@@ -130,8 +130,8 @@ fn a_diff_read_carries_identity_base_head_and_both_content_revisions() {
 /// KR-REQ-14.29, the part about results that tell a preflight conflict from every other outcome: a
 /// refused preflight is reported by its error, the draft-conflict variant under the wire code
 /// `DRAFT_CONFLICT`, and not by a result, because the apply records nothing and so has no result to
-/// carry an outcome. The class the protocol calls `preflight_conflict` is the name its consumers
-/// give this error: the command line maps that class to `DRAFT_CONFLICT`.
+/// carry an outcome. The command line treats the class the protocol calls `preflight_conflict` as
+/// the same `DRAFT_CONFLICT`; no code path turns the error into that class.
 #[cfg(not(windows))]
 #[test]
 fn a_preflight_conflict_returns_draft_conflict_and_writes_nothing() {
@@ -1375,6 +1375,8 @@ fn a_crash_after_one_file_never_yields_an_atomic_success_receipt() {
         "and so does the apply: {}",
         settled.detail
     );
+    // Nobody decided the apply, so there is no version of the destination as it stood after it.
+    assert_eq!(settled.recovery.after_version, Nullable(None));
     // The interrupted apply lists the version it can be recovered from: the destination as it stood
     // before the apply. `README.md` has been overwritten since, so this is not a reading of the tree
     // as it is now.
@@ -1409,14 +1411,15 @@ fn a_crash_after_one_file_never_yields_an_atomic_success_receipt() {
     );
 }
 
-/// KR-REQ-14.28 and 14.29: an external write between the recheck and the rename is the declared
-/// honest outcome, with exactly the paths that landed named.
+/// KR-REQ-14.28 and 14.29: an external write to the next path, made after one path has settled and
+/// before the apply starts on the next, is found by that path's recheck. The declared honest
+/// outcome is a conflict after partial writes, with exactly the paths that landed named.
 ///
 /// KR-ACC-030, the part about an external write and a partial apply: the other writer's bytes are
 /// kept, and the apply names exactly the paths that landed and the one it found changed.
 #[cfg(not(windows))]
 #[test]
-fn an_external_write_between_the_recheck_and_the_rename_is_a_conflict_after_partial_writes() {
+fn an_external_write_after_one_path_settled_is_a_conflict_after_partial_writes() {
     let fixture = Fixture::create();
     let source = ordinary_repository(fixture.work(), "racing-source");
     write(&source, "README.md", "the first change\n");
@@ -3166,8 +3169,9 @@ fn an_authority_withdrawn_after_the_claim_opens_no_apply() {
 /// KR-REQ-14.28: a staged name this host could not look at keeps its record, the live answer
 /// names it, and the recovery that follows takes it up although the apply is settled.
 ///
-/// The temporary is replaced by a **directory** in the window before the rename, so every later
-/// look at that name refuses rather than saying it holds nothing: this host can prove neither
+/// The staged directory, with the content in it, is taken away and a regular file of somebody
+/// else's is put at its name before this host asks any question about the destination, so every
+/// later look at that name refuses rather than saying it holds nothing: this host can prove neither
 /// that its own file is there nor that it is gone. A record cleared on that answer would be an
 /// obligation dropped, so it stays, and it is still there for the next daemon to take up.
 #[cfg(not(windows))]
@@ -3186,7 +3190,8 @@ fn a_staged_name_this_host_cannot_look_at_stays_recorded_until_it_is_resolved() 
     fixture.service().inject(Some(Fault {
         after_paths: usize::MAX,
         act: None,
-        before_rename: Some(std::sync::Arc::new(move |path: &str| {
+        before_rename: None,
+        before_checks: Some(std::sync::Arc::new(move |path: &str| {
             if path == "README.md" {
                 // Somebody takes this host's staging directory away and puts a file of their own
                 // at the name. Every later look at that name refuses rather than saying it holds
@@ -3198,7 +3203,6 @@ fn a_staged_name_this_host_cannot_look_at_stays_recorded_until_it_is_resolved() 
             }
             true
         })),
-        before_checks: None,
         trace: None,
         after_claim: None,
         refuse_staging_record: false,
@@ -3858,4 +3862,446 @@ fn a_staging_directory_this_host_cannot_look_inside_still_goes_once_it_is_empty(
     assert!(!staged.exists(), "and the name is free again");
     let settled = apply::read_apply(&replacement, action).expect("the apply is recorded");
     assert!(settled.recovery.staged_leftovers.is_empty());
+}
+
+/// What a three-path apply answers when it stopped at its second path with a conflict: the first
+/// path is written, the one conflict names the second, and the third was never attempted.
+#[cfg(not(windows))]
+fn assert_stopped_at_the_second_path_with_a_conflict(
+    destination: &Path,
+    result: &kr_protocol::changeset::DiffApplyResult,
+) {
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::ConflictAfterPartialWrites)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(result.conflicts.len(), 1);
+    assert_eq!(result.conflicts[0].path, "src/lib.rs");
+    assert_eq!(
+        states_of(result),
+        [
+            PathProgressState::Written,
+            PathProgressState::Conflicted,
+            PathProgressState::Skipped
+        ],
+        "{result:?}"
+    );
+    assert_eq!(
+        support::read_bytes(destination, "README.md"),
+        b"the first change\n"
+    );
+    support::assert_absent(&destination.join("src/main.rs"));
+}
+
+/// What each path of an apply came to, by state.
+fn states_of(result: &kr_protocol::changeset::DiffApplyResult) -> Vec<PathProgressState> {
+    result.progress.iter().map(|path| path.state).collect()
+}
+
+/// Somebody else removes a file of the destination.
+#[cfg(not(windows))]
+fn removes(root: &Path, relative: &'static str) -> impl Fn() + Send + Sync + 'static {
+    let root = root.to_owned();
+    move || std::fs::remove_file(root.join(relative)).expect("the other writer removes the file")
+}
+
+/// Somebody else writes a file of the destination in place.
+#[cfg(not(windows))]
+fn writes(
+    root: &Path,
+    relative: &'static str,
+    bytes: &'static [u8],
+) -> impl Fn() + Send + Sync + 'static {
+    let root = root.to_owned();
+    move || std::fs::write(root.join(relative), bytes).expect("the other writer writes the file")
+}
+
+/// Somebody else makes a file of the destination executable.
+#[cfg(not(windows))]
+fn makes_executable(root: &Path, relative: &'static str) -> impl Fn() + Send + Sync + 'static {
+    let root = root.to_owned();
+    move || support::make_executable(&root, relative)
+}
+
+/// Somebody else changes what the index records for a file: its mode, and nothing of the file.
+#[cfg(not(windows))]
+fn indexes_as_executable(root: &Path, relative: &'static str) -> impl Fn() + Send + Sync + 'static {
+    let root = root.to_owned();
+    move || {
+        git_raw(&root, ["update-index", "--chmod=+x", "--", relative]);
+    }
+}
+
+/// Somebody else puts another file over the name this host staged a path's content at: a new
+/// object made under another name first, so that the replacement cannot take the old file's number.
+#[cfg(not(windows))]
+fn replaces_the_staged_file(
+    root: &Path,
+    relative: &'static str,
+    bytes: &'static [u8],
+) -> impl Fn() + Send + Sync + 'static {
+    let directory = root
+        .join(Path::new(relative).parent().expect("a path in a directory"))
+        .join(staged_entry(relative));
+    move || {
+        let other = directory.join("other");
+        std::fs::write(&other, bytes).expect("the other file is made first");
+        std::fs::rename(&other, directory.join("content")).expect("and put over the staged name");
+    }
+}
+
+/// Both of two things.
+#[cfg(not(windows))]
+fn and_also(
+    first: impl Fn() + Send + Sync + 'static,
+    second: impl Fn() + Send + Sync + 'static,
+) -> impl Fn() + Send + Sync + 'static {
+    move || {
+        first();
+        second();
+    }
+}
+
+/// KR-REQ-14.28 and 14.29: a path that somebody else removed after this host staged it and before
+/// it asked anything about the destination is found by the recheck, and the apply stops there.
+///
+/// The second of three paths is removed. The first is written, the one conflict names the second,
+/// and the third is not attempted.
+#[cfg(not(windows))]
+#[test]
+fn a_path_removed_before_the_checks_is_a_conflict_that_stops_the_apply() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "removed", false, |root| Fault {
+            before_checks: Some(support::for_path("src/lib.rs", removes(root, "src/lib.rs"))),
+            ..support::quiet_fault()
+        });
+    assert_stopped_at_the_second_path_with_a_conflict(&destination, &result);
+    support::assert_absent(&destination.join("src/lib.rs"));
+}
+
+/// KR-REQ-14.28 and 14.29: a destination whose content and mode both changed before the checks is
+/// the conflict that its content is, and not the unresolved path that its mode alone would be.
+#[cfg(not(windows))]
+#[test]
+fn a_path_whose_content_and_mode_changed_before_the_checks_is_a_conflict_that_stops_the_apply() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "content-and-mode", false, |root| Fault {
+            before_checks: Some(support::for_path(
+                "src/lib.rs",
+                and_also(
+                    writes(root, "src/lib.rs", b"somebody else wrote this\n"),
+                    makes_executable(root, "src/lib.rs"),
+                ),
+            )),
+            ..support::quiet_fault()
+        });
+    assert_stopped_at_the_second_path_with_a_conflict(&destination, &result);
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        b"somebody else wrote this\n",
+        "the other writer's bytes are still there"
+    );
+}
+
+/// KR-REQ-14.28 and 14.29: a destination whose mode alone changed before the checks is not
+/// published over, and the path says so; the recheck passed, so the apply goes on to the third path.
+///
+/// The refusal is kept while the recheck runs and returned once the recheck finds the content as
+/// the request expects.
+#[cfg(not(windows))]
+#[test]
+fn a_path_whose_mode_alone_changed_before_the_checks_is_unresolved_and_the_apply_goes_on() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "mode-alone", false, |root| Fault {
+            before_checks: Some(support::for_path(
+                "src/lib.rs",
+                makes_executable(root, "src/lib.rs"),
+            )),
+            ..support::quiet_fault()
+        });
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::UncertainOutcome)),
+        "{result:?}"
+    );
+    assert_eq!(
+        result.changed_paths,
+        vec!["README.md".to_owned(), "src/main.rs".to_owned()]
+    );
+    assert_eq!(result.unresolved_paths, vec!["src/lib.rs".to_owned()]);
+    assert!(result.conflicts.is_empty(), "{result:?}");
+    assert_eq!(
+        states_of(&result),
+        [
+            PathProgressState::Written,
+            PathProgressState::Unresolved,
+            PathProgressState::Written
+        ],
+        "{result:?}"
+    );
+    assert!(
+        result.progress[1]
+            .detail
+            .contains("permissions changed while this host was publishing over it"),
+        "{}",
+        result.progress[1].detail
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        b"pub fn answer() -> u32 { 42 }\n",
+        "nothing was published over the path"
+    );
+    assert!(support::is_executable(&destination, "src/lib.rs"));
+    assert_eq!(
+        support::read_bytes(&destination, "src/main.rs"),
+        b"fn main() {}\n"
+    );
+}
+
+/// KR-REQ-14.28 and 14.29: a request that checks the index is told when what the index holds for a
+/// path changed before the checks, by a conflict that stops the apply.
+///
+/// Only the index entry's mode changes: the destination's content is as the request expects.
+#[cfg(not(windows))]
+#[test]
+fn a_path_whose_index_entry_changed_before_the_checks_is_a_conflict_that_stops_the_apply() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "index-entry", true, |root| Fault {
+            before_checks: Some(support::for_path(
+                "src/lib.rs",
+                indexes_as_executable(root, "src/lib.rs"),
+            )),
+            ..support::quiet_fault()
+        });
+    assert_stopped_at_the_second_path_with_a_conflict(&destination, &result);
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        b"pub fn answer() -> u32 { 42 }\n",
+        "nothing was published over the path"
+    );
+}
+
+/// KR-REQ-14.28 and 14.29: a change of the index entry together with a change of the destination's
+/// mode is the conflict that the index entry is. A refusal of the permission comparison never
+/// hides it.
+#[cfg(not(windows))]
+#[test]
+fn an_index_conflict_together_with_a_mode_change_is_a_conflict_and_not_an_unresolved_path() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "index-and-mode", true, |root| Fault {
+            before_checks: Some(support::for_path(
+                "src/lib.rs",
+                and_also(
+                    indexes_as_executable(root, "src/lib.rs"),
+                    makes_executable(root, "src/lib.rs"),
+                ),
+            )),
+            ..support::quiet_fault()
+        });
+    assert_stopped_at_the_second_path_with_a_conflict(&destination, &result);
+    assert!(result.unresolved_paths.is_empty(), "{result:?}");
+}
+
+/// KR-REQ-14.28 and 14.29: a revert reaches the same recheck as an apply. A revert of a version
+/// whose second path somebody else removed before the checks stops there with a conflict.
+#[cfg(not(windows))]
+#[test]
+fn a_revert_finds_a_path_removed_before_the_checks_as_a_conflict_that_stops_the_revert() {
+    let fixture = Fixture::create();
+    let path = ordinary_repository(fixture.work(), "reverted-race");
+    write(&path, "README.md", "the change to revert\n");
+    write(&path, "src/lib.rs", "pub fn answer() -> u32 { 43 }\n");
+    let workspace = fixture.workspace("reverted-race");
+    let record = fixture.capture(workspace, &include_everything());
+    let affected = expectations(&path, &["README.md", "src/lib.rs"]);
+    let limitations = apply::limitations(DestinationClass::SharedExisting);
+    fixture.service().inject(Some(Fault {
+        before_checks: Some(support::for_path(
+            "src/lib.rs",
+            removes(&path, "src/lib.rs"),
+        )),
+        ..support::quiet_fault()
+    }));
+    let order = ApplyOrder {
+        revert: true,
+        ..support::apply_order(
+            reference(&record),
+            DestinationClass::SharedExisting,
+            workspace,
+            &affected,
+            &limitations,
+        )
+    };
+    let result = apply::apply(fixture.service(), &order).expect("the revert runs");
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::ConflictAfterPartialWrites)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(result.conflicts.len(), 1);
+    assert_eq!(result.conflicts[0].path, "src/lib.rs");
+    assert_eq!(
+        support::read_bytes(&path, "README.md"),
+        b"a repository\n",
+        "the base's own content is back at the path that was written"
+    );
+    support::assert_absent(&path.join("src/lib.rs"));
+}
+
+/// KR-REQ-14.28 and 14.29: a staged file that somebody else replaced by another file before the
+/// checks is not published, and the path says so; the apply goes on to the third path.
+///
+/// The destination keeps what it held. The staged name is left where it is, holding the other
+/// file: this host takes away only a file it made, and that name no longer holds one.
+#[cfg(not(windows))]
+#[test]
+fn a_staged_file_replaced_before_the_checks_is_never_published_and_the_apply_goes_on() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "early-replace", false, |root| Fault {
+            before_checks: Some(support::for_path(
+                "src/lib.rs",
+                replaces_the_staged_file(root, "src/lib.rs", b"another file\n"),
+            )),
+            ..support::quiet_fault()
+        });
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::UncertainOutcome)),
+        "{result:?}"
+    );
+    assert_eq!(
+        result.changed_paths,
+        vec!["README.md".to_owned(), "src/main.rs".to_owned()]
+    );
+    assert_eq!(result.unresolved_paths, vec!["src/lib.rs".to_owned()]);
+    assert!(
+        result.progress[1]
+            .detail
+            .contains("is not the file it wrote any more"),
+        "{}",
+        result.progress[1].detail
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        b"pub fn answer() -> u32 { 42 }\n",
+        "the destination keeps what it held"
+    );
+    let staged = destination.join("src").join(staged_entry("src/lib.rs"));
+    assert_eq!(support::read_bytes(&staged, "content"), b"another file\n");
+}
+
+/// KR-REQ-14.28 and 14.29: a staged file replaced by another file together with a change of the
+/// destination's content is the conflict that the content is. The refusal of the staged-file
+/// comparison never hides it, and the apply stops.
+#[cfg(not(windows))]
+#[test]
+fn a_staged_file_replaced_together_with_a_content_change_is_a_conflict_that_stops_the_apply() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "replace-and-write", false, |root| Fault {
+            before_checks: Some(support::for_path(
+                "src/lib.rs",
+                and_also(
+                    replaces_the_staged_file(root, "src/lib.rs", b"another file\n"),
+                    writes(root, "src/lib.rs", b"somebody else wrote this\n"),
+                ),
+            )),
+            ..support::quiet_fault()
+        });
+    assert_stopped_at_the_second_path_with_a_conflict(&destination, &result);
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        b"somebody else wrote this\n",
+        "the other writer's bytes are still there"
+    );
+}
+
+/// KR-REQ-14.28 and 14.29: a change of mode that lands after the last check is the window this
+/// host does not close, and it costs the other writer nothing this host promised to keep.
+///
+/// The destination's mode changes after every check. The rename puts back the permissions this host
+/// carried and read at the start, and the read-back compares with those, so the path is written
+/// with the apply's bytes under the carried mode and not under the new one.
+#[cfg(not(windows))]
+#[test]
+fn a_mode_changed_after_the_last_check_is_replaced_by_the_mode_the_apply_carried() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "late-mode", false, |root| Fault {
+            before_rename: Some(support::for_path(
+                "src/lib.rs",
+                makes_executable(root, "src/lib.rs"),
+            )),
+            ..support::quiet_fault()
+        });
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::Applied)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths.len(), 3);
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        b"pub fn answer() -> u32 { 43 }\n"
+    );
+    assert!(
+        !support::is_executable(&destination, "src/lib.rs"),
+        "the mode the apply carried, and not the one that landed after the last check"
+    );
+}
+
+/// KR-REQ-14.28 and 14.29: a file written at a path after the last recheck of a removal is taken
+/// away with the path, and the before version does not hold it.
+///
+/// A removal takes whatever is at the name. This is the stated window, and the recoverable content
+/// is what the destination held before the apply.
+#[cfg(not(windows))]
+#[test]
+fn a_file_written_after_the_last_recheck_of_a_removal_is_taken_away_with_the_path() {
+    let fixture = Fixture::create();
+    let source = ordinary_repository(fixture.work(), "removal-source");
+    std::fs::remove_file(source.join("src/lib.rs")).expect("the user deletes a tracked file");
+    let source_workspace = fixture.workspace("removal-source");
+    let record = fixture.capture(source_workspace, &include_everything());
+
+    let destination = ordinary_repository(fixture.work(), "removal-destination");
+    let workspace = fixture.workspace("removal-destination");
+    let affected = expectations(&destination, &["src/lib.rs"]);
+    let limitations = apply::limitations(DestinationClass::SharedExisting);
+    fixture.service().inject(Some(Fault {
+        before_rename: Some(support::for_path(
+            "src/lib.rs",
+            writes(&destination, "src/lib.rs", b"somebody else wrote this\n"),
+        )),
+        ..support::quiet_fault()
+    }));
+    let order = support::apply_order(
+        reference(&record),
+        DestinationClass::SharedExisting,
+        workspace,
+        &affected,
+        &limitations,
+    );
+    let result = apply::apply(fixture.service(), &order).expect("the apply runs");
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::Applied)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths, vec!["src/lib.rs".to_owned()]);
+    support::assert_absent(&destination.join("src/lib.rs"));
+    assert_eq!(
+        support::before_version_content(fixture.service(), &result, "src/lib.rs"),
+        b"pub fn answer() -> u32 { 42 }\n",
+        "what the destination held before the apply is recoverable, and the other writer's bytes are not claimed"
+    );
 }
