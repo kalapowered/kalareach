@@ -733,6 +733,21 @@ const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 20] = [
             "the names of the processes whose dependencies the case reads, which it never starts",
         )],
     ),
+    (
+        "tests/conformance/tests/ci_evidence.rs",
+        &[
+            (
+                "",
+                2,
+                "the programs that the Linux test jobs of the workflow build, as names the build steps' words are compared with; the cases read workflow text and start nothing",
+            ),
+            (
+                "each_step_after_the_linux_tests_stands_in_the_job_whose_packages_it_tests",
+                1,
+                "the package whose teardown step the case looks for among the workflow's steps; it reads workflow text and starts nothing",
+            ),
+        ],
+    ),
 ];
 
 /// Whether the sources that decide which daemon a suite starts are the files the rule reads: the
