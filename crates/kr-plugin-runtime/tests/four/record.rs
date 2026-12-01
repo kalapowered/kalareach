@@ -18,7 +18,7 @@ use kr_ipc::endpoint::{Connection, Listener};
 use kr_ipc::framed::split;
 use kr_plugin_runtime::runtime::binding::BindingRequest;
 use kr_plugin_sdk::digest::PayloadDigest;
-use kr_plugin_service::client::PluginClient;
+use kr_plugin_service::client::{PluginClient, RegistrationNo};
 use kr_plugin_service::protocol::{
     ComponentSource, HostDescriptor, HostProtocol, Notice, WireArgument, WireNamedArgument,
 };
@@ -29,7 +29,7 @@ use kr_protocol::frame::StreamKind;
 
 use super::{Raw4, handle, recording};
 use crate::{
-    HANG_GUARD, REGISTRATION_PATIENCE, Served, components, documents_until, invocation,
+    Checked, HANG_GUARD, REGISTRATION_PATIENCE, Served, components, documents_until, invocation,
     overflow_behind_a_stopped_pass, pending_request,
 };
 
@@ -426,7 +426,7 @@ async fn bind(
     plugin: &str,
     wasm: &[u8],
     request: &BindingRequest,
-) {
+) -> RegistrationNo {
     let (path, digest, bytes) = served.install(plugin, wasm);
     client
         .register(
@@ -441,7 +441,8 @@ async fn bind(
             },
         )
         .await
-        .expect("the binding registers");
+        .expect("the binding registers")
+        .number
 }
 
 /// A session with this host through a tee, as the third protocol's is kept: a worker registers
@@ -462,30 +463,38 @@ async fn session(served: &Served, open: bool) -> Option<Session> {
     let deadline = core::time::Duration::from_secs(20);
 
     let first = components::request("well-behaved", 1);
-    bind(&client, served, "well-behaved", &behaved, &first).await;
+    let number = bind(&client, served, "well-behaved", &behaved, &first).await;
     // The report says how many bytes of notices the host still holds, so it is asked once the
     // binding's first document has been taken off the queue.
     documents_until(&mut client, first.binding_id, "bind").await;
     client.health().await.expect("a health report");
     client
-        .deliver(first.binding_id, &components::scrape("se-1", "building"))
+        .deliver(
+            first.binding_id,
+            number,
+            &components::scrape("se-1", "building"),
+        )
         .await
+        .under(number)
         .expect("the event is offered");
     documents_until(&mut client, first.binding_id, "observe").await;
     client
-        .snapshot(first.binding_id, deadline)
+        .snapshot(first.binding_id, number, deadline)
         .await
+        .under(number)
         .expect("the snapshot runs");
     documents_until(&mut client, first.binding_id, "snapshot").await;
     let state = client
-        .checkpoint(first.binding_id, deadline)
+        .checkpoint(first.binding_id, number, deadline)
         .await
+        .under(number)
         .expect("the checkpoint runs")
         .state
         .expect("the component has state");
     client
-        .restore(first.binding_id, state, deadline)
+        .restore(first.binding_id, number, state, deadline)
         .await
+        .under(number)
         .expect("the restore runs");
     client
         .revise_facts(first.binding_id, &components::facts("well-behaved"))
@@ -499,8 +508,9 @@ async fn session(served: &Served, open: bool) -> Option<Session> {
     // reader that documents were lost, and a fresh one follows.
     let hold = served.host.hold_notice_writes();
     client
-        .snapshot(first.binding_id, deadline)
+        .snapshot(first.binding_id, number, deadline)
         .await
+        .under(number)
         .expect("the snapshot runs");
     tokio::time::timeout(HANG_GUARD, async {
         while !hold.parked() {
@@ -642,8 +652,8 @@ async fn session(served: &Served, open: bool) -> Option<Session> {
     // A queue that overflows behind a pass that has not taken anything: the host tells the reader
     // how much was lost, and a snapshot follows.
     let fifth = components::request("hostile-decoder", 17);
-    bind(&client, served, "hostile-decoder", &hostile, &fifth).await;
-    let stop = overflow_behind_a_stopped_pass(served, &client, &fifth).await;
+    let fifth_number = bind(&client, served, "hostile-decoder", &hostile, &fifth).await;
+    let stop = overflow_behind_a_stopped_pass(served, &client, &fifth, fifth_number).await;
     stop.release();
     tokio::time::timeout(HANG_GUARD, async {
         let mut told = false;

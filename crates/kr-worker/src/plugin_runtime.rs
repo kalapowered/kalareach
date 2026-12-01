@@ -64,7 +64,7 @@ use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::identity::PluginIdentity;
 use kr_plugin_sdk::ids::RepositoryGeneration;
 use kr_plugin_sdk::version::PackageVersion;
-use kr_plugin_service::client::PluginClient;
+use kr_plugin_service::client::{PluginClient, RegistrationNo};
 use kr_plugin_service::error::ServiceError;
 use kr_plugin_service::notices::{ConsumedDelivered, Delivered, Delivery};
 use kr_plugin_service::protocol::{ComponentSource, Notice};
@@ -82,7 +82,7 @@ use crate::broker::observation::{NotRestored, ObservationLane};
 use crate::broker::window::{Cursor, Held};
 #[cfg(feature = "testing")]
 use crate::plugin_link_trace as link_trace;
-use crate::plugin_observation::{CALL_WAIT, service_id};
+use crate::plugin_observation::{CALL_WAIT, held_under, service_id};
 
 /// How long a request to the control daemon is given.
 ///
@@ -268,13 +268,22 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// What the link holds of one registration it made on its client.
+#[derive(Clone, Copy)]
+struct Registered {
+    /// The source generation of the binding's instance when it was registered.
+    generation: u64,
+    /// The number the client minted for the registration.
+    number: RegistrationNo,
+}
+
 struct Link {
     request: RuntimeRequest,
     client: Option<Arc<PluginClient>>,
     /// The bindings registered on `client`, each with the source generation of its instance when it
-    /// was registered: the component holds what it was offered since, whichever generation the
-    /// instance has reached.
-    registered: BTreeMap<BrokerBindingId, u64>,
+    /// was registered, and the number the client minted for the registration: the component holds
+    /// what it was offered since, whichever generation the instance has reached.
+    registered: BTreeMap<BrokerBindingId, Registered>,
     /// How many registration calls on `client` were given up for each binding because the binding
     /// went while the runtime held the call: the runtime may register any of them all the same, and
     /// each is removed, one for each call, when the runtime next answers a registration or the
@@ -627,7 +636,13 @@ impl Link {
                     // execution of its source while the runtime held the registration, and what
                     // the component holds belongs to the one it has now.
                     let generation = generation_now(broker, want);
-                    self.registered.insert(want.binding_id, generation);
+                    self.registered.insert(
+                        want.binding_id,
+                        Registered {
+                            generation,
+                            number: registration.number,
+                        },
+                    );
                     self.told_facts
                         .insert(want.binding_id, want.execution.clone());
                     self.refused.remove(&want.binding_id);
@@ -645,7 +660,10 @@ impl Link {
                         );
                     }
                     report(broker, want.binding_id, ComponentState::Registered, None);
-                    if !self.make_ready(broker, want, generation, connection).await {
+                    if !self
+                        .make_ready(broker, want, generation, connection, registration.number)
+                        .await
+                    {
                         // The runtime was lost while the binding's state was restored.
                         let reason = self.last_reason.clone().unwrap_or_default();
                         for want in wants {
@@ -1033,17 +1051,19 @@ impl Link {
     ///
     /// `generation` is the source generation of the binding's instance as it stands now that the
     /// registration is made, which is not `want`'s when the instance moved while it was made, and
-    /// `connection` is the one the registration was made on.
+    /// `connection` is the one the registration was made on, and `number` the one the client minted
+    /// for it.
     async fn make_ready(
         &mut self,
         broker: &Weak<Broker>,
         want: &ComponentWant,
         generation: u64,
         connection: u64,
+        number: RegistrationNo,
     ) -> bool {
         let binding = want.binding_id;
         if !self.lane.has_been_ready(binding) {
-            self.lane.set_ready(binding, connection);
+            self.lane.set_ready(binding, connection, number);
             return true;
         }
         let restorable = if self.lane.is_capturing() {
@@ -1058,8 +1078,13 @@ impl Link {
                 .upgrade()
                 .map(|broker| broker.redecode(binding))
                 .unwrap_or_default();
-            self.lane
-                .set_ready_for_rebuild(binding, connection, decoded.queued, decoded.full);
+            self.lane.set_ready_for_rebuild(
+                binding,
+                connection,
+                number,
+                decoded.queued,
+                decoded.full,
+            );
             return true;
         };
         #[cfg(feature = "testing")]
@@ -1068,17 +1093,21 @@ impl Link {
             Some(binding),
             CALL_WAIT + kr_plugin_service::client::ROUND_TRIP_ALLOWANCE,
         );
-        let restored = client
-            .restore_through(
-                service_id(binding),
-                restorable.state,
-                Some(Through {
-                    native: restorable.native,
-                    terminal: restorable.terminal,
-                }),
-                CALL_WAIT,
-            )
-            .await;
+        let restored = held_under(
+            client
+                .restore_through(
+                    service_id(binding),
+                    number,
+                    restorable.state,
+                    Some(Through {
+                        native: restorable.native,
+                        terminal: restorable.terminal,
+                    }),
+                    CALL_WAIT,
+                )
+                .await,
+            number,
+        );
         #[cfg(feature = "testing")]
         link_trace::ended(
             began,
@@ -1093,8 +1122,13 @@ impl Link {
                     .upgrade()
                     .map(|broker| broker.redecode(binding))
                     .unwrap_or_default();
-                self.lane
-                    .set_ready_for_replay(binding, connection, decoded.queued, decoded.full);
+                self.lane.set_ready_for_replay(
+                    binding,
+                    connection,
+                    number,
+                    decoded.queued,
+                    decoded.full,
+                );
                 true
             }
             Err(ServiceError::Unavailable { detail }) => {
@@ -1258,21 +1292,31 @@ impl Link {
             .lane
             .checkpoint_due(now)
             .into_iter()
-            .find(|binding| self.registered.contains_key(binding));
+            .find_map(|binding| {
+                self.registered
+                    .get(&binding)
+                    .copied()
+                    .map(|held| (binding, held))
+            });
         // Privacy mode may have come on between the choice and the call, and then nothing is asked.
-        if let Some(binding) =
+        if let Some((binding, held)) =
             due.filter(|_| !self.lane.is_private() && self.lane.privacy_epoch() == epoch)
         {
             self.lane.checkpoint_attempted(binding, now);
             let want = wants.iter().find(|want| want.binding_id == binding);
-            let generation = self.registered.get(&binding).copied();
+            let Registered { generation, number } = held;
             #[cfg(feature = "testing")]
             let began = link_trace::began(
                 link_trace::Call::Checkpoint,
                 Some(binding),
                 CALL_WAIT + kr_plugin_service::client::ROUND_TRIP_ALLOWANCE,
             );
-            let checkpointed = client.checkpoint(service_id(binding), CALL_WAIT).await;
+            let checkpointed = held_under(
+                client
+                    .checkpoint(service_id(binding), number, CALL_WAIT)
+                    .await,
+                number,
+            );
             #[cfg(feature = "testing")]
             link_trace::ended(
                 began,
@@ -1284,8 +1328,8 @@ impl Link {
             match checkpointed {
                 Ok(called) => {
                     // A state with no position says nothing the worker can replay from.
-                    if let (Some(state), Some(consumed), Some(want), Some(generation)) =
-                        (called.state, called.consumed, want, generation)
+                    if let (Some(state), Some(consumed), Some(want)) =
+                        (called.state, called.consumed, want)
                     {
                         self.lane.hold(
                             binding,
@@ -1309,6 +1353,9 @@ impl Link {
                     self.lose(broker, &detail);
                     return Some(self.pace.remaining(tokio::time::Instant::now()));
                 }
+                // The registration the state was asked for has ended: nothing was written for it
+                // and the state of a registration that follows is asked for in its turn.
+                Err(ServiceError::RegistrationEnded) => {}
                 Err(_) => {}
             }
         }

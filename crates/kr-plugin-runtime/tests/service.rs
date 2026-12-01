@@ -13,7 +13,7 @@ use std::sync::Arc;
 use kr_plugin_runtime::runtime::binding::BindingRequest;
 use kr_plugin_runtime::service::host::{HostConfig, MAX_PENDING_UNBINDS, PluginHost};
 use kr_plugin_sdk::digest::PayloadDigest;
-use kr_plugin_service::client::{PluginClient, new_binding_id};
+use kr_plugin_service::client::{PluginClient, RegistrationNo, Under, new_binding_id};
 use kr_plugin_service::error::ServiceError;
 use kr_plugin_service::launcher::{HostIdentity, host_endpoint};
 use kr_plugin_service::protocol::{
@@ -34,6 +34,25 @@ const REGISTRATION_PATIENCE: core::time::Duration = core::time::Duration::from_s
 /// the case waits for, however long a loaded machine takes. It ends only a wait for something that
 /// never comes, so that a run does not hang for ever.
 const HANG_GUARD: core::time::Duration = core::time::Duration::from_secs(60 * 60);
+
+/// The result of a call that acts under a registration, read as that registration's own: an answer
+/// or a failure that carries another number is the registration's end.
+trait Checked<T> {
+    fn under(self, number: RegistrationNo) -> Result<T, ServiceError>;
+}
+
+impl<T> Checked<T> for Result<Under<T>, Under<ServiceError>> {
+    fn under(self, number: RegistrationNo) -> Result<T, ServiceError> {
+        match self {
+            Ok(answer) => answer
+                .checked(number)
+                .ok_or(ServiceError::RegistrationEnded),
+            Err(failure) => Err(failure
+                .checked(number)
+                .unwrap_or(ServiceError::RegistrationEnded)),
+        }
+    }
+}
 
 /// A plugin host serving in this process, with a client connected to it.
 struct Served {
@@ -337,9 +356,11 @@ async fn kr_req_06_06_a_worker_registers_delivers_and_calls_over_the_protocol() 
     );
 
     // Delivering an event is a queue push. The answer is the queue's.
+    let number = registration.number;
     let admission = client
-        .deliver(binding_id, &components::scrape("se-1", "building"))
+        .deliver(binding_id, number, &components::scrape("se-1", "building"))
         .await
+        .under(number)
         .expect("the event is offered");
     assert_eq!(admission, Admission::Queued);
 
@@ -363,8 +384,9 @@ async fn kr_req_06_06_a_worker_registers_delivers_and_calls_over_the_protocol() 
     // A call returns the component's answer. The nodes it drew travel as notices of their own,
     // because one call may draw more than one frame carries.
     let called = client
-        .snapshot(binding_id, core::time::Duration::from_millis(500))
+        .snapshot(binding_id, number, core::time::Duration::from_millis(500))
         .await
+        .under(number)
         .expect("the snapshot runs");
     assert!(called.answered());
     let drawn = documents_until(&mut client, binding_id, "snapshot")
@@ -374,14 +396,21 @@ async fn kr_req_06_06_a_worker_registers_delivers_and_calls_over_the_protocol() 
 
     // Checkpoint and restore round-trip the component's own state.
     let checkpointed = client
-        .checkpoint(binding_id, core::time::Duration::from_millis(500))
+        .checkpoint(binding_id, number, core::time::Duration::from_millis(500))
         .await
+        .under(number)
         .expect("the checkpoint runs");
     let state = checkpointed.state.expect("the component has state");
     assert!(!state.is_empty());
     let restored = client
-        .restore(binding_id, state, core::time::Duration::from_millis(500))
+        .restore(
+            binding_id,
+            number,
+            state,
+            core::time::Duration::from_millis(500),
+        )
         .await
+        .under(number)
         .expect("the restore runs");
     assert!(restored.answered());
 
@@ -913,8 +942,12 @@ async fn notices_through(
     .expect("the document the case waits for never came")
 }
 
-/// Registers `request` over `component` on `client`.
-async fn register_on(client: &PluginClient, request: &BindingRequest, component: &ComponentSource) {
+/// Registers `request` over `component` on `client`, and returns the number of the registration.
+async fn register_on(
+    client: &PluginClient,
+    request: &BindingRequest,
+    component: &ComponentSource,
+) -> RegistrationNo {
     client
         .register(
             request.binding_id,
@@ -924,7 +957,8 @@ async fn register_on(client: &PluginClient, request: &BindingRequest, component:
             component,
         )
         .await
-        .expect("the binding registers");
+        .expect("the binding registers")
+        .number
 }
 
 /// Fills the observation queue of a binding whose next pass over it is stopped, until the queue
@@ -934,6 +968,7 @@ async fn overflow_behind_a_stopped_pass(
     served: &Served,
     client: &PluginClient,
     request: &BindingRequest,
+    number: RegistrationNo,
 ) -> kr_plugin_runtime::runtime::binding::PumpStop {
     let mut stop = served
         .host
@@ -943,8 +978,13 @@ async fn overflow_behind_a_stopped_pass(
     let filler = "z".repeat(64 * 1024);
     let fitting = kr_plugin_sdk::limits::OBSERVATION_QUEUE_BYTES / filler.len() as u64;
     client
-        .deliver(request.binding_id, &components::scrape("se-0", &filler))
+        .deliver(
+            request.binding_id,
+            number,
+            &components::scrape("se-0", &filler),
+        )
         .await
+        .under(number)
         .expect("the event is offered");
     assert!(
         tokio::time::timeout(HANG_GUARD, stop.reached())
@@ -956,9 +996,11 @@ async fn overflow_behind_a_stopped_pass(
         let admission = client
             .deliver(
                 request.binding_id,
+                number,
                 &components::scrape(&format!("se-{index}"), &filler),
             )
             .await
+            .under(number)
             .expect("the event is offered");
         if matches!(admission, Admission::QueuedWithGap { .. }) {
             return stop;
@@ -976,12 +1018,18 @@ async fn overflow_behind_a_stopped_pass(
 async fn what_the_new_registration_is_shown(
     client: &PluginClient,
     request: &BindingRequest,
+    number: RegistrationNo,
 ) -> Vec<Notice> {
     // The caller waits far longer than the call takes, so that what the case decides by is what the
     // call comes to and not how long a machine took to get to it.
     let called = client
-        .snapshot(request.binding_id, core::time::Duration::from_secs(20))
+        .snapshot(
+            request.binding_id,
+            number,
+            core::time::Duration::from_secs(20),
+        )
         .await
+        .under(number)
         .expect("the snapshot runs");
     let document = called.document.expect("the snapshot drew a document");
     notices_through(client, request.binding_id, "snapshot", document).await
@@ -1019,11 +1067,11 @@ async fn what_the_thread_of_a_removed_binding_produces_after_the_identifier_is_r
         bytes,
     };
     let request = components::request("well-behaved", 1);
-    register_on(&client, &request, &component).await;
+    let first = register_on(&client, &request, &component).await;
     let drawn = notices_through(&client, request.binding_id, "bind", 1).await;
     assert_eq!(drawn.len(), 1, "the registration drew {drawn:?}");
 
-    let stop = overflow_behind_a_stopped_pass(&served, &client, &request).await;
+    let stop = overflow_behind_a_stopped_pass(&served, &client, &request, first).await;
 
     // The unbind removes the binding from the runtime and waits for its thread, which stands at the
     // stop; the case sees the identifier let go by the runtime's count.
@@ -1033,7 +1081,7 @@ async fn what_the_thread_of_a_removed_binding_produces_after_the_identifier_is_r
         async move { client.unbind(binding_id).await }
     });
     health_until(&client, |health| health.live_bindings == 0).await;
-    register_on(&client, &request, &component).await;
+    let second = register_on(&client, &request, &component).await;
     let bound = notices_through(&client, request.binding_id, "bind", 1).await;
     assert_eq!(bound.len(), 1, "the new registration drew {bound:?}");
 
@@ -1045,7 +1093,7 @@ async fn what_the_thread_of_a_removed_binding_produces_after_the_identifier_is_r
         .expect("the unbind ran");
     assert!(existed, "the removed binding was not there to remove");
 
-    let shown = what_the_new_registration_is_shown(&client, &request).await;
+    let shown = what_the_new_registration_is_shown(&client, &request, second).await;
     assert!(
         shown.iter().all(|notice| matches!(
             notice,
@@ -1087,9 +1135,9 @@ fn an_unbind_the_blocking_pool_cannot_run_in_time_takes_the_binding_out_of_the_r
             bytes,
         };
         let request = components::request("well-behaved", 1);
-        register_on(&client, &request, &component).await;
+        let first = register_on(&client, &request, &component).await;
         notices_through(&client, request.binding_id, "bind", 1).await;
-        let stop = overflow_behind_a_stopped_pass(&served, &client, &request).await;
+        let stop = overflow_behind_a_stopped_pass(&served, &client, &request, first).await;
         let pool = HeldPool::take().await;
 
         let answered = client.unbind(request.binding_id).await;
@@ -1114,14 +1162,14 @@ fn an_unbind_the_blocking_pool_cannot_run_in_time_takes_the_binding_out_of_the_r
 
         // The removal the pool ran has nothing left to remove, and the identifier registers again.
         pool.let_go().await;
-        register_on(&client, &request, &component).await;
+        let second = register_on(&client, &request, &component).await;
         let bound = notices_through(&client, request.binding_id, "bind", 1).await;
         assert_eq!(
             bound.len(),
             1,
             "the new registration was shown more than its own bind: {bound:?}"
         );
-        let shown = what_the_new_registration_is_shown(&client, &request).await;
+        let shown = what_the_new_registration_is_shown(&client, &request, second).await;
         assert_eq!(
             shown.len(),
             1,
@@ -1366,9 +1414,9 @@ async fn an_unbind_is_about_the_registration_being_made_and_not_the_one_on_its_w
         bytes,
     };
     let request = components::request("well-behaved", 1);
-    register_on(&client, &request, &component).await;
+    let first = register_on(&client, &request, &component).await;
     notices_through(&client, request.binding_id, "bind", 1).await;
-    let stop = overflow_behind_a_stopped_pass(&served, &client, &request).await;
+    let stop = overflow_behind_a_stopped_pass(&served, &client, &request, first).await;
 
     let removing = tokio::spawn({
         let client = Arc::clone(&client);
@@ -1435,11 +1483,13 @@ async fn an_unbind_is_about_the_registration_being_made_and_not_the_one_on_its_w
 async fn snapshot_drawn(
     client: &PluginClient,
     request: &BindingRequest,
+    number: RegistrationNo,
     deadline: core::time::Duration,
 ) -> u64 {
     client
-        .snapshot(request.binding_id, deadline)
+        .snapshot(request.binding_id, number, deadline)
         .await
+        .under(number)
         .expect("the snapshot runs")
         .document
         .expect("the snapshot drew a document")
@@ -1587,18 +1637,18 @@ async fn what_a_removed_binding_left_in_the_notice_queue_is_shown_to_no_later_re
         bytes,
     };
     let request = components::request("well-behaved", 1);
-    register_on(&client, &request, &component).await;
+    let number = register_on(&client, &request, &component).await;
     notices_through(&client, request.binding_id, "bind", 1).await;
 
     let hold = served.host.hold_notice_writes();
     let deadline = core::time::Duration::from_secs(20);
-    snapshot_drawn(&client, &request, deadline).await;
+    snapshot_drawn(&client, &request, number, deadline).await;
     reached(
         &hold,
         "the writer never took the first document off the queue",
     )
     .await;
-    snapshot_drawn(&client, &request, deadline).await;
+    snapshot_drawn(&client, &request, number, deadline).await;
     health_until(&client, |health| health.queued_notice_bytes > 0).await;
 
     client
@@ -1647,15 +1697,16 @@ async fn a_loss_owed_to_a_removed_binding_is_neither_told_to_nor_made_up_by_a_la
         bytes,
     };
     let request = components::request("hostile-decoder", 14);
-    register_on(&client, &request, &component).await;
+    let registered = register_on(&client, &request, &component).await;
     let deadline = core::time::Duration::from_secs(20);
 
     // A document taken off the queue and held at the writer when privacy mode is acknowledged, so
     // that it is withheld and owed.
     let hold = served.host.hold_notice_writes();
     let first = client
-        .snapshot(request.binding_id, deadline)
+        .snapshot(request.binding_id, registered, deadline)
         .await
+        .under(registered)
         .expect("the snapshot runs");
     assert_eq!(first.document, Some(1));
     reached(&hold, "the writer never took the document off the queue").await;
@@ -1697,7 +1748,7 @@ async fn a_loss_owed_to_a_removed_binding_is_neither_told_to_nor_made_up_by_a_la
         .unbind(request.binding_id)
         .await
         .expect("the unbind ran");
-    register_on(&client, &request, &component).await;
+    let second = register_on(&client, &request, &component).await;
     // A fault of the new registration waits in the queue behind the report in the writer's hand.
     // Once the worker reads it the writer is past the report, and so is whatever the report asked
     // of the new registration: a redraw is a command the registration's thread has in its input
@@ -1730,7 +1781,7 @@ async fn a_loss_owed_to_a_removed_binding_is_neither_told_to_nor_made_up_by_a_la
     );
 
     // The new registration's first document is the one its caller asks for.
-    let drawn = snapshot_drawn(&client, &request, deadline).await;
+    let drawn = snapshot_drawn(&client, &request, second, deadline).await;
     assert_eq!(
         drawn, 1,
         "the new registration drew a document nobody asked it for"
@@ -3187,9 +3238,9 @@ async fn a_client_keeps_what_the_new_registration_wrote_before_the_removal_of_th
         bytes,
     };
     let request = components::request("well-behaved", 1);
-    register_on(&client, &request, &component).await;
+    let first = register_on(&client, &request, &component).await;
     notices_through(&client, request.binding_id, "bind", 1).await;
-    let stop = overflow_behind_a_stopped_pass(&served, &client, &request).await;
+    let stop = overflow_behind_a_stopped_pass(&served, &client, &request, first).await;
 
     let removing = tokio::spawn({
         let client = Arc::clone(&client);
@@ -3251,9 +3302,9 @@ async fn a_client_keeps_what_a_registration_already_under_way_wrote_before_the_r
         bytes,
     };
     let request = components::request("well-behaved", 1);
-    register_on(&client, &request, &component).await;
+    let first = register_on(&client, &request, &component).await;
     notices_through(&client, request.binding_id, "bind", 1).await;
-    let stop = overflow_behind_a_stopped_pass(&served, &client, &request).await;
+    let stop = overflow_behind_a_stopped_pass(&served, &client, &request, first).await;
 
     let state = served._temp.environment().state_dir().to_path_buf();
     let gate = state.join("hold-registrations");
@@ -3332,9 +3383,9 @@ async fn a_client_keeps_what_a_registration_wrote_whose_caller_stopped_waiting_f
         bytes,
     };
     let request = components::request("well-behaved", 1);
-    register_on(&client, &request, &component).await;
+    let first = register_on(&client, &request, &component).await;
     notices_through(&client, request.binding_id, "bind", 1).await;
-    let stop = overflow_behind_a_stopped_pass(&served, &client, &request).await;
+    let stop = overflow_behind_a_stopped_pass(&served, &client, &request, first).await;
 
     let state = served._temp.environment().state_dir().to_path_buf();
     let gate = state.join("hold-registrations");
@@ -3414,9 +3465,9 @@ async fn a_client_empties_its_queue_for_a_removal_no_registration_overlapped_whi
         bytes,
     };
     let request = components::request("well-behaved", 1);
-    register_on(&client, &request, &component).await;
+    let first = register_on(&client, &request, &component).await;
     notices_through(&client, request.binding_id, "bind", 1).await;
-    let stop = overflow_behind_a_stopped_pass(&served, &client, &request).await;
+    let stop = overflow_behind_a_stopped_pass(&served, &client, &request, first).await;
 
     let removing = tokio::spawn({
         let client = Arc::clone(&client);
@@ -4005,12 +4056,20 @@ async fn a_component_whose_bytes_are_not_what_the_worker_verified_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_on_a_binding_nobody_registered_is_refused() {
     let served = Served::start().await;
-    let client = served.client().await;
-    let error = client
-        .snapshot(new_binding_id(), core::time::Duration::from_millis(200))
-        .await
-        .expect_err("there is no such binding");
-    assert!(error.to_string().contains("no binding"), "{error}");
+    // The host's own answer is what this case is about, so the request goes over the suite's raw
+    // connection: the client refuses a request under a registration it never made before the host
+    // reads it.
+    let mut raw = Raw::connect(&served).await;
+    let answered = raw
+        .ask(RequestBody::Snapshot {
+            binding_id: new_binding_id().get(),
+            deadline_ms: 200,
+        })
+        .await;
+    let ResponseBody::Refused { detail, .. } = answered else {
+        panic!("a call on a binding nobody registered was answered with {answered:?}");
+    };
+    assert!(detail.contains("no binding"), "{detail}");
     let _ = &served.host;
 }
 
@@ -4026,7 +4085,7 @@ async fn kr_req_11_38_a_worker_is_told_when_the_queue_overflowed() {
     let client = served.client().await;
     let (path, digest, bytes) = served.install("slow-observe", &wasm);
     let request = components::request("slow-observe", 5);
-    client
+    let number = client
         .register(
             request.binding_id,
             &request.identity,
@@ -4039,7 +4098,8 @@ async fn kr_req_11_38_a_worker_is_told_when_the_queue_overflowed() {
             },
         )
         .await
-        .expect("the binding registers");
+        .expect("the binding registers")
+        .number;
 
     // The binding's pass over its queue is stopped before it takes anything, so that how fast the
     // component reads and how fast events are offered decide nothing: the first delivery wakes the
@@ -4054,8 +4114,13 @@ async fn kr_req_11_38_a_worker_is_told_when_the_queue_overflowed() {
     let filler = "z".repeat(64 * 1024);
     let fitting = kr_plugin_sdk::limits::OBSERVATION_QUEUE_BYTES / filler.len() as u64;
     let first = client
-        .deliver(request.binding_id, &components::scrape("se-0", &filler))
+        .deliver(
+            request.binding_id,
+            number,
+            &components::scrape("se-0", &filler),
+        )
         .await
+        .under(number)
         .expect("the event is offered");
     assert!(
         !matches!(first, Admission::QueuedWithGap { .. }),
@@ -4073,9 +4138,11 @@ async fn kr_req_11_38_a_worker_is_told_when_the_queue_overflowed() {
         let admission = client
             .deliver(
                 request.binding_id,
+                number,
                 &components::scrape(&format!("se-{index}"), &filler),
             )
             .await
+            .under(number)
             .expect("the event is offered");
         *seen.entry(admission_name(&admission)).or_insert(0) += 1;
         if let Admission::QueuedWithGap { events, bytes } = admission {
@@ -4105,7 +4172,7 @@ async fn a_binding_belongs_to_the_connection_that_registered_it() {
     let second = served.client().await;
     let (path, digest, bytes) = served.install("well-behaved", &wasm);
     let request = components::request("well-behaved", 6);
-    first
+    let number = first
         .register(
             request.binding_id,
             &request.identity,
@@ -4118,18 +4185,24 @@ async fn a_binding_belongs_to_the_connection_that_registered_it() {
             },
         )
         .await
-        .expect("the binding registers");
+        .expect("the binding registers")
+        .number;
 
     // The identifier is not a capability. Another connection that has it finds no binding, which
-    // is the same answer it would get for one nobody ever registered.
-    let error = second
-        .snapshot(request.binding_id, core::time::Duration::from_millis(500))
-        .await
-        .expect_err("another connection cannot call this binding");
-    assert!(
-        error.to_string().contains("no binding"),
-        "the refusal was {error}"
-    );
+    // is the same answer it would get for one nobody ever registered. The host's own answer is what
+    // is read, so the request goes over the suite's raw connection: a client refuses a request
+    // under a registration it never made before the host reads it.
+    let mut other = Raw::connect(&served).await;
+    let answered = other
+        .ask(RequestBody::Snapshot {
+            binding_id: request.binding_id.get(),
+            deadline_ms: 500,
+        })
+        .await;
+    let ResponseBody::Refused { detail, .. } = answered else {
+        panic!("another connection's call was answered with {answered:?}");
+    };
+    assert!(detail.contains("no binding"), "the refusal was {detail}");
     assert!(
         !second
             .unbind(request.binding_id)
@@ -4140,8 +4213,13 @@ async fn a_binding_belongs_to_the_connection_that_registered_it() {
 
     // And the owner still has it.
     let called = first
-        .snapshot(request.binding_id, core::time::Duration::from_millis(500))
+        .snapshot(
+            request.binding_id,
+            number,
+            core::time::Duration::from_millis(500),
+        )
         .await
+        .under(number)
         .expect("the owner's call runs");
     assert!(called.answered());
 
@@ -4196,7 +4274,7 @@ async fn kr_req_11_39_an_observation_and_a_call_on_one_connection_are_both_answe
     let client = Arc::new(served.client().await);
     let (path, digest, bytes) = served.install("slow-observe", &wasm);
     let request = components::request("slow-observe", 7);
-    client
+    let number = client
         .register(
             request.binding_id,
             &request.identity,
@@ -4209,7 +4287,8 @@ async fn kr_req_11_39_an_observation_and_a_call_on_one_connection_are_both_answe
             },
         )
         .await
-        .expect("the binding registers");
+        .expect("the binding registers")
+        .number;
 
     // Work for the component to be getting on with. Each observation is a call the host makes into
     // it, and the component does the same fixed amount of work in every one, counted in fuel and
@@ -4217,6 +4296,7 @@ async fn kr_req_11_39_an_observation_and_a_call_on_one_connection_are_both_answe
     for index in 0..OFFERED_FIRST {
         let _queued = client.offer(
             request.binding_id,
+            number,
             &components::scrape(&format!("se-q{index}"), "x"),
         );
     }
@@ -4236,16 +4316,18 @@ async fn kr_req_11_39_an_observation_and_a_call_on_one_connection_are_both_answe
         let binding_id = request.binding_id;
         async move {
             client
-                .snapshot(binding_id, core::time::Duration::from_millis(100))
+                .snapshot(binding_id, number, core::time::Duration::from_millis(100))
                 .await
+                .under(number)
         }
     });
 
     // The observation, which comes back with one of the admissions the host has for an event
     // rather than with a failure or not at all.
     let admission = client
-        .deliver(request.binding_id, &components::scrape("se-1", "x"))
+        .deliver(request.binding_id, number, &components::scrape("se-1", "x"))
         .await
+        .under(number)
         .expect("the event comes back with an admission");
     assert!(
         matches!(
@@ -4313,6 +4395,7 @@ async fn kr_req_11_39_an_observation_and_a_call_on_one_connection_are_both_answe
     for index in 2..4 {
         let handoff = client.offer(
             request.binding_id,
+            number,
             &components::scrape(&format!("se-{index}"), "y"),
         );
         assert_eq!(
@@ -4352,8 +4435,10 @@ async fn an_event_no_frame_could_carry_is_refused_at_the_handoff() {
     let client = served.client().await;
     let binding_id = new_binding_id();
 
+    // No registration was made: the event is refused for its size before any registration matters.
+    let number = RegistrationNo::for_tests(1);
     let enormous = "x".repeat(2 * 1024 * 1024);
-    let handoff = client.offer(binding_id, &components::scrape("se-big", &enormous));
+    let handoff = client.offer(binding_id, number, &components::scrape("se-big", &enormous));
     assert!(
         matches!(handoff, kr_plugin_service::client::Handoff::TooLarge { .. }),
         "the handoff was {handoff:?}"
@@ -4626,8 +4711,8 @@ async fn kr_req_11_38_an_event_handed_over_is_counted_until_it_is_written_and_a_
     };
     let listener = kr_ipc::endpoint::Listener::bind(&endpoint).expect("a listener");
 
-    // What the host reads after the handshake, in the order it reads it. A snapshot is answered, so
-    // that the client's call comes back.
+    // What the host reads after the handshake and the registration, in the order it reads it. A
+    // snapshot is answered, so that the client's call comes back.
     let read = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
     let serving = tokio::spawn({
         let descriptor = descriptor.clone();
@@ -4650,6 +4735,10 @@ async fn kr_req_11_38_an_event_handed_over_is_counted_until_it_is_written_and_a_
                             .answer(&nonce, &descriptor.endpoint)
                             .expect("an answer"),
                     )),
+                    RequestBody::RegisterBinding(_) => ResponseBody::Registered {
+                        origin: "compiled".to_owned(),
+                        elapsed_ms: 0,
+                    },
                     RequestBody::Event { .. } => {
                         read.lock().expect("the record").push("event");
                         continue;
@@ -4681,11 +4770,28 @@ async fn kr_req_11_38_an_event_handed_over_is_counted_until_it_is_written_and_a_
     let client = PluginClient::over(connection, descriptor)
         .await
         .expect("the handshake and the challenge");
-    let binding_id = new_binding_id();
+    // The scripted host reads no component: it answers the registration and nothing in it matters.
+    let request = components::request("well-behaved", 8);
+    let binding_id = request.binding_id;
+    let number = client
+        .register(
+            binding_id,
+            &request.identity,
+            &request.facts,
+            &request.executable,
+            &ComponentSource {
+                path: "unused".to_owned(),
+                digest: PayloadDigest::of(b"unused"),
+                bytes: 0,
+            },
+        )
+        .await
+        .expect("the scripted host registers the binding")
+        .number;
 
     // The writer is held with an event in hand: taken off the queue, not yet written.
     let hold = client.hold_offered_writes();
-    let handed = client.offer(binding_id, &components::scrape("se-1", "first"));
+    let handed = client.offer(binding_id, number, &components::scrape("se-1", "first"));
     assert_eq!(handed, kr_plugin_service::client::Handoff::Accepted);
     tokio::time::timeout(HANG_GUARD, async {
         while !hold.parked() {
@@ -4711,8 +4817,9 @@ async fn kr_req_11_38_an_event_handed_over_is_counted_until_it_is_written_and_a_
     .await
     .expect("the event was never written");
     client
-        .snapshot(binding_id, core::time::Duration::from_secs(5))
+        .snapshot(binding_id, number, core::time::Duration::from_secs(5))
         .await
+        .under(number)
         .expect("the snapshot is answered");
     assert_eq!(
         *read.lock().expect("the record"),
@@ -4977,12 +5084,16 @@ async fn registered(
     served: &Served,
     name: &str,
     seed: u8,
-) -> Option<(PluginClient, kr_plugin_service::vocabulary::BindingId)> {
+) -> Option<(
+    PluginClient,
+    kr_plugin_service::vocabulary::BindingId,
+    RegistrationNo,
+)> {
     let wasm = components::component(name)?;
     let client = served.client().await;
     let (path, digest, bytes) = served.install(name, &wasm);
     let request = components::request(name, seed);
-    client
+    let number = client
         .register(
             request.binding_id,
             &request.identity,
@@ -4995,8 +5106,9 @@ async fn registered(
             },
         )
         .await
-        .expect("the binding registers");
-    Some((client, request.binding_id))
+        .expect("the binding registers")
+        .number;
+    Some((client, request.binding_id, number))
 }
 
 /// The broker's record of a pending request, as the plugin contract reads it.
@@ -5020,10 +5132,12 @@ fn pending_request(
 async fn account_of(
     client: &PluginClient,
     binding_id: kr_plugin_service::vocabulary::BindingId,
+    number: RegistrationNo,
 ) -> String {
     let state = client
-        .checkpoint(binding_id, core::time::Duration::from_millis(500))
+        .checkpoint(binding_id, number, core::time::Duration::from_millis(500))
         .await
+        .under(number)
         .expect("the checkpoint runs")
         .state
         .expect("the component has state");
@@ -5038,7 +5152,8 @@ async fn account_of(
 async fn kr_req_06_07_a_native_request_is_decoded_and_a_scrape_or_an_unnamed_request_is_refused_before_a_component_runs()
  {
     let served = Served::start_held().await;
-    let Some((client, binding_id)) = registered(&served, "hostile-decoder", 11).await else {
+    let Some((client, binding_id, number)) = registered(&served, "hostile-decoder", 11).await
+    else {
         return;
     };
     let deadline = core::time::Duration::from_millis(500);
@@ -5053,7 +5168,7 @@ async fn kr_req_06_07_a_native_request_is_decoded_and_a_scrape_or_an_unnamed_req
     assert_eq!(decoded.decisions, ["allow", "deny"]);
     assert!(!decoded.summary.is_empty());
     assert_eq!(decoded.presentation.len(), 1);
-    let account = account_of(&client, binding_id).await;
+    let account = account_of(&client, binding_id, number).await;
     assert!(
         account.contains("decode=1;") && account.contains("native_protocol/7/18/"),
         "the component was given {account}"
@@ -5103,7 +5218,9 @@ async fn kr_req_06_07_a_native_request_is_decoded_and_a_scrape_or_an_unnamed_req
     );
     // None reached the component.
     assert!(
-        account_of(&client, binding_id).await.contains("decode=1;"),
+        account_of(&client, binding_id, number)
+            .await
+            .contains("decode=1;"),
         "a component was asked to decode what the host refused"
     );
 }
@@ -5115,7 +5232,8 @@ async fn kr_req_06_07_a_native_request_is_decoded_and_a_scrape_or_an_unnamed_req
 async fn kr_req_11_21_an_encode_returns_bytes_for_an_offered_decision_and_what_is_wrong_is_refused()
 {
     let served = Served::start_held().await;
-    let Some((client, binding_id)) = registered(&served, "hostile-decoder", 12).await else {
+    let Some((client, binding_id, number)) = registered(&served, "hostile-decoder", 12).await
+    else {
         return;
     };
     let deadline = core::time::Duration::from_millis(500);
@@ -5191,7 +5309,7 @@ async fn kr_req_11_21_an_encode_returns_bytes_for_an_offered_decision_and_what_i
         matches!(&refused, ServiceError::Protocol { detail } if detail.contains("another request")),
         "{refused}"
     );
-    let account = account_of(&client, binding_id).await;
+    let account = account_of(&client, binding_id, number).await;
     assert!(
         account.contains("encode=3;"),
         "the component ran {account}: for the two answers and for the one the host refused after"
@@ -5205,7 +5323,8 @@ async fn kr_req_11_21_an_encode_returns_bytes_for_an_offered_decision_and_what_i
 async fn kr_req_11_38_a_decode_and_an_encode_that_never_return_are_stopped_and_the_third_fault_disables_the_binding()
  {
     let served = Served::start().await;
-    let Some((client, binding_id)) = registered(&served, "hostile-decoder", 13).await else {
+    let Some((client, binding_id, number)) = registered(&served, "hostile-decoder", 13).await
+    else {
         return;
     };
     let deadline = core::time::Duration::from_millis(500);
@@ -5247,8 +5366,9 @@ async fn kr_req_11_38_a_decode_and_an_encode_that_never_return_are_stopped_and_t
     );
     // What an offered event is told is the same, so a worker stops offering it.
     let offered = client
-        .deliver(binding_id, &components::scrape("se-3", "building"))
+        .deliver(binding_id, number, &components::scrape("se-3", "building"))
         .await
+        .under(number)
         .expect_err("a disabled binding takes no events");
     assert!(
         matches!(&offered, ServiceError::Disabled { .. }),
@@ -5277,7 +5397,8 @@ async fn kr_req_11_38_a_decode_and_an_encode_that_never_return_are_stopped_and_t
 async fn kr_req_24_27_no_document_is_written_after_privacy_mode_is_acknowledged_and_a_fresh_one_follows_its_end()
  {
     let served = Served::start_held().await;
-    let Some((client, binding_id)) = registered(&served, "hostile-decoder", 14).await else {
+    let Some((client, binding_id, number)) = registered(&served, "hostile-decoder", 14).await
+    else {
         return;
     };
     let deadline = core::time::Duration::from_millis(500);
@@ -5285,8 +5406,9 @@ async fn kr_req_24_27_no_document_is_written_after_privacy_mode_is_acknowledged_
     // A document taken off the queue and held at the writer.
     let hold = served.host.hold_notice_writes();
     let first = client
-        .snapshot(binding_id, deadline)
+        .snapshot(binding_id, number, deadline)
         .await
+        .under(number)
         .expect("the snapshot runs");
     assert_eq!(first.document, Some(1));
     tokio::time::timeout(HANG_GUARD, async {
@@ -5360,7 +5482,7 @@ async fn kr_req_24_27_no_document_is_written_after_privacy_mode_is_acknowledged_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kr_req_24_27_a_decoded_request_carries_no_presentation_while_privacy_mode_stands() {
     let served = Served::start_held().await;
-    let Some((client, binding_id)) = registered(&served, "hostile-decoder", 15).await else {
+    let Some((client, binding_id, _)) = registered(&served, "hostile-decoder", 15).await else {
         return;
     };
     let deadline = core::time::Duration::from_millis(500);
@@ -5398,10 +5520,10 @@ async fn kr_req_24_27_a_decoded_request_carries_no_presentation_while_privacy_mo
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_revision_of_a_bindings_facts_and_attachments_is_what_its_component_reads_next() {
     let served = Served::start_held().await;
-    let Some((client, binding_id)) = registered(&served, "recording", 16).await else {
+    let Some((client, binding_id, number)) = registered(&served, "recording", 16).await else {
         return;
     };
-    let before = account_of(&client, binding_id).await;
+    let before = account_of(&client, binding_id, number).await;
     assert!(
         before.contains("facts=3/running/thread-1/turn-1/"),
         "the component was registered with {before}"
@@ -5439,7 +5561,7 @@ async fn a_revision_of_a_bindings_facts_and_attachments_is_what_its_component_re
         )
         .await
         .expect("the attachments are accepted");
-    let after = account_of(&client, binding_id).await;
+    let after = account_of(&client, binding_id, number).await;
     assert!(
         after.contains("facts=9/awaiting_person/thread-9/-/;attachments=att-1:image/png:1024|att-2:text/plain:5"),
         "the component reads {after}"
@@ -5451,7 +5573,8 @@ async fn a_revision_of_a_bindings_facts_and_attachments_is_what_its_component_re
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_revision_or_a_call_beyond_its_bounds_is_refused_and_the_binding_goes_on() {
     let served = Served::start_held().await;
-    let Some((client, binding_id)) = registered(&served, "hostile-decoder", 17).await else {
+    let Some((client, binding_id, number)) = registered(&served, "hostile-decoder", 17).await
+    else {
         return;
     };
     let request = components::native_request("se-1", "7", "a request to write");
@@ -5537,7 +5660,11 @@ async fn a_revision_or_a_call_beyond_its_bounds_is_refused_and_the_binding_goes_
         "{refused}"
     );
     // None of it reached the component, and the binding decodes.
-    assert!(account_of(&client, binding_id).await.contains("decode=0;"));
+    assert!(
+        account_of(&client, binding_id, number)
+            .await
+            .contains("decode=0;")
+    );
     client
         .decode(binding_id, &request, core::time::Duration::from_millis(500))
         .await
@@ -5573,8 +5700,8 @@ mod recorded_session {
     use kr_protocol::frame::StreamKind;
 
     use super::{
-        HANG_GUARD, REGISTRATION_PATIENCE, Served, components, documents_until, invocation,
-        overflow_behind_a_stopped_pass, pending_request,
+        Checked, HANG_GUARD, REGISTRATION_PATIENCE, Served, components, documents_until,
+        invocation, overflow_behind_a_stopped_pass, pending_request,
     };
 
     const RECORD: &str =
@@ -5879,7 +6006,7 @@ mod recorded_session {
 
         let (path, digest, bytes) = served.install("well-behaved", &behaved);
         let first = components::request("well-behaved", 1);
-        client
+        let number = client
             .register(
                 first.binding_id,
                 &first.identity,
@@ -5892,28 +6019,37 @@ mod recorded_session {
                 },
             )
             .await
-            .expect("the binding registers");
+            .expect("the binding registers")
+            .number;
         client.health().await.expect("a health report");
         client
-            .deliver(first.binding_id, &components::scrape("se-1", "building"))
+            .deliver(
+                first.binding_id,
+                number,
+                &components::scrape("se-1", "building"),
+            )
             .await
+            .under(number)
             .expect("the event is offered");
         documents_until(&mut client, first.binding_id, "bind").await;
         documents_until(&mut client, first.binding_id, "observe").await;
         client
-            .snapshot(first.binding_id, deadline)
+            .snapshot(first.binding_id, number, deadline)
             .await
+            .under(number)
             .expect("the snapshot runs");
         documents_until(&mut client, first.binding_id, "snapshot").await;
         let state = client
-            .checkpoint(first.binding_id, deadline)
+            .checkpoint(first.binding_id, number, deadline)
             .await
+            .under(number)
             .expect("the checkpoint runs")
             .state
             .expect("the component has state");
         client
-            .restore(first.binding_id, state, deadline)
+            .restore(first.binding_id, number, state, deadline)
             .await
+            .under(number)
             .expect("the restore runs");
         client
             .revise_facts(first.binding_id, &components::facts("well-behaved"))
@@ -5927,8 +6063,9 @@ mod recorded_session {
         // tells the reader that documents were lost, and a fresh one follows.
         let hold = served.host.hold_notice_writes();
         client
-            .snapshot(first.binding_id, deadline)
+            .snapshot(first.binding_id, number, deadline)
             .await
+            .under(number)
             .expect("the snapshot runs");
         tokio::time::timeout(HANG_GUARD, async {
             while !hold.parked() {
@@ -6107,7 +6244,7 @@ mod recorded_session {
         // pass got.
         let (path, digest, bytes) = served.install("hostile-decoder", &hostile);
         let fifth = components::request("hostile-decoder", 17);
-        client
+        let fifth_number = client
             .register(
                 fifth.binding_id,
                 &fifth.identity,
@@ -6120,8 +6257,9 @@ mod recorded_session {
                 },
             )
             .await
-            .expect("the fifth binding registers");
-        let stop = overflow_behind_a_stopped_pass(served, &client, &fifth).await;
+            .expect("the fifth binding registers")
+            .number;
+        let stop = overflow_behind_a_stopped_pass(served, &client, &fifth, fifth_number).await;
         stop.release();
         tokio::time::timeout(HANG_GUARD, async {
             let mut told = false;

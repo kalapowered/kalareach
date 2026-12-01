@@ -14,7 +14,7 @@ use kr_plugin_service::protocol::{ComponentSource, HostProtocol, Notice};
 use kr_plugin_service::protocol4::HostDescriptor4;
 use kr_protocol::identity::ProcessStartIdentity;
 
-use super::super::{HANG_GUARD, Served, components};
+use super::super::{Checked, HANG_GUARD, Served, components};
 
 fn descriptor4_of(served: &Served) -> HostDescriptor4 {
     let three = &served.descriptor;
@@ -151,7 +151,7 @@ async fn kr_req_24_24_a_descriptor_left_by_a_host_that_is_gone_leaves_a_host_of_
     // And the first observation arrives over it.
     let (path, digest, bytes) = served.install("well-behaved", &component);
     let request = components::request("well-behaved", 61);
-    client
+    let number = client
         .register(
             request.binding_id,
             &request.identity,
@@ -164,10 +164,16 @@ async fn kr_req_24_24_a_descriptor_left_by_a_host_that_is_gone_leaves_a_host_of_
             },
         )
         .await
-        .expect("the binding registers");
+        .expect("the binding registers")
+        .number;
     client
-        .deliver(request.binding_id, &components::scrape("se-1", "building"))
+        .deliver(
+            request.binding_id,
+            number,
+            &components::scrape("se-1", "building"),
+        )
         .await
+        .under(number)
         .expect("the event is offered");
     let observed = tokio::time::timeout(HANG_GUARD, async {
         loop {
@@ -215,7 +221,7 @@ async fn kr_req_24_24_a_client_over_the_fourth_protocol_reads_every_member_and_u
 
     let (path, digest, bytes) = served.install("recording", &component);
     let request: BindingRequest = components::request("recording", 62);
-    client
+    let number = client
         .register(
             request.binding_id,
             &request.identity,
@@ -228,27 +234,32 @@ async fn kr_req_24_24_a_client_over_the_fourth_protocol_reads_every_member_and_u
             },
         )
         .await
-        .expect("the binding registers");
+        .expect("the binding registers")
+        .number;
     client
-        .deliver(request.binding_id, &components::scrape("se-1", "x"))
+        .deliver(request.binding_id, number, &components::scrape("se-1", "x"))
         .await
+        .under(number)
         .expect("the event is offered");
     // The host reports what the instance consumed after the pass, a checkpoint states it, and a
     // restore is answered with whether a record was set: the client is told none of it.
     let deadline = core::time::Duration::from_secs(20);
     let state = client
-        .checkpoint(request.binding_id, deadline)
+        .checkpoint(request.binding_id, number, deadline)
         .await
+        .under(number)
         .expect("the checkpoint runs")
         .state
         .expect("the state came back");
     client
-        .restore(request.binding_id, state, deadline)
+        .restore(request.binding_id, number, state, deadline)
         .await
+        .under(number)
         .expect("the restore runs");
     client
-        .deliver(request.binding_id, &components::scrape("se-2", "y"))
+        .deliver(request.binding_id, number, &components::scrape("se-2", "y"))
         .await
+        .under(number)
         .expect("the event is offered");
     // Every notice that arrives is one the third protocol has, and none is a gap that lost
     // nothing, which is what a report would look like if it were passed on.
@@ -302,9 +313,10 @@ async fn kr_req_24_24_a_refused_duplicate_registration_leaves_the_registration_t
         bytes,
     };
     let request: BindingRequest = components::request("recording", 63);
-    register_over(&client, &request, &source)
+    let number = register_over(&client, &request, &source)
         .await
-        .expect("the binding registers");
+        .expect("the binding registers")
+        .number;
     let duplicate = register_over(&client, &request, &source).await;
     assert!(
         duplicate.is_err(),
@@ -313,19 +325,24 @@ async fn kr_req_24_24_a_refused_duplicate_registration_leaves_the_registration_t
 
     let deadline = core::time::Duration::from_secs(20);
     let state = client
-        .checkpoint(request.binding_id, deadline)
+        .checkpoint(request.binding_id, number, deadline)
         .await
+        .under(number)
         .expect("the checkpoint runs")
         .state
         .expect("the state came back");
-    let restored = client.restore(request.binding_id, state, deadline).await;
+    let restored = client
+        .restore(request.binding_id, number, state, deadline)
+        .await
+        .under(number);
     assert!(
         restored.is_ok(),
         "a restore after a refused duplicate was refused: {restored:?}"
     );
     client
-        .deliver(request.binding_id, &components::scrape("se-1", "x"))
+        .deliver(request.binding_id, number, &components::scrape("se-1", "x"))
         .await
+        .under(number)
         .expect("the event is offered");
     let read = tokio::time::timeout(HANG_GUARD, observation(&client))
         .await
@@ -403,12 +420,14 @@ async fn kr_req_24_24_an_unbind_after_a_second_registration_leaves_the_host_and_
         "the host registered a binding that it already held"
     );
 
-    register_over(&client, &request, &source)
+    let number = register_over(&client, &request, &source)
         .await
-        .expect("the binding registers again after its unbind");
+        .expect("the binding registers again after its unbind")
+        .number;
     client
-        .deliver(request.binding_id, &components::scrape("se-1", "x"))
+        .deliver(request.binding_id, number, &components::scrape("se-1", "x"))
         .await
+        .under(number)
         .expect("the event is offered");
     let read = tokio::time::timeout(HANG_GUARD, observation(&client))
         .await
@@ -419,12 +438,16 @@ async fn kr_req_24_24_an_unbind_after_a_second_registration_leaves_the_host_and_
     );
     let deadline = core::time::Duration::from_secs(20);
     let state = client
-        .checkpoint(request.binding_id, deadline)
+        .checkpoint(request.binding_id, number, deadline)
         .await
+        .under(number)
         .expect("the checkpoint runs")
         .state
         .expect("the state came back");
-    let restored = client.restore(request.binding_id, state, deadline).await;
+    let restored = client
+        .restore(request.binding_id, number, state, deadline)
+        .await
+        .under(number);
     assert!(
         restored.is_ok(),
         "a restore after the unbind and a new registration was refused: {restored:?}"
@@ -451,15 +474,18 @@ async fn kr_req_24_24_a_binding_registered_and_removed_again_is_read_under_each_
     };
     let request: BindingRequest = components::request("recording", 64);
     for round in 0..3 {
-        register_over(&client, &request, &source)
+        let number = register_over(&client, &request, &source)
             .await
-            .unwrap_or_else(|error| panic!("round {round}: the binding registers: {error:?}"));
+            .unwrap_or_else(|error| panic!("round {round}: the binding registers: {error:?}"))
+            .number;
         client
             .deliver(
                 request.binding_id,
+                number,
                 &components::scrape(&format!("se-{round}"), "x"),
             )
             .await
+            .under(number)
             .expect("the event is offered");
         let read = tokio::time::timeout(HANG_GUARD, observation(&client))
             .await

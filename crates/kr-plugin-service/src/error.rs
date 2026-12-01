@@ -39,4 +39,13 @@ pub enum ServiceError {
         /// The deadline the caller set.
         deadline_ms: u64,
     },
+    /// The registration the request was made under has ended, so nothing was written for it.
+    ///
+    /// Each client request that is a recovery decision acts under the registration number that the
+    /// client minted. A removal of the binding, or a later registration of it, ends the number the
+    /// decision was made under, and the client refuses the request before the host reads it. The
+    /// connection is open and the binding is not disabled: the caller starts again from the
+    /// registration the binding has now.
+    #[error("the registration the request was made under has ended")]
+    RegistrationEnded,
 }

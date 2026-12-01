@@ -882,10 +882,12 @@ impl Observing {
     /// Asks a `recording` component what it was offered, through the link's own connection.
     pub async fn account(&self, number: u8) -> Option<Account> {
         let client = self.broker().component_calls().client()?;
+        let registration = client.live_registration(service_id(number))?;
         let called = client
-            .checkpoint(service_id(number), Duration::from_secs(5))
+            .checkpoint(service_id(number), registration, Duration::from_secs(5))
             .await
-            .ok()?;
+            .ok()?
+            .checked(registration)?;
         let state = called.state?;
         Some(Account::parse(&String::from_utf8_lossy(&state)))
     }
@@ -893,10 +895,12 @@ impl Observing {
     /// Asks a component for its checkpoint, as text, through the link's own connection.
     pub async fn raw_account(&self, number: u8) -> Option<String> {
         let client = self.broker().component_calls().client()?;
+        let registration = client.live_registration(service_id(number))?;
         let called = client
-            .checkpoint(service_id(number), Duration::from_secs(5))
+            .checkpoint(service_id(number), registration, Duration::from_secs(5))
             .await
-            .ok()?;
+            .ok()?
+            .checked(registration)?;
         Some(String::from_utf8_lossy(&called.state?).into_owned())
     }
 

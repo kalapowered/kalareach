@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use kr_plugin_service::client::RegistrationNo;
 use kr_protocol::ids::{
     ApplicationInstanceId, BrokerBindingId, PluginId, PublisherId, SourceEventHandle,
 };
@@ -27,6 +28,11 @@ use kr_worker::broker::window::{
     Broken, Cursor, FIXED_BYTES, Held, Hole, NoRestore, Place, Stream, WINDOWS_BYTES,
 };
 use kr_worker::privacy::{PrivacyGeneration, PrivacySubsystem};
+
+/// The registration number the client minted for a registration that a case makes ready.
+fn registration(number: u64) -> RegistrationNo {
+    RegistrationNo::for_tests(number)
+}
 
 /// A span of terminal output of `bytes` bytes.
 fn span(bytes: usize) -> Arc<Vec<u8>> {
@@ -253,13 +259,13 @@ fn kr_req_24_24_a_component_that_starts_again_owes_no_snapshot_for_what_the_earl
     let lane = ObservationLane::new();
     let binding = binding_of(21);
     lane.began_connection();
-    lane.set_ready(binding, lane.connection());
+    lane.set_ready(binding, lane.connection(), registration(1));
     lane.lose(binding, "an observation was passed over".to_owned());
     assert_eq!(lane.view(binding).and_then(|view| view.owes()), Some(1));
 
     lane.all_not_ready();
     lane.began_connection();
-    lane.set_ready_for_rebuild(binding, lane.connection(), 0, 0);
+    lane.set_ready_for_rebuild(binding, lane.connection(), registration(2), 0, 0);
     let view = lane.view(binding).expect("the view stays");
     assert_eq!(view.owes(), None, "a fresh component owes a snapshot");
     assert_eq!(view.loss_note, None);
@@ -275,7 +281,7 @@ fn kr_req_24_24_a_binding_the_lane_forgot_registers_as_a_first_one() {
     let binding = binding_of(22);
     assert!(!lane.has_been_ready(binding));
     lane.began_connection();
-    lane.set_ready(binding, lane.connection());
+    lane.set_ready(binding, lane.connection(), registration(1));
     assert!(lane.has_been_ready(binding));
     lane.all_not_ready();
     assert!(
@@ -296,7 +302,7 @@ fn kr_req_24_24_what_is_taken_while_the_runtime_is_away_is_counted_by_its_payloa
     let binding = binding_of(23);
     let never = binding_of(24);
     lane.began_connection();
-    lane.set_ready(binding, lane.connection());
+    lane.set_ready(binding, lane.connection(), registration(1));
     lane.all_not_ready();
     for _ in 0..3 {
         lane.push_native(news(100), 1);
@@ -329,7 +335,7 @@ fn kr_req_24_24_what_is_taken_while_the_runtime_is_away_is_counted_by_its_payloa
     ));
 
     lane.began_connection();
-    lane.set_ready_for_rebuild(binding, lane.connection(), 8, 1);
+    lane.set_ready_for_rebuild(binding, lane.connection(), registration(2), 8, 1);
     let outage = lane.view(binding).expect("the view stays").outage;
     assert_eq!(
         outage,
@@ -366,12 +372,14 @@ fn kr_req_24_24_a_baseline_comes_after_the_older_entries_and_before_the_first_ne
     let binding = binding_of(25);
     let now = tokio::time::Instant::now();
     lane.began_connection();
-    lane.set_ready(binding, lane.connection());
+    lane.set_ready(binding, lane.connection(), registration(1));
     lane.all_not_ready();
     lane.push_terminal(&span(10), 1);
     lane.push_terminal(&span(10), 1);
     lane.began_connection();
-    lane.set_ready_for_rebuild(binding, lane.connection(), 0, 0);
+    let ticket = lane.set_ready_for_rebuild(binding, lane.connection(), registration(2), 0, 0);
+    assert_eq!(ticket.binding(), binding);
+    assert_eq!(ticket.number(), registration(2));
     lane.push_terminal(&span(10), 1);
     let due = |entry: Option<u64>| lane.rebuilds_due(entry, now);
     assert!(
@@ -379,10 +387,10 @@ fn kr_req_24_24_a_baseline_comes_after_the_older_entries_and_before_the_first_ne
         "before the older entries are taken"
     );
     let connection = lane.connection();
-    assert_eq!(due(Some(2)), vec![(binding, connection)]);
+    assert_eq!(due(Some(2)), vec![(ticket, connection)]);
     assert_eq!(
         due(None),
-        vec![(binding, connection)],
+        vec![(ticket, connection)],
         "where no entry waits"
     );
     lane.go_silent(binding, now);
@@ -399,11 +407,11 @@ fn kr_req_24_24_a_baseline_ends_once_and_hands_the_outage_back() {
     let lane = ObservationLane::new();
     let binding = binding_of(26);
     lane.began_connection();
-    lane.set_ready(binding, lane.connection());
+    lane.set_ready(binding, lane.connection(), registration(1));
     lane.all_not_ready();
     lane.began_connection();
     let connection = lane.connection();
-    lane.set_ready_for_rebuild(binding, connection, 2, 0);
+    lane.set_ready_for_rebuild(binding, connection, registration(2), 2, 0);
     let outage = lane
         .finish_rebuild(binding, 17, connection)
         .expect("a baseline was owed");
@@ -427,11 +435,11 @@ fn kr_req_24_24_a_baseline_ends_only_for_the_registration_it_began_on() {
     let lane = ObservationLane::new();
     let binding = binding_of(27);
     lane.began_connection();
-    lane.set_ready(binding, lane.connection());
+    lane.set_ready(binding, lane.connection(), registration(1));
     lane.all_not_ready();
     lane.began_connection();
     let first = lane.connection();
-    lane.set_ready_for_rebuild(binding, first, 0, 0);
+    lane.set_ready_for_rebuild(binding, first, registration(2), 0, 0);
     assert!(lane.rebuild_owed_on(binding, first));
 
     // The runtime is lost and the component registered again on the next connection.
@@ -442,7 +450,7 @@ fn kr_req_24_24_a_baseline_ends_only_for_the_registration_it_began_on() {
     );
     lane.began_connection();
     let second = lane.connection();
-    lane.set_ready_for_rebuild(binding, second, 0, 0);
+    lane.set_ready_for_rebuild(binding, second, registration(3), 0, 0);
     assert!(
         !lane.rebuild_owed_on(binding, first),
         "the first registration's baseline is not the second's"
@@ -1041,7 +1049,7 @@ fn handle_of(lane: &ObservationLane, binding: BrokerBindingId, seq: u64) -> Sour
 /// A lane of a session that can replay, with `binding` registered and ready.
 fn ready_lane(binding: BrokerBindingId) -> ObservationLane {
     let lane = replaying_lane();
-    lane.set_ready(binding, lane.connection());
+    lane.set_ready(binding, lane.connection(), registration(1));
     lane
 }
 
@@ -1191,8 +1199,8 @@ fn kr_req_24_24_an_eviction_above_the_position_ends_the_state_and_a_trim_does_no
 fn kr_req_24_24_a_state_dropped_for_room_takes_its_anchors_with_it() {
     let (a, b) = (binding_of(63), binding_of(64));
     let lane = replaying_lane();
-    lane.set_ready(a, lane.connection());
-    lane.set_ready(b, lane.connection());
+    lane.set_ready(a, lane.connection(), registration(1));
+    lane.set_ready(b, lane.connection(), registration(2));
     let first = offer_news(&lane, &[a, b], 100);
     let epoch = lane.privacy_epoch();
     let five = 5 * MEBIBYTE;
@@ -1422,13 +1430,13 @@ fn kr_req_24_24_a_binding_is_due_its_state_when_quiet_and_never_under_privacy_or
     assert_eq!(lane.next_checkpoint(quiet), None);
     lane.set_private(false);
     assert_eq!(lane.checkpoint_due(quiet + CHECKPOINT_EVERY), vec![binding]);
-    lane.set_ready_for_replay(binding, lane.connection(), 0, 0);
+    lane.set_ready_for_replay(binding, lane.connection(), registration(2), 0, 0);
     assert!(
         lane.checkpoint_due(quiet + CHECKPOINT_EVERY).is_empty(),
         "a state is not taken in the middle of a replay"
     );
     lane.abandon_replay(binding, NotRestored::Interrupted);
-    lane.set_ready(binding, lane.connection());
+    lane.set_ready(binding, lane.connection(), registration(1));
     lane.offered(binding, start);
     lane.expose(binding, true);
     assert!(
@@ -1455,7 +1463,7 @@ fn restored(binding: BrokerBindingId) -> (ObservationLane, [SourceEventHandle; 2
         offer_span(&lane, &[binding], 100),
     ];
     lane.all_not_ready();
-    lane.set_ready_for_replay(binding, lane.connection(), 2, 1);
+    lane.set_ready_for_replay(binding, lane.connection(), registration(2), 2, 1);
     (lane, covered, above)
 }
 
@@ -1498,7 +1506,7 @@ fn kr_req_24_24_a_restored_component_owes_no_snapshot_and_is_offered_nothing_liv
     assert!(lane.view(binding).unwrap().owes().is_some());
 
     lane.all_not_ready();
-    lane.set_ready_for_replay(binding, lane.connection(), 3, 0);
+    lane.set_ready_for_replay(binding, lane.connection(), registration(2), 3, 0);
     let view = lane.view(binding).expect("a view");
     assert!(view.ready && view.replay.is_some(), "owed a replay");
     assert!(!view.rebuild_owed, "no baseline: the state is restored");

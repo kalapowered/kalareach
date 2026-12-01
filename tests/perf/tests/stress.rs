@@ -46,7 +46,8 @@ use kr_perf::{process, record};
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::identity::PluginIdentity;
 use kr_plugin_sdk::version::PackageVersion;
-use kr_plugin_service::client::{PluginClient, new_binding_id};
+use kr_plugin_service::client::{PluginClient, RegistrationNo, Under, new_binding_id};
+use kr_plugin_service::error::ServiceError;
 use kr_plugin_service::launcher::{
     self, HostFence, HostJobRetirement, HostLaunchPlan, HostStartOutcome, HostSupervisor,
 };
@@ -106,6 +107,25 @@ const RECORD: &str = "kr-perf-stress.md";
 
 /// The fixture package the plugin host serves.
 const COMPONENT: &str = "well-behaved";
+
+/// The result of a call that acts under a registration, read as that registration's own: an answer
+/// or a failure that carries another number is the registration's end.
+trait Checked<T> {
+    fn under(self, number: RegistrationNo) -> Result<T, ServiceError>;
+}
+
+impl<T> Checked<T> for Result<Under<T>, Under<ServiceError>> {
+    fn under(self, number: RegistrationNo) -> Result<T, ServiceError> {
+        match self {
+            Ok(answer) => answer
+                .checked(number)
+                .ok_or(ServiceError::RegistrationEnded),
+            Err(failure) => Err(failure
+                .checked(number)
+                .unwrap_or(ServiceError::RegistrationEnded)),
+        }
+    }
+}
 
 /// A size for a person to read: kibibytes below a mebibyte, mebibytes from there.
 fn size(bytes: u64) -> String {
@@ -341,11 +361,11 @@ impl PluginHost {
             updated_at_ms: 0,
             held_rights: Vec::new(),
         };
-        within("the fixture package's binding", async {
+        let number = within("the fixture package's binding", async {
             self._client
                 .register(binding, &identity, &facts, "/bin/sh", source)
                 .await
-                .map(|_| ())
+                .map(|registered| registered.number)
                 .map_err(|error| format!("the fixture package's binding: {error}"))
         })
         .await?;
@@ -361,8 +381,9 @@ impl PluginHost {
             );
             within("an event for the binding", async {
                 self._client
-                    .deliver(binding, &event)
+                    .deliver(binding, number, &event)
                     .await
+                    .under(number)
                     .map(|_| ())
                     .map_err(|error| format!("an event for the binding: {error}"))
             })
@@ -370,8 +391,9 @@ impl PluginHost {
         }
         let answered = within("the binding's snapshot", async {
             self._client
-                .snapshot(binding, Duration::from_secs(5))
+                .snapshot(binding, number, Duration::from_secs(5))
                 .await
+                .under(number)
                 .map_err(|error| format!("the binding's snapshot: {error}"))
         })
         .await?

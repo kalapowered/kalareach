@@ -1,4 +1,5 @@
-//! What a client of `kr-plugin-host/4` writes and reads in the words the client already has.
+//! What a client of `kr-plugin-host/4` writes and reads in the words the client already has, and
+//! the book of registrations that both protocols are written against.
 //!
 //! The client's own vocabulary is that of `/3`. Over a `/4` connection each request is turned into
 //! its `/4` frame as it is written, and each frame into the `/3` frame it comes to as it is read,
@@ -29,6 +30,69 @@ use crate::protocol4::{
 /// binding never repeats an earlier one, whichever connection made it, so what a connection
 /// leaves behind when it ends can never be taken for a later registration's.
 static NEXT_REGISTRATION: AtomicU64 = AtomicU64::new(1);
+
+/// The number the client minted for one registration it wrote.
+///
+/// Each client request that is a recovery decision acts under the registration number that the
+/// client minted: the decision was made about one registration, and the client writes the request
+/// only while that registration is the binding's live one. A number has no default and cannot be
+/// made outside the client: the only source of one is the registration a caller wrote, or, in a
+/// test, [`RegistrationNo::for_tests`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RegistrationNo(u64);
+
+impl RegistrationNo {
+    /// A number a test names, for a request that no registration of the connection stands behind.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub const fn for_tests(number: u64) -> Self {
+        Self(number)
+    }
+
+    /// The number as the fourth protocol carries it.
+    pub(crate) const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// What an answer decides about the registrations of a connection, in the words both protocols
+/// share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    /// The host registered the binding. `echoed` is the registration the answer names, where the
+    /// protocol echoes one: the third protocol does not, so its answer is the registration of the
+    /// request it answers.
+    Registered { echoed: Option<u64> },
+    /// A removal that the host answered, as removed or as refused.
+    Removed,
+    /// A restore that the host took in, with the record it set or left.
+    RestoreTaken,
+    /// Anything else.
+    Other,
+}
+
+impl Verdict {
+    fn of_four(body: &ResponseBody4) -> Self {
+        match body {
+            ResponseBody4::Registered { registration, .. } => Self::Registered {
+                echoed: Some(*registration),
+            },
+            ResponseBody4::Unbound { .. } | ResponseBody4::Refused { .. } => Self::Removed,
+            ResponseBody4::Called {
+                record: Some(_), ..
+            } => Self::RestoreTaken,
+            _ => Self::Other,
+        }
+    }
+
+    fn of_three(body: &ResponseBody) -> Self {
+        match body {
+            ResponseBody::Registered { .. } => Self::Registered { echoed: None },
+            ResponseBody::Unbound { .. } | ResponseBody::Refused { .. } => Self::Removed,
+            _ => Self::Other,
+        }
+    }
+}
 
 /// What the client knows of the registrations of one connection, settled by what the host answers.
 ///
@@ -88,7 +152,7 @@ struct Removal {
 impl Registrations {
     /// Gives the registration carried by request `request_id` a number it never had, and waits for
     /// the host's answer before it is the binding's.
-    fn begin(&self, request_id: u64, binding_id: Uuid) -> u64 {
+    fn begin(&self, request_id: u64, binding_id: Uuid) -> RegistrationNo {
         let registration = NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut held) = self.0.lock() {
             held.latest = registration;
@@ -101,7 +165,7 @@ impl Registrations {
                 },
             );
         }
-        registration
+        RegistrationNo(registration)
     }
 
     /// Notes that request `request_id` asks the host to remove a binding. It ends every registration
@@ -150,26 +214,31 @@ impl Registrations {
     /// removal that is answered ends every registration of its binding that was written before it,
     /// those not yet answered too, and no registration written after it.
     fn settled(&self, reply_to: u64, body: &ResponseBody4) {
+        self.settle(reply_to, Verdict::of_four(body));
+    }
+
+    /// Settles what the host's answer to request `reply_to` decides, for a connection of the third
+    /// protocol, whose `Registered` answer names no registration and is the one of its request.
+    fn settled_three(&self, reply_to: u64, body: &ResponseBody) {
+        self.settle(reply_to, Verdict::of_three(body));
+    }
+
+    fn settle(&self, reply_to: u64, verdict: Verdict) {
         let Ok(mut held) = self.0.lock() else {
             return;
         };
         if let Some(binding_id) = held.restoring.remove(&reply_to) {
             // A restore the host took in carries the record it set or left. Nothing else does.
-            if matches!(
-                body,
-                ResponseBody4::Called {
-                    record: Some(_),
-                    ..
-                }
-            ) {
+            if verdict == Verdict::RestoreTaken {
                 let taken = held.restores.entry(binding_id).or_insert(0);
                 *taken = taken.saturating_add(1);
             }
         } else if let Some(attempt) = held.trying.remove(&reply_to) {
             if !attempt.ended
                 && matches!(
-                    body,
-                    ResponseBody4::Registered { registration, .. } if *registration == attempt.registration
+                    verdict,
+                    Verdict::Registered { echoed }
+                        if echoed.is_none_or(|echoed| echoed == attempt.registration)
                 )
                 && held
                     .live
@@ -179,10 +248,7 @@ impl Registrations {
                 held.live.insert(attempt.binding_id, attempt.registration);
             }
         } else if let Some(removal) = held.removing.remove(&reply_to)
-            && matches!(
-                body,
-                ResponseBody4::Unbound { .. } | ResponseBody4::Refused { .. }
-            )
+            && verdict == Verdict::Removed
         {
             let Removal {
                 binding_id,
@@ -209,6 +275,13 @@ impl Registrations {
             .and_then(|held| held.live.get(&binding_id).copied())
     }
 
+    /// The number of the registration the binding runs under, where the host answered one as
+    /// registered.
+    #[cfg(feature = "testing")]
+    pub(crate) fn live(&self, binding_id: Uuid) -> Option<RegistrationNo> {
+        self.of(binding_id).map(RegistrationNo)
+    }
+
     /// Whether what carries `registration` belongs to the binding's registration, or to one the host
     /// has not yet answered, whose first notices can be read before its answer.
     fn is_current(&self, binding_id: Uuid, registration: u64) -> bool {
@@ -224,21 +297,24 @@ impl Registrations {
 /// Turns a request into the frame of `/4`.
 ///
 /// A registration is given its number here, as the request is written, so that what the host
-/// writes about it can never arrive before the client knows the number. `minting` is false when
-/// only the size of the frame is wanted, which records nothing.
+/// writes about it can never arrive before the client knows the number, and the number is
+/// returned. `minting` is false when only the size of the frame is wanted, which records nothing.
 pub(crate) fn request_of(
     request: Request,
     registrations: &Registrations,
     minting: bool,
     through: Option<Through>,
-) -> Request4 {
+) -> (Request4, Option<RegistrationNo>) {
     let Request { request_id, body } = request;
+    let mut minted = None;
     let body = match body {
         RequestBody::Hello { protocol } => RequestBody4::Hello { protocol },
         RequestBody::Verify { nonce } => RequestBody4::Verify { nonce },
         RequestBody::RegisterBinding(binding) => {
             let registration = if minting {
-                registrations.begin(request_id, binding.binding_id)
+                let number = registrations.begin(request_id, binding.binding_id);
+                minted = Some(number);
+                number.get()
             } else {
                 u64::MAX
             };
@@ -303,7 +379,23 @@ pub(crate) fn request_of(
         },
         RequestBody::Privacy { private } => RequestBody4::Privacy { private },
     };
-    Request4 { request_id, body }
+    (Request4 { request_id, body }, minted)
+}
+
+/// Notes in the book what a request of the third protocol decides about registrations, as it is
+/// written: the number a registration is given, and the removal that ends the registrations
+/// written before it. Returns the number where the request is a registration.
+pub(crate) fn noted(request: &Request, registrations: &Registrations) -> Option<RegistrationNo> {
+    match &request.body {
+        RequestBody::RegisterBinding(binding) => {
+            Some(registrations.begin(request.request_id, binding.binding_id))
+        }
+        RequestBody::Unbind { binding_id } => {
+            registrations.removal(request.request_id, *binding_id);
+            None
+        }
+        _ => None,
+    }
 }
 
 /// What the fourth protocol adds to an answer.
@@ -342,14 +434,18 @@ pub(crate) enum Read {
 }
 
 impl Read {
-    /// A frame of `/3`, which adds nothing.
-    pub(crate) fn of_three(frame: Frame) -> Self {
+    /// A frame of `/3`, which adds nothing. An answer is settled in the book before it is
+    /// returned, as on `/4`.
+    pub(crate) fn of_three(frame: Frame, registrations: &Registrations) -> Self {
         match frame {
-            Frame::Response { reply_to, body } => Self::Answer {
-                reply_to,
-                body,
-                added: Added::default(),
-            },
+            Frame::Response { reply_to, body } => {
+                registrations.settled_three(reply_to, &body);
+                Self::Answer {
+                    reply_to,
+                    body,
+                    added: Added::default(),
+                }
+            }
             Frame::Notice(notice) => Self::Notice {
                 notice,
                 beyond: Beyond::default(),
@@ -576,7 +672,7 @@ mod tests {
 
     /// Writes a registration of the binding as request `request_id` and returns its number.
     fn register(registrations: &Registrations, request_id: u64) -> u64 {
-        registrations.begin(request_id, binding())
+        registrations.begin(request_id, binding()).get()
     }
 
     #[test]
@@ -726,7 +822,7 @@ mod tests {
             },
         };
         let RequestBody4::Restore { registration, .. } =
-            request_of(request, &registrations, true, None).body
+            request_of(request, &registrations, true, None).0.body
         else {
             panic!("a restore is a restore");
         };
@@ -968,14 +1064,17 @@ mod tests {
         };
         assert_eq!(added.free_bytes, Some(0));
         // The third protocol says nothing about room.
-        let Read::Answer { added, .. } = Read::of_three(Frame::Response {
-            reply_to: 32,
-            body: ResponseBody::Admitted {
-                admission: "queued".to_owned(),
-                lost_events: 0,
-                lost_bytes: 0,
+        let Read::Answer { added, .. } = Read::of_three(
+            Frame::Response {
+                reply_to: 32,
+                body: ResponseBody::Admitted {
+                    admission: "queued".to_owned(),
+                    lost_events: 0,
+                    lost_bytes: 0,
+                },
             },
-        }) else {
+            &Registrations::default(),
+        ) else {
             panic!("an answer is read as one");
         };
         assert_eq!(added.free_bytes, None);
@@ -1061,7 +1160,9 @@ mod tests {
             through,
             state,
             ..
-        } = request_of(restore_request(9), &registrations, true, None).body
+        } = request_of(restore_request(9), &registrations, true, None)
+            .0
+            .body
         else {
             panic!("a restore is a restore");
         };
@@ -1079,6 +1180,7 @@ mod tests {
             true,
             Some(position.clone()),
         )
+        .0
         .body
         else {
             panic!("a restore is a restore");

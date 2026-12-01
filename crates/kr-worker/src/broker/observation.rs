@@ -50,6 +50,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kr_plugin_sdk::limits::OBSERVATION_QUEUE_BYTES;
+use kr_plugin_service::client::RegistrationNo;
 use kr_protocol::ids::{
     ApplicationInstanceId, BrokerBindingId, PendingResourceId, SourceEventHandle, SourceGeneration,
 };
@@ -424,9 +425,61 @@ pub struct Account {
     pub refused: Tally,
 }
 
+/// The warrant the lane issues for acting on a binding's registration, and carries the number the
+/// client minted for it.
+///
+/// The lane makes one in the section that finds the registration current, and nowhere else: no
+/// function returns one without a decision beside it. It cannot be made outside the lane or
+/// defaulted, so a caller that holds one holds a registration the lane found current when it was
+/// issued, and the requests it makes for that registration carry its number, which the client
+/// checks when it writes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ticket {
+    binding: BrokerBindingId,
+    number: RegistrationNo,
+}
+
+impl Ticket {
+    /// The binding the registration is of.
+    #[must_use]
+    pub const fn binding(&self) -> BrokerBindingId {
+        self.binding
+    }
+
+    /// The registration number the client minted for it.
+    #[must_use]
+    pub const fn number(&self) -> RegistrationNo {
+        self.number
+    }
+}
+
+/// A binding that owes a snapshot, with the registration it is owed under and the loss number it
+/// is owed it for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Owed {
+    /// The registration the snapshot is owed under.
+    pub ticket: Ticket,
+    /// The loss number the snapshot is owed for.
+    pub through: u64,
+}
+
+/// What the lane says of offering an entry to a binding.
+#[derive(Clone, Debug)]
+pub enum Offer {
+    /// The binding may be offered the entry now, under the registration the ticket names, and its
+    /// view is as it was read in the same section. The view is boxed: it is far larger than the
+    /// other variant.
+    Now(Ticket, Box<View>),
+    /// The binding is not offered the entry.
+    Skip,
+}
+
 /// What one binding's component has missed, and where the worker stands with it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct View {
+    /// The registration number the client minted for the registration the link made the binding
+    /// ready under.
+    pub number: RegistrationNo,
     /// Whether the binding may be offered anything: registered, and made ready by the link. A
     /// binding may be ready while it owes a snapshot, and is offered nothing until the snapshot has
     /// been taken.
@@ -471,6 +524,29 @@ pub struct View {
 }
 
 impl View {
+    /// A view of a binding that has not been ready, for the registration `number`.
+    fn new(number: RegistrationNo) -> Self {
+        Self {
+            number,
+            ready: false,
+            lost_seq: 0,
+            snapshot_through: 0,
+            silent_until: None,
+            silence: None,
+            snapshot_retry: None,
+            loss_note: None,
+            ready_from: 0,
+            rebuild_owed: false,
+            recorded_from: 0,
+            connection: 0,
+            outage: Outage::default(),
+            replay: None,
+            offered_since_checkpoint: 0,
+            last_offer: None,
+            last_checkpoint_attempt: None,
+        }
+    }
+
     /// Returns the loss number a snapshot is owed for, where one is.
     #[must_use]
     pub const fn owes(&self) -> Option<u64> {
@@ -982,7 +1058,15 @@ impl ObservationLane {
     ///
     /// The component starts from the live point: what the window holds of older entries is not owed
     /// to it.
-    pub fn set_ready(&self, binding: BrokerBindingId, connection: u64) {
+    ///
+    /// `number` is the registration number the client minted for the registration the link made the
+    /// binding ready under. The returned ticket carries it.
+    pub fn set_ready(
+        &self,
+        binding: BrokerBindingId,
+        connection: u64,
+        number: RegistrationNo,
+    ) -> Ticket {
         let mut inner = self.inner();
         let next = inner.next_seq;
         if inner
@@ -992,7 +1076,11 @@ impl ObservationLane {
         {
             inner.marks.remove(&binding);
         }
-        let view = inner.views.entry(binding).or_default();
+        let view = inner
+            .views
+            .entry(binding)
+            .or_insert_with(|| View::new(number));
+        view.number = number;
         view.ready = true;
         view.connection = connection;
         view.silent_until = None;
@@ -1004,6 +1092,7 @@ impl ObservationLane {
             self.window_table().start_over(binding, next);
         }
         self.wake.notify_one();
+        Ticket { binding, number }
     }
 
     /// Returns true when the binding has been ready before, so that a registration of it now is a
@@ -1023,14 +1112,16 @@ impl ObservationLane {
     /// ([`Self::count_passed`]); the first entry at or after it waits for the baseline
     /// ([`Self::rebuilds_due`]). The outage the view holds is kept: it began when the runtime was
     /// lost. `decode_queued` and `decode_full` are how many pending requests were queued to be
-    /// decoded again for the component, and how many could not be queued.
+    /// decoded again for the component, and how many could not be queued. `number` is as for
+    /// [`Self::set_ready`], and the returned ticket carries it.
     pub fn set_ready_for_rebuild(
         &self,
         binding: BrokerBindingId,
         connection: u64,
+        number: RegistrationNo,
         decode_queued: u64,
         decode_full: u64,
-    ) {
+    ) -> Ticket {
         let mut inner = self.inner();
         let next = inner.next_seq;
         if inner
@@ -1040,7 +1131,10 @@ impl ObservationLane {
         {
             inner.marks.remove(&binding);
         }
-        let view = inner.views.entry(binding).or_default();
+        let view = inner
+            .views
+            .entry(binding)
+            .or_insert_with(|| View::new(number));
         // A replay that did not finish: what was passed over meanwhile was not given to the new
         // component, and is told.
         if let Some(replay) = view.replay.take() {
@@ -1048,6 +1142,7 @@ impl ObservationLane {
             view.outage.terminal.absorb(replay.during.terminal);
             view.outage.dropped.absorb(replay.during.dropped);
         }
+        view.number = number;
         view.ready = true;
         view.rebuild_owed = true;
         view.connection = connection;
@@ -1066,6 +1161,7 @@ impl ObservationLane {
             self.window_table().start_over(binding, next);
         }
         self.wake.notify_one();
+        Ticket { binding, number }
     }
 
     /// Counts an entry the pump took off the lane for a binding whose component was not given it
@@ -1125,18 +1221,26 @@ impl ObservationLane {
     }
 
     /// Returns the bindings that are ready, owed their baseline and not passed over for a while, each
-    /// with the connection its registration was made on, when the pump holds `entry` (the sequence
-    /// number of the entry it took, where it took one): a baseline is read only after every entry
-    /// older than the component's view has been taken and counted, and before the first entry at or
-    /// after it is offered.
+    /// with its ticket and the connection its registration was made on, when the pump holds `entry`
+    /// (the sequence number of the entry it took, where it took one): a baseline is read only after
+    /// every entry older than the component's view has been taken and counted, and before the first
+    /// entry at or after it is offered.
     #[must_use]
-    pub fn rebuilds_due(&self, entry: Option<u64>, now: Instant) -> Vec<(BrokerBindingId, u64)> {
+    pub fn rebuilds_due(&self, entry: Option<u64>, now: Instant) -> Vec<(Ticket, u64)> {
         self.inner()
             .views
             .iter()
             .filter(|(_, view)| view.ready && view.rebuild_owed && !view.is_silent(now))
             .filter(|(_, view)| entry.is_none_or(|seq| seq >= view.ready_from))
-            .map(|(binding, view)| (*binding, view.connection))
+            .map(|(binding, view)| {
+                (
+                    Ticket {
+                        binding: *binding,
+                        number: view.number,
+                    },
+                    view.connection,
+                )
+            })
             .collect()
     }
 
@@ -1270,15 +1374,23 @@ impl ObservationLane {
         }
     }
 
-    /// Returns the bindings that are ready and owed a snapshot now, with the loss number each is
-    /// owed it for.
+    /// Returns the bindings that are ready and owed a snapshot now, each with its ticket and the
+    /// loss number it is owed the snapshot for.
     #[must_use]
-    pub fn owing(&self, now: Instant) -> Vec<(BrokerBindingId, u64)> {
+    pub fn owing(&self, now: Instant) -> Vec<Owed> {
         self.inner()
             .views
             .iter()
             .filter(|(_, view)| view.ready && !view.is_silent(now))
-            .filter_map(|(binding, view)| view.owes().map(|seq| (*binding, seq)))
+            .filter_map(|(binding, view)| {
+                view.owes().map(|through| Owed {
+                    ticket: Ticket {
+                        binding: *binding,
+                        number: view.number,
+                    },
+                    through,
+                })
+            })
             .collect()
     }
 
@@ -1763,14 +1875,15 @@ impl ObservationLane {
     /// the worker failed to hand it is in the window, above the state, and the replay sends it. The
     /// window keeps its entries, and what the worker passes over until the replay is proved is
     /// counted apart ([`Replay::during`]). `decode_queued` and `decode_full` are as for
-    /// [`Self::set_ready_for_rebuild`].
+    /// [`Self::set_ready_for_rebuild`], and so is `number`; the returned ticket carries it.
     pub fn set_ready_for_replay(
         &self,
         binding: BrokerBindingId,
         connection: u64,
+        number: RegistrationNo,
         decode_queued: u64,
         decode_full: u64,
-    ) {
+    ) -> Ticket {
         let mut inner = self.inner();
         let next = inner.next_seq;
         if inner
@@ -1782,10 +1895,14 @@ impl ObservationLane {
         }
         let start = self.window_table().replay_start(binding);
         let epoch = self.privacy_epoch();
-        let view = inner.views.entry(binding).or_default();
+        let view = inner
+            .views
+            .entry(binding)
+            .or_insert_with(|| View::new(number));
         // A replay that a loss of the runtime interrupted: what was passed over meanwhile is still
         // in the window, and is replayed by this one or told by the restart that follows.
         let during = view.replay.take().map(|old| old.during).unwrap_or_default();
+        view.number = number;
         view.ready = true;
         view.rebuild_owed = false;
         view.connection = connection;
@@ -1810,6 +1927,7 @@ impl ObservationLane {
         });
         drop(inner);
         self.wake.notify_one();
+        Ticket { binding, number }
     }
 
     /// Changes what the lane holds of a binding's replay, where it has one.
@@ -1833,15 +1951,41 @@ impl ObservationLane {
             .and_then(|view| view.replay.clone())
     }
 
-    /// Returns the bindings that are ready and owed a replay.
+    /// Returns the bindings that are ready and owed a replay, each as a ticket.
     #[must_use]
-    pub fn replaying(&self) -> Vec<BrokerBindingId> {
+    pub fn replaying(&self) -> Vec<Ticket> {
         self.inner()
             .views
             .iter()
             .filter(|(_, view)| view.ready && view.replay.is_some())
-            .map(|(binding, _)| *binding)
+            .map(|(binding, view)| Ticket {
+                binding: *binding,
+                number: view.number,
+            })
             .collect()
+    }
+
+    /// Says whether `entry` may be offered to the binding now, and gives its ticket and the view
+    /// read in the same section where it may: the binding is ready, the entry is not older than its
+    /// view, it is not owed its baseline and it has no replay. The pump's other conditions for an
+    /// offer (the runtime's client, and whether the binding observes the entry) are its own.
+    #[must_use]
+    pub fn offerable(&self, binding: BrokerBindingId, entry: &Entry) -> Offer {
+        match self.inner().views.get(&binding).filter(|view| {
+            view.ready
+                && entry.seq() >= view.ready_from
+                && !view.rebuild_owed
+                && view.replay.is_none()
+        }) {
+            Some(view) => Offer::Now(
+                Ticket {
+                    binding,
+                    number: view.number,
+                },
+                Box::new(view.clone()),
+            ),
+            None => Offer::Skip,
+        }
     }
 
     /// Records what the host says the instance of a binding has consumed, as of the restore it
