@@ -61,6 +61,12 @@
       "file": "patches/0006-zle-host-replies.patch",
       "revision": "1",
       "purpose": "Where the line editor takes each byte of a key, an Escape that begins a host's answer to a terminal query, delivered whole, is taken with the rest of the answer and left out of the keys, so none of it is typed into the line, even when it follows the person's own Escape; any other run of bytes goes back to the key lookup untouched and in order, and is still reported as the terminal's; a wait for the rest of a key keeps its one KEYTIMEOUT limit; and the reader never waits for a byte the terminal has not delivered."
+    },
+    {
+      "name": "emulate-option-scan",
+      "file": "patches/0007-emulate-option-scan.patch",
+      "revision": "1",
+      "purpose": "The scan of the option table that emulate runs fills the array of its own call and no other: a trap that runs in the middle of the scan and calls emulate leaves the scan's two variables as it found them, so the call it interrupted sets all of its options."
     }
   ],
   "sources": [

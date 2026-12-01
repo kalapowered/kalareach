@@ -1,0 +1,49 @@
+Subject: [PATCH] options: keep the option scan of emulate re-entrant
+
+emulate sets the options of an emulation in two steps. installemulation stores the array to fill
+and the emulation in two file-scope variables (options.c:497, 502, 526, 527) and scans the option
+table (options.c:528, hashtable.c:433); setemulate writes each option through those variables
+(options.c:519). For `emulate -L zsh -o name` the array is new_opts, a local of bin_emulate
+(builtin.c:6099, 6165, options.c:553).
+
+A builtin runs with signals unqueued (builtin.c:506), and the signal handler runs the trap of a
+trapped signal at once, on the stack of whatever the shell was doing: zhandler (signals.c:410, 506)
+calls handletrap, which calls dotrap (signals.c:1002), which runs the trap function
+(signals.c:1171). A trap that arrives in the middle of the scan and runs a multi-argument emulate
+enters installemulation again, and the two variables then name the new_opts of that call. That call
+returns and its frame is gone, but the variables still name it. The handler returns to the scan it
+interrupted, which writes the rest of its options (options.c:519) into the frame that is gone and
+leaves them as they were in its own array. A trap function that runs with a sticky emulation
+reaches installemulation at its start as well (exec.c:5903) and changes the emulation the
+interrupted scan goes on with in the same way.
+
+installemulation now saves the two variables before it stores its own and puts them back after the
+scan, so a call that interrupts another leaves the variables as it found them.
+
+This patch is a derivative work of Zsh and carries the Zsh licence; see shells/zsh/LICENSE.
+
+--- a/Src/options.c
++++ b/Src/options.c
+@@ -523,10 +523,22 @@
+ void
+ installemulation(int new_emulation, char *new_opts)
+ {
++    /*
++     * A trap runs from the signal handler, so it can come in the middle of
++     * the scan below, and an emulate of its own comes through here again.
++     * That call's new_opts is gone when it returns.  Put back what the
++     * interrupted call had set, so the scan it interrupted goes on filling
++     * its own array.
++     */
++    int saved_emulation = setemulate_emulation;
++    char *saved_opts = setemulate_opts;
++
+     setemulate_emulation = new_emulation;
+     setemulate_opts = new_opts;
+     scanhashtable(optiontab, 0, 0, 0, setemulate,
+ 		  !!(new_emulation & EMULATE_FULLY));
++    setemulate_emulation = saved_emulation;
++    setemulate_opts = saved_opts;
+ }
+ 
+ /**/
