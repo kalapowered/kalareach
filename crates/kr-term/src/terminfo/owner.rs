@@ -914,6 +914,34 @@ mod tests {
         }
     }
 
+    /// KR-REQ-08.11: a mode-setting string that also changes what the key encoder sends, the
+    /// `modifyOtherKeys` level or the Kitty flags, is not supported, and the key entries are held to
+    /// the encoding that the string selects: at level two xterm sends Shift and Tab as
+    /// `CSI 27 ; 2 ; 9 ~`, so the entry `kcbt` with `CSI Z` is not supported under it.
+    #[test]
+    fn a_mode_setting_string_that_changes_the_keyboard_protocol_is_not_supported() {
+        let cases = [
+            (
+                "\x1b[?1h\x1b[>4;2m",
+                "\x1b[?1l\x1b[>4m",
+                "the modifyOtherKeys level",
+            ),
+            ("\x1b[?1h\x1b[>1u", "\x1b[?1l\x1b[<u", "the Kitty flags"),
+        ];
+        for (smkx, rmkx, what) in cases {
+            let coverage = coverage_of(&planted(smkx, rmkx, &[]));
+            assert!(
+                !entry(&coverage, "smkx").supported,
+                "{smkx:?} changes {what}"
+            );
+        }
+        let coverage = coverage_of(&planted(cases[0].0, cases[0].1, &[]));
+        let backtab = entry(&coverage, "kcbt");
+        assert!(backtab.checked, "the entry was examined");
+        assert!(!backtab.supported, "CSI Z is not what level two sends");
+        assert_eq!(backtab.owner, Some(Owner::Key(b"\x1b[27;2;9~".to_vec())));
+    }
+
     /// KR-REQ-08.11: the resetting string undoes the setting string, so a description with no setting
     /// string has nothing for it to undo and its resetting string is not supported.
     #[test]
