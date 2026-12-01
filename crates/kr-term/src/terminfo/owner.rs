@@ -179,7 +179,8 @@ fn plain_key(name: &str) -> Option<KeyEvent> {
 /// Control, and Alt, and the first three with Shift and Alt.
 fn function_key(name: &str) -> Option<KeyEvent> {
     let digits = name.strip_prefix("kf")?;
-    if digits.starts_with('0') {
+    // Digits only, without a sign or a leading zero: `parse` would read `+5` as 5.
+    if digits.starts_with('0') || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     let number: u8 = digits.parse().ok()?;
@@ -357,7 +358,8 @@ fn table(cap: &StringCapability) -> Option<Examination> {
     let designation = expand(smacs.value, smacs.arguments);
     let characters: Vec<char> = cap.value.chars().collect();
     let pairs = characters.chunks_exact(2);
-    let mut equal = pairs.remainder().is_empty();
+    // A table of no pairs draws nothing, and a character with no partner is not a pair.
+    let mut equal = !characters.is_empty() && pairs.remainder().is_empty();
     let mut glyphs = Vec::new();
     for pair in pairs {
         // The first character is the curses name an application asks for, and the set draws the
