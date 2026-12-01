@@ -11,12 +11,18 @@
 //! * the worker's program: this test process is the worker the daemon started, with its own
 //!   journal and broker, and an empty file stands in for the worker's program where the daemon
 //!   looks for the plugin host beside it;
-//! * the binding: the test sets the instance, the binding and its grants, the instance's capability
-//!   records, the installed tables and what the connector spells, and the declared actions, where
-//!   a package a person installed is bound from the catalogue. Of the calls that set them,
-//!   `bind_descriptor`, `pin_reading` and `ship_component` exist only under the `testing`
-//!   feature; the others are every build's. A case registers the component on a connection of its
-//!   own, or lets the worker's own link do it where the case says so;
+//! * the binding: in every world but `Acting::start_installed`, the test sets the instance, the
+//!   binding and its grants, the instance's capability records, the installed tables and what the
+//!   connector spells, and the declared actions, where a package a person installed is bound from
+//!   the catalogue. Of the calls that set them, `bind_descriptor`, `pin_reading` and
+//!   `ship_component` exist only under the `testing` feature; the others are every build's. A case
+//!   registers the component on a connection of its own, or lets the worker's own link do it where
+//!   the case says so. In `Acting::start_installed` the binding, its grants, its declared actions
+//!   and its component are the broker's own: `bind` makes them from the admissions the daemon sent
+//!   for a package installed from a repository the host's owner enrolled. There the test still
+//!   registers the instance, calls `bind` where the worker's detection of a program would, pins
+//!   the tables, and opens the transport with `open_native_connection`, which exists only under
+//!   the `testing` feature;
 //! * the connection: the broker takes a native connection (`open_native_connection`, which exists
 //!   only under the `testing` feature) and a dispatch over an in-process pipe that the test
 //!   makes, where a gateway run admits a launched program's connection and binds the dispatch;
