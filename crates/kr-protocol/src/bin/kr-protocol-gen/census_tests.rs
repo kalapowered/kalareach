@@ -1,0 +1,1703 @@
+//! The census, against temporary git repositories that have a local bare origin: a release tag, a
+//! later commit, and the eight inputs the census reads at both.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+use crate::census::{CensusOptions, CensusReport, census, check_identities};
+use crate::public_contract::DIALECT;
+
+/// The record of the table of public majors a tree commits, one row of it.
+#[derive(Clone)]
+struct Major {
+    major: u16,
+    versions: Vec<&'static str>,
+    replaced: Option<&'static str>,
+    supported_until: Option<&'static str>,
+    retired: bool,
+}
+
+impl Major {
+    fn first() -> Self {
+        Self {
+            major: 1,
+            versions: vec!["1.0"],
+            replaced: None,
+            supported_until: None,
+            retired: false,
+        }
+    }
+
+    fn source(&self) -> String {
+        let versions: Vec<String> = self
+            .versions
+            .iter()
+            .map(|version| {
+                let (major, minor) = version.split_once('.').expect("major.minor");
+                format!("ProtocolVersion::new({major}, {minor})")
+            })
+            .collect();
+        let day = |day: Option<&str>| match day {
+            Some(day) => format!("Some(\"{day}\")"),
+            None => "None".to_owned(),
+        };
+        format!(
+            "    PublicMajor {{\n        major: {},\n        versions: &[{}],\n        replaced: {},\n        \
+             supported_until: {},\n        retired: {},\n    }},\n",
+            self.major,
+            versions.join(", "),
+            day(self.replaced),
+            day(self.supported_until),
+            self.retired,
+        )
+    }
+}
+
+/// What a commit holds of the record of the release below its level.
+#[derive(Clone, PartialEq)]
+enum Record {
+    /// No file.
+    Absent,
+    /// The record that names the release the base of the pair is.
+    Matching,
+    /// A file with this text.
+    Text(String),
+}
+
+/// What one commit of the fixture repository holds: the files the census reads. A `None` is a file
+/// the commit does not have.
+#[derive(Clone)]
+struct Tree {
+    version: &'static str,
+    schema: Option<Value>,
+    worker: Option<Value>,
+    authority: Option<Value>,
+    sdk: Option<Value>,
+    contract: Option<Value>,
+    wit: Option<String>,
+    /// The plugin host protocol names the source declares: one name is a constant, more are a list.
+    host: Option<&'static str>,
+    majors: Option<Vec<Major>>,
+    record: Record,
+}
+
+fn protocol(definitions: Value, properties: Value) -> Value {
+    json!({
+        "$schema": DIALECT,
+        "title": "Protocol",
+        "description": "The protocol.",
+        "type": "object",
+        "properties": properties,
+        "$defs": definitions,
+    })
+}
+
+fn worker(surface: &[&str], peer: &[&str], methods: &[&str], events: &[&str]) -> Value {
+    json!({
+        "surface_roots": surface,
+        "peer_roots": peer,
+        "methods": methods
+            .iter()
+            .map(|name| json!({ "name": name, "params": "PeerParams", "result": "PeerResult" }))
+            .collect::<Vec<Value>>(),
+        "events": events
+            .iter()
+            .map(|name| json!({ "name": name, "payload": "PeerResult" }))
+            .collect::<Vec<Value>>(),
+    })
+}
+
+fn authority(rows: &[(&str, &str)], count: u64, denied: bool) -> Value {
+    json!({
+        "description": "One authority entry for each method.",
+        "method_count": count,
+        "methods": rows
+            .iter()
+            .map(|(method, effect)| json!({ "method": method, "name": method, "effect": effect }))
+            .collect::<Vec<Value>>(),
+        "unlisted_methods_are_denied": denied,
+    })
+}
+
+fn contract(version: &str) -> Value {
+    json!({
+        "sdk_version": version,
+        "wit_version": "0.1.0",
+        "arrivals": [{ "definition": "Manifest", "member": "name", "sdk_version": "0.1.5" }],
+        "capabilities": ["read", "write"],
+    })
+}
+
+const WIT: &str = "package kalareach:plugin@0.1.0;\n\ninterface host {\n  read: func();\n}\n";
+
+impl Tree {
+    /// A tree at `version` that every input of the census can be read from.
+    fn at(version: &'static str) -> Self {
+        Self {
+            version,
+            schema: Some(protocol(
+                json!({
+                    "Existing": {
+                        "type": "object",
+                        "properties": { "id": { "type": "string" } },
+                        "required": ["id"],
+                    },
+                }),
+                json!({}),
+            )),
+            worker: Some(worker(
+                &["ControlFrame"],
+                &["PeerParams", "PeerResult"],
+                &["session.read"],
+                &["session.output"],
+            )),
+            authority: Some(authority(&[("session.read", "read")], 1, true)),
+            sdk: Some(protocol(
+                json!({ "Manifest": { "type": "object", "properties": { "name": { "type": "string" } } } }),
+                json!({}),
+            )),
+            contract: Some(contract("0.1.6")),
+            wit: Some(WIT.to_owned()),
+            host: Some("fixture-host/3"),
+            majors: Some(vec![Major::first()]),
+            record: Record::Absent,
+        }
+    }
+
+    fn with_schema(self, definitions: Value, properties: Value) -> Self {
+        Self {
+            schema: Some(protocol(definitions, properties)),
+            ..self
+        }
+    }
+}
+
+struct Repo {
+    directory: PathBuf,
+    origin: PathBuf,
+}
+
+impl Repo {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "kr-protocol-gen-census-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (directory, origin) = (root.join("work"), root.join("origin.git"));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        std::fs::create_dir_all(&origin).expect("a directory");
+        let repo = Self { directory, origin };
+        repo.git_in(&repo.origin, &["init", "-q", "--bare", "-b", "main"]);
+        repo.git(&["init", "-q", "-b", "main"]);
+        repo.git(&[
+            "remote",
+            "add",
+            "origin",
+            &repo.origin.display().to_string(),
+        ]);
+        repo
+    }
+
+    fn git_in(&self, directory: &Path, arguments: &[&str]) -> String {
+        let output = Command::new("git")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &self.directory)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.invalid"])
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(arguments)
+            .current_dir(directory)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("text")
+    }
+
+    fn git(&self, arguments: &[&str]) -> String {
+        self.git_in(&self.directory, arguments)
+    }
+
+    fn write(&self, path: &str, contents: &str) {
+        let path = self.directory.join(path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
+        std::fs::write(path, contents).expect("a file");
+    }
+
+    /// Writes `contents` at `path`, or removes the file where there are none.
+    fn put(&self, path: &str, contents: Option<String>) {
+        match contents {
+            Some(contents) => self.write(path, &contents),
+            None => {
+                let _ = std::fs::remove_file(self.directory.join(path));
+            }
+        }
+    }
+
+    /// A commit holding `tree`; its full hash.
+    fn commit(&self, tree: &Tree, note: &str) -> String {
+        let pretty = |value: &Option<Value>| {
+            value
+                .as_ref()
+                .map(|value| serde_json::to_string_pretty(value).expect("text"))
+        };
+        self.write(
+            "packages/protocol/package.json",
+            &format!("{{\"version\": \"{}\"}}\n", tree.version),
+        );
+        self.put(
+            "packages/protocol/schema/kalareach-protocol.schema.json",
+            pretty(&tree.schema),
+        );
+        self.put(
+            "packages/plugin-sdk/schema/kalareach-plugin-sdk.schema.json",
+            pretty(&tree.sdk),
+        );
+        self.put(
+            "packages/plugin-sdk/schema/package-contract.json",
+            pretty(&tree.contract),
+        );
+        self.put(
+            "packages/protocol/schema/method-authority.json",
+            pretty(&tree.authority),
+        );
+        self.put(
+            "crates/kr-protocol/worker-surface.json",
+            tree.worker.as_ref().map(Value::to_string),
+        );
+        self.put(
+            "packages/plugin-sdk/wit/kalareach-plugin.wit",
+            tree.wit.clone(),
+        );
+        self.put(
+            "crates/kr-protocol/src/retained.rs",
+            tree.host.map(|host| {
+                // One name is stated as a name, as every release before the list does; more are a list.
+                if host.contains(',') {
+                    let names: String = host
+                        .split(',')
+                        .map(|name| format!("\"{name}\", "))
+                        .collect();
+                    format!("pub const PLUGIN_HOST_PROTOCOLS: &[&str] = &[{names}];\n")
+                } else {
+                    format!("pub const PLUGIN_HOST_PROTOCOL: &str = \"{host}\";\n")
+                }
+            }),
+        );
+        self.put(
+            "crates/kr-protocol/src/hello.rs",
+            tree.majors.as_ref().map(|majors| {
+                let newest = majors.iter().map(|row| row.major).max().expect("a row");
+                let rows: String = majors.iter().map(Major::source).collect();
+                format!(
+                    "pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new({newest}, 0);\n\n\
+                     pub const PUBLIC_MAJORS: &[PublicMajor] = &[\n{rows}];\n"
+                )
+            }),
+        );
+        self.put(
+            "crates/kr-protocol/retained/0.78/RELEASE",
+            match &tree.record {
+                Record::Text(text) => Some(text.clone()),
+                Record::Absent | Record::Matching => None,
+            },
+        );
+        self.write("note", note);
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", note]);
+        self.git(&["rev-parse", "HEAD"]).trim().to_owned()
+    }
+
+    /// Tags `commit` as the release of `version`, here and on origin; the tag.
+    fn release(&self, version: &str, commit: &str) -> String {
+        let tag = format!("packages/v{version}+{}", &commit[..12]);
+        self.git(&["tag", &tag, commit]);
+        self.git(&["push", "-q", "origin", &tag]);
+        tag
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.directory.parent().expect("a root"));
+    }
+}
+
+/// The record the head of a pair commits for the release before it.
+fn matching_record(tag: &str, commit: &str) -> String {
+    format!(
+        "release={}\ncommit={commit}\nreleased=2026-11-23T07:40:22+02:00\nsource=the committer date of the commit\n",
+        tag.strip_prefix("packages/v").expect("a release tag")
+    )
+}
+
+/// A release at the base and a commit after it.
+struct Pair {
+    repo: Repo,
+    tag: String,
+    base: String,
+    head: String,
+}
+
+fn pair(name: &str, base: &Tree, head: &Tree) -> Pair {
+    let repo = Repo::new(name);
+    let base_commit = repo.commit(base, "the release");
+    let tag = repo.release(base.version, &base_commit);
+    let mut head_tree = head.clone();
+    if head_tree.record == Record::Matching {
+        head_tree.record = Record::Text(matching_record(&tag, &base_commit));
+    }
+    let head_commit = repo.commit(&head_tree, "after");
+    Pair {
+        repo,
+        tag,
+        base: base_commit,
+        head: head_commit,
+    }
+}
+
+fn options(base: &str, head: &str) -> CensusOptions {
+    CensusOptions {
+        base: base.to_owned(),
+        head: head.to_owned(),
+        complete: false,
+        content: false,
+        strict_base: false,
+    }
+}
+
+fn run(repo: &Repo, base: &str, head: &str) -> CensusReport {
+    census(&repo.directory, &options(base, head))
+}
+
+fn strict(repo: &Repo, base: &str, head: &str) -> CensusReport {
+    census(
+        &repo.directory,
+        &CensusOptions {
+            strict_base: true,
+            ..options(base, head)
+        },
+    )
+}
+
+fn run_pair(fixture: &Pair) -> CensusReport {
+    run(&fixture.repo, &fixture.tag, &fixture.head)
+}
+
+/// The lines of `report` that are records: no `== ` line and no `# ` line.
+fn records(report: &CensusReport) -> Vec<&str> {
+    report
+        .text
+        .lines()
+        .filter(|line| !line.starts_with("== ") && !line.starts_with("# "))
+        .collect()
+}
+
+/// The records of `input`, as key, kind and digest.
+fn lines_of<'a>(report: &'a CensusReport, input: &str) -> Vec<(&'a str, &'a str, &'a str)> {
+    records(report)
+        .into_iter()
+        .filter_map(|line| {
+            let columns: Vec<&str> = line.split('\t').collect();
+            (columns.len() == 4 && columns[0] == input)
+                .then(|| (columns[1], columns[2], columns[3]))
+        })
+        .collect()
+}
+
+/// The digest of the record of `input` with `key` and `kind`, when there is one.
+fn digest_of(report: &CensusReport, input: &str, key: &str, kind: &str) -> Option<String> {
+    lines_of(report, input)
+        .into_iter()
+        .find(|line| line.0 == key && line.1 == kind)
+        .map(|line| line.2.to_owned())
+}
+
+fn has(report: &CensusReport, input: &str, key: &str, kind: &str) -> bool {
+    digest_of(report, input, key, kind).is_some()
+}
+
+/// The first 12 hex characters of the SHA-256 of `canonical`, which is written out by hand in each
+/// case that checks a digest.
+fn digest12(canonical: &str) -> String {
+    kr_cbor::sha256(canonical.as_bytes())
+        .iter()
+        .take(6)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn names_an_input(report: &CensusReport, input: &str) -> bool {
+    report.errors.iter().any(|error| error.starts_with(input))
+}
+
+#[test]
+fn census_prints_the_fixed_list_of_kinds() {
+    let existing = json!({ "Existing": { "type": "object" } });
+    let base = Tree::at("0.78.0").with_schema(existing.clone(), json!({}));
+    let head = Tree::at("0.79.0").with_schema(existing, json!({}));
+    let fixture = pair("kinds", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(
+        report.text.lines().any(|line| line
+            == "== kinds added, removed, changed, definition added, definition removed, \
+                definition changed, root-entry added, root-entry removed, root-entry changed, \
+                root-keywords changed, walker added, walker removed, walker changed, required, text"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_a_new_root_entry_that_names_an_existing_definition() {
+    let definitions =
+        json!({ "Existing": { "type": "object", "properties": { "id": { "type": "string" } } } });
+    let base = Tree::at("0.78.0").with_schema(definitions.clone(), json!({}));
+    let head = Tree::at("0.79.0").with_schema(
+        definitions,
+        json!({ "fresh": { "$ref": "#/$defs/Existing" } }),
+    );
+    let fixture = pair("root-entry", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    let digest = digest_of(&report, "protocol", "$root.fresh", "root-entry added");
+    assert_eq!(
+        digest,
+        Some(digest12(
+            r##"{"after":{"$ref":"#/$defs/Existing"},"before":null,"kind":"root-entry added"}"##
+        ))
+    );
+    // The definition it names is in both commits and does not move; the walker lists no arrival.
+    let protocol = lines_of(&report, "protocol");
+    assert_eq!(protocol.len(), 1, "{protocol:?}");
+}
+
+#[test]
+fn census_prints_a_reference_moved_to_an_equal_definition() {
+    let definitions = |target: &str| {
+        json!({
+            "EqualA": { "type": "string" },
+            "EqualB": { "type": "string" },
+            "Holder": {
+                "type": "object",
+                "properties": { "item": { "$ref": format!("#/$defs/{target}") } },
+            },
+        })
+    };
+    let base = Tree::at("0.78.0").with_schema(definitions("EqualA"), json!({}));
+    let head = Tree::at("0.79.0").with_schema(definitions("EqualB"), json!({}));
+    let fixture = pair("moved-reference", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    assert_eq!(
+        digest_of(&report, "protocol", "Holder", "definition changed"),
+        Some(digest12(
+            r##"{"after":{"properties":{"item":{"$ref":"#/$defs/EqualB"}},"type":"object"},"before":{"properties":{"item":{"$ref":"#/$defs/EqualA"}},"type":"object"},"kind":"definition changed"}"##
+        ))
+    );
+    // The walker follows the reference and finds the two definitions equal: it has nothing to say.
+    let protocol = lines_of(&report, "protocol");
+    assert!(
+        protocol
+            .iter()
+            .all(|line| !line.1.starts_with("walker") && line.1 != "required"),
+        "{protocol:?}"
+    );
+}
+
+#[test]
+fn census_prints_a_required_change_apart_from_the_member_change() {
+    let definitions = |changed: bool| {
+        json!({
+            "Definition": {
+                "type": "object",
+                "properties": { "member": { "type": if changed { "integer" } else { "string" } } },
+                "required": if changed { json!(["member"]) } else { json!([]) },
+            },
+            "FlagOnly": {
+                "type": "object",
+                "properties": { "flag": { "type": "string" } },
+                "required": if changed { json!(["flag"]) } else { json!([]) },
+            },
+            "Third": {
+                "type": "object",
+                "properties": {
+                    "member": {
+                        "type": if changed { "integer" } else { "string" },
+                        "format": if changed { "time" } else { "date" },
+                    },
+                },
+            },
+        })
+    };
+    let base = Tree::at("0.78.0").with_schema(definitions(false), json!({}));
+    let head = Tree::at("0.79.0").with_schema(definitions(true), json!({}));
+    let fixture = pair("required-apart", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    let required = digest_of(
+        &report,
+        "protocol",
+        "Definition.member|now required",
+        "required",
+    );
+    assert_eq!(
+        required,
+        Some(digest12(
+            r#"{"at":"Definition.member","detail":"now required","kind":"required"}"#
+        ))
+    );
+    let property = digest_of(
+        &report,
+        "protocol",
+        "Definition.member|type",
+        "walker changed",
+    );
+    assert_eq!(
+        property,
+        Some(digest12(
+            r#"{"at":"Definition.member","detail":"type","kind":"walker changed"}"#
+        ))
+    );
+    assert_ne!(required, property);
+    let flag = digest_of(
+        &report,
+        "protocol",
+        "FlagOnly.flag|now required",
+        "required",
+    );
+    assert!(flag.is_some());
+    assert_ne!(flag, required);
+    assert!(has(
+        &report,
+        "protocol",
+        "Third.member|type",
+        "walker changed"
+    ));
+    assert!(has(
+        &report,
+        "protocol",
+        "Third.member|format",
+        "walker changed"
+    ));
+}
+
+#[test]
+fn census_refuses_two_lines_of_one_identity() {
+    let first = "protocol\tAlpha\tdefinition added\t0123456789ab".to_owned();
+    let other_key = "protocol\tBeta\tdefinition added\t0123456789ab".to_owned();
+    let other_kind = "protocol\tAlpha\twalker added\t0123456789ab".to_owned();
+    let other_digest = "protocol\tAlpha\tdefinition added\tba9876543210".to_owned();
+    let distinct = [first.clone(), other_key, other_kind, other_digest];
+    assert!(check_identities(&distinct).is_ok());
+    let repeated = [first.clone(), first];
+    assert!(check_identities(&repeated).is_err());
+}
+
+#[test]
+fn census_prints_an_optional_member_of_a_read_only_metadata_object() {
+    let definitions = |extra: bool| {
+        let mut meta = json!({
+            "type": "object",
+            "x-kalareach-read-only-metadata": true,
+            "properties": { "id": { "type": "string" } },
+            "required": ["id"],
+        });
+        if extra {
+            meta["properties"]["extra"] = json!({ "type": "string" });
+        }
+        json!({ "Meta": meta })
+    };
+    let base = Tree::at("0.78.0").with_schema(definitions(false), json!({}));
+    let head = Tree::at("0.79.0").with_schema(definitions(true), json!({}));
+    let fixture = pair("read-only-metadata", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    // The public contract's report drops this member, because an earlier reader skips it.
+    assert!(has(
+        &report,
+        "protocol",
+        "Meta.extra|a member",
+        "walker added"
+    ));
+    assert!(has(&report, "protocol", "Meta", "definition changed"));
+}
+
+#[test]
+fn census_exits_2_for_an_input_absent_at_the_head() {
+    let whole = Tree::at("0.79.0");
+    let variants: Vec<(&str, Tree)> = vec![
+        (
+            "protocol",
+            Tree {
+                schema: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "worker-table",
+            Tree {
+                worker: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "method-authority",
+            Tree {
+                authority: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "sdk",
+            Tree {
+                sdk: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "package-contract",
+            Tree {
+                contract: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "wit",
+            Tree {
+                wit: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "plugin-host",
+            Tree {
+                host: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "public-majors",
+            Tree {
+                majors: None,
+                ..whole.clone()
+            },
+        ),
+    ];
+    let repo = Repo::new("absent-head");
+    let base_commit = repo.commit(&Tree::at("0.78.0"), "the release");
+    let tag = repo.release("0.78.0", &base_commit);
+    let control = repo.commit(&whole, "every input");
+    let report = run(&repo, &tag, &control);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    for (input, tree) in &variants {
+        let head = repo.commit(tree, input);
+        let report = run(&repo, &tag, &head);
+        assert_eq!(report.exit, 2, "{input}: {}", report.text);
+        assert!(
+            names_an_input(&report, input),
+            "{input}: {:?}",
+            report.errors
+        );
+        assert!(records(&report).is_empty(), "{input}: {}", report.text);
+    }
+}
+
+#[test]
+fn census_exits_2_for_a_base_input_absent() {
+    let whole = Tree::at("0.78.0");
+    let variants: Vec<(&str, Tree)> = vec![
+        (
+            "protocol",
+            Tree {
+                schema: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "worker-table",
+            Tree {
+                worker: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "method-authority",
+            Tree {
+                authority: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "sdk",
+            Tree {
+                sdk: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "package-contract",
+            Tree {
+                contract: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "wit",
+            Tree {
+                wit: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "plugin-host",
+            Tree {
+                host: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "public-majors",
+            Tree {
+                majors: None,
+                ..whole.clone()
+            },
+        ),
+    ];
+    let repo = Repo::new("absent-base");
+    let mut bases = Vec::new();
+    for (input, tree) in &variants {
+        let commit = repo.commit(tree, input);
+        bases.push((*input, repo.release("0.78.0", &commit)));
+    }
+    let control_commit = repo.commit(&whole, "every input");
+    let control = repo.release("0.78.0", &control_commit);
+    let head = repo.commit(&Tree::at("0.79.0"), "after");
+    let report = run(&repo, &control, &head);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    for (input, tag) in &bases {
+        let report = run(&repo, tag, &head);
+        assert_eq!(report.exit, 2, "{input}: {}", report.text);
+        assert!(
+            names_an_input(&report, input),
+            "{input}: {:?}",
+            report.errors
+        );
+        assert!(records(&report).is_empty(), "{input}: {}", report.text);
+    }
+}
+
+#[test]
+fn census_reads_the_plugin_host_names_from_source_at_both_commits() {
+    let base = Tree {
+        host: Some("fixture-host/3"),
+        ..Tree::at("0.78.0")
+    };
+    let more = Tree {
+        host: Some("fixture-host/3,fixture-host/4"),
+        ..Tree::at("0.79.0")
+    };
+    let moved = Tree {
+        host: Some("fixture-host/4"),
+        ..Tree::at("0.79.0")
+    };
+    let fixture = pair("plugin-host-more", &base, &more);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    let host = lines_of(&report, "plugin-host");
+    assert_eq!(host.len(), 1, "{host:?}");
+    assert_eq!(
+        digest_of(&report, "plugin-host", "fixture-host/4", "added"),
+        Some(digest12(
+            r#"{"after":"fixture-host/4","before":null,"kind":"added"}"#
+        ))
+    );
+    let fixture = pair("plugin-host-moved", &base, &moved);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(has(&report, "plugin-host", "fixture-host/3", "removed"));
+    assert!(has(&report, "plugin-host", "fixture-host/4", "added"));
+    assert_eq!(lines_of(&report, "plugin-host").len(), 2);
+}
+
+#[test]
+fn census_prints_every_field_of_a_public_major_row() {
+    let base = Tree::at("0.78.0");
+    let changed = |row: Major| Tree {
+        majors: Some(vec![row]),
+        ..Tree::at("0.79.0")
+    };
+    let repo = Repo::new("public-majors");
+    let base_commit = repo.commit(&base, "the release");
+    let tag = repo.release("0.78.0", &base_commit);
+    let unchanged = repo.commit(&Tree::at("0.79.0"), "unchanged");
+    let control = run(&repo, &tag, &unchanged);
+    assert_eq!(control.exit, 0, "{:?}", control.errors);
+    assert!(lines_of(&control, "public-majors").is_empty());
+    let variants = [
+        (
+            "versions",
+            Major {
+                versions: vec!["1.0", "1.1"],
+                ..Major::first()
+            },
+        ),
+        (
+            "replaced",
+            Major {
+                replaced: Some("2026-03-01"),
+                ..Major::first()
+            },
+        ),
+        (
+            "supported_until",
+            Major {
+                supported_until: Some("2027-03-01"),
+                ..Major::first()
+            },
+        ),
+        (
+            "retired",
+            Major {
+                retired: true,
+                ..Major::first()
+            },
+        ),
+    ];
+    let mut digests = Vec::new();
+    for (field, row) in variants {
+        let head = repo.commit(&changed(row), field);
+        let report = run(&repo, &tag, &head);
+        assert_eq!(report.exit, 0, "{field}: {:?}", report.errors);
+        assert!(!records(&report).is_empty(), "{field}: {}", report.text);
+        let digest = digest_of(&report, "public-majors", "major:1", "changed");
+        assert!(digest.is_some(), "{field}: {}", report.text);
+        digests.push(digest);
+        // The digest of the table's source is a line of its own.
+        assert!(
+            has(&report, "public-majors", "digest", "changed"),
+            "{field}: {}",
+            report.text
+        );
+    }
+    assert_eq!(
+        digests[3],
+        Some(digest12(
+            r#"{"after":"major=1 versions=1.0 replaced=- supported_until=- retired=true","before":"major=1 versions=1.0 replaced=- supported_until=- retired=false","kind":"changed"}"#
+        ))
+    );
+    for (at, digest) in digests.iter().enumerate() {
+        assert!(!digests[..at].contains(digest), "{digests:?}");
+    }
+}
+
+#[test]
+fn census_prints_the_worker_roots_and_peer_roots() {
+    let base = Tree {
+        worker: Some(worker(
+            &["A", "B"],
+            &["P", "Q"],
+            &["session.read"],
+            &["session.output"],
+        )),
+        ..Tree::at("0.78.0")
+    };
+    let repo = Repo::new("worker-roots");
+    let base_commit = repo.commit(&base, "the release");
+    let tag = repo.release("0.78.0", &base_commit);
+    let surface = repo.commit(
+        &Tree {
+            worker: Some(worker(
+                &["A", "B", "C"],
+                &["P", "Q"],
+                &["session.read"],
+                &["session.output"],
+            )),
+            ..Tree::at("0.79.0")
+        },
+        "a surface root",
+    );
+    let report = run(&repo, &tag, &surface);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    assert!(has(&report, "worker-table", "surface_roots:C", "added"));
+    assert_eq!(
+        lines_of(&report, "worker-table").len(),
+        1,
+        "{}",
+        report.text
+    );
+    let peer = repo.commit(
+        &Tree {
+            worker: Some(worker(
+                &["A", "B"],
+                &["P", "R"],
+                &["session.read"],
+                &["session.output"],
+            )),
+            ..Tree::at("0.79.0")
+        },
+        "a peer root",
+    );
+    let report = run(&repo, &tag, &peer);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(has(&report, "worker-table", "peer_roots:Q", "removed"));
+    assert!(has(&report, "worker-table", "peer_roots:R", "added"));
+    assert_eq!(
+        lines_of(&report, "worker-table").len(),
+        2,
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_the_wit_as_one_keyed_line_with_comment_lines_for_its_diff() {
+    let changed = "package kalareach:plugin@0.1.0;\n\ninterface host {\n  read: func();\n  write: func();\n}\n";
+    let base = Tree::at("0.78.0");
+    let head = Tree {
+        wit: Some(changed.to_owned()),
+        ..Tree::at("0.79.0")
+    };
+    let fixture = pair("wit", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    let wit = lines_of(&report, "wit");
+    assert_eq!(wit.len(), 1, "{wit:?}");
+    assert_eq!(wit[0].0, "kalareach-plugin.wit");
+    assert_eq!(wit[0].1, "changed");
+    assert_eq!(
+        wit[0].2,
+        digest12(&format!(
+            r#"{{"after":{},"before":{},"kind":"changed"}}"#,
+            Value::from(changed),
+            Value::from(WIT)
+        ))
+    );
+    let comments: Vec<&str> = report
+        .text
+        .lines()
+        .filter(|line| line.starts_with("# "))
+        .collect();
+    assert!(comments.contains(&"# +  write: func();"), "{comments:?}");
+    // The diff follows the keyed line, and every line of it is a comment.
+    let text: Vec<&str> = report.text.lines().collect();
+    let at = text
+        .iter()
+        .position(|line| line.starts_with("wit\t"))
+        .expect("the keyed line");
+    assert!(text[at + 1].starts_with("# "), "{}", text[at + 1]);
+    // An input that does not change prints neither.
+    let unchanged = pair("wit-unchanged", &base, &Tree::at("0.79.0"));
+    let report = run_pair(&unchanged);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(lines_of(&report, "wit").is_empty());
+    assert!(!report.text.lines().any(|line| line.starts_with("# ")));
+}
+
+#[test]
+fn census_exits_2_when_the_base_is_no_release_tag() {
+    let fixture = pair("no-release-tag", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let control = run_pair(&fixture);
+    assert_eq!(control.exit, 0, "{:?}", control.errors);
+    let by_commit = run(&fixture.repo, &fixture.base, &fixture.head);
+    assert_eq!(by_commit.exit, 2, "{}", by_commit.text);
+    let by_branch = run(&fixture.repo, "main", &fixture.head);
+    assert_eq!(by_branch.exit, 2, "{}", by_branch.text);
+    assert!(records(&by_branch).is_empty());
+}
+
+#[test]
+fn census_prints_the_base_check_and_fails_it_in_strict() {
+    let head = Tree {
+        record: Record::Matching,
+        ..Tree::at("0.79.0")
+    };
+    let fixture = pair("base-check", &Tree::at("0.78.0"), &head);
+    let release = fixture.tag.strip_prefix("packages/v").expect("a tag");
+    let line = format!(
+        "== base {} {} predecessor {} retained-release {release} agree yes",
+        fixture.tag, fixture.base, fixture.tag
+    );
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(
+        report.text.lines().any(|found| found == line),
+        "{}",
+        report.text
+    );
+    let control = strict(&fixture.repo, &fixture.tag, &fixture.head);
+    assert_eq!(control.exit, 0, "{:?}", control.errors);
+    // One isolated disagreement: the head's record names another commit.
+    let other = fixture.repo.commit(
+        &Tree {
+            record: Record::Text(matching_record(&fixture.tag, &fixture.head)),
+            ..Tree::at("0.79.0")
+        },
+        "a record of another commit",
+    );
+    let loose = run(&fixture.repo, &fixture.tag, &other);
+    assert_eq!(loose.exit, 0, "{:?}", loose.errors);
+    assert!(
+        loose
+            .text
+            .lines()
+            .any(|found| found.starts_with("== base ") && found.ends_with(" agree no")),
+        "{}",
+        loose.text
+    );
+    let refused = strict(&fixture.repo, &fixture.tag, &other);
+    assert_eq!(refused.exit, 2, "{}", refused.text);
+}
+
+#[test]
+fn census_content_holds_no_header_line() {
+    let definitions = |extra: bool| {
+        let mut definitions = json!({ "Existing": { "type": "object" } });
+        if extra {
+            definitions["Fresh"] = json!({ "type": "string", "description": "A new one." });
+        }
+        definitions
+    };
+    let base = Tree::at("0.78.0").with_schema(definitions(false), json!({}));
+    let head = Tree {
+        wit: Some(
+            "package kalareach:plugin@0.1.0;\n\ninterface host {\n  read: func();\n  write: func();\n}\n"
+                .to_owned(),
+        ),
+        ..Tree::at("0.79.0").with_schema(definitions(true), json!({}))
+    };
+    let fixture = pair("content", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(
+        report.text.starts_with("== census base "),
+        "{}",
+        report.text
+    );
+    assert!(report.text.lines().any(|line| line.starts_with("# ")));
+    let content = census(
+        &fixture.repo.directory,
+        &CensusOptions {
+            content: true,
+            ..options(&fixture.tag, &fixture.head)
+        },
+    );
+    assert_eq!(content.exit, 0, "{:?}", content.errors);
+    assert!(!content.text.is_empty());
+    assert!(
+        content
+            .text
+            .lines()
+            .all(|line| !line.starts_with("== ") && !line.starts_with("# ")),
+        "{}",
+        content.text
+    );
+    let expected: String = records(&report)
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(content.text, expected);
+}
+
+#[test]
+fn census_refuses_a_key_that_holds_a_tab() {
+    let definitions =
+        |name: &str| json!({ "Existing": { "type": "object" }, name: { "type": "string" } });
+    let base =
+        Tree::at("0.78.0").with_schema(json!({ "Existing": { "type": "object" } }), json!({}));
+    let repo = Repo::new("tab-key");
+    let base_commit = repo.commit(&base, "the release");
+    let tag = repo.release("0.78.0", &base_commit);
+    let control = repo.commit(
+        &Tree::at("0.79.0").with_schema(definitions("Good Name"), json!({})),
+        "a name with a space",
+    );
+    let report = run(&repo, &tag, &control);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(has(&report, "protocol", "Good Name", "definition added"));
+    for name in ["Bad\tName", "Bad\nName"] {
+        let head = repo.commit(
+            &Tree::at("0.79.0").with_schema(definitions(name), json!({})),
+            "an unprintable name",
+        );
+        let report = run(&repo, &tag, &head);
+        assert_eq!(report.exit, 2, "{name:?}: {}", report.text);
+        assert!(!report.errors.is_empty());
+        assert!(records(&report).is_empty(), "{name:?}: {}", report.text);
+    }
+}
+
+#[test]
+fn census_prints_a_changed_method_authority_row_and_top_level_member() {
+    let base = Tree {
+        authority: Some(authority(
+            &[("session.read", "read"), ("session.gone", "read")],
+            2,
+            true,
+        )),
+        ..Tree::at("0.78.0")
+    };
+    let head = Tree {
+        authority: Some(authority(
+            &[("session.read", "write"), ("session.write", "write")],
+            2,
+            false,
+        )),
+        ..Tree::at("0.79.0")
+    };
+    let head = Tree {
+        authority: head.authority.map(|mut document| {
+            document["method_count"] = json!(3);
+            document
+        }),
+        ..head
+    };
+    let fixture = pair("method-authority", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    assert!(has(
+        &report,
+        "method-authority",
+        "methods:session.read",
+        "changed"
+    ));
+    assert!(has(
+        &report,
+        "method-authority",
+        "methods:session.write",
+        "added"
+    ));
+    assert!(has(
+        &report,
+        "method-authority",
+        "methods:session.gone",
+        "removed"
+    ));
+    assert!(has(&report, "method-authority", "method_count", "changed"));
+    assert!(has(
+        &report,
+        "method-authority",
+        "unlisted_methods_are_denied",
+        "changed"
+    ));
+    // A keyed list prints its rows and no line of its own; a member that did not change prints nothing.
+    let lines = lines_of(&report, "method-authority");
+    assert_eq!(lines.len(), 5, "{lines:?}");
+}
+
+#[test]
+fn census_prints_a_changed_package_contract_member() {
+    let base = Tree::at("0.78.0");
+    let mut document = contract("0.1.7");
+    document["arrivals"] = json!([
+        { "definition": "Manifest", "member": "name", "sdk_version": "0.1.5" },
+        { "definition": "Manifest", "member": "kind", "sdk_version": "0.1.7" },
+    ]);
+    document["acp_launch"] = json!({ "timeout": 5 });
+    document
+        .as_object_mut()
+        .expect("an object")
+        .remove("wit_version");
+    let head = Tree {
+        contract: Some(document),
+        ..Tree::at("0.79.0")
+    };
+    let fixture = pair("package-contract", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    assert!(has(&report, "package-contract", "sdk_version", "changed"));
+    assert!(has(&report, "package-contract", "arrivals", "changed"));
+    assert!(has(&report, "package-contract", "acp_launch", "added"));
+    assert!(has(&report, "package-contract", "wit_version", "removed"));
+    // A list is one line, and `capabilities` did not change.
+    assert_eq!(lines_of(&report, "package-contract").len(), 4);
+}
+
+#[test]
+fn census_prints_a_new_sdk_definition_and_member() {
+    let manifest = |extra: bool| {
+        let mut manifest =
+            json!({ "type": "object", "properties": { "name": { "type": "string" } } });
+        if extra {
+            manifest["properties"]["added"] = json!({ "type": "string" });
+        }
+        manifest
+    };
+    let base = Tree {
+        sdk: Some(protocol(json!({ "Manifest": manifest(false) }), json!({}))),
+        ..Tree::at("0.78.0")
+    };
+    let head = Tree {
+        sdk: Some(protocol(
+            json!({ "Manifest": manifest(true), "Fresh": { "type": "string" } }),
+            json!({}),
+        )),
+        ..Tree::at("0.79.0")
+    };
+    let fixture = pair("sdk", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    assert!(has(&report, "sdk", "Fresh", "definition added"));
+    assert!(has(&report, "sdk", "Manifest", "definition changed"));
+    assert!(has(
+        &report,
+        "sdk",
+        "Manifest.added|a member",
+        "walker added"
+    ));
+    assert!(has(&report, "sdk", "Fresh#text", "text"));
+    assert!(lines_of(&report, "protocol").is_empty());
+}
+
+#[test]
+fn census_prints_a_renamed_event_of_the_worker_table() {
+    let base = Tree {
+        worker: Some(worker(
+            &["A"],
+            &["P"],
+            &["session.read"],
+            &["session.output"],
+        )),
+        ..Tree::at("0.78.0")
+    };
+    let head = Tree {
+        worker: Some(worker(
+            &["A"],
+            &["P"],
+            &["session.read"],
+            &["session.output.changed"],
+        )),
+        ..Tree::at("0.79.0")
+    };
+    let fixture = pair("renamed-event", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    assert!(has(
+        &report,
+        "worker-table",
+        "events:session.output",
+        "removed"
+    ));
+    assert!(has(
+        &report,
+        "worker-table",
+        "events:session.output.changed",
+        "added"
+    ));
+    assert_eq!(lines_of(&report, "worker-table").len(), 2);
+}
+
+#[test]
+fn census_complete_exits_2_while_an_input_is_not_implemented() {
+    let fixture = pair("complete", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    for input in ["lock", "limits", "command-line"] {
+        let line = format!("== input {input} not implemented");
+        assert!(
+            report.text.lines().any(|found| found == line),
+            "{}",
+            report.text
+        );
+    }
+    let complete = census(
+        &fixture.repo.directory,
+        &CensusOptions {
+            complete: true,
+            ..options(&fixture.tag, &fixture.head)
+        },
+    );
+    assert_eq!(complete.exit, 2, "{}", complete.text);
+    for input in ["lock", "limits", "command-line"] {
+        assert!(
+            names_an_input(&complete, input),
+            "{input}: {:?}",
+            complete.errors
+        );
+    }
+}
+
+#[test]
+fn census_prints_a_root_keyword_change_in_layer_n() {
+    let schema = |target: &str| {
+        let mut schema = protocol(
+            json!({ "EqualA": { "type": "string" }, "EqualB": { "type": "string" } }),
+            json!({}),
+        );
+        schema["$ref"] = json!(format!("#/$defs/{target}"));
+        schema
+    };
+    let base = Tree {
+        schema: Some(schema("EqualA")),
+        ..Tree::at("0.78.0")
+    };
+    let head = Tree {
+        schema: Some(schema("EqualB")),
+        ..Tree::at("0.79.0")
+    };
+    let fixture = pair("root-keyword", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    assert!(has(&report, "protocol", "$root", "root-keywords changed"));
+    // Both definitions are in both commits and equal: the walker follows the reference and is silent.
+    assert_eq!(lines_of(&report, "protocol").len(), 1, "{}", report.text);
+}
+
+#[test]
+fn census_keeps_a_member_named_description_as_data() {
+    let definitions = |kind: &str| {
+        json!({
+            "Named": {
+                "type": "object",
+                "description": "A text.",
+                "properties": { "description": { "type": kind } },
+            },
+        })
+    };
+    let base = Tree::at("0.78.0").with_schema(definitions("string"), json!({}));
+    let head = Tree::at("0.79.0").with_schema(definitions("integer"), json!({}));
+    let fixture = pair("named-member", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    assert_eq!(
+        digest_of(&report, "protocol", "Named", "definition changed"),
+        Some(digest12(
+            r#"{"after":{"properties":{"description":{"type":"integer"}},"type":"object"},"before":{"properties":{"description":{"type":"string"}},"type":"object"},"kind":"definition changed"}"#
+        ))
+    );
+}
+
+#[test]
+fn census_prints_a_changed_member_description_as_the_definitions_text_line() {
+    let definitions = |member: &str, own: &str| {
+        json!({
+            "Documented": {
+                "type": "object",
+                "properties": { "field": { "type": "string", "description": member } },
+            },
+            "Own": { "type": "string", "description": own },
+            "Steady": { "type": "string", "description": "Never changes." },
+        })
+    };
+    let base = Tree::at("0.78.0").with_schema(definitions("Old text.", "Old own."), json!({}));
+    let mut changed = definitions("New text.", "New own.");
+    changed["Fresh"] = json!({ "type": "string", "title": "A new one" });
+    let head = Tree::at("0.79.0").with_schema(changed, json!({}));
+    let fixture = pair("member-description", &base, &head);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    assert_eq!(
+        digest_of(&report, "protocol", "Documented#text", "text"),
+        Some(digest12(
+            r#"{"after":{"/properties/field/description":"New text."},"before":{"/properties/field/description":"Old text."},"kind":"text"}"#
+        ))
+    );
+    assert!(has(&report, "protocol", "Own#text", "text"));
+    // A definition that is new has a text line, read against nothing.
+    assert_eq!(
+        digest_of(&report, "protocol", "Fresh#text", "text"),
+        Some(digest12(
+            r#"{"after":{"/title":"A new one"},"before":null,"kind":"text"}"#
+        ))
+    );
+    assert!(!has(&report, "protocol", "Steady#text", "text"));
+    // The texts are no part of layer N.
+    assert!(!has(
+        &report,
+        "protocol",
+        "Documented",
+        "definition changed"
+    ));
+    assert!(!has(&report, "protocol", "Own", "definition changed"));
+}
+
+#[test]
+fn census_binds_two_changes_that_share_a_walker_label_through_layer_n() {
+    let choice = |one_of: u32, any_of: u32| {
+        json!({
+            "Choice": {
+                "oneOf": [{ "type": "string", "maxLength": one_of }],
+                "anyOf": [{ "type": "string", "maxLength": any_of }],
+            },
+        })
+    };
+    let repo = Repo::new("shared-label");
+    let base = Tree::at("0.78.0").with_schema(choice(5, 5), json!({}));
+    let base_commit = repo.commit(&base, "the release");
+    let tag = repo.release("0.78.0", &base_commit);
+    let mut seen = Vec::new();
+    for (note, one_of, any_of) in [("oneOf", 6, 5), ("anyOf", 5, 6), ("both", 6, 6)] {
+        let head = repo.commit(
+            &Tree::at("0.79.0").with_schema(choice(one_of, any_of), json!({})),
+            note,
+        );
+        let report = run(&repo, &tag, &head);
+        assert_eq!(report.exit, 0, "{note}: {:?}", report.errors);
+        assert!(!records(&report).is_empty(), "{note}: {}", report.text);
+        // The walker names the place and not the list: one line, whichever list changed.
+        let walker: Vec<_> = lines_of(&report, "protocol")
+            .into_iter()
+            .filter(|line| line.1 == "walker changed")
+            .collect();
+        assert_eq!(walker.len(), 1, "{note}: {walker:?}");
+        let definition = digest_of(&report, "protocol", "Choice", "definition changed");
+        assert!(definition.is_some(), "{note}: {}", report.text);
+        seen.push((walker[0].2.to_owned(), definition));
+    }
+    assert_eq!(seen[0].0, seen[1].0);
+    assert_eq!(seen[1].0, seen[2].0);
+    assert_ne!(seen[0].1, seen[1].1);
+    assert_ne!(seen[0].1, seen[2].1);
+    assert_ne!(seen[1].1, seen[2].1);
+}
+
+#[test]
+fn census_checks_a_lower_level_base_against_the_predecessor_and_the_release_record() {
+    let repo = Repo::new("lower-level");
+    let first_commit = repo.commit(&Tree::at("0.78.0"), "first release of the level");
+    let first = repo.release("0.78.0", &first_commit);
+    let second_commit = repo.commit(&Tree::at("0.78.0"), "second release of the level");
+    let second = repo.release("0.78.0", &second_commit);
+    let record = |text: String| Tree {
+        record: Record::Text(text),
+        ..Tree::at("0.79.0")
+    };
+    let agreeing = repo.commit(&record(matching_record(&second, &second_commit)), "agrees");
+    let release = second.strip_prefix("packages/v").expect("a tag");
+    let line = format!(
+        "== base {second} {second_commit} predecessor {second} retained-release {release} agree yes"
+    );
+    let report = strict(&repo, &second, &agreeing);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(
+        report.text.lines().any(|found| found == line),
+        "{}",
+        report.text
+    );
+    let no_lines = |report: &CensusReport| {
+        report
+            .text
+            .lines()
+            .filter(|line| line.starts_with("== base-check "))
+            .count()
+    };
+    assert_eq!(no_lines(&report), 0);
+    // The release before the head is the second, not the first: the first is a base that is not it.
+    let report = strict(&repo, &first, &agreeing);
+    assert_eq!(report.exit, 2, "{}", report.text);
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|found| found.starts_with("== base ")
+                && found.contains(&format!("predecessor {second} "))
+                && found.ends_with(" agree no")),
+        "{}",
+        report.text
+    );
+    // Each part of the record on its own.
+    let elsewhere = record(matching_record(&second, &first_commit));
+    let by_commit = repo.commit(&elsewhere, "a record of another commit");
+    let report = strict(&repo, &second, &by_commit);
+    assert_eq!(report.exit, 2, "{}", report.text);
+    assert_eq!(no_lines(&report), 1, "{}", report.text);
+    let named = record(matching_record(&first, &second_commit));
+    let by_name = repo.commit(&named, "a record of another release");
+    let report = strict(&repo, &second, &by_name);
+    assert_eq!(report.exit, 2, "{}", report.text);
+    assert_eq!(no_lines(&report), 1, "{}", report.text);
+}
+
+#[test]
+fn census_checks_a_same_level_base_against_the_kept_releases() {
+    let repo = Repo::new("same-level");
+    let first_commit = repo.commit(&Tree::at("0.78.0"), "a release of the level");
+    let first = repo.release("0.78.0", &first_commit);
+    let head = repo.commit(&Tree::at("0.78.0"), "a later commit of the level");
+    let report = strict(&repo, &first, &head);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(
+        report.text.lines().any(|found| found
+            == format!(
+                "== base {first} {first_commit} predecessor not-applied retained-release not-applied agree yes"
+            )),
+        "{}",
+        report.text
+    );
+    // A release of the head's own commit is not among the releases kept for it.
+    let own = repo.release("0.78.0", &head);
+    let loose = run(&repo, &own, &head);
+    assert_eq!(loose.exit, 0, "{:?}", loose.errors);
+    assert!(
+        loose
+            .text
+            .lines()
+            .any(|found| found.starts_with("== base ") && found.ends_with(" agree no")),
+        "{}",
+        loose.text
+    );
+    let refused = strict(&repo, &own, &head);
+    assert_eq!(refused.exit, 2, "{}", refused.text);
+}
+
+#[test]
+fn census_exits_2_when_the_base_is_above_the_head_level() {
+    let repo = Repo::new("above-level");
+    let lower = repo.commit(&Tree::at("0.78.0"), "the lower level");
+    let upper_commit = repo.commit(&Tree::at("0.79.0"), "the upper level");
+    let upper = repo.release("0.79.0", &upper_commit);
+    let after = repo.commit(&Tree::at("0.79.0"), "after");
+    let control = run(&repo, &upper, &after);
+    assert_eq!(control.exit, 0, "{:?}", control.errors);
+    let above = run(&repo, &upper, &lower);
+    assert_eq!(above.exit, 2, "{}", above.text);
+    assert!(records(&above).is_empty());
+}
+
+#[test]
+fn census_prints_agree_no_when_the_head_has_no_release_record() {
+    let head = |record: Record| Tree {
+        record,
+        ..Tree::at("0.79.0")
+    };
+    let fixture = pair("no-record", &Tree::at("0.78.0"), &head(Record::Matching));
+    let control = strict(&fixture.repo, &fixture.tag, &fixture.head);
+    assert_eq!(control.exit, 0, "{:?}", control.errors);
+    let without = fixture
+        .repo
+        .commit(&head(Record::Absent), "no release record");
+    let report = run(&fixture.repo, &fixture.tag, &without);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|found| found.starts_with("== base ")
+                && found.contains(" retained-release none ")
+                && found.ends_with(" agree no")),
+        "{}",
+        report.text
+    );
+    let refused = strict(&fixture.repo, &fixture.tag, &without);
+    assert_eq!(refused.exit, 2, "{}", refused.text);
+}
+
+#[test]
+fn census_prints_agree_no_when_no_release_below_is_tagged_in_the_head_history() {
+    let repo = Repo::new("outside-history");
+    repo.commit(&Tree::at("0.79.0"), "the start of the history");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    let outside_commit = repo.commit(&Tree::at("0.78.0"), "a release on another line");
+    let outside = repo.release("0.78.0", &outside_commit);
+    repo.git(&["checkout", "-q", "main"]);
+    let head = repo.commit(&Tree::at("0.79.0"), "the head");
+    let report = run(&repo, &outside, &head);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|found| found.starts_with("== base ")
+                && found.contains(" predecessor none ")
+                && found.ends_with(" agree no")),
+        "{}",
+        report.text
+    );
+    let refused = strict(&repo, &outside, &head);
+    assert_eq!(refused.exit, 2, "{}", refused.text);
+    // The same base inside the head's history is the release before it.
+    let inside = pair(
+        "inside-history",
+        &Tree::at("0.78.0"),
+        &Tree {
+            record: Record::Matching,
+            ..Tree::at("0.79.0")
+        },
+    );
+    let control = strict(&inside.repo, &inside.tag, &inside.head);
+    assert_eq!(control.exit, 0, "{:?}", control.errors);
+}
+
+#[test]
+fn census_keeps_method_descriptions_by_method_name() {
+    let method = |branches: &[(&str, &str)]| {
+        let branches: Vec<Value> = branches
+            .iter()
+            .map(|(name, description)| {
+                json!({ "const": name, "description": description, "type": "string" })
+            })
+            .collect();
+        json!({ "Method": { "description": "Method names.", "oneOf": branches } })
+    };
+    let repo = Repo::new("method-text");
+    let base = Tree::at("0.78.0").with_schema(
+        method(&[("a.one", "First."), ("b.two", "Second.")]),
+        json!({}),
+    );
+    let base_commit = repo.commit(&base, "the release");
+    let tag = repo.release("0.78.0", &base_commit);
+    let head = |branches: &[(&str, &str)], note: &str| {
+        repo.commit(
+            &Tree::at("0.79.0").with_schema(method(branches), json!({})),
+            note,
+        )
+    };
+    // Two methods swap places with their descriptions: no description changed.
+    let swapped = head(&[("b.two", "Second."), ("a.one", "First.")], "swapped");
+    let report = run(&repo, &tag, &swapped);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(!records(&report).is_empty(), "{}", report.text);
+    assert!(has(&report, "protocol", "Method", "definition changed"));
+    assert!(
+        !has(&report, "protocol", "Method#text", "text"),
+        "{}",
+        report.text
+    );
+    // A description that changes is printed, whichever place its method has.
+    let changed = head(&[("a.one", "Changed."), ("b.two", "Second.")], "changed");
+    let report = run(&repo, &tag, &changed);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert_eq!(
+        digest_of(&report, "protocol", "Method#text", "text"),
+        Some(digest12(
+            r#"{"after":{"annotations":{"/description":"Method names."},"methods":[["a.one","Changed."],["b.two","Second."]]},"before":{"annotations":{"/description":"Method names."},"methods":[["a.one","First."],["b.two","Second."]]},"kind":"text"}"#
+        ))
+    );
+    let again = head(
+        &[("a.one", "Changed again."), ("b.two", "Second.")],
+        "again",
+    );
+    let other = run(&repo, &tag, &again);
+    assert_eq!(other.exit, 0, "{:?}", other.errors);
+    let (first, second) = (
+        digest_of(&report, "protocol", "Method#text", "text"),
+        digest_of(&other, "protocol", "Method#text", "text"),
+    );
+    assert!(second.is_some());
+    assert_ne!(first, second);
+}
