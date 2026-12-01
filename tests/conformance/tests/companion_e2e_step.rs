@@ -23,6 +23,12 @@ const BROWSERS: &str = "typescript-the-browsers-of-the-end-to-end-tests";
 const END_TO_END: &str = "typescript-apps-companion-s-end-to-end-tests";
 const END_TO_END_FILES: &str = "apps/companion/e2e/**";
 const UNIT_FILES: &str = "apps/companion/test/**";
+/// The packages whose unit tests the plan keys, each with its `test` folder.
+const UNIT_PACKAGES: [&str; 3] = ["apps/companion", "packages/protocol", "packages/plugin-sdk"];
+/// What a macOS run says of a keyed TypeScript test that no step it executed covers, whether the
+/// test is an end-to-end test or a unit test whose step stands in another part of the run.
+const MACOS_REASON: &str = "this macOS run executed no step that covers this test: the unit tests of a TypeScript package run in the part of a macOS run that holds their step, and the companion's end-to-end tests run in the Linux report; the landing workflow's companion job runs them on Linux and on macOS";
+const WINDOWS_REASON: &str = "the TypeScript suites are qualified on Linux and macOS";
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -146,9 +152,10 @@ fn passed(file: &str, line: usize, title: &str, project: Option<&str>) -> Case {
     }
 }
 
-/// A test of the companion as the key map names it: its file, its line, its title and the project
-/// that runs it.
+/// A test of a package as the key map names it: its package, its file, its line, its title and the
+/// project that runs it.
 struct Typed {
+    package: &'static str,
     file: String,
     line: usize,
     title: &'static str,
@@ -161,6 +168,7 @@ fn typed_end_to_end_tests() -> Vec<Typed> {
     let mut typed = Vec::new();
     if let Some(first) = specs.first() {
         typed.push(Typed {
+            package: PACKAGE,
             file: first.clone(),
             line: 12,
             title: "submits",
@@ -169,6 +177,7 @@ fn typed_end_to_end_tests() -> Vec<Typed> {
     }
     if let Some(last) = specs.last() {
         typed.push(Typed {
+            package: PACKAGE,
             file: last.clone(),
             line: 30,
             title: "renders",
@@ -188,7 +197,7 @@ fn assembled(plan: Plan, platform: Platform, typed: &[Typed], executed: &[Execut
             .or_default()
             .insert(
                 Place::TypeScript {
-                    package: PACKAGE.to_owned(),
+                    package: test.package.to_owned(),
                     file: test.file.clone(),
                     line: test.line,
                     title: test.title.to_owned(),
@@ -554,37 +563,70 @@ fn an_end_to_end_test_is_reproduced_by_the_wrapper_with_its_project_and_file() {
     }
 }
 
+/// The text of the plan's `[[group_absent]]` entry of the TypeScript group for `platform`.
+fn typescript_absence(plan: &Plan, platform: Platform) -> Option<String> {
+    plan.group_absent
+        .iter()
+        .find(|absent| absent.group == "typescript" && absent.platform == platform)
+        .map(|absent| absent.reason.clone())
+}
+
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a keyed
-/// end-to-end test that no step of a macOS run covers is not run, with the text that says where the
-/// companion's end-to-end tests run, and on a Windows run with the Windows text.
+/// end-to-end test that no step of a macOS run covers is not run, with the whole text that says
+/// where the companion's end-to-end tests and the unit tests run, and on a Windows run with the
+/// Windows text.
 #[test]
 fn an_end_to_end_test_no_step_covers_reads_not_run_with_the_text_of_its_platform() {
     let plan = core_plan();
-    let said = |platform: Platform| {
-        plan.group_absent
-            .iter()
-            .find(|absent| absent.group == "typescript" && absent.platform == platform)
-            .map(|absent| absent.reason.clone())
-    };
-    let macos = said(Platform::MacOs);
-    assert!(
-        macos
-            .as_deref()
-            .is_some_and(|text| text.contains("end-to-end") && text.contains("Linux")),
-        "{macos:?}"
-    );
-    let windows = said(Platform::Windows);
-    assert_eq!(
-        windows.as_deref(),
-        Some("the TypeScript suites are qualified on Linux and macOS")
-    );
+    let macos = typescript_absence(&plan, Platform::MacOs);
+    assert_eq!(macos.as_deref(), Some(MACOS_REASON));
+    let windows = typescript_absence(&plan, Platform::Windows);
+    assert_eq!(windows.as_deref(), Some(WINDOWS_REASON));
     let typed = typed_end_to_end_tests();
     assert_eq!(typed.len(), 2, "the folder holds a spec file at least");
-    for (platform, text) in [(Platform::MacOs, macos), (Platform::Windows, windows)] {
+    for (platform, text) in [
+        (Platform::MacOs, MACOS_REASON),
+        (Platform::Windows, WINDOWS_REASON),
+    ] {
         let document = assembled(core_plan(), platform, &typed[..1], &[]);
         let tests = &document.identifiers[ROW].tests;
         assert_eq!(tests.len(), 1, "{platform:?} {tests:?}");
         assert_eq!(tests[0].outcome, Outcome::NotRun, "{platform:?} {tests:?}");
-        assert_eq!(tests[0].reason, text, "{platform:?} {tests:?}");
+        assert_eq!(
+            tests[0].reason.as_deref(),
+            Some(text),
+            "{platform:?} {tests:?}"
+        );
+    }
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a keyed
+/// unit test of each TypeScript package on a macOS run that executed no step, as a part of the run
+/// that holds none of the group's steps does, is not run, with the same whole text as an end-to-end
+/// test, which says that the unit tests run in the part that holds their step.
+#[test]
+fn a_unit_test_on_a_macos_run_with_no_executed_step_reads_not_run_with_the_whole_text() {
+    for package in UNIT_PACKAGES {
+        let folder = format!("{package}/test");
+        let files = files_below(&folder, &[".test.ts", ".test.tsx"]);
+        let Some(file) = files.first() else {
+            panic!("the folder `{folder}` holds no unit test file");
+        };
+        let typed = [Typed {
+            package,
+            file: file.clone(),
+            line: 7,
+            title: "unit",
+            project: "",
+        }];
+        let document = assembled(core_plan(), Platform::MacOs, &typed, &[]);
+        let tests = &document.identifiers[ROW].tests;
+        assert_eq!(tests.len(), 1, "{package} {tests:?}");
+        assert_eq!(tests[0].outcome, Outcome::NotRun, "{package} {tests:?}");
+        assert_eq!(
+            tests[0].reason.as_deref(),
+            Some(MACOS_REASON),
+            "{package} {tests:?}"
+        );
     }
 }
