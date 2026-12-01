@@ -1,0 +1,138 @@
+# Runs the two Windows test programs that hold the cases about a directory's access-control list entries,
+# the one in `kr-changeset` that classifies them and refuses an apply, and the one in `kr-transfer` that
+# shows what each kind of entry reaches, on a hosted Windows runner and nothing else. A push to a
+# `proof/**` branch starts only the `windows` job below, which is that workflow's job with the steps that
+# set the runner up and the two test steps of its second leg, each copied line for line.
+name: proof-windows-apply
+
+on:
+  push:
+    branches: ["proof/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-windows-apply-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The plugin runtime's tests run real components. A run that has not built them would skip those
+  # cases with a printed reason, which is right on a developer's machine and wrong here: the build
+  # step below is part of this job, so an absent component is a failure.
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  # Section 27 puts every test artefact in one platform-resolved directory and asks for a release
+  # run's evidence to be retained. Each performance measurement writes its host, its figure and its
+  # verdict here before it asserts anything, so a run the target failed on keeps the number.
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  # The deployment the checkpoint step reports on. It is an address and not a credential, so it is
+  # named here in the open rather than kept as a secret: the legs sign with keys they make for the
+  # run and spend nothing, so an address is the whole of what that step needs. They take back what
+  # they published, but not what each key's principal made in the service's directory: mailboxes,
+  # ledgers, sync collections and authority feeds stay, with their billing rows, and nothing
+  # removes them. So the legs run only at a push to main and at a manual run that sets
+  # `deployment_legs`. It is deliberately not KR_DEPLOYED_ORIGIN, which would turn the offline
+  # legs in every other job's test run into calls on this deployment as well.
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  # This workspace's test build is large: a debug build of every crate's test targets, and for the
+  # timed measurements an optimised one, in one directory. Debug information is the greater part of
+  # that and nothing a job here reads - a panic still names its file and its line - so the
+  # profiles the jobs build in carry none. It is set for every job rather than for some, because
+  # the settings are part of what a built crate is: jobs that differ in them cannot use one
+  # another's build output, and the caches below are made of it.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # No job has a reason to keep incremental artefacts between steps, and the cache would hold them.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      # One runner: the leg that the test steps below name.
+      matrix:
+        include:
+          - name: windows-second
+            part: second
+    # What this job does *not* set is RUSTFLAGS. Every Windows program links the static C runtime,
+    # which the `crt-static` target feature asks for, and the link needs two arguments about the
+    # vendored C library. They are all in `.cargo/config.toml` so that every Windows build gets
+    # them; RUSTFLAGS in the environment replaces that file's flags rather than adding to them,
+    # so setting it here would quietly undo them, and `kr-crypto`'s build script would refuse the
+    # build.
+    steps:
+
+      # Section 27 puts every test artefact in one platform-resolved directory, and on Windows that
+      # is the account's temporary folder (the one the evidence check accepts). A job's `env` takes
+      # no value from the runner, so the directory is named here, for every later step and for the
+      # upload of what the tests kept in it.
+      - name: Choose where the tests keep their artefacts
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV
+
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      # On Windows, libsodium-sys-stable's build script downloads libsodium's prebuilt libraries
+      # from a host of libsodium's own, in the middle of the compile, unless it is handed them. A
+      # lookup of that host that failed has stopped this job before any test ran. The archives are
+      # placed here instead, from the cache or once from that host, and the build reads them from
+      # disk. The script holds their digests and refuses other bytes, whatever the cache held. The
+      # action then closes the route to the host for the rest of the job. It comes before the cargo
+      # caches below because their key reads the directory's name, which holds the digests: a cache
+      # built with other archive bytes is not restored. The step runs after an earlier failure too:
+      # the steps below that name `!cancelled()` still run cargo, and the action closes the route
+      # to the host for them.
+      - name: Place libsodium's archives
+        id: libsodium
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/libsodium-archive
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows
+
+      # What this runner is, printed before anything asserts on it: a pass or a failure below then
+      # names the Windows build, the console host, the shells it happened on and the privileges its
+      # account holds, which decide whether an access-control list binds that account at all.
+      - name: What this runner is
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          $PSVersionTable.PSVersion.ToString()
+          (Get-Command pwsh).Source
+          (Get-Command git).Source
+          & "$env:ProgramFiles\Git\usr\bin\sh.exe" -c 'echo the POSIX shell the test scripts use is here'
+          whoami /priv
+
+      # What a change set carries across a replacement, on the platform whose access-control lists
+      # have no counterpart on the others. No apply case runs here: the platform-independent cases
+      # are Unix-only, and the four that check what an apply carries across a Windows access-control
+      # list, or refuses before it writes, each need a repository tool, which the Windows repository
+      # boundary refuses to run, so they are ignored. `--all-targets` above compiles them; each runs
+      # with `--ignored` on a Windows host whose boundary runs a repository tool, which no host does
+      # yet. The one case that needs no checkout classifies flag bytes and does run. `--nocapture`
+      # prints that nothing ran rather than hiding it.
+      - name: Test what an apply carries across
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-changeset --test apply -- --nocapture
+
+      # The handle-based authority itself: the no-escape policy against the fixture's own tree, and
+      # what a replacement reads, writes and verifies on an object's access-control list and the
+      # account it belongs to. `--nocapture` prints every case the runner could not build the
+      # objects for, so a prerequisite it lacks is visible rather than counted as a pass.
+      - name: Test filesystem authority and access-control lists
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        run: cargo test --locked -p kr-transfer --lib --test authority -- --nocapture
