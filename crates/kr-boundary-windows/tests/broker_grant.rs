@@ -39,7 +39,8 @@ use kr_boundary_windows::journal::rows::{ObjectKind, Row};
 use kr_boundary_windows::refusal::Refusal;
 use kr_boundary_windows::slot::{SlotGuard, SlotTable};
 use kr_boundary_windows::win::admission::{
-    HARD_LINK_WORDS, LINK_WORDS, RULE_HARD_LINK, RULE_LINK, RULE_TOO_LARGE,
+    HARD_LINK_WORDS, LINK_WORDS, RECHECK_LINKS_WORDS, RULE_HARD_LINK, RULE_LINK,
+    RULE_RECHECK_LINKS, RULE_TOO_LARGE,
 };
 use kr_boundary_windows::win::ffi::{Handle, Sid, wide_path};
 use kr_boundary_windows::win::grant::{
@@ -1770,6 +1771,194 @@ fn broker_grant_holds_an_object_against_a_rename_out_between_its_row_and_its_wri
     assert!(
         scan(&outside) == outside_before,
         "an object outside the tree was changed"
+    );
+}
+
+/// The grant refuses an object that gains a second name between its row and its write. The row's
+/// step makes a hard link to the object that the row names, in a folder outside the tree. Making a
+/// second name asks only for the right to write attributes, which is not a data right, so the share
+/// mode that the grant opens with does not refuse it while the grant's handle is open: the platform
+/// takes the name. The check of the object's handle then counts two names and refuses the object
+/// before its list is written. The objects before it carry the group's entry, the object and every
+/// object after it are byte-equal, no row says that the grant is complete, and the second name shows
+/// the object's own identity and its list as it was. The check reads the count of names once, so a
+/// name made after it and before the write is not caught by it, and this case does not show that.
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn broker_grant_refuses_a_second_name_made_between_an_objects_row_and_its_write() {
+    if skipped() {
+        return;
+    }
+    prepare();
+    let person = Person::new("krhap");
+    let scratch = Scratch::on_drive();
+    let project = make_tree(&scratch, "second-name", &person);
+    let group = group();
+    let group_bytes = group.to_bytes();
+    let target = project.root.join("src").join("main.rs");
+    let outside = scratch.path("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let second_name = outside.join("main.rs");
+    let before = scan(&project.root);
+    let outside_before = scan(&outside);
+    let order = order_of(&project.root);
+    let at = order
+        .iter()
+        .position(|below| below == "src\\main.rs")
+        .expect("the object is listed");
+    let mut started = Started::new(&person, &scratch, &project, &group, 23);
+
+    // The error code of each second name the case makes: none for a name that was made.
+    let mut tries: Vec<Option<i32>> = Vec::new();
+    let outcome = started.grant(&group, &mut |_, row| {
+        if let Row::Grant { path, .. } = row
+            && path.eq_ignore_ascii_case(&display(&target))
+        {
+            tries.push(
+                fs::hard_link(&target, &second_name)
+                    .err()
+                    .map(|failure| failure.raw_os_error().unwrap_or(-1)),
+            );
+        }
+    });
+    let (hold, rows) = started.finish();
+    drop(hold);
+    let after = scan(&project.root);
+    let outside_after = scan(&outside);
+    let given = given_by(&rows);
+    let (written, unvisited) = order.split_at(at);
+
+    assert_eq!(
+        tries,
+        [None],
+        "the second name of the object, made once between its row and its write, while the grant's handle is open"
+    );
+    assert!(
+        outcome.is_err(),
+        "the grant did not refuse an object that gained a name: it granted {:?} objects",
+        outcome.as_ref().ok().map(|record| record.count)
+    );
+    let refusal = outcome.expect_err("the grant refuses");
+    // The rows are those of the objects of the walk up to the object and the object's own row last,
+    // each holding the object as it was, and none of them says that the grant is complete.
+    assert!(
+        !rows
+            .iter()
+            .any(|row| matches!(row, Row::GrantComplete { .. })),
+        "the journal says that every object was granted"
+    );
+    assert_eq!(
+        given.iter().map(|each| each.key).collect::<Vec<_>>(),
+        order[..=at]
+            .iter()
+            .map(|below| before[below].key)
+            .collect::<Vec<_>>(),
+        "the rows are not those of the first {} objects of the walk",
+        at + 1
+    );
+    for (row, below) in given.iter().zip(&order) {
+        let was = &before[below];
+        assert_eq!(
+            Some(&row.list),
+            was.list.as_ref(),
+            "{below:?}: the row holds the old list bytes"
+        );
+        assert_eq!(row.control, was.control, "{below:?}: the row's flags");
+        assert_eq!(row.owner, was.owner, "{below:?}: the row's owner");
+        assert_eq!(
+            row.protected,
+            was.control & PROTECTED != 0,
+            "{below:?}: the row's protected bit"
+        );
+    }
+    // The objects before the object were written, each with the group's one entry; the object and
+    // every object after it were not.
+    assert_eq!(
+        changed(&before, &after),
+        written.iter().cloned().collect::<BTreeSet<_>>(),
+        "the changed objects are not the {} objects before the object",
+        written.len()
+    );
+    let keys: BTreeSet<FileKey> = given.iter().map(|each| each.key).collect();
+    for (place, below) in order.iter().enumerate() {
+        let (was, now) = (&before[below], &after[below]);
+        let expected = match place.cmp(&at) {
+            std::cmp::Ordering::Less => (true, true),
+            std::cmp::Ordering::Equal => (true, false),
+            std::cmp::Ordering::Greater => (false, false),
+        };
+        assert_eq!(
+            (keys.contains(&was.key), was != now),
+            expected,
+            "{below:?} at place {place} of the walk, the object at {at}: (has a row, was changed)"
+        );
+    }
+    for below in written {
+        let (was, now) = (&before[below], &after[below]);
+        let mask = expected_mask(below);
+        let flags = if was.directory { INHERITED_BY_NEW } else { 0 };
+        let added = one_entry_added(
+            was.list.as_ref().expect("the object had a list"),
+            now.list.as_ref().expect("the object has a list"),
+            &group_bytes,
+            mask,
+            flags,
+        );
+        assert!(
+            added.is_ok(),
+            "{below:?}: not the old list with one entry added: {added:?}"
+        );
+        assert_eq!(
+            group_entry(now.list.as_ref().unwrap(), &group),
+            Some((mask, flags)),
+            "{below:?}: the group's entry"
+        );
+    }
+    for below in unvisited {
+        assert_eq!(
+            before[below], after[below],
+            "{below:?} is the object or after it and was changed"
+        );
+    }
+    // Through the second name: the one object that the outside folder gained is the object itself,
+    // with its list as it was and no entry for the group.
+    assert_eq!(
+        outside_after.len(),
+        outside_before.len() + 1,
+        "the outside folder holds exactly one object more than before"
+    );
+    assert_eq!(
+        changed(&outside_before, &outside_after),
+        BTreeSet::from(["main.rs".to_owned()]),
+        "the second name is the only change outside the tree"
+    );
+    let (was, named) = (&before["src\\main.rs"], &outside_after["main.rs"]);
+    assert_eq!(
+        named.key, was.key,
+        "the second name has the object's identity"
+    );
+    assert_eq!(
+        (&named.owner, named.control, &named.list),
+        (&was.owner, was.control, &was.list),
+        "the second name shows the object's owner, flags and list as they were"
+    );
+    assert_eq!(
+        group_entry(
+            named.list.as_ref().expect("the second name has a list"),
+            &group
+        ),
+        None,
+        "the group has an entry through the second name"
+    );
+    assert!(
+        target.exists() && second_name.exists(),
+        "the object and its second name are not both there"
+    );
+    // Last, the rule and the words of the refusal.
+    assert_eq!(refusal.rule, RULE_RECHECK_LINKS);
+    assert_eq!(
+        refusal.detail(),
+        format!("{}: {RECHECK_LINKS_WORDS}", display(&target))
     );
 }
 
