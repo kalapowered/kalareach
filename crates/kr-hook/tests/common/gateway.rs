@@ -623,7 +623,8 @@ impl Launched {
         std::fs::read_to_string(&self.printed).unwrap_or_default()
     }
 
-    /// Waits until the terminal has printed `line`.
+    /// Waits until the terminal has printed `line`. A failure says how many bytes the terminal
+    /// printed and said and never what it printed: a launch's credential could be in it.
     pub fn prints(&mut self, line: &str) {
         let started = Instant::now();
         loop {
@@ -633,20 +634,22 @@ impl Launched {
             if let Ok(Some(status)) = self.child.try_wait() {
                 let said = self.said();
                 panic!(
-                    "the terminal ended with {status} before it printed {line:?}: {}{said}",
-                    self.printed()
+                    "the terminal ended with {status} before it printed {line:?}: it printed {} bytes and said {} bytes",
+                    self.printed().len(),
+                    said.len()
                 );
             }
             assert!(
                 started.elapsed() < LIVENESS,
-                "the terminal printed {line:?} by now: {}",
-                self.printed()
+                "the terminal printed {line:?} by now: it printed {} bytes",
+                self.printed().len()
             );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
 
-    /// Waits for the terminal to end and returns how.
+    /// Waits for the terminal to end and returns how. A failure says how many bytes the terminal
+    /// printed and never what it printed.
     pub fn ends(&mut self) -> std::process::ExitStatus {
         let started = Instant::now();
         loop {
@@ -655,8 +658,8 @@ impl Launched {
             }
             assert!(
                 started.elapsed() < LIVENESS,
-                "the terminal ended by now: {}",
-                self.printed()
+                "the terminal ended by now: it printed {} bytes",
+                self.printed().len()
             );
             std::thread::sleep(Duration::from_millis(20));
         }
