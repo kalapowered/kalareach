@@ -402,11 +402,14 @@ test.describe('settling a stop', () => {
     )
   })
 
-  test('says which stop a read that fails at once belongs to, with the failure in its own words', async ({ page }) => {
+  test('says which stop a read that fails at once belongs to, with the failure in its own words and as its cause', async ({
+    page
+  }) => {
     await pressedOn(page, 'still')
-    await expect(settled(page, {}, () => Promise.reject(new Error('the page has no top bar')))).rejects.toThrow(
-      /^the case: a read of the page failed before its first reading: the page has no top bar$/
-    )
+    const failure = new Error('the page has no top bar')
+    const run = settled(page, {}, () => Promise.reject(failure))
+    await expect(run).rejects.toThrow(/^the case: a read of the page failed before its first reading: the page has no top bar$/)
+    await expect(run, 'the failure that the read gave, kept').rejects.toMatchObject({ cause: failure })
   })
 
   test('says which stop and which control a frame that fails at once belongs to', async ({ page }) => {
