@@ -389,17 +389,19 @@ policy `ProxySettingsPerUser` is 0. This host also reads the connection record t
 them, `Connections\DefaultConnectionSettings`, and uses it only when its version is 70, whatever
 bytes follow the script address that it holds. The record can switch on the proxy that `ProxyServer`
 names when `ProxyEnable` does not, and it never removes a proxy or a script that the plain values
-name. It adds no address: where it names a proxy or a script that the plain values lack, or one
-that differs from theirs, or where a proxy or a script is switched on in one place and off in the
-other, the route closes. A manual proxy that is switched on with no server closes the route
-whatever the record says. The record is not used when its version is another, when it is cut
-short, when a length in it runs past its data, or when its text is not ASCII: the plain values
-decide, and where they name nothing the route closes as a setting this host cannot read. A value
-over 64 KiB, the record or any other, closes the route as a setting this host cannot read, whatever
-the plain values name, and so does a `ProxyServer`, `AutoConfigURL` or `ProxyOverride` string of
-an odd number of bytes, which is not text. This host does not read the record's flag for automatic proxy discovery,
-so on Windows `kr doctor` gives no note about it, and a proxy that only discovery would name is not
-used.
+name. It adds no address, and it counts only for what it switches on. A proxy or a script that the
+record switches on must match the plain value of the same name, `ProxyServer` or `AutoConfigURL`:
+where that value is missing or differs, the route closes. A proxy that the plain values switch on,
+or a script address that they name, closes the route when the record's flag for it is off. An
+address that the record holds with its flag off is a stale string and is ignored. A manual proxy
+that is switched on with no server closes the route whatever the record says. The record is not
+used when its version is another, when it is cut short, when a length in it runs past its data, or
+when its text is not ASCII: the plain values decide, and where they name nothing the route closes
+as a setting this host cannot read. A value over 64 KiB, the record or any other, closes the route
+as a setting this host cannot read, whatever the plain values name, and so does a `ProxyServer`,
+`AutoConfigURL` or `ProxyOverride` string of an odd number of bytes, which is not text. This host
+does not read the record's flag for automatic proxy discovery, so on Windows `kr doctor` gives no
+note about it, and a proxy that only discovery would name is not used.
 
 A setting this host cannot follow closes its route when it starts: a script, a SOCKS proxy with no
 HTTPS entry, an address this host cannot use as a proxy, an address that carries a user name or a
