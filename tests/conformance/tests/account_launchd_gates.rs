@@ -401,7 +401,7 @@ fn names_plain_daemon(value: &str) -> bool {
 /// why none of them starts the plain daemon: the held build is placed under the installed name, and
 /// a fixture or a message holds the name without running anything. A string in any other function,
 /// or beyond a listed count, is refused.
-const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 19] = [
+const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 20] = [
     (
         "crates/kr-cli/tests/bridged_session.rs",
         &[
@@ -724,6 +724,21 @@ const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 19] = [
             1,
             "the names of the processes whose dependencies the case reads, which it never starts",
         )],
+    ),
+    (
+        "tests/conformance/tests/ci_evidence.rs",
+        &[
+            (
+                "",
+                2,
+                "the programs that the Linux test jobs of the workflow build, as names the build steps' words are compared with; the cases read workflow text and start nothing",
+            ),
+            (
+                "each_step_after_the_linux_tests_stands_in_the_job_whose_packages_it_tests",
+                1,
+                "the package whose teardown step the case looks for among the workflow's steps; it reads workflow text and starts nothing",
+            ),
+        ],
     ),
 ];
 
