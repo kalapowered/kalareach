@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use kr_conformance::js::{self, Case, Outcome, Report};
 use kr_conformance::node;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const OUTCOMES: &str = "pkg/outcomes.mjs";
 const HOOKS: &str = "pkg/hooks.mjs";
@@ -156,6 +156,14 @@ fn a_suite_is_no_case() {
 #[test]
 fn the_titles_of_a_test_come_from_the_suites_that_it_stands_in() {
     let report = read("outcomes");
+    assert!(
+        report
+            .cases
+            .iter()
+            .any(|case| case.file == OUTCOMES && case.titles == ["outer", "deep", "inner one"]),
+        "{:?}",
+        report.cases
+    );
     assert_eq!(
         one(&report, OUTCOMES, &["outer", "deep", "inner one"]).line,
         26
@@ -222,6 +230,143 @@ fn no_case_is_flaky() {
         assert!(!report.cases.is_empty(), "{name}");
         assert!(report.cases.iter().all(|case| !case.flaky), "{name}");
     }
+}
+
+/// The report `outcomes`, with the events that end the test called `sibling` given `skip` and
+/// `todo`.
+fn with_directives(skip: Option<&str>, todo: Option<&str>) -> Report {
+    edited("outcomes", |lines| {
+        for line in lines
+            .iter_mut()
+            .filter(|line| line["type"] == "test:pass" && line["data"]["name"] == "sibling")
+        {
+            if let Some(text) = skip {
+                line["data"]["skip"] = Value::String(text.to_owned());
+            }
+            if let Some(text) = todo {
+                line["data"]["todo"] = Value::String(text.to_owned());
+            }
+        }
+    })
+    .expect("the edited report is read")
+}
+
+/// KR-REQ-29.01: where an event holds both directives the skip is the one that counts, and a
+/// directive whose text is empty reads as its word, as one that is `true` does.
+#[test]
+fn a_skip_wins_over_a_todo_and_a_directive_of_empty_text_reads_as_its_word() {
+    let both = with_directives(Some("not now"), Some("later"));
+    let case = one(&both, OUTCOMES, &["outer", "sibling"]);
+    assert_eq!(case.outcome, Outcome::Ignored);
+    assert_eq!(text_of(case), "not now");
+    let empty_skip = with_directives(Some(""), None);
+    assert_eq!(
+        text_of(one(&empty_skip, OUTCOMES, &["outer", "sibling"])),
+        "skip"
+    );
+    let empty_todo = with_directives(None, Some(""));
+    assert_eq!(
+        text_of(one(&empty_todo, OUTCOMES, &["outer", "sibling"])),
+        "todo"
+    );
+}
+
+/// The places in `lines` of the events of the top-level test called `title`, from its start to its
+/// end.
+fn block_of(lines: &[Value], title: &str) -> std::ops::RangeInclusive<usize> {
+    let at = |is_start: bool| {
+        lines.iter().position(|line| {
+            (line["type"] == "test:start") == is_start
+                && line["data"]["name"] == title
+                && line["data"]["nesting"] == 0
+        })
+    };
+    at(true).expect("its start")..=at(false).expect("its end")
+}
+
+/// KR-REQ-29.01: a failed set-up hook marks as not run the tests that Node cancelled under its own
+/// suite and no others: not a test that its parent's timeout cancelled earlier in the file, and not
+/// a test of another file whose events came between the suite's start and its end.
+#[test]
+fn a_failed_hook_marks_only_the_tests_cancelled_under_its_own_suite() {
+    let earlier = edited("hooks", |lines| {
+        let range = block_of(lines, "parent that times out");
+        let block: Vec<Value> = lines.drain(range).collect();
+        for (offset, line) in block.into_iter().enumerate() {
+            lines.insert(1 + offset, line);
+        }
+    })
+    .expect("the edited report is read");
+    let child = one(
+        &earlier,
+        HOOKS,
+        &["parent that times out", "child still running"],
+    );
+    assert_eq!(child.outcome, Outcome::Failed);
+    assert_eq!(
+        one(&earlier, HOOKS, &["broken setup", "first child"]).outcome,
+        Outcome::NotRun
+    );
+    let between = edited("hooks", |lines| {
+        let range = block_of(lines, "parent that times out");
+        let mut copy: Vec<Value> = lines[range].to_vec();
+        for line in &mut copy {
+            let file = line["data"]["file"]
+                .as_str()
+                .expect("a file")
+                .replace("hooks.mjs", "other.mjs");
+            line["data"]["file"] = Value::String(file);
+        }
+        let start = lines
+            .iter()
+            .position(|line| {
+                line["type"] == "test:start"
+                    && line["data"]["name"] == "broken setup"
+                    && line["data"]["nesting"] == 0
+            })
+            .expect("the suite's start");
+        for (offset, line) in copy.into_iter().enumerate() {
+            lines.insert(start + 1 + offset, line);
+        }
+    })
+    .expect("the edited report is read");
+    let other = one(
+        &between,
+        "pkg/other.mjs",
+        &["parent that times out", "child still running"],
+    );
+    assert_eq!(other.outcome, Outcome::Failed);
+    assert_eq!(
+        one(&between, HOOKS, &["broken setup", "first child"]).outcome,
+        Outcome::NotRun
+    );
+}
+
+/// KR-REQ-29.01: a test that starts deeper than the suites that have started is refused at its own
+/// line, and not only where its end fails to match.
+#[test]
+fn a_test_that_starts_deeper_than_any_suite_has_started_is_refused_at_its_start() {
+    let event = |kind: &str, name: &str, nesting: u64, line: u64| {
+        let mut data = json!({
+            "name": name, "nesting": nesting, "line": line, "column": 1, "file": "/r/pkg/a.mjs"
+        });
+        if kind != "test:start" {
+            data["details"] = json!({ "type": "test" });
+        }
+        format!("{}\n", json!({ "type": kind, "data": data }))
+    };
+    let text = format!(
+        "{}{}{}{}",
+        "{\"type\":\"node:version\",\"version\":\"22.23.2\"}\n",
+        event("test:start", "outer", 0, 3),
+        event("test:start", "deep", 2, 5),
+        event("test:pass", "outer", 0, 3)
+    );
+    let refusal = parsed(&text).expect_err("events that do not nest");
+    assert!(
+        refusal.contains("line 3") && refusal.contains("do not nest"),
+        "{refusal}"
+    );
 }
 
 /// KR-REQ-29.01: a suite whose set-up hook failed is an error of the report, which fails the step;
@@ -317,7 +462,11 @@ fn the_tests_of_a_suite_that_held_a_failed_child_read_as_they_came_out() {
 /// is an error of the report with its exit code, and not a case.
 #[test]
 fn a_file_that_failed_to_load_is_an_error_and_not_a_case() {
-    let report = read("crash");
+    let directory = tempfile::tempdir().expect("a root");
+    let root = std::fs::canonicalize(directory.path()).expect("its canonical path");
+    let result = node::parse(&stored("crash", &root), &root);
+    assert!(result.is_ok(), "{result:?}");
+    let report = result.expect("the report is read");
     assert!(report.cases.is_empty(), "{:?}", report.cases);
     assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
     assert!(
