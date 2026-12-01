@@ -2402,7 +2402,8 @@ fn query_module() -> std::path::PathBuf {
 }
 
 /// The scan's own assertion: the package at `root` holds one file that names the lint for unsafe
-/// code, the module of the one query, and every input of the package is covered by the scan.
+/// code, the module of the one query, and every input of the package is covered by the scan. The
+/// case of the real tree writes the same assertion in its own body.
 fn assert_sole_exemption(root: &Path) {
     assert_eq!(
         unsafe_code_holders(root),
@@ -2463,7 +2464,12 @@ fn failure_of_the_assertion(planted: &[(&str, &str)]) -> String {
 /// names the lint: not a file of `src`, not a test file, not the build script.
 #[test]
 fn only_the_registry_query_module_relaxes_the_crates_unsafe_code_rule() {
-    assert_sole_exemption(Path::new(env!("CARGO_MANIFEST_DIR")));
+    // The assertion of `assert_sole_exemption`, in the body of the case that holds the real tree.
+    assert_eq!(
+        unsafe_code_holders(Path::new(env!("CARGO_MANIFEST_DIR"))),
+        Ok(vec![query_module()]),
+        "the files of the package that name the lint for unsafe code"
+    );
 }
 
 /// KR-REQ-10.02: the scan's baseline. The scratch package passes the assertion, and so does one
@@ -2471,13 +2477,21 @@ fn only_the_registry_query_module_relaxes_the_crates_unsafe_code_rule() {
 #[test]
 fn a_file_that_only_mentions_the_lint_in_text_is_no_exemption() {
     let (_folder, root) = scratch_package(&[]);
-    assert_sole_exemption(&root);
+    assert_eq!(
+        unsafe_code_holders(&root),
+        Ok(vec![query_module()]),
+        "the scratch package alone"
+    );
     let (_folder, root) = scratch_package(&[(
         "src/decoys.rs",
         "//! unsafe_code\n/// unsafe_code\nconst A: &str = \"unsafe_code\";\n\
          fn the_unsafe_code_case() {}\n/* #![allow(unsafe_code)] */\n",
     )]);
-    assert_sole_exemption(&root);
+    assert_eq!(
+        unsafe_code_holders(&root),
+        Ok(vec![query_module()]),
+        "a file that mentions the lint in text only"
+    );
 }
 
 /// KR-REQ-10.02: an inner attribute in another file fails the scan's assertion.
