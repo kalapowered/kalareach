@@ -228,6 +228,7 @@ async fn host(shell_packages: PathBuf) -> Host {
     })
     .await
     .expect("the daemon starts");
+    controller.set_host_environment(StartedEnvironment::within(temp.root()).host_variables());
     let rendezvous = Listener::bind(&environment.rendezvous_endpoint().expect("an endpoint"))
         .expect("binds the rendezvous");
     let clients = Listener::bind(&environment.controller_endpoint().expect("an endpoint"))
