@@ -1612,7 +1612,8 @@ impl Session {
     /// # Errors
     ///
     /// Returns which of the two did not happen: the teardown, after which nothing was typed, or
-    /// the command and the reader's return after it.
+    /// the command and the reader's return after it. Where the process has ended, either begins
+    /// with how it ended.
     pub fn serving_after_teardown(
         &mut self,
         teardown: &[&[u8]],
@@ -1623,21 +1624,32 @@ impl Session {
             self.type_bytes(bytes);
             said = Some(
                 self.reader_has_read_what_was_typed(said.as_ref())
-                    .map_err(|why| {
-                        format!("the teardown was typed and the reader did not read it: {why}")
+                    .map_err(|why| match self.how_the_shell_ended() {
+                        Some(ended) => format!("{ended}, after a key of the teardown was typed"),
+                        None => {
+                            format!("the teardown was typed and the reader did not read it: {why}")
+                        }
                     })?,
             );
         }
         let said = self.recover_one_key_at_a_time(said).map_err(|why| {
-            format!("the keys that put the reader back were typed and it did not read them: {why}")
+            match self.how_the_shell_ended() {
+                Some(ended) => {
+                    format!("{ended}, after the keys that put the reader back were typed")
+                }
+                None => format!(
+                    "the keys that put the reader back were typed and it did not read them: {why}"
+                ),
+            }
         })?;
         let typing = self
             .reader_takes_typed_text(teardown, said, REPLY)
-            .map_err(|why| {
-                format!(
-                    "the teardown did not reach a reader that takes typed text, so no command was \
-                 typed: {why}"
-                )
+            .map_err(|why| match self.how_the_shell_ended() {
+                Some(ended) => format!("{ended}, so no command was typed"),
+                None => format!(
+                    "the teardown did not reach a reader that takes typed text, so no command \
+                     was typed: {why}"
+                ),
             })?;
         let left = format!("the teardown left {}", typing.describe());
         if let Some(line) = dialect(self.package_kind).kept_interrupt_line {
