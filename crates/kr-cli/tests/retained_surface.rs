@@ -162,6 +162,17 @@ const SAME: &[Same] = &[
                  that level writes is read as before. A report that carries it reaches only the \
                  daemon of the release that started the worker.",
     },
+    Same {
+        root: "InsertionBegin",
+        digest: "a57f9f3da1c6bee8bb787f65e64a9b2705362c16540ddbb6ea06c7af450f777e",
+        reason: "A member that is absent from the wire unless the claim is made for the submission \
+                 of a prompt, which only a worker of this build makes. A worker of the retained \
+                 level never writes it, so this build's daemon reads that level's claim as the \
+                 claim of an offer, which is what that worker made, and this build writes the \
+                 claim of an offer without the member, byte for byte what that level reads. The \
+                 retained level's daemon does not retain this build's level, so it never reads a \
+                 claim that carries it.",
+    },
 ];
 
 /// The rules of the surface, as the roots the walker follows them from:
