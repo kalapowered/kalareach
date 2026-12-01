@@ -1286,7 +1286,9 @@ fixture. The tests are `every_entry_of_the_database_has_a_class_and_is_examined`
 and is not covered. The description does not select the application keypad, so an application that
 selects it by itself gets its terminal's own codes on a raw path and the numeric forms from the
 companion. A program that selects the keypad through `smkx`, or through a multiplexer that uses
-`smkx`, gets the numeric keypad and cannot tell the keypad's keys from the main keys.
+`smkx`, gets, under the ordinary encoding, the numeric keypad and cannot tell the keypad's keys from
+the main keys. It gets the numeric keypad only when the person's terminal was not already in the
+application keypad at the attach, which writes no keypad reset.
 
 Features negotiated outside terminfo, such as synchronised output through DEC mode 2026, still need
 their own profile capability. There is no terminfo capability for them, and there is no implicit

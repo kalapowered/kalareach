@@ -302,8 +302,10 @@ pub struct Coverage {
 /// engine's line-drawing set. It is covered when it equals what that owner produces, and the
 /// record carries the owner's bytes or glyphs. The key entries are held to the modes that the
 /// description's own `smkx` selects, so `smkx` is covered only when it sets the application cursor
-/// keys and changes no other mode, keypad or keyboard protocol, and `rmkx` only when it resets the
-/// cursor keys and changes nothing else, from any value of the other modes.
+/// keys and changes no other mode, keypad or keyboard state, and `rmkx` only when it resets the
+/// cursor keys and changes no other mode, keypad or keyboard state, from any value of the other
+/// modes. That comparison covers the mode state only: a string that clears the screen or sets a
+/// scroll region is not seen by it.
 #[must_use]
 pub fn coverage() -> Vec<Coverage> {
     coverage_of(data::STRINGS)

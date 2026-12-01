@@ -29,15 +29,21 @@
 //!   and are one glyph that is not the character itself.
 //!
 //! The two strings that set and reset the key modes are held to the same reading. `smkx` is
-//! supported when it sets the application cursor keys and changes nothing else: no other ANSI or DEC
-//! mode, not the keypad, because no entry can name an application keypad form while the encoder
-//! spells none, and no keyboard state, the `modifyOtherKeys` level and the Kitty flags that change
-//! the bytes of a key. `rmkx` is supported when it resets the cursor keys after `smkx` and changes
-//! nothing else. Both are held to that from the same list of starts, the fresh engine and the
-//! states an application can leave behind, in which every mode has a value other than its default,
-//! so a string that sets or resets another mode is seen even when that mode stands at its default
-//! in a fresh engine. A string that names DEC mode 9001 is refused by name: the mode state holds it
-//! but the engine leaves it alone, so no comparison of states could judge such a string.
+//! supported when it sets the application cursor keys and changes no other mode, keypad or keyboard
+//! state: not another ANSI or DEC mode, not the keypad, because no entry can name an application
+//! keypad form while the encoder spells none, and not the keyboard state, the `modifyOtherKeys`
+//! level and the Kitty flags that change the bytes of a key. `rmkx` is supported when it resets the
+//! cursor keys after `smkx` and changes no other mode, keypad or keyboard state. Both are held to
+//! that from the same list of starts, the fresh engine and the states an application can leave
+//! behind. Those states together move every mode off its default, though no one of them does: a
+//! state holds one mouse tracking mode and one mouse encoding, and each mouse mode is the one in
+//! force in a state of its own. So a string that sets or resets another mode is seen even when that
+//! mode stands at its default in a fresh engine. A string that names DEC mode 9001 is refused by
+//! name: the mode state holds it but the engine leaves it alone, so no comparison of states could
+//! judge such a string.
+//!
+//! The check compares the mode state only, as a limit: a string that changes anything outside it,
+//! such as one that clears the screen or sets a scroll region, is not seen by it.
 //!
 //! A name that no rule knows is reported as not examined, never as covered.
 
@@ -158,10 +164,11 @@ fn start_states() -> Vec<Vec<u8>> {
 }
 
 /// The states an application can leave the session in before a mode string runs, each as the bytes
-/// that bring a fresh engine to it: every tracked mode away from its default, with one mouse mode in
-/// force. The mouse tracking modes are one state, so are the mouse encodings, and a reset of an
-/// encoding that is not in force changes nothing, so each of the mouse modes is the one in force in
-/// one of the states.
+/// that bring a fresh engine to it: the tracked modes away from their defaults, with one mouse mode
+/// in force. The mouse tracking modes are one state, so are the mouse encodings, and a reset of an
+/// encoding that is not in force changes nothing, so no one state moves every mouse mode. Each of
+/// the mouse modes is the one in force in a state of its own, and the states together move every
+/// tracked mode off its default.
 fn chosen_states() -> Vec<Vec<u8>> {
     MOUSE_TRACKING_MODES
         .iter()
@@ -191,12 +198,15 @@ fn switch(kind: ModeKind, mode: u16, on: bool) -> Vec<u8> {
     format!("\x1b[{private}{mode}{final_byte}").into_bytes()
 }
 
-/// Whether the mode string `name`, `smkx` or `rmkx`, changes the cursor key mode and nothing else
-/// from every one of `starts`: `smkx` sets it, and `rmkx` resets it after `smkx` has run. What the
-/// string leaves has to be the start's own state with the cursor key mode set or reset, so a string
-/// that resets or sets another mode, the keypad, the `modifyOtherKeys` level or the Kitty flags
-/// fails from any start in which that changes a value. A string that names DEC mode 9001 fails
-/// whatever the states are, because the engine does not apply that mode.
+/// Whether the mode string `name`, `smkx` or `rmkx`, changes the cursor key mode and no other mode,
+/// keypad or keyboard state from every one of `starts`: `smkx` sets it, and `rmkx` resets it after
+/// `smkx` has run. What the string leaves has to be the start's own state with the cursor key mode
+/// set or reset, so a string that resets or sets another mode, the keypad, the `modifyOtherKeys`
+/// level or the Kitty flags fails from any start in which that changes a value. A string that names
+/// DEC mode 9001 fails whatever the states are, because the engine does not apply that mode.
+///
+/// The comparison is of the mode state only, a limit of the check: a string that changes anything
+/// outside it, such as one that clears the screen or sets a scroll region, is not seen by it.
 fn changes_only_the_cursor_keys(
     description: &[StringCapability],
     name: &str,
@@ -883,8 +893,8 @@ mod tests {
     }
 
     /// KR-REQ-08.11: the pinned description's mode-setting string selects the application cursor
-    /// keys and nothing else, read from the string itself; every entry that depends on that, the
-    /// strings and the keys, is supported.
+    /// keys and no other mode, keypad or keyboard state, read from the string itself; every entry
+    /// that depends on that, the strings and the keys, is supported.
     #[test]
     fn the_pinned_mode_setting_string_selects_only_the_cursor_keys() {
         assert_eq!(
