@@ -137,6 +137,13 @@ async fn assert_answers(helper: &Helper) {
     );
 }
 
+/// A job that fails once the case opens its gate. The panic is here and not in a case's body, so
+/// that a case which names this job holds no panic of its own.
+fn fails_at_the_gate(gate: &Gate) -> u32 {
+    gate.wait();
+    panic!("a job that fails");
+}
+
 /// A caller's future that a case has polled once by hand: the first poll queues its job, and
 /// nothing polls the future again until the case does.
 type Call<'a, T> = Pin<Box<dyn Future<Output = Reading<T>> + 'a>>;
@@ -804,10 +811,7 @@ async fn kr_req_11_26_a_failed_thread_or_job_leaves_no_value_on_the_callers_thre
         let helper = Arc::clone(&helper);
         async move {
             helper
-                .call(far(), move |_| {
-                    at_gate.wait();
-                    panic!("a job that fails");
-                })
+                .call(far(), move |_| fails_at_the_gate(&at_gate))
                 .await
         }
     });
@@ -825,7 +829,7 @@ async fn kr_req_11_26_a_failed_thread_or_job_leaves_no_value_on_the_callers_thre
     gate.open();
     assert_eq!(
         failing.await.expect("the failing caller"),
-        Reading::<()>::Unknown,
+        Reading::<u32>::Unknown,
         "a job that panicked answered"
     );
     assert_eq!(
@@ -847,6 +851,45 @@ async fn kr_req_11_26_a_failed_thread_or_job_leaves_no_value_on_the_callers_thre
         rooms.free(),
         HELPER_ROOM - 1,
         "the room of a descriptor that is still open went back"
+    );
+}
+
+/// KR-REQ-11.26: a job that panics is caught where it runs, so its caller is told that nothing is
+/// known as soon as the job has ended, not at the caller's own deadline, and the job's room goes
+/// back with it. The caller is polled once and not again until the job behind it has answered.
+#[tokio::test]
+async fn kr_req_11_26_a_job_that_panics_tells_its_caller_and_frees_its_room_when_it_ends() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let mut failing = offer(&helper, far(), move |_| fails_at_the_gate(&at_gate));
+    until(
+        || gate.arrived() == 1,
+        BOUND,
+        "the failing job holds the thread",
+    )
+    .await;
+    let behind = offer(&helper, far(), |_| 9_u32);
+    gate.open();
+    // The thread runs the job behind only once the failing job has ended.
+    assert_eq!(
+        behind.await,
+        Reading::Known(9),
+        "the job behind a panic did not run"
+    );
+    let waker = Waker::from(Arc::new(Woken::default()));
+    let told = failing.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(
+        matches!(told, Poll::Ready(Reading::Unknown)),
+        "the caller of a job that panicked was not told that nothing is known"
+    );
+    assert_eq!(
+        rooms.free(),
+        HELPER_ROOM,
+        "a job that panicked kept its room"
     );
 }
 
