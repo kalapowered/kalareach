@@ -442,9 +442,9 @@ fn entry_label(credential: &LaunchCredential, index: usize, entry: &[u8]) -> Str
 /// entry that holds each form of a credential, each form alone with no name (the padded base64 form
 /// ends in `=`, which would split 43 of its 44 characters off as a name), each form's first 40
 /// bytes as a name, an entry whose name is 60 bytes long, and names that are no identifier. The
-/// control for the check is that a
-/// 20-byte part of a form is found as a part and unrelated text is not. The case starts no process,
-/// and its own failures print no credential, whole or in part.
+/// control for the check is that a 20-byte part of a form is found as a part and unrelated text
+/// is not. The case starts no process, and its own failures print no credential, whole or in
+/// part.
 #[test]
 fn kr_req_12_14_the_message_for_an_environment_entry_never_prints_the_credential() {
     const PLANTED: &str = "a9c29c465995faa0778d4f55a6d9d702571b7cee7ad18a4cec374e9ddca72dc4";
