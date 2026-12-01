@@ -474,15 +474,19 @@ fn no_planted_pager_runs_when_the_profile_gives_git_a_terminal() {
 /// a `sleep` that holds the terminal, so it is still running at the run limit (three seconds); the
 /// second ends and leaves the `sleep` holding the terminal, so the terminal is still open at the
 /// hand-back limit (four seconds, a different number, so that a helper that swaps the two fails);
-/// the third writes without end, so that the loop has to read its limit between the reads of a
-/// terminal that never runs dry. The shell and each program it starts hold the write end of a FIFO,
+/// the third writes without end. The shell and each program it starts hold the write end of a FIFO,
 /// which reads its end only when none of them is left. After the first run, a copy of the
 /// terminal's other end that the case holds finds the terminal's end, where it found nothing to
 /// read before the run: the master is closed by then, which shows the end state only and not which
 /// close brought it about.
 ///
-/// Each program ends within thirty seconds of its own accord, so that a helper with no limit leaves
-/// nothing running for long and fails the case by its own assertion.
+/// The first two runs end of their own accord within thirty seconds, so that a helper with no limit
+/// leaves nothing running for long and fails the case by its own assertion. The third never ends
+/// of its own accord: only the group signal that the run limit brings ends it. The third run shows
+/// that a writer that floods the terminal is ended by the run limit. It does not show that a read
+/// is cut at a slice: the case of the read slice shows that, for one call, and no case shows the
+/// loop reading its limits between two slices, because a shell cannot write faster than the loop
+/// reads.
 #[cfg(unix)]
 #[test]
 fn a_terminal_run_that_outlives_its_limit_ends_its_group_and_fails() {
@@ -589,12 +593,13 @@ fn a_terminal_run_that_outlives_its_limit_ends_its_group_and_fails() {
     );
 }
 
-/// The read of one end of a run is bounded: a call takes at most one slice from an end that never
-/// runs dry and says that the end has not been reached, and the calls together take the whole of
-/// it, so that the loop that makes them reads its limits between two slices.
+/// The read of one end of a run is bounded: a call takes one slice from an end that never runs dry
+/// and says that the end has not been reached, and the calls together take the whole of it.
 ///
 /// The end here is a file of three slices and a hundred bytes, which is read with no process at
-/// all.
+/// all. The file gives whole chunks, so the bound of a slice holds exactly; after short reads a
+/// call can take up to a chunk less a byte more. The case shows the bound of one call. It does not
+/// show the loop of a run reading its limits between two slices.
 #[cfg(unix)]
 #[test]
 fn a_read_of_an_end_that_never_runs_dry_returns_after_one_slice() {

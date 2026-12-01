@@ -451,15 +451,21 @@ fn make_nonblocking(end: &rustix::fd::OwnedFd) {
     fcntl_setfl(end, flags | OFlags::NONBLOCK).expect("the descriptor is made non-blocking");
 }
 
-/// The most that one read of an end takes, so that a program that writes without end gives the
-/// loop its turn between two reads and the loop reads its limits.
+/// About the most that one call of [`take_what_is_there`] takes from an end (see there for the
+/// exact bound), so that a program that writes without end gives the loop its turn between two
+/// calls and the loop can read its limits.
 #[cfg(unix)]
 pub const READ_SLICE: usize = 64 * 1024;
 
-/// Reads what `end` holds now into `into`, at most one [`READ_SLICE`] of it, and says whether `end`
-/// has reached its own end. A call that stops at the slice has not reached the end, and the caller
-/// comes back for the rest after it has read its limits. What `into` keeps is not capped: it grows
-/// with what the program writes until a limit is reached.
+/// Reads what `end` holds now into `into`, about one [`READ_SLICE`] of it, and says whether `end`
+/// has reached its own end. The call reads in chunks of 4 KiB and stops once it has taken a slice,
+/// so after short reads it can take up to one slice plus one chunk less a byte. A call that stops at
+/// the slice has not reached the end, and the caller comes back for the rest after it has read its
+/// limits. What `into` keeps is not capped: it grows with what the program writes until a limit is
+/// reached.
+///
+/// The case of the read slice shows the bound of one call, over a file. No case shows the loop
+/// reading its limits between two slices, because a shell cannot write faster than the loop reads.
 ///
 /// The end is the one the other side's closing gives: a terminal whose other end is closed, or a
 /// pipe whose writers are all gone. Linux answers a read of a terminal whose other end has gone with
