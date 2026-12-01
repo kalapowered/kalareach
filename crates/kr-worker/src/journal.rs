@@ -8050,6 +8050,15 @@ mod tests {
         );
     }
 
+    /// A source that holds the one allowed site, with `list` as the array of its loop.
+    fn prune_site(list: &str) -> String {
+        format!(
+            "fn prune() {{\n    for table in [{list}] {{\n        transaction.execute(\n            \
+             &format!(\"DELETE FROM {{table}} WHERE (actor_id, action_id) IN ({{SELECT}})\"),\n            \
+             params![],\n        );\n    }}\n}}\n"
+        )
+    }
+
     #[test]
     fn a_changing_statement_that_names_its_table_at_run_time_is_refused_except_at_its_one_site() {
         let planted =
@@ -8097,13 +8106,7 @@ mod tests {
         }
 
         // The one site: a loop over a list of tables whose statement is the text below.
-        let site = |list: &str| {
-            format!(
-                "fn prune() {{\n    for table in [{list}] {{\n        transaction.execute(\n            \
-                 &format!(\"DELETE FROM {{table}} WHERE (actor_id, action_id) IN ({{SELECT}})\"),\n            \
-                 params![],\n        );\n    }}\n}}\n"
-            )
-        };
+        let site = prune_site;
         let others = "\"results\", \"receipt_events\", \"observations\"";
         assert_eq!(
             run_time_site_tables(&site(others)),
@@ -8202,6 +8205,39 @@ mod tests {
             ),
         ] {
             assert!(!refused.is_empty(), "the site is allowed only as it stands");
+        }
+    }
+
+    #[test]
+    fn the_allowed_site_is_found_by_its_path_on_every_platform() {
+        let source = prune_site("\"results\", \"receipt_events\", \"observations\"");
+        // The site's file is named by the last two components of its path, whichever separator
+        // the path holds: a path of a Windows checkout reads the same as one of a Unix checkout.
+        for path in [
+            "src/journal.rs",
+            "crates/kr-worker/src/journal.rs",
+            "C:\\work\\crates\\kr-worker\\src\\journal.rs",
+            "crates\\kr-worker/src\\journal.rs",
+        ] {
+            assert!(
+                refused_in(path, &source).is_empty(),
+                "{path:?} is the file of the allowed site"
+            );
+        }
+        for path in [
+            "src/other.rs",
+            "C:\\work\\crates\\kr-worker\\src\\other.rs",
+            "C:\\work\\crates\\kr-worker\\journal.rs",
+            "C:\\work\\crates\\kr-worker\\mysrc\\journal.rs",
+            "crates/kr-worker/mysrc/journal.rs",
+            "C:\\work\\crates\\kr-worker\\src\\journal.rs.bak",
+            "journal.rs",
+            "",
+        ] {
+            assert!(
+                !refused_in(path, &source).is_empty(),
+                "{path:?} is not the file of the allowed site"
+            );
         }
     }
 
