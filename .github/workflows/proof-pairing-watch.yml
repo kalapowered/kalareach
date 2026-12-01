@@ -1,0 +1,75 @@
+# Compiles every test target of the companion's Tauri crate natively on a hosted Windows runner, and
+# runs the one availability case of its Windows Hello program that is not ignored. A push to a
+# `proof/**` branch starts only the `windows` job below. Each command and its result are printed.
+name: proof-pairing-watch
+
+on:
+  push:
+    branches: ["proof/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-pairing-watch-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # A debug build of the crate's test targets is large, and nothing here reads debug information: a
+  # panic still names its file and its line.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: windows
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      # The archives that libsodium's build script would download in the middle of the compile.
+      - name: Place libsodium's archives
+        id: libsodium
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/libsodium-archive
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows
+
+      - name: Print the commit under test
+        shell: bash
+        run: git rev-parse HEAD
+
+      - name: Compile every test target of the companion
+        shell: bash
+        run: |
+          set +e
+          echo "== command: cargo test --locked -p companion-tauri --tests --no-run"
+          cargo test --locked -p companion-tauri --tests --no-run
+          rc=$?
+          echo "== exit $rc"
+          exit $rc
+
+      - name: Run the availability case
+        shell: bash
+        run: |
+          set +e
+          echo "== command: cargo test --locked -p companion-tauri --test windows_hello -- --exact the_ceremony_offered_is_the_one_windows_reports"
+          cargo test --locked -p companion-tauri --test windows_hello -- --exact the_ceremony_offered_is_the_one_windows_reports
+          rc=$?
+          echo "== exit $rc"
+          exit $rc
