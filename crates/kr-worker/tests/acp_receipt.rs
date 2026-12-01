@@ -740,8 +740,10 @@ fn kr_req_12_27_the_accepted_pair_is_the_stream_and_then_the_pipes_read_end() {
 /// the connection is still there for a message that comes later.
 ///
 /// The right two descriptors are accepted first, so that a receipt that refuses everything does not
-/// pass. The wait for the refusal has a bound of the case's own, because a receipt with no deadline
-/// would wait for good.
+/// pass. A message is sent a second and a half after the receipt starts, and the receipt's deadline
+/// is a tenth of a second: a receipt with a deadline refuses at once and says so, and one that has
+/// none waits for the message and refuses, if at all, a second and a half late. The case measures
+/// how long the receipt took and has no timer of its own around it.
 #[test]
 fn kr_req_12_27_a_silent_connection_is_refused_at_the_deadline_and_its_room_goes_back() {
     let _turn = turn();
@@ -764,28 +766,34 @@ fn kr_req_12_27_a_silent_connection_is_refused_at_the_deadline_and_its_room_goes
             "the accepted descriptors are closed with the receipt's answer",
         );
 
-        let silent = tokio::time::timeout(
-            BOUND,
-            receive_descriptors(
-                &worker,
-                &helper,
-                tokio::time::Instant::now() + Duration::from_millis(100),
-                kr_worker::testing::RIGHTS_ROOM,
-            ),
+        let sender = launcher.try_clone().expect("the launcher's end is cloned");
+        let sending = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            hand_over(&sender, good_set())
+        });
+        let started = std::time::Instant::now();
+        let refused = receive_descriptors(
+            &worker,
+            &helper,
+            tokio::time::Instant::now() + Duration::from_millis(100),
+            kr_worker::testing::RIGHTS_ROOM,
         )
         .await;
-        assert!(
-            silent.is_ok(),
-            "a receipt with a deadline of a tenth of a second waited for good"
-        );
+        let waited = started.elapsed();
         assert_eq!(
-            silent.ok().and_then(Result::err),
+            refused.err(),
             Some(Refusal::Deadline),
             "a silent connection was not refused for its deadline"
         );
+        assert!(
+            waited < Duration::from_millis(1000),
+            "a receipt with a deadline of a tenth of a second waited {waited:?}"
+        );
         assert_eq!(rooms.free(), HELPER_ROOM, "a refusal kept its room");
 
-        let mut later = hand_over(&launcher, good_set());
+        let mut later = sending
+            .join()
+            .expect("the thread that sends the late message");
         let accepted = receive_descriptors(
             &worker,
             &helper,
