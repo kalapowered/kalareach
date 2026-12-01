@@ -58,7 +58,7 @@ There are six patches, against `zsh-5.9.2`.
 | `0004-exec-command-resolve` | `Src/exec.c`, `Src/zsh.h`, `Src/Zle/zle_main.c` | The question in front of each command a line starts, and the launcher its answer can name |
 | `0005-module-paths-from-executable` | `Src/init.c` | The default module path and function path, read from where the executable is |
 | `0006-zle-host-replies` | `Src/Zle/{zle.mdd,zle_keymap.c,zle_main.c}` | A host's answer to a terminal query, taken out of the keys before the key lookup |
-| `0007-emulate-option-scan` | `Src/options.c` | The option scan of `emulate` put back as it was when a trap runs `emulate` in the middle of it |
+| `0007-emulate-option-scan` | `Src/options.c` | The scans of the option table that `emulate` and `emulate -l` run, with signals queued so that a trap runs after them |
 
 The first patch does five things, all inside `zle_main.c`:
 
@@ -133,13 +133,15 @@ took from `KEYTIMEOUT` when the line began, which is why `keytimeout` is no long
 changed since. A `read -k` inside a widget reaches the terminal through `getbyte` directly, and `vared` and
 `select` are declined by the reader context, so a program that asked for its answer still gets it.
 
-The seventh patch changes no reader. `installemulation` stores the array `emulate` is filling and the
-emulation in two file-scope variables and scans the option table with them, and zsh runs the trap of a
-signal from the signal handler, on whatever the shell was doing. A trap that arrives in the middle of
-that scan and runs `emulate -L zsh -o name` enters `installemulation` again, and when that call
-returns the two variables still name its array, which is gone. The scan it interrupted then writes
-the rest of its options there and leaves them as they were in its own array. The patch saves the two
-variables before it stores its own and puts them back after the scan.
+The seventh patch changes no reader. `installemulation` stores the array that `emulate` is filling and the
+emulation in two file-scope variables, then scans the option table with them. Zsh runs the trap of a
+signal from the signal handler, on whatever the shell was doing. A trap that arrives in the middle of the
+scan and runs `emulate -L zsh -o name` enters `installemulation` again, and when that call returns the two
+variables still name its array, which is gone. The scan it interrupted then writes the rest of its options
+there and leaves them as they were in its own array. `emulate -l` keeps the array it prints in a third
+variable and has the same fault when a trap runs `emulate -l` in the middle of its scan. The patch queues
+signals for the length of each scan, so a trap runs after the scan has ended and its own `emulate` runs
+whole.
 
 ## What Bash changes
 

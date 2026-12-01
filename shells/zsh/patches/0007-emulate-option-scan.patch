@@ -1,49 +1,63 @@
-Subject: [PATCH] options: keep the option scan of emulate re-entrant
+Subject: [PATCH] options: scan the option table of emulate with signals queued
 
 emulate sets the options of an emulation in two steps. installemulation stores the array to fill
 and the emulation in two file-scope variables (options.c:497, 502, 526, 527) and scans the option
 table (options.c:528, hashtable.c:433); setemulate writes each option through those variables
 (options.c:519). For `emulate -L zsh -o name` the array is new_opts, a local of bin_emulate
-(builtin.c:6099, 6165, options.c:553).
+(builtin.c:6099, 6165, options.c:553). `emulate -l` keeps the array it prints in a third
+file-scope variable (options.c:998, 1023) and reads it across a sorted scan (options.c:1010, 1024).
 
-A builtin runs with signals unqueued (builtin.c:506), and the signal handler runs the trap of a
-trapped signal at once, on the stack of whatever the shell was doing: zhandler (signals.c:410, 506)
-calls handletrap, which calls dotrap (signals.c:1002), which runs the trap function
-(signals.c:1171). A trap that arrives in the middle of the scan and runs a multi-argument emulate
-enters installemulation again, and the two variables then name the new_opts of that call. That call
+A builtin runs with signals unqueued (exec.c:4198 calls dont_queue_signals before execbuiltin;
+builtin.c:506 is the call to the handler), and the signal handler runs the trap of a trapped
+signal at once, on the stack of whatever the shell was doing: zhandler (signals.c:410, 506) calls
+handletrap, which calls dotrap (signals.c:1002), which runs the trap function (signals.c:1171). A
+trap that arrives in the middle of the scan and runs a multi-argument emulate enters
+installemulation again, and the two variables then name the new_opts of that call. That call
 returns and its frame is gone, but the variables still name it. The handler returns to the scan it
 interrupted, which writes the rest of its options (options.c:519) into the frame that is gone and
-leaves them as they were in its own array. A trap function that runs with a sticky emulation
-reaches installemulation at its start as well (exec.c:5903) and changes the emulation the
-interrupted scan goes on with in the same way.
+leaves them as they were in its own array. A trap that runs `emulate -l` in the middle of the scan
+of `emulate -l` leaves the third variable on a block that the trap function's heap frees when the
+function returns (exec.c:5818, 6092), and the scan it interrupted then reads freed memory. A trap
+function that runs with a sticky emulation reaches installemulation at its start as well
+(exec.c:5903) and changes the emulation the interrupted scan goes on with in the same way.
 
-installemulation now saves the two variables before it stores its own and puts them back after the
-scan, so a call that interrupts another leaves the variables as it found them.
+installemulation and list_emulate_options now queue signals for the length of their scans, as
+exec.c:5803 and signals.c:1132 do for their own changes of global state, and run the signals that
+came in when the scan has ended. A trap that arrives during a scan runs after it, so the call
+that the trap's emulate makes finds both variables unused and the scan it waited for has set
+every one of its options: the trap's emulate stands whole, whatever moment the signal came at.
+Neither scan runs shell code, so the signals wait for the length of one scan of the option table.
 
 This patch is a derivative work of Zsh and carries the Zsh licence; see shells/zsh/LICENSE.
 
 --- a/Src/options.c
 +++ b/Src/options.c
-@@ -523,10 +523,22 @@
+@@ -523,10 +523,18 @@
  void
  installemulation(int new_emulation, char *new_opts)
  {
 +    /*
-+     * A trap runs from the signal handler, so it can come in the middle of
-+     * the scan below, and an emulate of its own comes through here again.
-+     * That call's new_opts is gone when it returns.  Put back what the
-+     * interrupted call had set, so the scan it interrupted goes on filling
-+     * its own array.
++     * The scan reads the two variables for as long as it runs.  A trap
++     * that came in the middle of it could run an emulate of its own through
++     * here again and leave the variables on a new_opts that is gone, so a
++     * trap waits until the scan has ended.
 +     */
-+    int saved_emulation = setemulate_emulation;
-+    char *saved_opts = setemulate_opts;
-+
++    queue_signals();
      setemulate_emulation = new_emulation;
      setemulate_opts = new_opts;
      scanhashtable(optiontab, 0, 0, 0, setemulate,
  		  !!(new_emulation & EMULATE_FULLY));
-+    setemulate_emulation = saved_emulation;
-+    setemulate_opts = saved_opts;
++    unqueue_signals();
  }
  
  /**/
+@@ -1020,6 +1028,9 @@
+ /**/
+ void list_emulate_options(char *cmdopts, int fully)
+ {
++    /* As in installemulation: a trap waits until the scan has ended. */
++    queue_signals();
+     print_emulate_opts = cmdopts;
+     scanhashtable(optiontab, 1, 0, 0, print_emulate_option, fully);
++    unqueue_signals();
+ }

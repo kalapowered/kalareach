@@ -66,7 +66,7 @@
       "name": "emulate-option-scan",
       "file": "patches/0007-emulate-option-scan.patch",
       "revision": "1",
-      "purpose": "The scan of the option table that emulate runs fills the array of its own call and no other: a trap that runs in the middle of the scan and calls emulate leaves the scan's two variables as it found them, so the call it interrupted sets all of its options."
+      "purpose": "The scans of the option table that emulate and emulate -l run queue signals while they run, so a trap that arrives in the middle of a scan runs when it has ended: the scan fills the array of its own call, and the emulate that the trap runs never changes the variables the scan is still reading."
     }
   ],
   "sources": [
