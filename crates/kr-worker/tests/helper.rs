@@ -1666,14 +1666,22 @@ async fn kr_req_11_26_the_thread_ends_after_a_waited_calls_result_is_taken() {
         "the thread waits for the call's result to be taken",
     )
     .await;
+    let waited = watch.parks();
     assert_eq!(call.await, Reading::Known(3), "the call answers");
     drop(helper);
+    // The thread ends, or it waits again: a thread that still counts the call as one it waits for
+    // does the second, and that shows at once and not only at the bound.
     until(
-        || Arc::strong_count(&watch) == 1,
+        || Arc::strong_count(&watch) == 1 || watch.parks() > waited,
         BOUND,
-        "the thread did not end after a call's result was taken",
+        "the thread neither ended nor waited again after a call's result was taken",
     )
     .await;
+    assert_eq!(
+        Arc::strong_count(&watch),
+        1,
+        "the thread waited again after a call's result was taken"
+    );
 }
 
 /// KR-REQ-11.26: the helper's thread ends once a reservation that was not used has been dropped and
