@@ -406,6 +406,100 @@ fn an_empty_release_is_refused_with_the_usage_line() {
     assert!(!ran.result_file().exists(), "a refused start runs nothing");
 }
 
+/// The names of the files in `directory`, in order.
+fn names_in(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(directory)
+        .expect("the directory")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// KR-REQ-29.01: `summarize` without `--out` is refused with its reason and the usage line, and it
+/// writes no file: the directory holds the result and nothing else afterwards.
+#[test]
+fn summarize_without_out_is_refused_with_the_usage_line_and_writes_no_file() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let result = directory.path().join("result.json");
+    std::fs::write(&result, "{}\n").expect("a result file");
+    let output = Command::new(BINARY)
+        .current_dir(directory.path())
+        .args(["summarize", "--result"])
+        .arg(&result)
+        .output()
+        .expect("the program runs");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("summarize needs --result and --out"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("kr-conformance summarize --result"),
+        "{stderr}"
+    );
+    assert_eq!(
+        names_in(directory.path()),
+        ["result.json"],
+        "no file is written"
+    );
+}
+
+/// KR-REQ-29.01: `summarize` without `--result` is refused with its reason and the usage line, and
+/// it writes no file at `--out` and none beside it.
+#[test]
+fn summarize_without_result_is_refused_with_the_usage_line_and_writes_no_file() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let out = directory.path().join("summary.json");
+    let output = Command::new(BINARY)
+        .current_dir(directory.path())
+        .args(["summarize", "--out"])
+        .arg(&out)
+        .output()
+        .expect("the program runs");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("summarize needs --result and --out"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("kr-conformance summarize --result"),
+        "{stderr}"
+    );
+    assert!(!out.exists(), "no summary is written");
+    assert!(names_in(directory.path()).is_empty(), "no file is written");
+}
+
+/// KR-REQ-29.01: `summarize` with neither option is refused with its reason and the usage line.
+#[test]
+fn summarize_with_no_option_is_refused_with_the_usage_line_and_writes_no_file() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let output = Command::new(BINARY)
+        .current_dir(directory.path())
+        .arg("summarize")
+        .output()
+        .expect("the program runs");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("summarize needs --result and --out"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("kr-conformance summarize --result"),
+        "{stderr}"
+    );
+    assert!(names_in(directory.path()).is_empty(), "no file is written");
+}
+
 /// KR-REQ-29.01, the toolchain: a tree with no Rust and no `cargo` step leaves `rustc` and `cargo`
 /// out of the result, and records no `node` and no `pnpm` where no step runs them.
 #[test]
