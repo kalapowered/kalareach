@@ -590,18 +590,18 @@ fn entry_label(credential: &LaunchCredential, index: usize, entry: &[u8]) -> Str
     }
 }
 
-/// KR-REQ-12.14: a text that a failed control prints is printed whole only where it holds no form of
-/// the credential and no run of 20 bytes of one, and otherwise as what it is.
+/// KR-REQ-12.14: a text that a failed control prints is printed whole only where it holds no form
+/// of the credential and no run of 20 bytes of one, and otherwise as what it is.
 ///
-/// What is read: `shown`, as the cases' messages use it, for each form of a credential planted in a
-/// text that is text (the raw bytes of a credential are not text, so that form is not among them),
-/// for 30 characters of the hexadecimal form planted in a text, and for a text that holds nothing of
-/// the credential; and `shown_bytes`, which the Windows cases print bytes through, for the raw-bytes
-/// form planted in bytes and for a text. A text that holds a form gives a message that names the
-/// form and the text's length and holds no run of 20 bytes of the credential; a text that holds a
-/// run of 20 bytes of one gives a message that says so, with the same two properties; any other
-/// text is given back unchanged. The control is that a form is among those planted. The case starts
-/// no process.
+/// What is read: `shown`, as the cases' messages use it, for each form of a credential planted in
+/// a text that is text (the raw bytes of a credential are not text, so that form is not among
+/// them), for 30 characters of the hexadecimal form planted in a text, and for a text that holds
+/// nothing of the credential; and `shown_bytes`, which the Windows cases print bytes through, for
+/// the raw-bytes form planted in bytes and for a text. A text that holds a form gives a message
+/// that names the form and the text's length and holds no run of 20 bytes of the credential; a
+/// text that holds a run of 20 bytes of one gives a message that says so, with the same two
+/// properties; any other text is given back unchanged. The control is that a form is among those
+/// planted. The case starts no process.
 #[test]
 fn kr_req_12_14_a_failed_control_prints_no_text_that_holds_the_credential() {
     const PLANTED: &str = "a9c29c465995faa0778d4f55a6d9d702571b7cee7ad18a4cec374e9ddca72dc4";
@@ -727,7 +727,7 @@ fn kr_req_12_14_two_endpoints_that_differ_print_no_run_of_the_credential() {
 
 /// KR-REQ-12.14: a failure that names an environment entry holding the credential names it by its
 /// index, and by its name only where the name is an identifier of at most 40 bytes that holds no
-/// part of the credential, so that the message never holds 20 consecutive characters of it.
+/// run of 20 bytes of the credential, so that the message never holds a run of 20 bytes of it.
 ///
 /// What is read: the message `entry_label` gives, as the environment cases print it, for entries
 /// planted in the form an environment holds them (`NAME=value`, or a text with no `=`): a named
@@ -817,13 +817,13 @@ fn kr_req_12_14_the_message_for_an_environment_entry_never_prints_the_credential
 /// process's directory in `/proc`, opened once and checked against the same recorded identity; a
 /// process that has ended is a failed read, and a failed assertion prints a variable's name only
 /// where it is a short identifier that holds no run of 20 bytes of the credential, and never a
-/// value. A failed control prints the arguments it read only where they hold no part of the
-/// credential. And the record of creations that the worker's places of creation write before they
-/// make a process: in this launch it holds the server's start, the one creation the case begins
-/// the record before, and no probe, question or check, which this launch does not run. The
-/// credential is searched for in its six forms in the environment reads; the arguments and the
-/// words of the creation record are text, so the raw-bytes form, which is not text, is searched
-/// only in the environment reads. The control for the
+/// value. A failed control prints the arguments it read only where they hold no run of 20 bytes
+/// of the credential. And the record of creations that the worker's places of creation write
+/// before they make a process: in this launch it holds the server's start, the one creation the
+/// case begins the record before, and no probe, question or check, which this launch does not
+/// run. The credential is searched for in its six forms in every read; in the arguments and the
+/// words of the creation record, which are text, the raw-bytes form is searched for but cannot be
+/// found in text. The control for the
 /// reading is the terminal's own arguments, which hold the terminal's address as the product
 /// passes it, where a credential in a URL would be, the server's, which hold the server's own
 /// mode, the terminal's environment, which holds the variable the shell exported, the server's
@@ -1060,17 +1060,18 @@ fn agent_instances(shell: &Gateway) -> kr_protocol::recovery::AgentInstancesResu
 /// is found by the scan of what is pulled; the end summary leaves that list, so a credential in it
 /// is found only by the scan of what the view is told.
 ///
-/// Not read, and no argument is made here that they are clean: among the answers that the worker's
-/// service gives a client, these three. `events.snapshot` answers with the session's snapshot and
+/// Not read, and no argument is made here that they are clean: these answers that the worker's
+/// service gives a client. `events.snapshot` answers with the session's snapshot and
 /// a page of agent resources; the resources are read here as the broker holds them and as
 /// `agent.instances` returns them, and the snapshot's own frame and cursors are not read.
 /// `events.subscribe` delivers the session's events to a client's connection from a cursor; the
 /// case reads what the session sends its view, which is not a client's subscription.
 /// `session.read` and `history.page` answer with the session's metadata and state and its
-/// retained history, which this case does not read. The service's other reads (lists,
-/// descriptions, the processes read, previews, images, times and host information) are not read
-/// either. Also not read: the frames the service writes around the answers that are read, what
-/// the controller sends over the transport, the controller's attention and push items, and a
+/// retained history, which this case does not read. Other reads of the service, such as lists,
+/// descriptions, the processes read, previews, images, times and host information, are not read
+/// either; the case names some of them and makes no claim about the rest. Also not read: the
+/// frames the service writes around the answers that are read, what the controller sends over
+/// the transport, the controller's attention and push items, and a
 /// Windows launch, where no gateway runs: the case
 /// `kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_windows_launch` in
 /// `launch_windows.rs` reads that launch.

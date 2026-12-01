@@ -71,8 +71,8 @@ impl LaunchCredential {
     }
 
     /// Whether `written` holds `length` or more consecutive bytes of one form of the credential:
-    /// a part of it, where `found_in` finds only a form whole. A text that no case may print
-    /// holds no such part.
+    /// a run of its bytes, where `found_in` finds only a form whole. A text that no case may print
+    /// holds no such run.
     ///
     /// # Panics
     ///
