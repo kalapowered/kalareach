@@ -5112,7 +5112,7 @@ const LIST: &[Listed] = &[
                 r#""KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV"#,
                 1,
             ),
-            ("path: ${{ env.KR_TEST_ARTIFACTS_DIR }}", 14),
+            ("path: ${{ env.KR_TEST_ARTIFACTS_DIR }}", 16),
             ("${{ env.KR_TEST_ARTIFACTS_DIR }}", 2),
             ("${{ env.KR_TEST_ARTIFACTS_DIR }}/deployment-*", 2),
             ("${{ env.KR_TEST_ARTIFACTS_DIR }}/m1b-*", 2),

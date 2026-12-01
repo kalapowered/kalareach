@@ -18,8 +18,9 @@ inputs:
       ~/.cargo/registry/index
       ~/.cargo/registry/cache
       target
-  # Temporary: the landing workflow's macOS legs pass the name of the entry that the one job they
-  # replaced saved. Remove the input with that last use, once main has saved the legs' own entries.
+  # Temporary: the landing workflow's macOS legs and the `rust-tests` job's two Linux legs pass the
+  # name of the entry that the one job each set replaced saved. Remove the input with that last
+  # use, once main has saved the legs' own entries.
   fallback-name:
     description: >-
       The name of another entry that a run of settings like this one may start from when its own
