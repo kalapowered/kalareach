@@ -1854,18 +1854,19 @@ fn broker_grant_holds_an_object_against_a_rename_out_between_its_row_and_its_wri
     );
 }
 
-/// The grant refuses an object that gains a second name between its row and its write. The row's
-/// step makes a hard link to the object that the row names, in a folder outside the tree. Making a
-/// second name asks only for the right to write attributes, which is not a data right, so the share
-/// mode that the grant opens with does not refuse it while the grant's handle is open: the platform
-/// takes the name. The check of the object's handle then counts two names and refuses the object
-/// before its list is written. The objects before it carry the group's entry, the object and every
-/// object after it are byte-equal, no row says that the grant is complete, and the second name shows
-/// the object's own identity and its list as it was. The check reads the count of names once, so a
-/// name made after it and before the write is not caught by it, and this case does not show that.
+/// The grant refuses an object that gains a second name between its row and the check of its
+/// handle. The row's step makes a hard link to the object that the row names, in a folder outside
+/// the tree. Making a second name asks only for the right to write attributes, which is not a data
+/// right, so the share mode that the grant opens with does not refuse it while the grant's handle
+/// is open: the platform takes the name. The check of the object's handle then counts two names and
+/// refuses the object before its list is written. The objects before it carry the group's entry,
+/// the object and every object after it are byte-equal, no row says that the grant is complete, and
+/// the second name shows the object's own identity and its list as it was. The check reads the
+/// count of names once, so a name made after it and before the write is not caught by it, and this
+/// case does not show that.
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
-fn broker_grant_refuses_a_second_name_made_between_an_objects_row_and_its_write() {
+fn broker_grant_refuses_a_second_name_made_between_an_objects_row_and_its_recheck() {
     require_system();
     prepare();
     let person = Person::new("krhap");
@@ -1916,7 +1917,7 @@ fn broker_grant_refuses_a_second_name_made_between_an_objects_row_and_its_write(
     assert_eq!(
         tries,
         [None],
-        "the second name of the object, made once between its row and its write, while the grant's handle is open"
+        "the second name of the object, made once between its row and its recheck, while the grant's handle is open"
     );
     assert!(
         outcome.is_err(),
