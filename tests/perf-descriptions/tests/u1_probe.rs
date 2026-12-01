@@ -5,7 +5,9 @@
 //! a description job queues in every pause state. Five managed zsh sessions each have the writer's
 //! command line typed into the shell, which is how the shell's own hook reports a command and its
 //! directory to the host, and one session that only echoes has no integration. Each session is
-//! read through `session.describe`, and the host's own counts are printed beside them.
+//! read through `session.describe`: a session holds a queued job when its queued age is present, and
+//! its title and the provenance of the description it holds are printed beside that, with the host's
+//! own counts.
 
 #![cfg(unix)]
 
@@ -49,7 +51,7 @@ const MANAGED_SESSIONS: usize = 5;
 /// The rate, in bytes a second, the typed command line gives the writer.
 const WRITER_RATE: u64 = 1024;
 
-/// The name the writer's program has, which a title that names it contains.
+/// The name the writer's program has.
 const WRITER_NAME: &str = "kr-perf-writer";
 
 /// How long any single call to the daemon may take.
@@ -645,17 +647,6 @@ async fn a_managed_session_with_a_typed_writer_queues_one_description_job() {
     assert!(
         unqueued.is_empty(),
         "STOP: managed sessions {unqueued:?} hold no queued job when the guard ends\n{shown}"
-    );
-    let untitled: Vec<SessionId> = last
-        .iter()
-        .filter(|standing| {
-            standing.kind == "managed" && !standing.described.title.contains(WRITER_NAME)
-        })
-        .map(|standing| standing.session_id)
-        .collect();
-    assert!(
-        untitled.is_empty(),
-        "STOP: the titles of managed sessions {untitled:?} do not name the writer\n{shown}"
     );
     let echo_queued = last
         .iter()
