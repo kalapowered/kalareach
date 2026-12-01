@@ -74,6 +74,8 @@ fn options(platform: Platform) -> Options {
         lister: PathBuf::from("/tmp/l"),
         part: None,
         environment: Vec::new(),
+        tool_release: None,
+        tool_source: None,
         runner_base: PathBuf::new(),
     }
 }

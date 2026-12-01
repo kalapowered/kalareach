@@ -171,6 +171,8 @@ fn the_documents_of_the_typescript_only_tree_are_written_without_their_run() {
             environment: Vec::new(),
             lister: PathBuf::from(env!("CARGO_BIN_EXE_kr-conformance")),
             part: None,
+            tool_release: None,
+            tool_source: None,
             runner_base: base.path().to_path_buf(),
         };
         let document = report::run(&options, &mut |_| {})

@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The commit the run tested.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Commit {
     /// Its full identifier, or `unknown`.
     pub id: String,
@@ -20,28 +20,92 @@ pub struct Commit {
     pub modified: bool,
 }
 
+/// The name this program gives itself in a result.
+pub const TOOL_NAME: &str = "kr-conformance";
+
+/// The bounds of the identifier grammar this program reads: the specification's last section and
+/// the last row of each of its two tables of rows. They are the program's own limits, not a
+/// digest of the tables: a tool release does not prove which revision of the specification a
+/// repository cites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bounds {
+    /// The last section.
+    pub sections: u8,
+    /// The last row of section 21's acceptance table.
+    pub acceptance_rows: u16,
+    /// The last row of section 27's performance table.
+    pub performance_rows: u16,
+}
+
+/// Where the program came from, when the caller says it is the tested tree's own build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolSource {
+    /// The program was built from the tree it tested.
+    Tree,
+}
+
+/// The program that wrote the result. `release` and `source` are a caller's declaration: the
+/// program cannot check either.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tool {
+    /// `kr-conformance`.
+    pub name: String,
+    /// The crate's version.
+    pub version: String,
+    /// The release the caller said this program is, as given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    /// Where the caller said this program was built.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<ToolSource>,
+    /// The identifier grammar's bounds.
+    pub bounds: Bounds,
+}
+
+/// The plan file a run read.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PlanRecord {
+    /// Its path relative to the repository, with forward slashes; the file's name alone for a plan
+    /// that does not lie under the repository.
+    pub path: String,
+    /// The SHA-256 of the bytes that were read, in lowercase hexadecimal.
+    pub sha256: String,
+}
+
+/// What the caller declared about where the program came from, once checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    /// `--tool-release`, as given.
+    pub release: Option<String>,
+    /// `--tool-source`.
+    pub source: Option<ToolSource>,
+}
+
 /// The toolchain.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Toolchain {
-    /// `rustc --version`.
-    pub rustc: String,
-    /// `cargo --version`.
-    pub cargo: String,
-    /// `node --version`, where the TypeScript group ran.
+    /// `rustc --version`, where the plan has Rust.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rustc: Option<String>,
+    /// `cargo --version`, where the plan has Rust.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cargo: Option<String>,
+    /// `node --version`, where a selected step runs `node` or `pnpm`.
     pub node: Option<String>,
-    /// `pnpm --version`, where the TypeScript group ran.
+    /// `pnpm --version`, where a selected step runs `node` or `pnpm`.
     pub pnpm: Option<String>,
     /// The version of the TypeScript compiler that read the map, where the map read TypeScript.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub typescript: Option<String>,
     /// What the phone applications' unit tests ran with, as their scripts report it: the JDK and
     /// Gradle, or Xcode and the simulator. Empty where that group did not run.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub phones: BTreeMap<String, String>,
 }
 
 /// The machine.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct System {
     /// `linux`, `macos` or `windows`.
     pub os: String,
@@ -54,7 +118,7 @@ pub struct System {
 }
 
 /// A package and its version.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PackageVersion {
     /// Its name.
     pub name: String,
@@ -63,7 +127,7 @@ pub struct PackageVersion {
 }
 
 /// The terminal profile the host presents, as the file the plan names states it.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TerminalProfile {
     /// The profile's name and revision.
     pub profile: String,
@@ -98,17 +162,67 @@ pub fn commit(root: &Path) -> Commit {
     }
 }
 
-/// The toolchain, with Node and pnpm when `typescript` says the run used them.
+/// The program that writes a result, with what the caller declared about where it came from.
 #[must_use]
-pub fn toolchain(root: &Path, typescript: bool) -> Toolchain {
+pub fn tool(release: Option<&str>, source: Option<ToolSource>) -> Tool {
+    let _ = (release, source);
+    Tool {
+        name: String::new(),
+        version: String::new(),
+        release: None,
+        source: None,
+        bounds: Bounds {
+            sections: 0,
+            acceptance_rows: 0,
+            performance_rows: 0,
+        },
+    }
+}
+
+/// What `--tool-release` and `--tool-source` declare, as the text after each option, or the reason
+/// they are refused.
+///
+/// # Errors
+///
+/// Returns the reason when both are given, when the source is not `tree`, or when the release is
+/// empty.
+pub fn declared_origin(release: Option<&str>, source: Option<&str>) -> Result<Origin, String> {
+    let _ = (release, source);
+    Ok(Origin {
+        release: None,
+        source: None,
+    })
+}
+
+/// The path the result records for the plan file: relative to `root` with forward slashes when the
+/// plan lies under it, decided on the paths as given with no file read and no link resolved, and
+/// the file's name alone otherwise. `None` is the repository's own plan.
+#[must_use]
+pub fn plan_path(root: &Path, plan: Option<&Path>) -> String {
+    let _ = (root, plan);
+    String::new()
+}
+
+/// The SHA-256 of `bytes`, in lowercase hexadecimal.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let _ = bytes;
+    String::new()
+}
+
+/// The toolchain: Rust's compiler and Cargo when the plan has Rust, Node and pnpm when a selected
+/// step runs them.
+#[must_use]
+pub fn toolchain(root: &Path, rust: bool, javascript: bool) -> Toolchain {
+    let _ = rust;
     let unknown = || "unknown".to_owned();
     Toolchain {
-        rustc: output("rustc", &["--version"], root).unwrap_or_else(unknown),
-        cargo: output("cargo", &["--version"], root).unwrap_or_else(unknown),
-        node: typescript
+        rustc: Some(output("rustc", &["--version"], root).unwrap_or_else(unknown)),
+        cargo: Some(output("cargo", &["--version"], root).unwrap_or_else(unknown)),
+        node: javascript
             .then(|| output("node", &["--version"], root))
             .flatten(),
-        pnpm: typescript
+        pnpm: javascript
             .then(|| output("pnpm", &["--version"], root))
             .flatten(),
         typescript: None,

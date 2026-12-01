@@ -32,7 +32,9 @@ pub const PERFORMANCE_ROWS: u16 = 10;
 pub const SECTIONS: u8 = 30;
 
 /// Which table an identifier belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Family {
     /// A requirement row.

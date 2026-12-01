@@ -5,8 +5,10 @@
 //! kr-conformance run --root <repository> --evidence <directory> [--group <name>]...
 //!                    [--applications <cache>] [--all-terminals] [--plan <file>]
 //!                    [--typescript-compiler <directory>]
+//!                    [--tool-release <text> | --tool-source tree]
 //! kr-conformance map --root <repository> [--typescript] [--plan <file>]
 //!                    [--typescript-compiler <directory>]
+//! kr-conformance summarize --result <result.json> --out <summary.json>
 //! ```
 //!
 //! `scripts/run-conformance.sh` is the way in: it fetches the applications, builds this binary and
@@ -15,13 +17,24 @@
 //! a row outside section 21's or section 27's table, an evidence directory outside the platform's
 //! temporary directory, a map that cannot be trusted, or a usage error such as an option with no
 //! value or a group the plan does not have.
+//!
+//! `--tool-release` and `--tool-source tree` are a caller's declaration of where this program came
+//! from: the release it is, or that it was built from the tree it tests. The program cannot check
+//! either, records each as given, and refuses the two together, a source other than `tree` and an
+//! empty release. `map` reads them as it reads `--part`, and does nothing with them.
+//!
+//! `summarize` writes the public summary of a result and exits 0 whatever that summary says about
+//! the run; it exits 2, with its reason and no file written, when the result cannot be read as a
+//! result of this schema or when `--out` exists.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use kr_conformance::evidence;
+use kr_conformance::identity::{self, ToolSource};
 use kr_conformance::plan::Platform;
 use kr_conformance::plan_file::Plan;
+use kr_conformance::public_summary;
 use kr_conformance::report::{self, Options, Stopped};
 
 /// Ends the run by the signal it was sent. `emulate_default_handler` of signal-hook sets the
@@ -40,10 +53,46 @@ fn usage(problem: &str) -> ExitCode {
     eprintln!(
         "usage: kr-conformance run --root <repository> --evidence <directory> [--group <name>]... \
          [--applications <cache>] [--all-terminals] [--part <number>/<parts>] [--plan <file>] \
-         [--typescript-compiler <directory>]\n       kr-conformance map --root <repository> \
-         [--typescript] [--plan <file>] [--typescript-compiler <directory>]"
+         [--typescript-compiler <directory>] [--tool-release <text> | --tool-source tree]\n       \
+         kr-conformance map --root <repository> [--typescript] [--plan <file>] \
+         [--typescript-compiler <directory>]\n       kr-conformance summarize --result <file> \
+         --out <file>"
     );
     ExitCode::from(2)
+}
+
+/// The command that writes the public summary of a result. It takes no repository and starts no
+/// program.
+fn summarize(arguments: &[String]) -> ExitCode {
+    let mut result = None;
+    let mut out = None;
+    let mut rest = arguments.iter();
+    while let Some(argument) = rest.next() {
+        match argument.as_str() {
+            "--result" => match value(&mut rest) {
+                Some(path) => result = Some(PathBuf::from(path)),
+                None => return usage("--result takes the path of the result file"),
+            },
+            "--out" => match value(&mut rest) {
+                Some(path) => out = Some(PathBuf::from(path)),
+                None => return usage("--out takes the path of the summary file to write"),
+            },
+            other => return usage(&format!("{other} is not an option of summarize")),
+        }
+    }
+    let (Some(result), Some(out)) = (result, out) else {
+        return usage("summarize needs --result and --out");
+    };
+    match public_summary::summarize(&result, &out) {
+        Ok(()) => {
+            println!("summary: {}", out.display());
+            ExitCode::SUCCESS
+        }
+        Err(refusal) => {
+            eprintln!("kr-conformance: refused: {refusal}");
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -58,6 +107,9 @@ fn main() -> ExitCode {
     if command == "run-one" {
         return ExitCode::from(kr_conformance::run::run_one(&arguments[1..]));
     }
+    if command == "summarize" {
+        return summarize(&arguments[1..]);
+    }
     let mut root = None;
     let mut evidence_directory = None;
     let mut groups = Vec::new();
@@ -67,6 +119,8 @@ fn main() -> ExitCode {
     let mut part = None;
     let mut plan_path = None;
     let mut typescript_compiler = None;
+    let mut tool_release = None;
+    let mut tool_source = None;
     let mut rest = arguments[1..].iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
@@ -100,6 +154,14 @@ fn main() -> ExitCode {
                 }
             },
             "--typescript" => typescript = true,
+            "--tool-release" => match value(&mut rest) {
+                Some(text) => tool_release = Some(text),
+                None => return usage("--tool-release takes the text of the release"),
+            },
+            "--tool-source" => match value(&mut rest) {
+                Some(text) => tool_source = Some(text),
+                None => return usage("--tool-source takes the word tree"),
+            },
             "--typescript-compiler" => match value(&mut rest) {
                 Some(path) => typescript_compiler = Some(PathBuf::from(path)),
                 None => {
@@ -113,6 +175,10 @@ fn main() -> ExitCode {
     }
     let Some(root) = root else {
         return usage("--root is required");
+    };
+    let origin = match identity::declared_origin(tool_release, tool_source) {
+        Ok(origin) => origin,
+        Err(reason) => return usage(&reason),
     };
     // The plan is read before anything runs, and the groups are checked against it.
     let plan = match Plan::load(&root, plan_path.as_deref()) {
@@ -144,6 +210,8 @@ fn main() -> ExitCode {
                     all_terminals,
                     part,
                     typescript_compiler,
+                    tool_release: origin.release,
+                    tool_source: origin.source,
                 },
             )
         }
@@ -188,6 +256,8 @@ fn map(
         environment: Vec::new(),
         lister: PathBuf::new(),
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: PathBuf::new(),
     };
     let map = report::map_declared(&options, typescript);
@@ -225,6 +295,8 @@ struct Asked {
     all_terminals: bool,
     part: Option<(usize, usize)>,
     typescript_compiler: Option<PathBuf>,
+    tool_release: Option<String>,
+    tool_source: Option<ToolSource>,
 }
 
 fn run(root: PathBuf, plan: Plan, evidence_directory: &std::path::Path, asked: Asked) -> ExitCode {
@@ -234,6 +306,8 @@ fn run(root: PathBuf, plan: Plan, evidence_directory: &std::path::Path, asked: A
         all_terminals,
         part,
         typescript_compiler,
+        tool_release,
+        tool_source,
     } = asked;
     let evidence = match evidence::check_directory(evidence_directory) {
         Ok(evidence) => evidence,
@@ -290,6 +364,8 @@ fn run(root: PathBuf, plan: Plan, evidence_directory: &std::path::Path, asked: A
         environment: Vec::new(),
         lister,
         part,
+        tool_release,
+        tool_source,
         runner_base: std::env::temp_dir(),
     };
     let document = match report::run(&options, &mut |line| eprintln!("{line}")) {

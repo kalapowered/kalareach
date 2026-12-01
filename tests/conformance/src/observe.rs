@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// How many bytes of a program's start are read: the header and room for its load commands.
 const HEAD_BYTES: usize = 65_536;
@@ -42,7 +42,7 @@ const MACH_O_64: u32 = 0xfeed_facf;
 const SEGMENT_64: u32 = 0x19;
 
 /// What a step's log says about programs the system would not start.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Observed {
     /// Why the log was not read whole, when it was not: what was found at its path in place of a
     /// regular file, why it could not be read, or that its read failed part of the way. A log that
@@ -92,7 +92,7 @@ impl Observed {
 }
 
 /// One program a step could not run, and what its file looked like when the step ended.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Program {
     /// The path as the log names it.
     pub path: String,
@@ -109,7 +109,7 @@ pub struct Program {
 }
 
 /// What was found at a program's path.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Found {
     /// A regular file, read.

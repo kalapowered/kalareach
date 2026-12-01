@@ -88,7 +88,9 @@ pub enum Place {
 }
 
 /// How a test came to be keyed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Binding {
     /// A comment attached to it.
@@ -123,7 +125,7 @@ pub struct Key {
 }
 
 /// A mention that keys no test.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize)]
 pub struct Reference {
     /// Where it is: a file and a line.
     pub source: String,

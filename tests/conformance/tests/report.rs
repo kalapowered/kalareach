@@ -152,6 +152,8 @@ fn run_plan_through(
             target.to_string_lossy().into_owned(),
         )],
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.path().to_path_buf(),
     };
     report::run(&options, &mut |_| {}).map(|document| (document, evidence))
@@ -737,6 +739,8 @@ fn a_test_record_takes_its_command_and_what_it_needs_from_the_same_run() {
         lister: PathBuf::from("/tmp/l"),
         environment: Vec::new(),
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: PathBuf::new(),
     };
     let document = report::assemble(
@@ -794,6 +798,8 @@ fn a_typescript_test_that_a_windows_run_selects_is_not_run_and_says_where_it_is_
         lister: PathBuf::from("/tmp/l"),
         environment: Vec::new(),
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: PathBuf::new(),
     };
     let document = report::assemble(
@@ -855,6 +861,8 @@ fn a_typescript_test_whose_step_was_not_run_for_a_set_up_step_is_not_run_with_it
         lister: PathBuf::from("/tmp/l"),
         environment: Vec::new(),
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: PathBuf::new(),
     };
     let assemble = |executed: Executed| {
@@ -935,6 +943,8 @@ fn the_result_records_the_compiler_version_the_map_was_read_with_and_leaves_it_o
             lister: PathBuf::from("/tmp/l"),
             environment: Vec::new(),
             part: None,
+            tool_release: None,
+            tool_source: None,
             runner_base: PathBuf::new(),
         };
         let document = report::assemble(
@@ -1821,6 +1831,8 @@ fn a_file_a_macro_writes_while_a_crate_compiles_does_not_have_the_listing_build_
             target.path().to_string_lossy().into_owned(),
         )],
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.path().to_path_buf(),
     };
     let document = report::run(&options, &mut |_| {}).expect("runs");
@@ -1877,6 +1889,8 @@ fn a_file_two_test_programs_may_write_and_read_at_once_keeps_its_time() {
             target.path().to_string_lossy().into_owned(),
         )],
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.path().to_path_buf(),
     };
     let document = report::run(&options, &mut |_| {}).expect("runs");
@@ -1920,6 +1934,8 @@ fn a_file_a_library_wrote_and_two_test_programs_read_leaves_the_listing_nothing_
             target.path().to_string_lossy().into_owned(),
         )],
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.path().to_path_buf(),
     };
     let document = report::run(&options, &mut |_| {}).expect("runs");
@@ -2069,6 +2085,8 @@ fn an_evidence_directory_that_holds_an_earlier_report_is_refused() {
             target.to_string_lossy().into_owned(),
         )],
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.path().to_path_buf(),
     };
     match report::run(&again, &mut |_| {}) {
@@ -2109,6 +2127,8 @@ fn a_target_no_step_runs_is_not_run_with_the_reason() {
             target.to_string_lossy().into_owned(),
         )],
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.path().to_path_buf(),
     };
     let document = report::run(&options, &mut |_| {}).expect("runs");
@@ -2168,6 +2188,8 @@ fn a_test_whose_step_stopped_after_building_it_is_not_run_with_the_steps_error()
             target.to_string_lossy().into_owned(),
         )],
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.path().to_path_buf(),
     };
     let document = report::run(&options, &mut |_| {}).expect("runs");
@@ -2218,6 +2240,8 @@ fn a_test_its_step_stopped_before_reaching_is_not_run_with_the_steps_error() {
             target.to_string_lossy().into_owned(),
         )],
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.path().to_path_buf(),
     };
     let document = report::run(&options, &mut |_| {}).expect("runs");
@@ -2278,6 +2302,8 @@ fn a_run_asked_for_every_terminal_names_each_one_as_not_run_and_fails_until_its_
             target.to_string_lossy().into_owned(),
         )],
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.path().to_path_buf(),
     };
     let document = report::run(&options, &mut |_| {}).expect("runs");
@@ -2339,6 +2365,8 @@ fn a_test_a_steps_own_flags_leave_out_is_not_run_rather_than_not_built() {
             target.to_string_lossy().into_owned(),
         )],
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.path().to_path_buf(),
     };
     let document = report::run(&options, &mut |_| {}).expect("runs");
@@ -2479,6 +2507,8 @@ fn assembled_selecting(
         lister: PathBuf::from("/tmp/l"),
         environment: Vec::new(),
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: PathBuf::new(),
     };
     report::assemble(

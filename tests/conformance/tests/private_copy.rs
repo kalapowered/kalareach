@@ -66,6 +66,8 @@ fn options(evidence: &Path, base: &Path, lister: PathBuf, steps: Vec<Step>) -> O
             target.to_string_lossy().into_owned(),
         )],
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.to_path_buf(),
     }
 }

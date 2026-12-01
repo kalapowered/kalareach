@@ -43,6 +43,8 @@ fn the_key_map_is_written_whole_to_the_file_named_by_the_variable() {
             environment: Vec::new(),
             lister: PathBuf::new(),
             part: None,
+            tool_release: None,
+            tool_source: None,
             runner_base: PathBuf::new(),
         };
         let map = report::map_declared(&options, typescript);

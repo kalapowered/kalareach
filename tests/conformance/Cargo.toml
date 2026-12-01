@@ -18,6 +18,8 @@ kr-test-artifacts.workspace = true
 quick-xml.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The digests of the plan file and of the result file that the public summary names.
+sha2.workspace = true
 # The plan file, and the patched-crates case, which reads Cargo.lock and Cargo.toml as TOML and
 # compares the Git sources that they name as URLs.
 toml.workspace = true

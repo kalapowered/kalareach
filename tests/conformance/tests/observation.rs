@@ -70,6 +70,8 @@ fn run(evidence: &Path, lister: PathBuf, steps: Vec<Step>) -> Document {
             target.to_string_lossy().into_owned(),
         )],
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.path().to_path_buf(),
     };
     report::run(&options, &mut |_| {}).unwrap_or_else(|stopped| panic!("{stopped:?}"))

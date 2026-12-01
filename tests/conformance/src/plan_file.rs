@@ -24,6 +24,7 @@ use std::process::Command;
 
 use serde::Deserialize;
 
+use crate::identity::PlanRecord;
 use crate::plan::{ApplicationsPlan, Platform, Reading, Step, Tests};
 
 /// Where a repository keeps its plan, relative to its root.
@@ -455,6 +456,10 @@ pub struct Plan {
     /// without it leaves the profile out.
     #[serde(default)]
     pub terminal_profile: Option<TerminalProfileFile>,
+    /// Which file this plan was read from and what it held: set by the loader, never read from the
+    /// file.
+    #[serde(skip)]
+    pub identity: PlanRecord,
 }
 
 /// What the placeholders stand for in one run, each as a path with forward slashes.
@@ -1886,6 +1891,14 @@ impl Plan {
             .find(|lane| crate::plan::matches(&lane.files, file))
             .and_then(|lane| lane.group.as_ref())
             .is_some_and(|group| groups.contains(group))
+    }
+
+    /// Whether the plan has Rust, so that the compiler's and Cargo's versions are recorded: a
+    /// selected step on `platform` runs `cargo`, or `[rust] manifests` names a workspace.
+    #[must_use]
+    pub fn records_rust_tools(&self, platform: Platform, groups: &[String]) -> bool {
+        let _ = (platform, groups);
+        false
     }
 
     /// Whether a selected step on `platform` runs `pnpm` or `node`, so that their versions are

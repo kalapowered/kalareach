@@ -127,6 +127,8 @@ fn options(root: &Path, plan: Plan, evidence: &Path, base: &Path) -> Options {
         )],
         lister: PathBuf::from(env!("CARGO_BIN_EXE_kr-conformance")),
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: base.to_path_buf(),
     }
 }

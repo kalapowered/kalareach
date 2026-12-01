@@ -122,6 +122,8 @@ fn options(root: &Path, plan: Plan, compiler: Option<&Path>) -> Options {
         environment: Vec::new(),
         lister: PathBuf::new(),
         part: None,
+        tool_release: None,
+        tool_source: None,
         runner_base: PathBuf::new(),
     }
 }

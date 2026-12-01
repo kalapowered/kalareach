@@ -17,7 +17,7 @@ use serde::Serialize;
 use crate::id::{self, Identifier};
 
 /// One figure a measurement recorded.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Figure {
     /// The file it is in, relative to the evidence directory.
     pub file: String,

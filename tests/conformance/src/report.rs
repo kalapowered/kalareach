@@ -17,12 +17,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::coverage;
 use crate::evidence::{self, Figure, KnownDifference};
 use crate::id::{Family, Identifier};
-use crate::identity::{self, Commit, PackageVersion, System, TerminalProfile, Toolchain};
+use crate::identity::{
+    self, Commit, PackageVersion, PlanRecord, System, TerminalProfile, Tool, ToolSource, Toolchain,
+};
 use crate::js;
 use crate::lane::{self, Part};
 use crate::libtest::Outcome as LibtestOutcome;
@@ -43,7 +45,7 @@ use crate::workspace::{Package, TargetId, TargetKind};
 pub const SCHEMA: &str = "kalareach.conformance/1";
 
 /// A test's outcome on this platform.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// It ran and failed.
@@ -62,7 +64,7 @@ pub enum Outcome {
 }
 
 /// What one step came to, in the result.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StepRecord {
     /// Its number, from 1.
     pub number: usize,
@@ -89,7 +91,7 @@ pub struct StepRecord {
 }
 
 /// One run of one test.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunRecord {
     /// The step, by number.
     pub step: usize,
@@ -99,7 +101,7 @@ pub struct RunRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Whether the step's tool reported the test as passed after a failed attempt.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flaky: bool,
 }
 
@@ -125,11 +127,17 @@ pub enum Identity {
     },
 }
 
+/// The identity of a record that was read back from a result, which does not hold one.
+fn unread_identity() -> Identity {
+    Identity::Named(String::new())
+}
+
 /// One keyed test of one identifier.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TestRecord {
-    /// What tells this record from another that carries the same name.
-    #[serde(skip)]
+    /// What tells this record from another that carries the same name. A result does not hold it:
+    /// a record read back from one carries an empty name.
+    #[serde(skip, default = "unread_identity")]
     pub identity: Identity,
     /// How the test is named: its package, target and name, or its file and title.
     pub test: String,
@@ -143,7 +151,7 @@ pub struct TestRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Whether any of its runs passed after a failed attempt, whatever it came to in the end.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flaky: bool,
     /// Each step that listed it.
     pub runs: Vec<RunRecord>,
@@ -151,15 +159,15 @@ pub struct TestRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// Variables that command reads.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
     /// The known differences it recorded.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub known_differences: Vec<KnownDifference>,
 }
 
 /// How many tests came to each outcome.
-#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Counts {
     /// Passed.
     pub passed: usize,
@@ -174,7 +182,7 @@ pub struct Counts {
     /// Known differences.
     pub known_difference: usize,
     /// Tests with a flaky run, whatever each came to in the end.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub flaky: usize,
 }
 
@@ -198,7 +206,7 @@ impl Counts {
 }
 
 /// An identifier's verdict.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
     /// At least one of its tests failed.
@@ -212,7 +220,7 @@ pub enum Verdict {
 }
 
 /// One identifier in the result.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct IdentifierRecord {
     /// Its family.
     pub family: Family,
@@ -223,10 +231,10 @@ pub struct IdentifierRecord {
     /// Its tests.
     pub tests: Vec<TestRecord>,
     /// Where it is named outside any test.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<Reference>,
     /// The figures its measurements recorded in this run.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub figures: Vec<Figure>,
 }
 
@@ -254,7 +262,7 @@ pub struct ApplicationRecord {
 }
 
 /// A known difference, as the result lists it in a section of its own.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KnownDifferenceEntry {
     /// The identifiers of the test that recorded it.
     pub identifiers: Vec<String>,
@@ -264,7 +272,7 @@ pub struct KnownDifferenceEntry {
 }
 
 /// One terminal of section 27's matrix.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TerminalRecord {
     /// The terminal.
     pub terminal: String,
@@ -275,7 +283,7 @@ pub struct TerminalRecord {
 }
 
 /// The run's identities.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunRecordHeader {
     /// When it started, in UTC.
     pub started: String,
@@ -287,6 +295,10 @@ pub struct RunRecordHeader {
     pub system: System,
     /// The commit.
     pub commit: Commit,
+    /// The plan file the run read: its path and the digest of its bytes.
+    pub plan: PlanRecord,
+    /// The program that wrote the result.
+    pub tool: Tool,
     /// The toolchain.
     pub toolchain: Toolchain,
     /// The terminal profile, when the plan names the file that holds it.
@@ -309,7 +321,7 @@ pub struct RunRecordHeader {
 }
 
 /// The totals.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Summary {
     /// Identifiers in the result.
     pub identifiers: usize,
@@ -354,10 +366,10 @@ impl Summary {
 }
 
 /// The result.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Document {
     /// The schema.
-    pub schema: &'static str,
+    pub schema: String,
     /// The repository.
     pub repository: String,
     /// The run's identities.
@@ -427,6 +439,10 @@ pub struct Options {
     /// Which part of the platform's plan this run is, as the number of the part from 1 and the
     /// number of parts, when the plan is run in parts by separate runs.
     pub part: Option<(usize, usize)>,
+    /// The release the caller says this program is (`--tool-release`), recorded as given.
+    pub tool_release: Option<String>,
+    /// Where the caller says this program was built (`--tool-source`).
+    pub tool_source: Option<ToolSource>,
     /// The directory the run makes the copy's own directory in. The program gives the
     /// temporary directory; a case gives a directory that it removes.
     pub runner_base: PathBuf,
@@ -970,7 +986,8 @@ pub fn assemble(
                 .is_some_and(Observed::damage_seen)
         });
     let javascript = options.plan.uses_javascript_tools(options.platform, groups);
-    let mut toolchain = identity::toolchain(&options.root, javascript);
+    let rust = options.plan.records_rust_tools(options.platform, groups);
+    let mut toolchain = identity::toolchain(&options.root, rust, javascript);
     toolchain.typescript.clone_from(&map.typescript_version);
     for step in executed {
         if matches!(step.step.reading, plan::Reading::Lane(_)) {
@@ -996,7 +1013,7 @@ pub fn assemble(
     ));
     packages.sort();
     Document {
-        schema: SCHEMA,
+        schema: SCHEMA.to_owned(),
         repository: options.plan.repository.clone(),
         run: RunRecordHeader {
             started,
@@ -1004,6 +1021,8 @@ pub fn assemble(
             platform: options.platform.name().to_owned(),
             system: identity::system(&options.root),
             commit: identity::commit(&options.root),
+            plan: options.plan.identity.clone(),
+            tool: identity::tool(options.tool_release.as_deref(), options.tool_source),
             toolchain,
             terminal_profile: options
                 .plan
