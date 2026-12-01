@@ -189,9 +189,9 @@ pub enum CborError {
     /// The decoded value does not re-encode to the bytes it came from.
     ///
     /// Every rule is checked while reading, so this is unreachable for a value that has one
-    /// spelling. It is returned for a value that has two: an optional member that the type leaves
-    /// out when it is absent, and that the input carries as a present null. It exists because
-    /// canonicity is what signatures rest on.
+    /// spelling. It is returned for a value that has two: a member that the type leaves out when it
+    /// holds its default value (none, false or an empty set), and that the input carries present.
+    /// It exists because canonicity is what signatures rest on.
     #[error("the decoded value does not re-encode to the input bytes")]
     NonCanonical,
 

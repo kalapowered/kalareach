@@ -484,7 +484,8 @@ export class ScriptedSharing implements FakeSharing {
 
   grantCreate(params: unknown): Attempted<GrantCreateResult> {
     const read = decodeParams<GrantCreateParams>(params, GRANT_CREATE_PARAMS)
-    // The host compiles the selection before it reads anything else of the request.
+    // A span is refused before anything is written, and a refused share leaves no attempt open,
+    // as at the host.
     if (read.selection.history_back_ms !== undefined) {
       refuse(
         'INVALID_ARGUMENT',
