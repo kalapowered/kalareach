@@ -126,6 +126,12 @@ fn a_diff_read_carries_identity_base_head_and_both_content_revisions() {
 ///
 /// KR-REQ-14.04, the part about an apply checking concurrent changes: a destination file that
 /// somebody else wrote after the request was composed is the conflict the preflight refuses on.
+///
+/// KR-REQ-14.29, the part about results that tell a preflight conflict from every other outcome: a
+/// refused preflight is reported by its error, the draft-conflict variant under the wire code
+/// `DRAFT_CONFLICT`, and not by a result, because the apply records nothing and so has no result to
+/// carry an outcome. The class the protocol calls `preflight_conflict` is the name its consumers
+/// give this error: the command line maps that class to `DRAFT_CONFLICT`.
 #[cfg(not(windows))]
 #[test]
 fn a_preflight_conflict_returns_draft_conflict_and_writes_nothing() {
@@ -157,6 +163,11 @@ fn a_preflight_conflict_returns_draft_conflict_and_writes_nothing() {
     };
     let failure = apply::apply(fixture.service(), &order).expect_err("the preflight refuses");
     assert_eq!(failure.code(), ErrorCode::DraftConflict);
+    assert!(
+        matches!(&failure, kr_changeset::ChangeSetError::DraftConflict { .. })
+            && failure.code().as_str() == "DRAFT_CONFLICT",
+        "a refused preflight is the draft-conflict error, under its wire code: {failure}"
+    );
     assert!(
         !claim.taken(),
         "a refused preflight never asks for the action's claim"
