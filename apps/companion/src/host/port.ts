@@ -880,6 +880,7 @@ export type FailureKind =
   | 'host_unreachable'
   | 'relay_capacity'
   | 'relay_fault'
+  | 'release_skew'
   | 'host_mismatch'
   | 'already_paired'
   | 'not_an_invitation'
