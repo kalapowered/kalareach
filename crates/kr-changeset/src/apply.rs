@@ -1317,6 +1317,115 @@ fn read_reference(
         .map(std::borrow::ToOwned::to_owned))
 }
 
+/// Refuses, before anything is written, an apply that would publish a file into a directory that
+/// holds an entry the copy it stages would not carry.
+///
+/// The copy is staged inside a directory this host makes in the destination's directory. An entry
+/// that reaches the files made directly in a directory and is marked not to propagate is an
+/// effective entry of the destination and is not handed to that staging directory, so the copy
+/// never receives it and a rename would publish the file without it, which neither comparison of
+/// the carried protection could see. The directory is refused instead, by the class of the entry
+/// and not by its account.
+///
+/// Only the directory a file would be published into is read, once, through its own handle and
+/// without creating anything: a directory this apply would create carries no entry of its own that
+/// is marked this way, because the platform clears the inherit flags of an entry marked not to
+/// propagate in the directory that receives it. A path that is not installed (a removal) stages
+/// nothing and is not read. A directory the descent cannot reach is not read either: the install of
+/// that path meets the same failure and settles the path itself, and nothing is published through
+/// it. A directory whose list cannot be read, or holds an entry of a kind this host does not read,
+/// is refused, because it cannot be said that the copy would carry what a file made there does.
+#[cfg(windows)]
+fn refuse_a_destination_the_copy_would_not_match(
+    repository: &OpenedRepository,
+    order: &ApplyOrder<'_>,
+    carried: &[Requested],
+) -> Result<()> {
+    use std::os::windows::io::AsHandle as _;
+
+    /// What reading one directory said.
+    enum Read {
+        /// A file published there carries what a file made there does.
+        Matches,
+        /// The directory holds an entry that does not propagate.
+        DoesNotPropagate,
+        /// The directory's list could not be read, for this reason.
+        Unreadable(String),
+    }
+
+    let Ok(root) = clone_handle(repository.work_tree()) else {
+        return Ok(());
+    };
+    let mut read: BTreeMap<String, Option<Read>> = BTreeMap::new();
+    for requested in carried {
+        // An apply installs the paths the version holds; a revert may put back any path it names.
+        if !(order.revert || requested.holds.is_some()) {
+            continue;
+        }
+        let Ok(name) = RelativeName::parse(&requested.path) else {
+            continue;
+        };
+        let components = name.components();
+        let Some((_, parents)) = components.split_last() else {
+            continue;
+        };
+        let answer = read.entry(parents.join("/")).or_insert_with(|| {
+            let mut opened: Option<AuthorisedDirectory> = None;
+            for component in parents {
+                let component = RelativeName::parse(component).ok()?;
+                opened = Some(
+                    opened
+                        .as_ref()
+                        .unwrap_or(&root)
+                        .subdirectory(&component)
+                        .ok()?,
+                );
+            }
+            let directory = opened.as_ref().unwrap_or(&root);
+            Some(
+                match kr_transfer::read_access_control(directory.handle().as_handle()) {
+                    Ok(list) => {
+                        let flags: Vec<u8> = list
+                            .explicit()
+                            .iter()
+                            .map(kr_transfer::AclEntry::flags)
+                            .collect();
+                        if kr_transfer::non_propagating_entries(&flags).is_empty() {
+                            Read::Matches
+                        } else {
+                            Read::DoesNotPropagate
+                        }
+                    }
+                    Err(error) => Read::Unreadable(error.to_string()),
+                },
+            )
+        });
+        let reason = match answer {
+            None | Some(Read::Matches) => continue,
+            Some(Read::DoesNotPropagate) => {
+                "the directory it would be published into holds an entry that applies to the files \
+                 directly in the directory and is not handed on to the directory this host stages \
+                 through, so the copy this host stages would not carry that entry and neither \
+                 would the published file"
+                    .to_owned()
+            }
+            Some(Read::Unreadable(error)) => format!(
+                "this host could not read the access-control list of the directory it would be \
+                 published into, so it cannot say the copy it stages would carry what a file made \
+                 there does: {error}"
+            ),
+        };
+        return Err(ChangeSetError::Unsupported {
+            detail: format!(
+                "this host did not apply {}: {reason}; nothing was written",
+                kr_project::git::redact(&requested.path)
+            )
+            .into(),
+        });
+    }
+    Ok(())
+}
+
 /// A direct apply to the user's own working tree.
 fn direct(
     service: &ChangeSetService,
@@ -1329,6 +1438,10 @@ fn direct(
     if !found.is_empty() {
         return Err(conflict_error(&found));
     }
+    // A conflict is answered first. A directory whose entries the copy would not carry is refused
+    // next, whether this is the apply or only its preflight, and before anything is claimed.
+    #[cfg(windows)]
+    refuse_a_destination_the_copy_would_not_match(&repository, order, carried)?;
     if order.preflight_only {
         return Ok(clean_preflight(order, limitations));
     }
@@ -3038,11 +3151,11 @@ fn carry_permissions(
 /// What the destination inherits does not travel, and neither comparison looks at it. The copy is
 /// made inside the staging directory this host creates in the destination's own directory, and
 /// receives through it every entry that directory hands down to the objects below it, so writing
-/// the destination's would put a second copy of them on the published file. The exception is an
-/// entry the destination's directory gives only to the objects directly inside it, one marked not
-/// to propagate: it reaches the destination and not the copy, a rename does not add it, and
-/// neither comparison sees that it is missing. That is the limit of the apply path on this
-/// platform, which no apply reaches while this host runs no repository tool here.
+/// the destination's would put a second copy of them on the published file. An entry the
+/// destination's directory gives only to the objects directly inside it, one marked not to
+/// propagate, would reach the destination and not the copy, and neither comparison would see that
+/// it is missing: the preflight refuses a directory that holds one, so this function never meets
+/// one. No apply reaches this function while this host runs no repository tool here.
 ///
 /// Returns nothing where the destination is there and its protection cannot be read, cannot be put
 /// on the copy, or is not on the copy afterwards. The path is then left exactly as it was.
@@ -3076,9 +3189,8 @@ fn carry_permissions(
     };
     let Some((read_only, target_acl, owner)) = existing else {
         // Nothing to carry, so the copy keeps the list it received through the staging directory,
-        // which is what a file made in the destination's directory would carry but for the entry
-        // the documentation above names. Writing a list here would take that protection off a
-        // file this host has just made.
+        // which is what a file made in the destination's directory would carry. Writing a list
+        // here would take that protection off a file this host has just made.
         let Ok(acl) = staged.access_control() else {
             return Ok(None);
         };
@@ -3100,7 +3212,7 @@ fn carry_permissions(
     // had. Written first and through the copy's own handle, which is the only handle in this apply
     // opened with the right to write a list at all. Where neither carries anything of its own
     // there is nothing to write: both hold what the destination's directory hands down, the copy
-    // through the staging directory, but for the entry the documentation above names.
+    // through the staging directory.
     let write_list = target_acl.has_entries() || staged.carries_access_control();
     if write_list && staged.set_access_control(&target_acl).is_err() {
         return Ok(None);
