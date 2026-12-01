@@ -414,10 +414,6 @@ impl View {
     }
 
     /// Writes `bytes` as input, as a person typing them would.
-    #[expect(
-        dead_code,
-        reason = "the helper that types the writer's command line does not send it yet"
-    )]
     async fn type_in(&mut self, bytes: &[u8]) -> Result<(), String> {
         let params = InputWriteParams {
             session_id: self.session_id,
@@ -457,8 +453,10 @@ fn writer_command(writer: &Path) -> String {
 }
 
 /// Types the writer's command line into the shell `view` is attached to, and returns the line.
-async fn type_the_writer(_view: &mut View, writer: &Path) -> Result<String, String> {
-    Ok(writer_command(writer))
+async fn type_the_writer(view: &mut View, writer: &Path) -> Result<String, String> {
+    let line = writer_command(writer);
+    view.type_in(line.as_bytes()).await?;
+    Ok(line)
 }
 
 /// One session as `session.describe` shows it.
