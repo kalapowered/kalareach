@@ -44,6 +44,7 @@ use kr_protocol::ids::{
 };
 use kr_protocol::local::ControllerConnectionRole;
 use kr_protocol::method::{Method, MethodGroup, MethodVersion, REGISTRY};
+use kr_protocol::numbering::OFFSET_FLOOR;
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{DurationMs, Nullable, TimestampMs, U64};
 use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
@@ -2258,6 +2259,13 @@ async fn a_review_subject_recorded_before_a_devices_pairing_is_answered_to_it_as
 /// number for the version is refused in the device's numbers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
+    // How many times the turn ends in each of the two searches below. Every number is drawn
+    // evenly from its range, so each version is shown one in the upper half with a chance of one
+    // half, and one below a number that stands in the upper half with a chance of at least one
+    // half: a search that finds none in this many versions has a chance of at most one half to
+    // the power of it, and the two together under 2^-39.
+    const MOST_ENDINGS: u64 = 40;
+
     let owner_keys = DeviceKeys::generate().expect("owner keys");
     let host = net_support::Host::start(&owner_keys).await;
     let session_id = SessionId::new(kr_ipc::new_uuid());
@@ -2299,12 +2307,34 @@ async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
         .await
     };
 
-    host.controller()
-        .attention()
-        .observe(&[turn(session_id, 1)])
-        .expect("the store records the turn");
-    let first = shown().await.current_version.get();
-    assert_ne!(first, 1, "the device is not shown the record's own number");
+    let end_turn = |version: u64| {
+        host_ref
+            .controller()
+            .attention()
+            .observe(&[turn(session_id, version)])
+            .expect("the store records the turn");
+        shown()
+    };
+
+    // The numbers a device is shown for a version are drawn from the host's own secret, which
+    // every host draws for itself, so which version is shown a high number or a low one is not
+    // known ahead. The turn ends until the number shown for it stands in the upper half of the
+    // range the numbers are drawn from, and the device acknowledges that one: each later number
+    // is below it with a chance of at least a half.
+    let upper_half = OFFSET_FLOOR + OFFSET_FLOOR / 2;
+    let mut high = None;
+    for version in 1..=MOST_ENDINGS {
+        let current = end_turn(version).await.current_version.get();
+        assert_ne!(
+            current, version,
+            "the device is not shown the record's own number"
+        );
+        if current >= upper_half {
+            high = Some((version, current));
+            break;
+        }
+    }
+    let (ended, first) = high.expect("some version is shown a number in the upper half");
     acknowledge(first)
         .await
         .expect("the number the device was shown");
@@ -2312,12 +2342,8 @@ async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
     // The turn ends again, until the number the device is shown for it is below the one it
     // acknowledged: an ordered compare would refuse the acknowledged number then.
     let mut latest = None;
-    for version in 2..=60 {
-        host.controller()
-            .attention()
-            .observe(&[turn(session_id, version)])
-            .expect("the store records the turn");
-        let current = shown().await.current_version.get();
+    for version in ended + 1..=ended + MOST_ENDINGS {
+        let current = end_turn(version).await.current_version.get();
         if current < first {
             latest = Some((version, current));
             break;
