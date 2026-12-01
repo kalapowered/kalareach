@@ -820,7 +820,7 @@ fn a_typescript_test_that_a_windows_run_selects_is_not_run_and_says_where_it_is_
 #[test]
 fn a_typescript_test_whose_step_was_not_run_for_a_set_up_step_is_not_run_with_its_number() {
     let package = "apps/companion";
-    let file = "apps/companion/src/forms.test.ts";
+    let file = "apps/companion/test/forms.test.ts";
     let mut map = Map::default();
     map.keys
         .entry(identifier("KR-REQ-29.01"))
