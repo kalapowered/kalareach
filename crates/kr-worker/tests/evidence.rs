@@ -157,12 +157,43 @@ fn stamp_calls(text: &str) -> usize {
     production_part(text).matches(".stamp()").count()
 }
 
+/// How many trait implementations for the stamp the shipped text holds: each header
+/// `impl .. for <path>OrderStamp`, wherever it wraps, counted by the last segment of the type's
+/// path. A type alias of the stamp and a derive that wraps over several lines are not seen.
+fn trait_implementations(production: &str) -> usize {
+    production
+        .match_indices("impl")
+        .filter(|&(at, _)| {
+            // The keyword, and not the end of a longer word.
+            let word_before = production[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            let next = production[at + "impl".len()..].chars().next();
+            !word_before && next.is_some_and(|c| c.is_whitespace() || c == '<')
+        })
+        .filter(|&(at, _)| {
+            let header = production[at..].split('{').next().unwrap_or_default();
+            let words = header
+                .split_whitespace()
+                .skip_while(|word| *word != "for")
+                .skip(1)
+                .take_while(|word| *word != "where");
+            // The type is the last word before the clause or the brace; its path ends in its name.
+            words.last().is_some_and(|ty| {
+                let name = ty.split('<').next().unwrap_or_default();
+                name.rsplit("::").next() == Some("OrderStamp")
+            })
+        })
+        .count()
+}
+
 /// How many ways besides `OrderClock::stamp` the shipped part of `text` has to make a stamp from
 /// nothing: a struct literal through `Self` in an implementation of the stamp, a trait
 /// implementation for it, and a derive of `Default` on it.
 fn second_constructors(text: &str) -> usize {
     let production = production_part(text);
-    let trait_implementations = production.matches("for OrderStamp").count();
+    let trait_implementations = trait_implementations(&production);
     let literals: usize = production
         .split("impl OrderStamp {")
         .skip(1)
