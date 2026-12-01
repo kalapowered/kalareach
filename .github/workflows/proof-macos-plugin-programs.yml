@@ -1,0 +1,465 @@
+# Runs two groups of test programs on a hosted macOS runner and nothing else. A push to a `proof/**`
+# branch starts the two jobs below. Their set-up steps are copied line for line from core-ci.yml: the
+# first job's from the `macos` job's `tests-1` leg, with the one-leg `matrix` entry that those steps
+# read, and the second job's from the macOS leg of the `companion` job, each with the job's `env`.
+#
+# The first job runs five programs of `kr-controller`: `plugin_actions`, `plugin_observation` and
+# `plugin_runtime`, which stand up a real daemon, a real plugin host and a component; `transfer`,
+# whose daemon cases install signed packages and hold the first package check; and
+# `network_typed_attachments`. The second job runs the companion backend's `voice_call` program.
+# Each Test step names the programs and nothing else. It keeps the settings of the leg it stands
+# for (`KR_REQUIRE_PLUGIN_FIXTURES` from the workflow's `env`, `KR_ALLOW_ACCOUNT_LAUNCHD` from the
+# job's), takes no `--test-threads` option, and leaves out the `--skip` list of the leg's Test step:
+# no name on that list is a case of these programs. After each Test step a step reads the step's own
+# output, and fails when a program did not report a result with at least one case passed.
+name: proof-macos-plugin-programs
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-macos-plugin-programs-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # The plugin runtime's tests run real components. A run that has not built them would skip those
+  # cases with a printed reason, which is right on a developer's machine and wrong here: the build
+  # step below is part of this job, so an absent component is a failure.
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  # Section 27 puts every test artefact in one platform-resolved directory and asks for a release
+  # run's evidence to be retained. Each performance measurement writes its host, its figure and its
+  # verdict here before it asserts anything, so a run the target failed on keeps the number.
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  # The deployment the checkpoint step reports on. It is an address and not a credential, so it is
+  # named here in the open rather than kept as a secret: the legs sign with keys they make for the
+  # run and spend nothing, so an address is the whole of what that step needs. They take back what
+  # they published, but not what each key's principal made in the service's directory: mailboxes,
+  # ledgers, sync collections and authority feeds stay, with their billing rows, and nothing
+  # removes them. So the legs run only at a push to main and at a manual run that sets
+  # `deployment_legs`. It is deliberately not KR_DEPLOYED_ORIGIN, which would turn the offline
+  # legs in every other job's test run into calls on this deployment as well.
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  # This workspace's test build is large: a debug build of every crate's test targets, and for the
+  # timed measurements an optimised one, in one directory. Debug information is the greater part of
+  # that and nothing a job here reads - a panic still names its file and its line - so the
+  # profiles the jobs build in carry none. It is set for every job rather than for some, because
+  # the settings are part of what a built crate is: jobs that differ in them cannot use one
+  # another's build output, and the caches below are made of it.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # No job has a reason to keep incremental artefacts between steps, and the cache would hold them.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # The `macos` job's `tests-1` leg: its steps up to the program build, copied as they stand there,
+  # and a Test step that runs five of `kr-controller`'s programs where the leg runs all of the
+  # package's. `name`, `part`, `cache` and `fallback` are the leg's entry of the matrix; `minutes` is
+  # this Test step's own limit.
+  plugin-programs:
+    name: ${{ matrix.name }}
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-tests-1
+            part: tests-1
+            cache: macos-tests-1
+            fallback: macos
+            minutes: 120
+    timeout-minutes: 240
+    # The launchd checks and the daemons the workspace's tests, the demonstrations and the
+    # measurements start load jobs into the account's own launchd, and stand down with a printed
+    # reason, or run detached, in a run that does not ask for it, as a person's own Mac does. This
+    # runner's account is for the run alone, so here the whole job asks.
+    env:
+      KR_ALLOW_ACCOUNT_LAUNCHD: "1"
+    steps:
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # The disk as the image arrives and what takes the room on it, and from here to the last
+      # report the lowest free space in each stretch of the job, sampled every two seconds: the
+      # reading between two steps says nothing of how near a step came to the end of the disk while
+      # it ran. The reports below sit after the steps that write the most.
+      - name: What the disk holds
+        continue-on-error: true
+        timeout-minutes: 5
+        run: bash scripts/disk-report.sh begin "the image as it arrives"
+
+      # The runner image carries a simulator runtime for each Xcode platform and release, 113 GB of
+      # disk images. This job runs the workspace's tests, demonstrations and measurements on the
+      # host: none of them builds with xcodebuild or starts a simulator, so none of the runtimes is
+      # used and all of them are removed. The workspace's tests take more than 40 GB of the disk at
+      # their peak, and the image leaves 42 GB free; with the runtimes gone it leaves about 140 GB.
+      # Freeing the disk is best effort and the job goes on if it fails, with the free space of
+      # the reports around it to show what was left.
+      - name: Free the disk the build needs
+        continue-on-error: true
+        timeout-minutes: 8
+        run: bash scripts/free-simulator-runtimes.sh
+
+      - name: What the disk holds with the runtimes cleared
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: bash scripts/disk-report.sh step "the simulator runtimes cleared"
+
+      # What this runner is, printed before anything asserts on it, so a pass or a failure below
+      # names the system, the login session, the keychain and the disk it happened on. The two
+      # scripts start four build jobs unless told otherwise, and this runner has fewer processors
+      # and less memory than that assumes, so every build here is given one job per processor.
+      - name: What this runner is
+        timeout-minutes: 2
+        run: |
+          sw_vers
+          uname -srm
+          echo "processors: $(sysctl -n hw.logicalcpu) logical, $(sysctl -n machdep.cpu.brand_string)"
+          echo "memory: $(( $(sysctl -n hw.memsize) / 1073741824 )) GiB"
+          echo "account: $(id -un), uid $(id -u); launchd session: $(launchctl managername)"
+          security show-keychain-info "$HOME/Library/Keychains/login.keychain-db" 2>&1 || true
+          df -h /System/Volumes/Data
+          echo "CARGO_BUILD_JOBS=$(sysctl -n hw.logicalcpu)" >> "$GITHUB_ENV"
+
+      # The host runs the first Git on PATH, and on this runner that is Homebrew's. These steps run
+      # Apple's own Git instead, the newest of those in the Xcodes this runner has: the Git of a Mac
+      # with Xcode. It goes first on PATH as a two-line script that runs it by its own path, so the
+      # Git that runs finds its helper directory and templates where Xcode put them, and the host,
+      # which asks the copy of Git in that helper directory whether it is the same program, runs
+      # that copy itself.
+      - name: Put Apple's Git first
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          newest=""
+          newest_version=""
+          for developer in /Applications/Xcode_*.app/Contents/Developer; do
+            application="${developer%/Contents/Developer}"
+            # The image gives each Xcode more than one name; the others are links to the same one.
+            if [ -L "$application" ] || [ ! -x "$developer/usr/bin/git" ]; then
+              continue
+            fi
+            version="$("$developer/usr/bin/git" --version | awk '{ print $3 }')"
+            later="$(printf '%s\n%s\n' "${newest_version:-0}" "$version" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+            if [ -z "$newest" ] || { [ "$later" = "$version" ] && [ "$version" != "$newest_version" ]; }; then
+              newest="$developer/usr/bin/git"
+              newest_version="$version"
+            fi
+          done
+          if [ -z "$newest" ]; then
+            echo "no Xcode on this runner has a Git in it" >&2
+            exit 1
+          fi
+          directory="$RUNNER_TEMP/apple-git"
+          mkdir -p "$directory"
+          printf '%s\n' '#!/bin/sh' "exec \"$newest\" \"\$@\"" > "$directory/git"
+          chmod +x "$directory/git"
+          echo "$directory" >> "$GITHUB_PATH"
+          cat "$directory/git"
+          "$directory/git" --version
+          "$directory/git" --exec-path
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      # The plugin runtime's test components, which KR_REQUIRE_PLUGIN_FIXTURES makes a failure to
+      # leave out rather than a skip. `kr-cli`'s retained_surface suite, which the test step runs, also
+      # builds its fixture trees for x86_64-pc-windows-gnu, and a cross check needs the standard library
+      # of its target.
+      - name: Install the component target
+        timeout-minutes: 5
+        run: rustup target add wasm32-wasip2 x86_64-pc-windows-gnu
+
+      # The worker's pseudo-terminal suite starts each shell section 3 names as a session's root
+      # shell. The runner has Bash and Zsh; Fish is installed here, and the test step names all
+      # three as required, so a shell that is missing fails rather than being skipped. The worker's
+      # terminfo suite also runs tmux inside a managed session, and the runner image lists none, so
+      # tmux is installed in the same step, and the Test step below requires it.
+      - name: Install the shells the worker's suite drives
+        timeout-minutes: 5
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install fish tmux
+          for shell in bash zsh fish; do
+            echo "$shell: $(command -v "$shell")"
+          done
+          fish --version
+          tmux -V
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        timeout-minutes: 10
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: ${{ matrix.cache }}
+          # Only a run on main saves a cache. Main has saved `macos-tests-1` and `macos-tests-2`
+          # since the workspace's tests ran in two legs, and a run on another ref restores the
+          # newest of them; `macos-tests-3` is new, so until main's first run after the split saves
+          # it, `tests-3`, 28 of whose 33 packages come from `tests-2`, starts from
+          # `macos-tests-2`. The one job that the two legs replaced saved its debug build output as
+          # `macos`, of the same settings, and `tests-1` and `tests-2` start from that one when
+          # they find no entry of their own. A run on main restores an entry of the same week only,
+          # so the first run of a week starts every leg from nothing. Remove this line, the
+          # `fallback` keys and the input in the action, once main has saved all three entries.
+          fallback-name: ${{ matrix.fallback }}
+
+      # The narrower reading in `kr-cli`'s retained_surface suite (`tests-2`) and the release
+      # crate's check of the companion bundle workflow (`tests-3`) resolve packages offline for
+      # every target, and this job builds for macOS alone, which downloads no crate of another
+      # target, so the registry is filled for every target. A leg that starts with no cache entry
+      # has none of them there. Every test leg runs the step, so that a package that moves from one
+      # test leg to another keeps its registry.
+      - name: Fetch the crates of every target
+        if: ${{ startsWith(matrix.part, 'tests') }}
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      - name: What the disk holds with the caches restored
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: bash scripts/disk-report.sh step "the caches restored"
+
+      - name: Build the test components
+        timeout-minutes: 10
+        run: bash scripts/build-plugin-fixtures.sh
+
+      # A graphical login domain in which this account can bootstrap and start a job, in the
+      # background domain as well, done here the way the host starts a worker for a desktop-bound
+      # and for a headless session: a definition that starts nothing when it is loaded, bootstrapped
+      # into the domain, started once and then booted out. Several suites below take a different
+      # branch on a host without that domain (a supervisor that is not launchd, or a case with
+      # nothing to observe that returns early), so the job shows the domain works before them.
+      - name: This account can start per-user launchd jobs
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          uid="$(id -u)"
+          if ! launchctl print "gui/$uid" > /dev/null; then
+            echo "gui/$uid: this account has no graphical login domain" >&2
+            exit 1
+          fi
+          echo "gui/$uid: this account has a graphical login domain"
+          definitions="$(mktemp -d)"
+          loaded=""
+          take_them_away() {
+            for target in $loaded; do
+              launchctl bootout "$target" 2>/dev/null || true
+            done
+            rm -rf -- "${definitions:?}"
+          }
+          trap take_them_away EXIT
+          start() {
+            domain="$1" session="$2"
+            label="kr-launchd-check-$session-$$"
+            definition="$definitions/$label.plist"
+            printf '%s\n' \
+              '<?xml version="1.0" encoding="UTF-8"?>' \
+              '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+              '<plist version="1.0"><dict>' \
+              "<key>Label</key><string>$label</string>" \
+              '<key>ProgramArguments</key><array><string>/bin/sleep</string><string>120</string></array>' \
+              '<key>RunAtLoad</key><false/><key>KeepAlive</key><false/>' \
+              '<key>ProcessType</key><string>Interactive</string>' \
+              "<key>LimitLoadToSessionType</key><string>$session</string>" \
+              '</dict></plist>' > "$definition"
+            launchctl bootstrap "$domain" "$definition"
+            loaded="$loaded $domain/$label"
+            spawned="$(launchctl kickstart -p "$domain/$label")"
+            pid="$(printf '%s\n' "$spawned" | { grep -Eo '[0-9]+' || true; } | tail -n 1)"
+            if [ -z "$pid" ] || ! ps -p "$pid" -o pid=,command=; then
+              echo "$domain: the $session job reported no running process: $spawned" >&2
+              exit 1
+            fi
+            launchctl bootout "$domain/$label"
+            echo "$domain: a $session job was bootstrapped, started as process $pid and booted out"
+          }
+          start "gui/$uid" Aqua
+          start "user/$uid" Background
+
+      # The programs a leg's suites start and its own packages do not build. A suite finds a program
+      # beside its test program and fails where it is not there ("is not built", "there is none at")
+      # or where it will not start with it ("would not take", "are not built beside this test"),
+      # and `cargo test -p <package>` builds the programs of those packages alone, so each leg
+      # builds here each program that its suites start and that its own Test step does not build.
+      # No check finds those programs from the suites: the lists in the conformance suite hold
+      # what is written in them, so a program that moves to another leg with the suite that starts
+      # it, or a suite that starts one more, is named here by hand. The one step that ran the whole
+      # workspace's tests built every package's programs with the features that all the members'
+      # development dependencies asked for, among them `testing` for the worker, the plugin host
+      # and the control daemon, each of which names itself as a development dependency with it.
+      # `--workspace --exclude kr-sync-integration --examples` asks for that same resolution:
+      # Cargo takes the development dependencies of every member into the features when it builds
+      # examples, and the workspace has none, so nothing is built for them. `--features
+      # <package>/testing` does not: it reaches the dependency and not the package, and `--bins`
+      # then leaves out a program that needs a feature that nothing turned on, with no message.
+      # Each program is named with `--bin`, so one that is gone, or that a missing feature leaves
+      # out, fails this step. `tests-1` builds the worker and the plugin host that the controller's
+      # suites start, and the Codex stand-ins and the forwarder that its gateway suites start.
+      # `tests-2` builds the control daemon, its held build and its stub inference process, the
+      # forwarder, the plugin host and the description process, which `kr-cli`'s suites start (its
+      # update harness takes the plugin host and the description process from beside its test
+      # program), and the stand-in service manager that its service-start cases start. `tests-3`'s
+      # packages come from both of those legs, so its build is theirs together.
+      # The limit of 20 minutes is more than twice the longest the step took in the 21 hosted runs
+      # that measured it, before the stand-in service manager joined the `tests-2` build: 7.7
+      # minutes in `tests-1` and 5.2 in `tests-2`. A run with no cache to restore builds every
+      # package here, as run 45081081831 did in 5.2 minutes, and the step ends it at the limit.
+      - name: Build the programs the suites of this leg start
+        if: ${{ !cancelled() && matrix.part == 'tests-1' }}
+        timeout-minutes: 20
+        run: >-
+          cargo build --locked --workspace --exclude kr-sync-integration --examples
+          --bin kr-worker --bin kr-plugin-host
+          --bin codex-stand-in --bin codex-stand-in-newer
+          --bin kr-hook
+
+      # The five programs. The leg's `--skip` list names the container cases and the cases that need
+      # another filesystem; none of those names is a case of these programs.
+      - name: Test
+        if: ${{ !cancelled() && startsWith(matrix.part, 'tests') }}
+        timeout-minutes: ${{ matrix.minutes }}
+        env:
+          # The terminfo checks that run tmux and tic stand down with a printed reason where the
+          # host has none. Here a missing tmux or tic fails them.
+          KR_REQUIRE_MULTIPLEXERS: "1"
+          # The checks that give a document another group of this account's stand down with a
+          # printed reason where the account has no second group that the host lets a file be
+          # given to, and pass. This runner's account has several, so here a runner without one
+          # fails them.
+          KR_REQUIRE_SECOND_GROUP: "1"
+        run: |
+          set -euo pipefail
+          cargo test --locked -p kr-controller --no-fail-fast \
+            --test plugin_actions --test plugin_observation --test plugin_runtime \
+            --test transfer --test network_typed_attachments 2>&1 | tee "$RUNNER_TEMP/programs.log"
+
+      # What the Test step ran, read from its own output: each program must have reported a result
+      # with at least one case passed, so that a program that ran no case cannot pass for a proof.
+      - name: Each program reported a result with cases passed
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          set -eu
+          failed=0
+          # The run's colours are taken out first: cargo and the test programs write them here.
+          escape="$(printf '\033')"
+          sed "s/${escape}\[[0-9;]*m//g" "$RUNNER_TEMP/programs.log" > "$RUNNER_TEMP/programs-plain.log"
+          for program in plugin_actions plugin_observation plugin_runtime transfer network_typed_attachments; do
+            line="$(awk -v program="$program" '
+              $0 ~ ("Running tests/" program "\\.rs") { reading = 1; next }
+              reading && /^test result:/ { print; exit }
+            ' "$RUNNER_TEMP/programs-plain.log")"
+            echo "$program: ${line:-no result line}"
+            case "$line" in
+              "test result: ok. 0 passed;"*) failed=1 ;;
+              "test result: ok. "*) ;;
+              *) failed=1 ;;
+            esac
+          done
+          exit "$failed"
+
+  # The macOS leg of the `companion` job: its steps up to the native backend's test step, without
+  # the lint, the interface's own tests and the desktop-bound worker's check, copied as they stand
+  # there, and a Test step that runs the backend's `voice_call` program where the leg runs the
+  # packages' programs all.
+  voice-call:
+    name: voice-call
+    runs-on: macos-15
+    timeout-minutes: 120
+    # The tests here run where the account is the run's alone, so the cases that load a launchd job
+    # run, as they do in the macos job; a run that does not ask for that launchd stands them down.
+    env:
+      KR_ALLOW_ACCOUNT_LAUNCHD: "1"
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # The disk as the image arrives, and from here to the last report the lowest free space in
+      # each stretch of the job, on the macOS leg.
+      - name: What the disk holds
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: bash scripts/disk-report.sh begin "the image as it arrives"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 11.14.0
+
+      - name: Install Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22.23.1
+          cache: pnpm
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - name: Restore the cargo cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: ${{ runner.os == 'Linux' && 'linux' || 'macos' }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the interface
+        run: pnpm -C apps/companion build
+
+      # The native backend's case `a_created_sessions_identifier_is_one_the_page_can_open`
+      # (apps/companion/src-tauri/tests/local_host.rs) creates a session, which starts the product's
+      # own worker program. A run of this package's tests builds no other package's program.
+      - name: Build the worker the native backend's session case starts
+        run: cargo build --locked -p kr-worker
+
+      # The backend's `voice_call` program. The leg's step runs the packages `companion-tauri` and
+      # `kr-client` whole; its `env` is kept.
+      - name: Test the native backend
+        timeout-minutes: 60
+        env:
+          KR_REQUIRE_VIRTUAL_DISPLAY: "1"
+        run: |
+          set -euo pipefail
+          cargo test --locked -p companion-tauri --test voice_call 2>&1 | tee "$RUNNER_TEMP/programs.log"
+
+      # What the Test step ran, read from its own output: each program must have reported a result
+      # with at least one case passed, so that a program that ran no case cannot pass for a proof.
+      - name: Each program reported a result with cases passed
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          set -eu
+          failed=0
+          # The run's colours are taken out first: cargo and the test programs write them here.
+          escape="$(printf '\033')"
+          sed "s/${escape}\[[0-9;]*m//g" "$RUNNER_TEMP/programs.log" > "$RUNNER_TEMP/programs-plain.log"
+          for program in voice_call; do
+            line="$(awk -v program="$program" '
+              $0 ~ ("Running tests/" program "\\.rs") { reading = 1; next }
+              reading && /^test result:/ { print; exit }
+            ' "$RUNNER_TEMP/programs-plain.log")"
+            echo "$program: ${line:-no result line}"
+            case "$line" in
+              "test result: ok. 0 passed;"*) failed=1 ;;
+              "test result: ok. "*) ;;
+              *) failed=1 ;;
+            esac
+          done
+          exit "$failed"
