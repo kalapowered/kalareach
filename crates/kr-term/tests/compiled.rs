@@ -766,8 +766,10 @@ mod tools {
     /// Output capabilities whose value differs from a stock one, and the reason. The reset strings
     /// no longer touch DEC modes 3 and 4, which the profile does not track. The cursor-style
     /// reset, the alternate-screen pair and the full reset are what earlier stock releases had,
-    /// before the title stack and the palette reset were added to them.
-    const REWRITTEN: [&str; 6] = ["is2", "rs2", "Se", "smcup", "rmcup", "rs1"];
+    /// before the title stack and the palette reset were added to them. The keypad-transmit pair
+    /// selects and resets the application cursor keys only: it leaves the keypad alone, because the
+    /// client's key encoder spells no application keypad form for an entry to name.
+    const REWRITTEN: [&str; 8] = ["is2", "rs2", "Se", "smcup", "rmcup", "rs1", "smkx", "rmkx"];
 
     /// Every output sequence `pinned` names that a stock database neither names too nor is listed
     /// as an addition or a rewrite.

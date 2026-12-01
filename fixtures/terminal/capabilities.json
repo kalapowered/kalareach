@@ -18,7 +18,7 @@
       "fixtures": [
         {
           "path": "terminfo-xterm-256color.json",
-          "sha256": "fe381d88033d110f73496beb206ae0f9f0e28f656c1efa7ef7dfaa32ea477d4d"
+          "sha256": "ab495b7550387bf7a7203fc25c6bce63829f1ea1f57185bfb82658cdc1c926d4"
         }
       ],
       "name": "terminfo",

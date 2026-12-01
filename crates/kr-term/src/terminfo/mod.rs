@@ -300,7 +300,9 @@ pub struct Coverage {
 /// An input, report or data capability never appears in the application's output stream, so it is
 /// held to the code that owns its bytes instead: the client's key encoder, the engine's reply or the
 /// engine's line-drawing set. It is covered when it equals what that owner produces, and the
-/// record carries the owner's bytes or glyphs.
+/// record carries the owner's bytes or glyphs. The key entries are held to the modes that the
+/// description's own `smkx` selects, so `smkx` is covered only when it selects the application
+/// cursor keys and nothing else, and `rmkx` only when it resets exactly that.
 #[must_use]
 pub fn coverage() -> Vec<Coverage> {
     coverage_of(data::STRINGS)
@@ -312,7 +314,7 @@ fn coverage_of(description: &[StringCapability]) -> Vec<Coverage> {
         .iter()
         .map(|cap| {
             if cap.direction != Direction::Output {
-                return owner::examine(cap);
+                return owner::examine_in(description, cap);
             }
             let expansion = expand::expand(cap.value, cap.arguments);
             let mut lexer = Lexer::new();
@@ -331,10 +333,12 @@ fn coverage_of(description: &[StringCapability]) -> Vec<Coverage> {
             let refused = events
                 .iter()
                 .any(|event| policy.decide(event).refusal.is_some());
+            // The strings that set and reset the key modes are also held to what the keys rest on.
             let supported = !classes.is_empty()
                 && !classes.contains(&SequenceClass::Extension)
                 && recognised
-                && !refused;
+                && !refused
+                && owner::mode_string_supported(description, cap.name);
             Coverage {
                 name: cap.name,
                 direction: cap.direction,

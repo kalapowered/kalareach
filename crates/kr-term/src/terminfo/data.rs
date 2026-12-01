@@ -1245,7 +1245,7 @@ pub(crate) const STRINGS: &[StringCapability] = &[
     },
     StringCapability {
         name: "rmkx",
-        value: "\x1b[?1l\x1b>",
+        value: "\x1b[?1l",
         arguments: &[],
         direction: Direction::Output,
     },
@@ -1369,7 +1369,7 @@ pub(crate) const STRINGS: &[StringCapability] = &[
     },
     StringCapability {
         name: "smkx",
-        value: "\x1b[?1h\x1b=",
+        value: "\x1b[?1h",
         arguments: &[],
         direction: Direction::Output,
     },

@@ -8,7 +8,11 @@
 //!
 //! - an input entry is a key, owned by the client's key encoder. The entry's name says which key
 //!   (the rule is by name, not a list of entries) and the encoder spells it under the ordinary
-//!   encoding with application cursor keys, the mode the database's own `smkx` sets;
+//!   encoding with the cursor key mode that the description's own `smkx` selects, read from the
+//!   string by feeding it to a fresh engine. The encoder has no application keypad spelling for any
+//!   key, so a keypad entry, the centre key's included, is examined only while that string selects no
+//!   keypad (the centre key follows the cursor key mode: `kr_keys::key` spells it with the
+//!   encoding's `application_cursor_keys`);
 //! - a report entry is a reply, owned by the engine. `u8` is the answer to the query `u9` expands
 //!   to, and `u6` is the answer to the query `u7` expands to, at a cursor position the examination
 //!   sets, beside the entry's own pattern filled in for that position, which is the expansion the
@@ -22,6 +26,12 @@
 //!   name's glyph when that character is sent. A pair is supported when the two glyphs are the same
 //!   and are one glyph that is not the character itself.
 //!
+//! The two strings that set and reset the key modes are held to the same reading. `smkx` is
+//! supported when it selects the application cursor keys and no other mode, the keypad's included,
+//! because no entry can name an application keypad form while the encoder spells none. `rmkx` is
+//! supported when, fed after `smkx` to an engine in either state of the keypad, it leaves every mode
+//! as it was: it resets what `smkx` set and nothing an application selected by itself.
+//!
 //! A name that no rule knows is reported as not examined, never as covered.
 
 use kr_keys::{
@@ -29,9 +39,10 @@ use kr_keys::{
     MouseEncoding, MouseEvent,
 };
 
-use super::{Coverage, Direction, StringCapability, expand, strings};
+use super::{Coverage, Direction, StringCapability, expand};
 use crate::engine::{Engine, EngineConfig};
 use crate::lane::LaneGate;
+use crate::modes::ModeKind;
 
 /// What the owner of an input, report or data entry produced, and so which kind the entry is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,8 +67,12 @@ impl Owner {
     }
 }
 
+/// DEC mode 1, which makes the cursor keys send their application forms.
+const CURSOR_KEYS_MODE: u16 = 1;
+/// DEC mode 66, the other spelling of the application keypad that DECKPAM sets.
+const KEYPAD_MODE: u16 = 66;
+
 /// What a description's mode-setting string selects, read from the string itself.
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SelectedModes {
     /// DEC mode 1: the cursor keys send their application forms.
@@ -65,20 +80,83 @@ pub(super) struct SelectedModes {
     /// DECKPAM or DEC mode 66: the keypad sends its application forms.
     pub application_keypad: bool,
     /// Every other mode the string changes, as the engine tracks it.
-    pub others: Vec<(crate::modes::ModeKind, u16)>,
+    pub others: Vec<(ModeKind, u16)>,
 }
 
-/// The modes that `smkx` selects in `description`, or `None` when it holds no `smkx`.
-#[cfg(test)]
-pub(super) fn selected_modes(_description: &[StringCapability]) -> Option<SelectedModes> {
-    None
+/// The modes that `smkx` selects in `description`, read by feeding the string to a fresh engine and
+/// comparing the modes it tracks with a fresh engine's, or `None` when it holds no `smkx`.
+pub(super) fn selected_modes(description: &[StringCapability]) -> Option<SelectedModes> {
+    let smkx = named(description, "smkx")?;
+    let before = engine_after(&[])?;
+    let after = engine_after(&[&expand(smkx.value, smkx.arguments)])?;
+    let was = before.modes().tracked();
+    let others = after
+        .modes()
+        .tracked()
+        .into_iter()
+        .filter(|entry| !was.contains(entry))
+        .map(|(kind, mode, _)| (kind, mode))
+        .filter(|&(kind, mode)| {
+            kind != ModeKind::Dec || (mode != CURSOR_KEYS_MODE && mode != KEYPAD_MODE)
+        })
+        .collect();
+    Some(SelectedModes {
+        application_cursor_keys: after.modes().is_set(ModeKind::Dec, CURSOR_KEYS_MODE),
+        application_keypad: after.modes().keypad_application(),
+        others,
+    })
 }
 
-/// The keyboard encoding a key entry is held to: the ordinary one with application cursor keys,
-/// which is DEC mode 1, the mode the database's own `smkx` sets.
-const KEY_ENCODING: KeyboardEncoding = KeyboardEncoding::Legacy {
-    application_cursor_keys: true,
-};
+/// Whether the mode string `name` of `description` is what the examination of the keys rests on:
+/// `smkx` selects the application cursor keys and nothing else, and `rmkx` resets exactly what
+/// `smkx` set. Any other name is not a mode string, and is not held to anything here.
+pub(super) fn mode_string_supported(description: &[StringCapability], name: &str) -> bool {
+    match name {
+        "smkx" => {
+            selected_modes(description)
+                == Some(SelectedModes {
+                    application_cursor_keys: true,
+                    application_keypad: false,
+                    others: Vec::new(),
+                })
+        }
+        "rmkx" => resets_exactly_what_smkx_set(description),
+        _ => true,
+    }
+}
+
+/// Whether `smkx` followed by `rmkx` leaves every mode as it was, both on a fresh engine and on an
+/// engine whose application has selected the keypad by itself.
+fn resets_exactly_what_smkx_set(description: &[StringCapability]) -> bool {
+    let (Some(smkx), Some(rmkx)) = (named(description, "smkx"), named(description, "rmkx")) else {
+        return false;
+    };
+    let (set, reset) = (
+        expand(smkx.value, smkx.arguments),
+        expand(rmkx.value, rmkx.arguments),
+    );
+    [&b""[..], b"\x1b="].into_iter().all(|setup| {
+        match (engine_after(&[setup]), engine_after(&[setup, &set, &reset])) {
+            (Some(before), Some(after)) => before.modes() == after.modes(),
+            _ => false,
+        }
+    })
+}
+
+/// The entry of `description` called `name`.
+fn named<'a>(description: &'a [StringCapability], name: &str) -> Option<&'a StringCapability> {
+    description.iter().find(|found| found.name == name)
+}
+
+/// A fresh engine that has been fed each of `inputs` in order.
+fn engine_after(inputs: &[&[u8]]) -> Option<Engine> {
+    let mut engine = Engine::new(EngineConfig::default()).ok()?;
+    for input in inputs {
+        engine.feed(input, 0);
+    }
+    engine.quiesce(0);
+    Some(engine)
+}
 
 /// Where the examination puts the cursor for `u6`, counted from one as the reply counts. Both are
 /// above one and differ, so a reply that swaps the two, or counts from zero, differs.
@@ -95,15 +173,17 @@ struct Examination {
     equal: bool,
 }
 
-/// Examines one input, report or data entry against the code that owns its bytes.
+/// Examines one input, report or data entry of `description` against the code that owns its bytes.
 ///
 /// The record carries the owner's bytes or glyphs, and `supported` is true only when the entry
-/// equals them. An entry that no rule knows, or whose owner gave no answer, is not examined.
-pub(super) fn examine(cap: &StringCapability) -> Coverage {
+/// equals them. An entry that no rule knows, or whose owner gave no answer, is not examined. The
+/// strings an entry depends on, the mode-setting string of a key and the queries of a reply, are
+/// read from `description` too.
+pub(super) fn examine_in(description: &[StringCapability], cap: &StringCapability) -> Coverage {
     let examination = match cap.direction {
-        Direction::Input => key(cap),
-        Direction::Report => reply(cap),
-        Direction::Data => table(cap),
+        Direction::Input => key(description, cap),
+        Direction::Report => reply(description, cap),
+        Direction::Data => table(description, cap),
         Direction::Output => None,
     };
     let (expansion, checked, supported, owner) = match examination {
@@ -123,8 +203,8 @@ pub(super) fn examine(cap: &StringCapability) -> Coverage {
 }
 
 /// An input entry against the bytes the client's key encoder sends for the key its name gives.
-fn key(cap: &StringCapability) -> Option<Examination> {
-    let bytes = key_bytes(cap.name)?;
+fn key(description: &[StringCapability], cap: &StringCapability) -> Option<Examination> {
+    let bytes = key_bytes(description, cap.name)?;
     let expansion = expand(cap.value, cap.arguments);
     Some(Examination {
         equal: expansion == bytes,
@@ -133,15 +213,32 @@ fn key(cap: &StringCapability) -> Option<Examination> {
     })
 }
 
-/// The bytes the encoder sends for the entry `name` stands for, or `None` for a name that no rule
-/// knows or a key that the encoder has no spelling for.
-fn key_bytes(name: &str) -> Option<Vec<u8>> {
+/// The bytes the encoder sends for the entry `name` stands for, under the modes that `description`'s
+/// own `smkx` selects, or `None` for a name that no rule knows, a description with no `smkx` and a
+/// key that the encoder has no spelling for.
+fn key_bytes(description: &[StringCapability], name: &str) -> Option<Vec<u8>> {
     match name {
         "kmous" => mouse_prefix(),
         "PS" => paste_marker(true),
         "PE" => paste_marker(false),
-        _ => kr_keys::key(key_event(name)?, KEY_ENCODING).ok(),
+        _ => {
+            let event = key_event(name)?;
+            let modes = selected_modes(description)?;
+            // The encoder spells no keypad key in its application form.
+            if modes.application_keypad && is_keypad_key(name) {
+                return None;
+            }
+            let encoding = KeyboardEncoding::Legacy {
+                application_cursor_keys: modes.application_cursor_keys,
+            };
+            kr_keys::key(event, encoding).ok()
+        }
     }
+}
+
+/// Whether the entry `name` is a key of the keypad, which the application keypad spells differently.
+fn is_keypad_key(name: &str) -> bool {
+    matches!(name, "kb2" | "kent")
 }
 
 /// The key event a key entry's name stands for.
@@ -281,12 +378,13 @@ fn paste_marker(start: bool) -> Option<Vec<u8>> {
 }
 
 /// A report entry against the engine's answer to the query that the entry's own query expands to.
-fn reply(cap: &StringCapability) -> Option<Examination> {
+fn reply(description: &[StringCapability], cap: &StringCapability) -> Option<Examination> {
     match cap.name {
         // The device attributes reply carries no parameter of the cursor.
-        "u8" => report("u9", "", expand(cap.value, cap.arguments)),
+        "u8" => report(description, "u9", "", expand(cap.value, cap.arguments)),
         // The cursor position report, from a cursor position the examination sets.
         "u6" => report(
+            description,
             "u7",
             &format!("\x1b[{CURSOR_ROW};{CURSOR_COLUMN}H"),
             position_pattern(cap.value, [CURSOR_ROW, CURSOR_COLUMN])?,
@@ -297,8 +395,13 @@ fn reply(cap: &StringCapability) -> Option<Examination> {
 
 /// The engine's answer to the capability named `query`, once `setup` has been fed to it, beside the
 /// entry's own bytes `expansion`.
-fn report(query: &str, setup: &str, expansion: Vec<u8>) -> Option<Examination> {
-    let query = strings().iter().find(|found| found.name == query)?;
+fn report(
+    description: &[StringCapability],
+    query: &str,
+    setup: &str,
+    expansion: Vec<u8>,
+) -> Option<Examination> {
+    let query = named(description, query)?;
     let bytes = answer(setup.as_bytes(), &expand(query.value, query.arguments))?;
     Some(Examination {
         equal: expansion == bytes,
@@ -350,11 +453,11 @@ fn answer(setup: &[u8], query: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `acsc` against what the engine draws once `smacs` has designated the line-drawing set.
-fn table(cap: &StringCapability) -> Option<Examination> {
+fn table(description: &[StringCapability], cap: &StringCapability) -> Option<Examination> {
     if cap.name != "acsc" {
         return None;
     }
-    let smacs = strings().iter().find(|found| found.name == "smacs")?;
+    let smacs = named(description, "smacs")?;
     let designation = expand(smacs.value, smacs.arguments);
     let characters: Vec<char> = cap.value.chars().collect();
     let pairs = characters.chunks_exact(2);
@@ -403,8 +506,13 @@ fn drawn(designation: &[u8], sent: char) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Owner, SelectedModes, answer, examine, is_one_drawn_glyph, selected_modes};
+    use super::{Owner, SelectedModes, answer, examine_in, is_one_drawn_glyph, selected_modes};
     use crate::terminfo::{Coverage, Direction, StringCapability, coverage_of, strings};
+
+    /// An entry examined within the pinned description.
+    fn examine(cap: &StringCapability) -> Coverage {
+        examine_in(strings(), cap)
+    }
 
     fn capability(
         name: &'static str,
