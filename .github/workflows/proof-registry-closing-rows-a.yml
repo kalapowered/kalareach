@@ -1,0 +1,98 @@
+# A proof run of the Windows cases of the platform's proxy settings on a hosted Windows runner; it lives on a proof branch only.
+name: proof-registry-closing-rows-a
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: windows
+    runs-on: windows-2025
+    timeout-minutes: 150
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Place libsodium's archives
+        uses: ./.github/actions/libsodium-archive
+
+      - name: What this runner is
+        shell: pwsh
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          $PSVersionTable.PSVersion.ToString()
+          git rev-parse HEAD
+          whoami
+
+      - name: Build the control daemon, the worker and the forwarder the suites run
+        run: cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
+
+      - name: The rows
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path proof-logs | Out-Null
+          $rows = @'
+          [{"id":"buffer-one-byte-short","case":"the_query_is_made_once_into_a_buffer_of_exactly_the_value_limit","edits":[{"f":"crates/kr-controller/src/net/platform_proxy/windows/query.rs","o":"query(&wide, buffer.as_mut_slice())","n":"query(&wide, &mut buffer[..VALUE_LIMIT - 1])"}]},{"id":"second-query-after-more-data","case":"more_data_is_a_value_over_the_limit_and_no_second_query_follows","edits":[{"f":"crates/kr-controller/src/net/platform_proxy/windows/query.rs","o":"query: impl FnOnce(&[u16], &mut [u8]) -> Result<(Type, usize), i32>,","n":"query: impl Fn(&[u16], &mut [u8]) -> Result<(Type, usize), i32>,"},{"f":"crates/kr-controller/src/net/platform_proxy/windows/query.rs","o":"            Failure::Over => Queried::Over,","n":"            Failure::Over => match query(&wide, buffer.as_mut_slice()) {\n                Ok(_) => Queried::Failed,\n                Err(_) => Queried::Over,\n            },"}]},{"id":"count-is-the-whole-buffer","case":"a_short_answer_is_the_bytes_of_its_own_count_and_nothing_beyond","edits":[{"f":"crates/kr-controller/src/net/platform_proxy/windows/query.rs","o":".get(..count)","n":".get(..)"}]},{"id":"type-is-always-bytes","case":"the_type_is_the_one_the_query_returned","edits":[{"f":"crates/kr-controller/src/net/platform_proxy/windows/query.rs","o":".map_or(Queried::Failed, |bytes| Queried::Held(kind, bytes))","n":".map_or(Queried::Failed, |bytes| Queried::Held(Type::Bytes, bytes))"}]},{"id":"more-data-is-failed","case":"more_data_is_a_value_over_the_limit_and_no_second_query_follows","edits":[{"f":"crates/kr-controller/src/net/platform_proxy/windows/query.rs","o":"            Failure::Over => Queried::Over,","n":"            Failure::Over => Queried::Failed,"}]},{"id":"limit-is-one-byte-short","case":"a_value_of_exactly_the_limit_is_held_and_a_count_beyond_the_buffer_is_not","edits":[{"f":"crates/kr-controller/src/net/platform_proxy/windows/query.rs","o":".get(..count)","n":".get(..count.min(VALUE_LIMIT - 1))"}]},{"id":"refused-is-absent","case":"absent_is_told_from_refused_from_over_from_any_other_error","edits":[{"f":"crates/kr-controller/src/net/platform_proxy/windows/query.rs","o":"            Failure::Refused => Queried::Refused,","n":"            Failure::Refused => Queried::Absent,"}]},{"id":"access-denied-is-absent","case":"absent_is_told_from_refused_from_over_from_any_other_error","edits":[{"f":"crates/kr-controller/src/net/platform_proxy/windows/query.rs","o":"        ACCESS_DENIED => Failure::Refused,","n":"        ACCESS_DENIED => Failure::Absent,"}]},{"id":"path-not-found-is-another-error","case":"absent_is_told_from_refused_from_over_from_any_other_error","edits":[{"f":"crates/kr-controller/src/net/platform_proxy/windows/query.rs","o":"        FILE_NOT_FOUND | PATH_NOT_FOUND => Failure::Absent,","n":"        FILE_NOT_FOUND => Failure::Absent,"}]}]
+          '@ | ConvertFrom-Json
+          $survived = @()
+          # The control of each named case: unmutated, it must pass.
+          foreach ($case in ($rows | ForEach-Object { $_.case } | Select-Object -Unique)) {
+            cargo test --locked -p kr-controller --lib $case -- --nocapture 2>&1 | Tee-Object -FilePath "proof-logs/control-$case.log"
+            if (-not (Select-String -Path "proof-logs/control-$case.log" -Pattern ($case + ' \.\.\. ok') -Quiet)) { throw "the control of $case did not pass" }
+            "== control ${case}: passes"
+          }
+          foreach ($row in $rows) {
+            $originals = @{}
+            $applied = $true
+            foreach ($edit in $row.edits) {
+              $file = Join-Path (Get-Location) $edit.f
+              if (-not $originals.ContainsKey($file)) { $originals[$file] = [System.IO.File]::ReadAllText($file) }
+              $text = [System.IO.File]::ReadAllText($file)
+              $found = [regex]::Matches($text, [regex]::Escape($edit.o)).Count
+              if ($found -ne 1) { $applied = $false; "== row $($row.id): the text to edit stands $found times in $($edit.f)"; break }
+              [System.IO.File]::WriteAllText($file, $text.Replace($edit.o, $edit.n))
+            }
+            $log = "proof-logs/row-$($row.id).log"
+            try {
+              if ($applied) {
+                cargo test --locked -p kr-controller --lib $row.case -- --nocapture 2>&1 | Tee-Object -FilePath $log
+                $code = $LASTEXITCODE
+                "== invocation exit $code" | Tee-Object -FilePath $log -Append
+              }
+            } finally {
+              foreach ($file in $originals.Keys) { [System.IO.File]::WriteAllText($file, $originals[$file]) }
+            }
+            git diff --quiet -- crates
+            if ($LASTEXITCODE -ne 0) { throw "the tree was not put back after the row $($row.id)" }
+            if (-not $applied) { $survived += $row.id; "== row $($row.id): the edit did not apply"; continue }
+            if (Select-String -Path $log -Pattern 'could not compile|error\[E' -Quiet) { $survived += $row.id; "== row $($row.id): the program did not build"; continue }
+            # A first look only: the verdict of a row is a classifier's on this row's kept log.
+            if (Select-String -Path $log -Pattern ($row.case + ' \.\.\. FAILED') -Quiet) { "== row $($row.id): first look: $($row.case) failed" }
+            else { $survived += $row.id; "== row $($row.id): first look: $($row.case) did not fail" }
+          }
+          "== rows: $($rows.Count) run, first look: not failed: $($survived -join ', ')"
+          if ($survived.Count -gt 0) { exit 1 }
+
+      - name: Keep the logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: proof-registry-closing-rows-a-logs
+          path: proof-logs
+          if-no-files-found: warn
