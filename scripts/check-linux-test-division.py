@@ -72,21 +72,21 @@ is missing, a leg twice, a third leg (also quoted, in another case, or with a co
 `part` key in quotes with or without an escape, in capitals, spaced or complex), a part in a form
 not read, and a leg's `Test` step with a flag after its packages, with a command that is not the
 matrix one, missing, written twice, or naming no leg. It then writes a workspace of path packages
-into a temporary folder and puts `features` and `targets` through Cargo on it, also with colour asked
-for in the environment: the division that holds; a feature that only the whole workspace unifies
-(named for its job, and for another job); a feature that the host copy or the target copy of a package
-lacks while the other has it (named for each copy); a host copy built for a build dependency or a
-procedural macro; a selected package that has two copies with the same features; a name in two
-versions, named with and without its version; a target that no build gives its feature (with and
-without its entry); a target moved into a job whose build lacks its feature; a target whose feature
-only the host copy of its package has; a target that needs a feature of a dependency, through the
-dependency's own edge (another version, a renamed dependency, a build dependency, a procedural macro);
-a program with a test harness; an example that is no test target. On listings, metadata and a lock
-written out in the script it reads a package with its source (two sources of one name and version
-are two packages), and it puts the seam premises through the workspace (a second package that depends
-on the crate, a package built only as a dependency, a use under a renamed dependency's name, a use of
-another module or by an absolute path). Each fault must be refused and named, and the division that
-holds must pass.
+into a temporary folder and puts `features` and `targets` through Cargo on it, two of the cases with
+colour asked for in the environment: the division that holds; a feature that only the whole
+workspace unifies (named for its job, and for another job); a feature that the host copy or the
+target copy of a package lacks while the other has it (named for each copy); a host copy built for a
+build dependency or a procedural macro; a selected package that has two copies with the same
+features; a name in two versions, named with and without its version; a target that no build gives
+its feature (with and without its entry); a target moved into a job whose build lacks its feature; a
+target whose feature only the host copy of its package has; a target that needs a feature of a
+dependency, through the dependency's own edge (another version, a renamed dependency, a build
+dependency, a procedural macro); a program with a test harness; an example that is no test target.
+On listings, metadata and a lock written out in the script it reads a package with its source (two
+sources of one name and version are two packages), and it puts the seam premises through the
+workspace (a second package that depends on the crate, a package built only as a dependency, through
+a normal or a build edge, a use under a renamed dependency's name, a use of another module or by an
+absolute path). Each fault must be refused and named, and the division that holds must pass.
 """
 
 import argparse
@@ -938,10 +938,11 @@ def seam_faults(lists, metadata, premises=SEAM_PREMISES):
     packages = {entry["id"]: entry for entry in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
     for job, dependency, reader, module in premises:
+        ids = {member for member in metadata["workspace_members"] if packages[member]["name"] == dependency}
         dependents = sorted(
             packages[built]["name"]
             for built, edges in built_edges(metadata, lists[job]).items()
-            if packages[built]["name"] != dependency and any(packages[edge["pkg"]]["name"] == dependency for edge in edges)
+            if built not in ids and any(edge["pkg"] in ids for edge in edges)
         )
         if dependents != [reader]:
             who = ", ".join(dependents) + (" depend" if len(dependents) > 1 else " depends") if dependents else "no package depends"
@@ -949,7 +950,7 @@ def seam_faults(lists, metadata, premises=SEAM_PREMISES):
         for member in metadata["workspace_members"]:
             if packages[member]["name"] != reader:
                 continue
-            names = {normal(edge["name"]) for edge in nodes[member]["deps"] if packages[edge["pkg"]]["name"] == dependency}
+            names = {normal(edge["name"]) for edge in nodes[member]["deps"] if edge["pkg"] in ids}
             for folder, _, files in os.walk(os.path.dirname(packages[member]["manifest_path"])):
                 for name in sorted(files):
                     if name.endswith(".rs"):
