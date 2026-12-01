@@ -3107,7 +3107,11 @@ async fn a_closed_gate_makes_no_ask_and_a_lost_dial_is_told_as_a_release_skew_wi
     let admissions = gated_admissions(&service, &clock, &matrix);
     let (host, relays) = (key(0x11), network(&[MANAGED]));
 
-    admissions.before_dial(&relays, &host, key(0x22)).await;
+    // Three dials, as many as the asks a window allows: had a closed gate counted any of them, the
+    // first dial after it opens would be held back.
+    for _ in 0..3 {
+        admissions.before_dial(&relays, &host, key(0x22)).await;
+    }
 
     assert_eq!(service.asks(), 0, "a closed gate sends the service nothing");
     assert_eq!(
@@ -3279,6 +3283,94 @@ async fn a_standing_admission_is_the_services_own_word_and_is_not_reported_as_a_
             "the closed gate is reported when the answer has ended ({lasts} s)"
         );
     }
+}
+
+/// A service that refuses a request as the managed client's own gate does, before it asks anything:
+/// with the gate closed the answer is the client's refusal, and with it open `inner` answers.
+struct GateChecked {
+    gate: Arc<ReleaseGate>,
+    inner: Arc<Scripted>,
+}
+
+impl PairingAdmissionService for GateChecked {
+    fn admit<'a>(&'a self, request: &'a AdmissionRequest) -> ServiceFuture<'a, AdmissionAnswer> {
+        Box::pin(async move {
+            if let Some(route) = self.gate.closed() {
+                return Err(route.into_client_error());
+            }
+            self.inner.admit(request).await
+        })
+    }
+}
+
+/// KR-REQ-17.46: an admission that has not ended stays the service's word through a skew that is
+/// found between the cache's look and the request's own check: the report says nothing of a skew
+/// until the admission ends, and then says it.
+#[tokio::test]
+async fn an_admission_that_has_not_ended_survives_a_skew_found_between_the_look_and_the_request() {
+    let clock = AdmissionClock::standing();
+    let service = Scripted::new(vec![Ok(AdmissionAnswer::Admitted {
+        expires_in_seconds: 600,
+        byte_ceiling: 1,
+    })]);
+    let matrix = Arc::new(Matrix::new());
+    matrix.opens("4");
+    let gate = matrix.gate();
+    let checked = Arc::new(GateChecked {
+        gate: Arc::clone(&gate),
+        inner: Arc::clone(&service),
+    });
+    // The gate closes at the second look, after the cache has decided to ask and before the request
+    // runs: the task of the request starts in the locked step and runs when the dial waits for it.
+    let looks = Arc::new(AtomicUsize::new(0));
+    let origin = GatewayOrigin::new("https://reach.kala.to").expect("an origin");
+    let admissions = PairingAdmissions::new(checked, &origin)
+        .expect("admissions")
+        .on_clock(clock.clone())
+        .waiting(Duration::from_millis(200))
+        .gated_by(gate)
+        .after_the_locked_step({
+            let (matrix, looks) = (Arc::clone(&matrix), Arc::clone(&looks));
+            move |_| {
+                let (matrix, looks) = (Arc::clone(&matrix), Arc::clone(&looks));
+                Box::pin(async move {
+                    if looks.fetch_add(1, Ordering::SeqCst) == 1 {
+                        matrix.closes("5");
+                    }
+                })
+            }
+        });
+    let (host, relays) = (key(0x11), network(&[MANAGED]));
+
+    // The first dial is admitted for ten minutes and does not connect, so the second asks again
+    // after the cache's twenty seconds of doubt.
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(service.asks(), 1);
+    clock.advance(Duration::from_secs(21));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(
+        service.asks(),
+        1,
+        "the second request was refused by the client's own gate, before the service"
+    );
+
+    assert_eq!(
+        admissions.refusal(&relays, &host),
+        None,
+        "the admission has not ended: it is the service's word, not a skew"
+    );
+    clock.advance(Duration::from_secs(578));
+    assert_eq!(
+        admissions.refusal(&relays, &host),
+        None,
+        "one second before the admission ends"
+    );
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(
+        skew_paths(&admissions.refusal(&relays, &host)),
+        Some(signed_paths()),
+        "the closed gate is reported when the admission has ended"
+    );
 }
 
 /// KR-REQ-17.46: a relay that is not the managed service's is never gated: nothing is asked of the
