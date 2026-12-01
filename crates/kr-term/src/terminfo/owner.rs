@@ -56,6 +56,24 @@ impl Owner {
     }
 }
 
+/// What a description's mode-setting string selects, read from the string itself.
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SelectedModes {
+    /// DEC mode 1: the cursor keys send their application forms.
+    pub application_cursor_keys: bool,
+    /// DECKPAM or DEC mode 66: the keypad sends its application forms.
+    pub application_keypad: bool,
+    /// Every other mode the string changes, as the engine tracks it.
+    pub others: Vec<(crate::modes::ModeKind, u16)>,
+}
+
+/// The modes that `smkx` selects in `description`, or `None` when it holds no `smkx`.
+#[cfg(test)]
+pub(super) fn selected_modes(_description: &[StringCapability]) -> Option<SelectedModes> {
+    None
+}
+
 /// The keyboard encoding a key entry is held to: the ordinary one with application cursor keys,
 /// which is DEC mode 1, the mode the database's own `smkx` sets.
 const KEY_ENCODING: KeyboardEncoding = KeyboardEncoding::Legacy {
@@ -383,8 +401,8 @@ fn drawn(designation: &[u8], sent: char) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Owner, answer, examine, is_one_drawn_glyph};
-    use crate::terminfo::{Direction, StringCapability};
+    use super::{Owner, SelectedModes, answer, examine, is_one_drawn_glyph, selected_modes};
+    use crate::terminfo::{Coverage, Direction, StringCapability, coverage_of, strings};
 
     fn capability(
         name: &'static str,
@@ -397,6 +415,45 @@ mod tests {
             arguments: &[],
             direction,
         }
+    }
+
+    /// The setting and the resetting string of the pinned description, as they stand.
+    const PINNED_SMKX: &str = "\x1b[?1h";
+    const PINNED_RMKX: &str = "\x1b[?1l";
+    /// The setting string that selects the application keypad as well, in its two spellings.
+    const KEYPAD_SMKX: [&str; 2] = ["\x1b[?1h\x1b=", "\x1b[?1h\x1b[?66h"];
+
+    /// A description of the case's own: the pinned entries with `smkx` and `rmkx` given the values
+    /// the case names, and `extra` entries appended.
+    fn planted(
+        smkx: &'static str,
+        rmkx: &'static str,
+        extra: &[StringCapability],
+    ) -> Vec<StringCapability> {
+        let mut description: Vec<StringCapability> = strings()
+            .iter()
+            .map(|cap| match cap.name {
+                "smkx" => StringCapability {
+                    value: smkx,
+                    ..*cap
+                },
+                "rmkx" => StringCapability {
+                    value: rmkx,
+                    ..*cap
+                },
+                _ => *cap,
+            })
+            .collect();
+        description.extend_from_slice(extra);
+        description
+    }
+
+    /// The record of the entry `name`.
+    fn entry<'a>(coverage: &'a [Coverage], name: &str) -> &'a Coverage {
+        coverage
+            .iter()
+            .find(|found| found.name == name)
+            .unwrap_or_else(|| panic!("the description has no entry {name}"))
     }
 
     /// KR-REQ-08.11: a name that no rule knows is reported as not examined, never as covered.
@@ -575,5 +632,150 @@ mod tests {
         assert!(!entry.checked, "nothing was examined");
         assert!(!entry.supported, "kf05 is not kf5");
         assert!(entry.owner.is_none(), "no owner spoke");
+    }
+
+    /// KR-REQ-08.11: a function key name with a sign is not a name the database holds either, so it
+    /// is reported as not examined and is not read as the plain name.
+    #[test]
+    fn a_function_key_name_with_a_sign_is_not_covered() {
+        for name in ["kf+5", "kf-5"] {
+            let found = examine(&capability(name, "\x1b[15~", Direction::Input));
+            assert!(!found.checked, "{name}: nothing was examined");
+            assert!(!found.supported, "{name} is not kf5");
+            assert!(found.owner.is_none(), "{name}: no owner spoke");
+        }
+    }
+
+    /// KR-REQ-08.11: a line-drawing table with no pairs draws nothing, so it is not supported.
+    #[test]
+    fn an_empty_line_drawing_table_is_not_supported() {
+        let found = examine(&capability("acsc", "", Direction::Data));
+        assert!(found.checked, "the table was examined");
+        assert!(!found.supported, "a table of no pairs draws nothing");
+        assert_eq!(found.owner, Some(Owner::Table(Vec::new())));
+    }
+
+    /// KR-REQ-08.11: the pinned description's mode-setting string selects the application cursor
+    /// keys and nothing else, read from the string itself; every entry that depends on that, the
+    /// strings and the keys, is supported.
+    #[test]
+    fn the_pinned_mode_setting_string_selects_only_the_cursor_keys() {
+        assert_eq!(
+            selected_modes(strings()),
+            Some(SelectedModes {
+                application_cursor_keys: true,
+                application_keypad: false,
+                others: Vec::new(),
+            })
+        );
+        let coverage = coverage_of(strings());
+        for name in ["smkx", "rmkx", "kcuu1", "kb2"] {
+            let found = entry(&coverage, name);
+            assert!(found.checked && found.supported, "{name} is supported");
+        }
+    }
+
+    /// KR-REQ-08.11: a mode-setting string that selects the application keypad again, in either of
+    /// its spellings, is not supported while no entry names a keypad application form, and the report
+    /// names the keypad as selected.
+    #[test]
+    fn a_mode_setting_string_that_selects_the_keypad_again_is_not_supported() {
+        for smkx in KEYPAD_SMKX {
+            let description = planted(smkx, PINNED_RMKX, &[]);
+            assert_eq!(
+                selected_modes(&description),
+                Some(SelectedModes {
+                    application_cursor_keys: true,
+                    application_keypad: true,
+                    others: Vec::new(),
+                }),
+                "{smkx:?} selects the cursor keys and the keypad"
+            );
+            let coverage = coverage_of(&description);
+            assert!(
+                !entry(&coverage, "smkx").supported,
+                "{smkx:?} selects a keypad that no entry names a form of"
+            );
+        }
+    }
+
+    /// KR-REQ-08.11: an entry that names the application keypad's Enter while the string selects no
+    /// keypad is not supported, and the record holds the ordinary Return, which is what the keypad
+    /// sends then. The same entry with that spelling is supported.
+    #[test]
+    fn a_keypad_application_entry_is_not_supported_while_the_string_selects_no_keypad() {
+        let wrong = capability("kent", "\x1bOM", Direction::Input);
+        let coverage = coverage_of(&planted(PINNED_SMKX, PINNED_RMKX, &[wrong]));
+        let found = entry(&coverage, "kent");
+        assert!(found.checked, "the entry was examined");
+        assert!(!found.supported, "ESC O M is the application form");
+        assert_eq!(found.owner, Some(Owner::Key(b"\r".to_vec())));
+        let right = capability("kent", "\r", Direction::Input);
+        let coverage = coverage_of(&planted(PINNED_SMKX, PINNED_RMKX, &[right]));
+        let kept = entry(&coverage, "kent");
+        assert!(kept.checked && kept.supported, "the numeric spelling");
+    }
+
+    /// KR-REQ-08.11: while the string selects the application keypad the client's key encoder has no
+    /// spelling for a keypad key, so no keypad entry, the centre key's included, is examined or
+    /// supported, whatever its bytes.
+    #[test]
+    fn no_keypad_entry_is_supported_while_the_string_selects_the_keypad() {
+        let enter = capability("kent", "\x1bOM", Direction::Input);
+        let coverage = coverage_of(&planted(KEYPAD_SMKX[0], PINNED_RMKX, &[enter]));
+        for name in ["kent", "kb2"] {
+            let found = entry(&coverage, name);
+            assert!(!found.checked, "{name}: the encoder has no spelling");
+            assert!(!found.supported, "{name} is not supported");
+            assert!(found.owner.is_none(), "{name}: no owner spoke");
+        }
+    }
+
+    /// KR-REQ-08.11: the resetting string resets exactly what the setting string set. The stock
+    /// string also resets the keypad, which an application may have selected by itself, and a string
+    /// that resets only the keypad leaves the cursor keys set; neither is supported.
+    #[test]
+    fn a_resetting_string_that_does_not_undo_exactly_the_setting_string_is_not_supported() {
+        let cases = [
+            (
+                "\x1b[?1l\x1b>",
+                "it also resets a keypad the application chose",
+            ),
+            ("\x1b>", "it leaves the cursor keys set"),
+        ];
+        for (rmkx, why) in cases {
+            let coverage = coverage_of(&planted(PINNED_SMKX, rmkx, &[]));
+            assert!(!entry(&coverage, "rmkx").supported, "{rmkx:?}: {why}");
+        }
+        let coverage = coverage_of(&planted(PINNED_SMKX, PINNED_RMKX, &[]));
+        assert!(entry(&coverage, "rmkx").supported, "the pinned string");
+    }
+
+    /// KR-REQ-08.11: the examination reads the cursor key mode from the string. A string that selects
+    /// no cursor mode holds the arrows to their ordinary forms, so the application forms the database
+    /// pins are not supported and the record holds the ordinary form; a description with no
+    /// mode-setting string has no mode to examine the keys under.
+    #[test]
+    fn a_key_entry_is_held_to_the_cursor_key_mode_that_the_string_selects() {
+        let coverage = coverage_of(&planted("\x1b[?1l", PINNED_RMKX, &[]));
+        let arrow = entry(&coverage, "kcuu1");
+        assert!(arrow.checked, "the arrow was examined");
+        assert!(!arrow.supported, "ESC O A is the application form");
+        assert_eq!(arrow.owner, Some(Owner::Key(b"\x1b[A".to_vec())));
+        assert!(
+            !entry(&coverage, "smkx").supported,
+            "a string that selects no cursor keys is not the pinned mode"
+        );
+
+        let without: Vec<StringCapability> = strings()
+            .iter()
+            .filter(|cap| cap.name != "smkx")
+            .copied()
+            .collect();
+        assert_eq!(selected_modes(&without), None, "no string, no modes");
+        let coverage = coverage_of(&without);
+        let arrow = entry(&coverage, "kcuu1");
+        assert!(!arrow.checked, "no mode to examine the key under");
+        assert!(!arrow.supported);
     }
 }

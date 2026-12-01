@@ -1230,6 +1230,54 @@ fn the_line_drawing_entry_equals_the_engines_set() {
     );
 }
 
+/// KR-REQ-08.11: the pinned mode-setting string selects the application cursor keys and nothing
+/// else, and the resetting string resets exactly that. The strings are written by hand and the modes
+/// are what a fresh engine records, so the case does not use the examination. The description
+/// selects no keypad, so no entry names a keypad application form, and a keypad that an application
+/// selected by itself is the application's: both strings leave it as it was.
+#[test]
+fn the_mode_strings_select_and_reset_only_the_cursor_keys() {
+    let value = |name: &str| -> &'static str {
+        terminfo::strings()
+            .iter()
+            .find(|cap| cap.name == name)
+            .map(|cap| cap.value)
+            .unwrap_or_else(|| panic!("the database has no {name}"))
+    };
+    assert_eq!(value("smkx"), "\x1b[?1h");
+    assert_eq!(value("rmkx"), "\x1b[?1l");
+    let dec = kr_term::modes::ModeKind::Dec;
+    for (label, setup, keypad) in [
+        ("a fresh terminal", &b""[..], false),
+        ("an application that selected the keypad", b"\x1b=", true),
+    ] {
+        let mut engine = engine();
+        engine.feed(setup, 0);
+        engine.feed(value("smkx").as_bytes(), 0);
+        engine.quiesce(0);
+        assert!(
+            engine.modes().is_set(dec, 1),
+            "{label}: smkx selects the cursor keys"
+        );
+        assert_eq!(
+            engine.modes().keypad_application(),
+            keypad,
+            "{label}: smkx leaves the keypad as it was"
+        );
+        engine.feed(value("rmkx").as_bytes(), 0);
+        engine.quiesce(0);
+        assert!(
+            !engine.modes().is_set(dec, 1),
+            "{label}: rmkx resets the cursor keys"
+        );
+        assert_eq!(
+            engine.modes().keypad_application(),
+            keypad,
+            "{label}: rmkx leaves the keypad as it was"
+        );
+    }
+}
+
 /// The database matches the responder: `u8` states the reply `u9` actually produces.
 #[test]
 fn the_database_agrees_with_the_responder() {

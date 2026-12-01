@@ -303,7 +303,12 @@ pub struct Coverage {
 /// record carries the owner's bytes or glyphs.
 #[must_use]
 pub fn coverage() -> Vec<Coverage> {
-    data::STRINGS
+    coverage_of(data::STRINGS)
+}
+
+/// The examination of every capability of `description`.
+fn coverage_of(description: &[StringCapability]) -> Vec<Coverage> {
+    description
         .iter()
         .map(|cap| {
             if cap.direction != Direction::Output {
