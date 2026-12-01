@@ -7432,6 +7432,21 @@ mod tests {
             .any(|after| text[after..after + ends_at(after)].contains("on conflict"))
     }
 
+    /// The names in the list that the one allowed site walks: the string literals of the array in
+    /// the `for table in [...]` loop that stands in front of the site's statement.
+    fn run_time_site_tables(_production: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// What the scan refuses in the production text of the source at `path`, each as a sentence.
+    fn refused_in(path: &str, production: &str) -> Vec<String> {
+        ["host_events", "question_events"]
+            .into_iter()
+            .filter(|table| changes_a_row_of(production, table))
+            .map(|table| format!("{path} updates, deletes or replaces a row of {table}"))
+            .collect()
+    }
+
     #[test]
     fn stored_evidence_is_built_only_by_from_columns() {
         let sources = this_crates_sources();
@@ -7496,14 +7511,244 @@ mod tests {
             production_of("src/questions/store.rs").contains("INSERT INTO question_events"),
             "the ledger's production text holds the insert of a question transition"
         );
+        // The control for the one site that names its table at run time: its list is read from
+        // the journal's production text, and it names neither of the two tables.
+        let site = run_time_site_tables(&production_of("src/journal.rs"));
+        assert!(
+            !site.is_empty(),
+            "the allowed site's list of tables is read from the journal's production text"
+        );
+        for table in ["host_events", "question_events"] {
+            assert!(
+                !site.iter().any(|name| name == table),
+                "the allowed site's list names {table}: {site:?}"
+            );
+        }
         for (path, text) in &sources {
-            for table in ["host_events", "question_events"] {
+            let refused = refused_in(&path.to_string_lossy(), &production_part(text));
+            assert!(refused.is_empty(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_comment_opener_inside_a_string_hides_no_statement_that_follows_it() {
+        let source = "fn made() { let g = \"/*\"; db.execute(\"DELETE FROM host_events\"); }\n";
+        assert!(
+            !refused_in("src/planted.rs", source).is_empty(),
+            "a statement after a string that holds a comment opener is read"
+        );
+        // The control: a comment that is closed hides what stands inside it and nothing more.
+        let closed = "fn made() { db.execute(\"SELECT 1 /* DELETE FROM host_events */\"); }\n";
+        assert!(
+            refused_in("src/planted.rs", closed).is_empty(),
+            "a statement inside a closed comment is not a statement"
+        );
+        // An opener with no closer after it is plain text, and the statement text goes on.
+        for statement in [
+            "/* DELETE FROM host_events",
+            "SELECT 1; /* UPDATE host_events SET kind = 'x'",
+        ] {
+            assert!(
+                changes_a_row_of(statement, "host_events"),
+                "{statement:?} changes a row"
+            );
+        }
+    }
+
+    #[test]
+    fn a_source_that_holds_a_comment_opener_in_a_string_is_scanned_to_its_end() {
+        let sources = this_crates_sources();
+        let (path, text) = sources
+            .iter()
+            .find(|(path, _)| path.ends_with("src/broker/prepare.rs"))
+            .expect("the broker's source");
+        let path = path.to_string_lossy();
+        let production = production_part(text);
+        let opener = production
+            .find("\"/*\"")
+            .expect("the source holds a comment opener as a string");
+        assert!(
+            !production[opener..].contains("*/"),
+            "and no closer follows it, so a reading that takes the opener for a comment drops the \
+             rest of the file"
+        );
+        assert!(
+            refused_in(&path, &production).is_empty(),
+            "the control: the file as it is holds no refused statement"
+        );
+        let after = opener + "\"/*\"".len();
+        let planted = format!(
+            "{}; db.execute(\"DELETE FROM host_events\"){}",
+            &production[..after],
+            &production[after..]
+        );
+        assert!(
+            !refused_in(&path, &planted).is_empty(),
+            "a statement planted after the string in a copy of the file is seen"
+        );
+    }
+
+    #[test]
+    fn a_verb_that_a_quote_or_a_bracket_follows_still_names_its_table() {
+        for statement in [
+            "UPDATE\"host_events\" SET kind = 'x'",
+            "DELETE FROM\"host_events\" WHERE sequence = 1",
+            "UPDATE[host_events] SET kind = 'x'",
+            "UPDATE`host_events` SET kind = 'x'",
+            "DELETE FROM[host_events] WHERE sequence = 1",
+            "REPLACE INTO\"host_events\" (kind) VALUES ('a')",
+            "INSERT INTO\"host_events\" (kind) VALUES ('a') ON CONFLICT (sequence) DO NOTHING",
+            "UPDATE\\\"host_events\\\" SET kind = 'x'",
+            "UPDATE OR REPLACE\"host_events\" SET kind = 'x'",
+        ] {
+            assert!(
+                changes_a_row_of(statement, "host_events"),
+                "{statement:?} changes a row"
+            );
+        }
+        for statement in [
+            "UPDATE\"host_events_archive\" SET kind = 'x'",
+            "DELETE FROM[question_events] WHERE sequence = 1",
+            "UPDATE\"privacy\" SET host_events_head = 4",
+            "INSERT INTO\"host_events\" (kind) VALUES ('a')",
+        ] {
+            assert!(
+                !changes_a_row_of(statement, "host_events"),
+                "{statement:?} changes no row of host_events"
+            );
+        }
+        assert!(
+            !refused_in(
+                "src/planted.rs",
+                "fn made() { db.execute(\"UPDATE[host_events] SET kind = 'x'\"); }\n"
+            )
+            .is_empty(),
+            "and the scan of a source refuses it"
+        );
+    }
+
+    #[test]
+    fn dropping_a_table_or_a_column_of_the_two_event_tables_is_refused() {
+        for table in ["host_events", "question_events"] {
+            for statement in [
+                format!("DROP TABLE {table}"),
+                format!("drop table if exists {table}"),
+                format!("DROP TABLE main.{table}"),
+                format!("DROP TABLE \"{table}\""),
+                format!("DROP TABLE[{table}]"),
+                format!("ALTER TABLE {table} DROP COLUMN produced_boot_ms"),
+                format!("ALTER TABLE {table} DROP produced_boot_ms"),
+                format!("alter table main.\"{table}\" drop column produced_boot_ms"),
+                format!("SELECT 1; ALTER TABLE {table} DROP COLUMN produced_boot_ms"),
+            ] {
                 assert!(
-                    !changes_a_row_of(&production_part(text), table),
-                    "{} updates, deletes or replaces a row of {table}",
-                    path.display()
+                    changes_a_row_of(&statement, table),
+                    "{statement:?} drops what the table holds"
                 );
             }
+            for statement in [
+                format!("DROP TABLE {table}_archive"),
+                "DROP TABLE privacy".to_owned(),
+                "ALTER TABLE privacy DROP COLUMN host_events_head".to_owned(),
+                format!("ALTER TABLE {table} ADD COLUMN produced_boot_ms INTEGER"),
+                format!("ALTER TABLE {table} ADD produced_boot_ms INTEGER"),
+                format!("DROP INDEX {table}_by_kind"),
+            ] {
+                assert!(
+                    !changes_a_row_of(&statement, table),
+                    "{statement:?} drops nothing of {table}"
+                );
+            }
+        }
+        assert!(
+            !refused_in(
+                "src/planted.rs",
+                "fn made() { db.execute_batch(\"DROP TABLE host_events;\"); }\n"
+            )
+            .is_empty(),
+            "and the scan of a source refuses it"
+        );
+    }
+
+    #[test]
+    fn a_changing_statement_that_names_its_table_at_run_time_is_refused_except_at_its_one_site() {
+        let planted =
+            |statement: &str| format!("fn run() {{ db.execute(&format!(\"{statement}\")); }}\n");
+        for statement in [
+            "DELETE FROM {table} WHERE sequence = 1",
+            "UPDATE {} SET kind = 'x'",
+            "UPDATE {TABLE} SET kind = 'x'",
+            "UPDATE OR REPLACE {table} SET kind = 'x'",
+            "DELETE FROM main.{table}",
+            "DELETE FROM [{table}] WHERE sequence = 1",
+            "REPLACE INTO {table} (kind) VALUES (?1)",
+            "INSERT INTO {table} (kind) VALUES (?1) ON CONFLICT (sequence) DO NOTHING",
+            "DROP TABLE {table}",
+            "DROP TABLE IF EXISTS {table}",
+            "ALTER TABLE {table} DROP COLUMN kind",
+            "ALTER TABLE {table} {action}",
+        ] {
+            assert!(
+                !refused_in("src/planted.rs", &planted(statement)).is_empty(),
+                "{statement:?} names its table at run time"
+            );
+        }
+        // A name that stands outside the literal is built at run time too.
+        for source in [
+            "fn run() { db.execute(&(\"DELETE FROM \".to_owned() + table)); }\n",
+            "const STATEMENT: &str = concat!(\"DELETE FROM \", \"host_events\");\n",
+        ] {
+            assert!(
+                !refused_in("src/planted.rs", source).is_empty(),
+                "{source:?} builds the name of its table"
+            );
+        }
+        // The controls: a statement that changes no row, or that has no table to name, passes.
+        for statement in [
+            "ALTER TABLE {table} ADD COLUMN {column} {kind};",
+            "SELECT kind FROM {table} WHERE sequence = 1",
+            "INSERT INTO {table} (kind) VALUES (?1)",
+            "a failure to update the journal",
+        ] {
+            assert!(
+                refused_in("src/planted.rs", &planted(statement)).is_empty(),
+                "{statement:?} is no changing statement with a table built at run time"
+            );
+        }
+
+        // The one site: a loop over a list of tables whose statement is the text below.
+        let site = |list: &str| {
+            format!(
+                "fn prune() {{\n    for table in [{list}] {{\n        transaction.execute(\n            \
+                 &format!(\"DELETE FROM {{table}} WHERE (actor_id, action_id) IN ({{SELECT}})\"),\n            \
+                 params![],\n        );\n    }}\n}}\n"
+            )
+        };
+        let others = "\"results\", \"receipt_events\", \"observations\"";
+        assert_eq!(
+            run_time_site_tables(&site(others)),
+            ["results", "receipt_events", "observations"],
+            "the helper reads the list in front of the statement"
+        );
+        assert!(
+            refused_in("src/journal.rs", &site(others)).is_empty(),
+            "the control: the site as it stands, with a list of other tables, is allowed"
+        );
+        for refused in [
+            refused_in("src/other.rs", &site(others)),
+            refused_in("src/journal.rs", &site("\"results\", \"host_events\"")),
+            refused_in("src/journal.rs", &site("\"question_events\"")),
+            refused_in("src/journal.rs", &site("")),
+            refused_in(
+                "src/journal.rs",
+                &planted("DELETE FROM {table} WHERE (actor_id, action_id) IN ({SELECT})"),
+            ),
+            refused_in(
+                "src/journal.rs",
+                &site(others).replace("IN ({SELECT})", "IN ({OTHER})"),
+            ),
+        ] {
+            assert!(!refused.is_empty(), "the site is allowed only as it stands");
         }
     }
 
@@ -7567,14 +7812,15 @@ mod tests {
         let source = "fn made() {}\n#[cfg(test)]\nmod tests {\n    const STATEMENT: &str = \
                       \"UPDATE host_events SET kind = 'x'\";\n}\n";
         assert!(
-            !changes_a_row_of(&production_part(source), "host_events"),
+            refused_in("src/planted.rs", &production_part(source)).is_empty(),
             "a statement in a test module is not production"
         );
         assert!(
-            changes_a_row_of(
-                &production_part("fn made() { run(\"DELETE FROM host_events\"); }\n"),
-                "host_events"
-            ),
+            !refused_in(
+                "src/planted.rs",
+                &production_part("fn made() { run(\"DELETE FROM host_events\"); }\n")
+            )
+            .is_empty(),
             "a statement before the first test module is"
         );
     }
@@ -7994,7 +8240,7 @@ mod tests {
             statement("DELETE FROM")
         );
         assert!(
-            changes_a_row_of(&production_part(&middle), "host_events"),
+            !refused_in("src/planted.rs", &production_part(&middle)).is_empty(),
             "a statement after a test module in the middle of a file is production"
         );
         assert!(
@@ -8025,7 +8271,7 @@ mod tests {
         // A test module that lives in a file of its own is declared, and its text is not here.
         let declared = format!("#[cfg(test)]\nmod tests;\n{}", statement("DELETE FROM"));
         assert!(
-            changes_a_row_of(&production_part(&declared), "host_events"),
+            !refused_in("src/planted.rs", &production_part(&declared)).is_empty(),
             "a statement after the declaration of an out-of-line test module is production"
         );
     }
