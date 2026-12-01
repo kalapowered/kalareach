@@ -37,9 +37,9 @@ const SAME_WITHIN = 0.5
  * before the stall and in another after it, which cannot be told from a control that keeps moving,
  * and a stop that is still cut at its first reading after the stall. After the time has passed a
  * stop ends within `CLEAN_READINGS` more readings, unless the page does not answer a read or draw a
- * frame (`readWithin`, `frameWithin`). The late scroll came within 15 ms of the key and the slowest round trip of
- * the hosted walk took 25 ms: 250 ms is about sixteen times the lateness, for a loaded runner, and a
- * page that never answers costs a quarter of a second a stop.
+ * frame (`readWithin`, `frameWithin`). The late scroll came within 15 ms of the key and the slowest
+ * round trip of the hosted walk took 25 ms: 250 ms is about sixteen times the lateness, for a loaded
+ * runner, and a control that never reaches its room costs a quarter of a second a stop.
  */
 export const ANSWER_WITHIN_MS = 250
 
@@ -133,22 +133,33 @@ function standing(figures: Figures): string {
     .join(', ')
 }
 
+/** What a call into the page says of itself where it fails: where the answer was lost, and where it was refused. */
+interface CallWords {
+  /** The error where the call does not answer in time, whether the page draws no frame or its thread is held. */
+  lost: string
+  /** The start of the error where the call fails at once (the page threw, or was closed); the call's own words follow. */
+  failed: string
+}
+
 /**
- * Waits for a call into the page for at most `within` ms. A call that does not answer in that time is
- * an error in `words`, whether the page draws no frame or its thread is held, so that a page that has
- * stopped ends the run in words that name the stop and not in the test's own time limit.
+ * Waits for a call into the page for at most `within` ms. A call that does not answer in that time,
+ * or fails, is an error in `words`, so that a page that has stopped, or a read that is refused, ends
+ * the run in words that name the stop and not in the test's own time limit or a bare message.
  */
-async function answeredWithin<T>(call: Promise<T>, within: number, words: string): Promise<T> {
+async function answeredWithin<T>(call: Promise<T>, within: number, words: CallWords): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const lost = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error(words))
+      reject(new Error(words.lost))
     }, within)
   })
+  const named = call.catch((error: unknown) => {
+    throw new Error(`${words.failed}: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+  })
   // An answer that comes after the wait was given up is of no one: its failure is not reported twice.
-  call.catch(() => undefined)
+  named.catch(() => undefined)
   try {
-    return await Promise.race([call, lost])
+    return await Promise.race([named, lost])
   } finally {
     clearTimeout(timer)
   }
@@ -179,10 +190,10 @@ function frameOf(page: Page): Promise<void> {
  * What the bounds guarantee: a stop that has not settled is ended at the first reading taken at or
  * after `ANSWER_WITHIN_MS` that is not clean or is still moving, or at the third clean reading in a
  * row, which comes at most `CLEAN_READINGS` readings later, a frame apart. Each read of the page is
- * given `readWithin` and each frame `frameWithin`; one that does not come ends the run with an error
- * that names the site, the reading and the control last read, never in the test's own time limit
- * unless less than that bound of the limit is left. What no bound gives: a control that leaves its
- * place after the readings, or moves less than half a pixel a frame, is not seen.
+ * given `readWithin` and each frame `frameWithin`; one that does not come, or fails, ends the run with
+ * an error that names the site, the reading and the control last read, never in the test's own time
+ * limit unless less than that bound of the limit is left. What no bound gives: a control that leaves
+ * its place after the readings, or moves less than half a pixel a frame, is not seen.
  */
 export async function settle<T>(page: Page, how: Settling<T>): Promise<Settled<T> | null> {
   const {
@@ -201,11 +212,10 @@ export async function settle<T>(page: Page, how: Settling<T>): Promise<Settled<T
   let readings = 0
   for (;;) {
     const lastRead = before === null ? 'before its first reading' : `after its reading ${String(readings)}, ${before.label}`
-    const reading = await answeredWithin(
-      read(),
-      readWithin,
-      `${site}: the page gave no answer to a read in ${String(readWithin)} ms, ${lastRead}, while its focus was being read: its thread is held, or it has stopped answering`
-    )
+    const reading = await answeredWithin(read(), readWithin, {
+      lost: `${site}: the page gave no answer to a read in ${String(readWithin)} ms, ${lastRead}, while its focus was being read: its thread is held, or it has stopped answering`,
+      failed: `${site}: a read of the page failed ${lastRead}`
+    })
     if (reading === null) return null
     const findings = findingsOf(reading)
     if (findings === null) return { reading, found: [], readings: 1, late: null }
@@ -236,10 +246,9 @@ export async function settle<T>(page: Page, how: Settling<T>): Promise<Settled<T
       return { reading, found, readings, late: null }
     }
     before = now
-    await answeredWithin(
-      frameOf(page),
-      frameWithin,
-      `${site}: the page drew no frame in ${String(frameWithin)} ms after its reading ${String(readings)}, ${now.label}, while its focus was being read: it has stopped drawing, or its thread is held`
-    )
+    await answeredWithin(frameOf(page), frameWithin, {
+      lost: `${site}: the page drew no frame in ${String(frameWithin)} ms after its reading ${String(readings)}, ${now.label}, while its focus was being read: it has stopped drawing, or its thread is held`,
+      failed: `${site}: a frame of the page failed after its reading ${String(readings)}, ${now.label}`
+    })
   }
 }
