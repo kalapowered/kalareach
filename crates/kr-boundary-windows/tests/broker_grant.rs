@@ -4,7 +4,7 @@
 //! restored afterwards, on NTFS. Each case makes its own tree in a folder of its own on the guest's
 //! disk and grants that tree and no other: what the group gets on each object, what the journal says
 //! before each change, what the grant leaves as it was, and what it refuses. A half that the guest
-//! cannot show prints `NOT SHOWN` with its cause and does not pass for a pass.
+//! cannot show fails its case, with the cause in the message.
 
 #![cfg(all(windows, feature = "testing"))]
 #![allow(unsafe_code)]
@@ -17,7 +17,7 @@ use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -639,12 +639,13 @@ fn broker_grant_child_that_stops_at_a_row_for_the_crash_cases() {
 
 fn nothing(_: &TreeHold, _: &Row) {}
 
-fn skipped() -> bool {
-    if runs_as_the_system() {
-        return false;
-    }
-    eprintln!("skipped: the case needs the system's token");
-    true
+/// A case that is not run as the system cannot show what it claims, so it fails: it never passes
+/// by doing nothing.
+fn require_system() {
+    assert!(
+        runs_as_the_system(),
+        "the case needs the system's token, and this process runs as another"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -694,9 +695,7 @@ fn delete_as(token: &Handle, path: &Path) -> Option<i32> {
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_writes_one_entry_on_every_object_and_the_changed_objects_are_the_rows() {
-    if skipped() {
-        return;
-    }
+    require_system();
     prepare();
     let person = Person::new("krhap");
     let scratch = Scratch::on_drive();
@@ -826,9 +825,7 @@ fn problems_for(below: &str, what: &str) -> String {
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_gives_the_config_none_of_the_seven_write_rights() {
-    if skipped() {
-        return;
-    }
+    require_system();
     prepare();
     let person = Person::new("krhap");
     let boundary = Boundary::new("krgb");
@@ -865,15 +862,11 @@ fn broker_grant_gives_the_config_none_of_the_seven_write_rights() {
     // The platform's own access check, as a token that holds the group and nothing else of the
     // tree: each of the seven rights alone is refused (and by the access check, not by a sharing
     // rule, which the end of the hold has lifted), and a read is not.
-    match open_as(&boundary.primary, &config, READ) {
-        None => {}
-        Some(code) => {
-            println!(
-                "not exercised: the token that holds the group cannot read the config, error {code}"
-            );
-            return;
-        }
-    }
+    assert_eq!(
+        open_as(&boundary.primary, &config, READ),
+        None,
+        "the control failed: the token that holds the group cannot read the config"
+    );
     for right in WRITE_RIGHTS {
         assert_eq!(
             open_as(&boundary.primary, &config, right),
@@ -886,9 +879,7 @@ fn broker_grant_gives_the_config_none_of_the_seven_write_rights() {
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_leaves_the_hold_standing_and_writes_each_object_through_the_handle_it_checked() {
-    if skipped() {
-        return;
-    }
+    require_system();
     prepare();
     let person = Person::new("krhap");
     let scratch = Scratch::on_drive();
@@ -983,9 +974,7 @@ fn broker_grant_leaves_the_hold_standing_and_writes_each_object_through_the_hand
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_gives_no_right_to_write_add_or_delete_in_a_state_or_in_the_hooks_and_information_folders()
  {
-    if skipped() {
-        return;
-    }
+    require_system();
     prepare();
     let person = Person::new("krhap");
     let boundary = Boundary::new("krgb");
@@ -1035,12 +1024,11 @@ fn broker_grant_gives_no_right_to_write_add_or_delete_in_a_state_or_in_the_hooks
     // The platform's access check for a token that holds the group and nothing else of the tree.
     // First the control: the ordinary folder takes a new file from the group.
     let control = project.root.join("src").join("by-the-group.txt");
-    if let Some(code) = create_as(&boundary.primary, &control) {
-        println!(
-            "not exercised: the token that holds the group cannot make a file in an ordinary folder, error {code}"
-        );
-        return;
-    }
+    assert_eq!(
+        create_as(&boundary.primary, &control),
+        None,
+        "the control failed: the token that holds the group cannot make a file in an ordinary folder"
+    );
     assert!(
         open_as(&boundary.primary, &project.root.join("work.txt"), 0x0002).is_none(),
         "the group writes an ordinary file"
@@ -1162,22 +1150,14 @@ impl Lock {
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_returns_while_a_holder_has_not_answered_the_break_of_its_lock() {
-    if skipped() {
-        return;
-    }
+    require_system();
     prepare();
     let person = Person::new("krhap");
     let scratch = Scratch::on_drive();
     let project = make_tree(&scratch, "lock", &person);
     let group = group();
     let held = project.root.join("src").join("main.rs");
-    let lock = match Lock::on(&held) {
-        Ok(lock) => lock,
-        Err(why) => {
-            println!("not exercised: {why}");
-            return;
-        }
-    };
+    let lock = Lock::on(&held).expect("the holder takes its lock on the object");
     let mut started = Started::new(&person, &scratch, &project, &group, 5);
     // The case sets `let_go` just before it lets the holder go. The grant's own thread reads it at the
     // moment `grant` returns and keeps what it read, so the case asserts what the grant did and not
@@ -1185,15 +1165,25 @@ fn broker_grant_returns_while_a_holder_has_not_answered_the_break_of_its_lock() 
     let let_go = Arc::new(AtomicBool::new(false));
     let returned_first = Arc::new(AtomicBool::new(false));
     let ended = Arc::new(AtomicBool::new(false));
+    // The grant's own thread also keeps how long it took to return, in milliseconds, so that a case
+    // whose observer woke late cannot take a grant that waited out the platform's own limit on the
+    // break for one that returned at once.
+    let returned_after = Arc::new(AtomicU64::new(u64::MAX));
+    let begun = Instant::now();
     let granting = {
-        let (let_go, returned_first, ended) = (
+        let (let_go, returned_first, ended, returned_after) = (
             Arc::clone(&let_go),
             Arc::clone(&returned_first),
             Arc::clone(&ended),
+            Arc::clone(&returned_after),
         );
         thread::spawn(move || {
             let outcome = started.grant(&group, &mut nothing);
             returned_first.store(!let_go.load(Ordering::SeqCst), Ordering::SeqCst);
+            returned_after.store(
+                u64::try_from(begun.elapsed().as_millis()).unwrap_or(u64::MAX),
+                Ordering::SeqCst,
+            );
             ended.store(true, Ordering::SeqCst);
             (
                 started,
@@ -1226,28 +1216,29 @@ fn broker_grant_returns_while_a_holder_has_not_answered_the_break_of_its_lock() 
         returned_first.load(Ordering::SeqCst),
         "the grant returned only after the holder let go of its lock: it waited for the holder to answer the break"
     );
+    let returned_after = Duration::from_millis(returned_after.load(Ordering::SeqCst));
+    assert!(
+        returned_after < STOP_WAIT,
+        "the grant returned after {returned_after:?}: it waited for the platform's own limit on the break, not for the holder"
+    );
     assert!(
         granted.is_ok(),
         "the grant returns while the lock is held: {granted:?}"
     );
     let count = granted.unwrap();
     assert!(count > 1, "the grant covered the tree: {count}");
-    if asked {
-        println!("the break was asked of the holder; the request's status is {status:#x}");
-    } else {
-        println!(
-            "NOT SHOWN: the guest did not ask the holder to break its lock for the grant's open"
-        );
-    }
+    assert!(
+        asked,
+        "the guest did not ask the holder to break its lock for the grant's open"
+    );
+    println!("the break was asked of the holder; the request's status is {status:#x}");
 }
 
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_list_and_writes_nothing_after_it()
  {
-    if skipped() {
-        return;
-    }
+    require_system();
     prepare();
     let person = Person::new("krhap");
     let scratch = Scratch::on_drive();
@@ -1377,9 +1368,7 @@ fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_lis
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_keeps_each_list_as_inherited_or_protected_as_it_was() {
-    if skipped() {
-        return;
-    }
+    require_system();
     prepare();
     let person = Person::new("krhap");
     let scratch = Scratch::on_drive();
@@ -1433,19 +1422,18 @@ fn broker_grant_keeps_each_list_as_inherited_or_protected_as_it_was() {
         "the file written without the mark is protected: {:#06x}",
         unmarked.control
     );
-    if unmarked.control & AUTO_INHERITED != 0 {
-        println!(
-            "NOT SHOWN: the guest marked a list written without the request as maintained by inheritance"
-        );
-    }
-    if !before
-        .values()
-        .any(|seen| seen.control & AUTO_INHERITED != 0)
-    {
-        println!(
-            "NOT SHOWN: no object of the tree carried the flag of a list maintained by inheritance"
-        );
-    }
+    assert_eq!(
+        unmarked.control & AUTO_INHERITED,
+        0,
+        "the guest marked a list written without the request as maintained by inheritance: {:#06x}",
+        unmarked.control
+    );
+    assert!(
+        before
+            .values()
+            .any(|seen| seen.control & AUTO_INHERITED != 0),
+        "no object of the tree carried the flag of a list maintained by inheritance"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1474,9 +1462,7 @@ fn order_of(root: &Path) -> Vec<String> {
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_stopped_after_the_roots_row_and_write_leaves_every_existing_child_byte_equal() {
-    if skipped() {
-        return;
-    }
+    require_system();
     prepare();
     let person = Person::new("krhap");
     let scratch = Scratch::on_drive();
@@ -1569,9 +1555,7 @@ fn broker_grant_stopped_after_the_roots_row_and_write_leaves_every_existing_chil
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_stopped_halfway_leaves_a_protected_file_in_the_unvisited_half_byte_equal() {
-    if skipped() {
-        return;
-    }
+    require_system();
     prepare();
     let person = Person::new("krhap");
     let scratch = Scratch::on_drive();
@@ -1699,9 +1683,7 @@ fn broker_grant_stopped_halfway_leaves_a_protected_file_in_the_unvisited_half_by
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_holds_an_object_against_a_rename_out_between_its_row_and_its_write() {
-    if skipped() {
-        return;
-    }
+    require_system();
     prepare();
     let person = Person::new("krhap");
     let scratch = Scratch::on_drive();
@@ -1803,9 +1785,7 @@ fn broker_grant_holds_an_object_against_a_rename_out_between_its_row_and_its_wri
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_refuses_a_second_name_made_between_an_objects_row_and_its_write() {
-    if skipped() {
-        return;
-    }
+    require_system();
     prepare();
     let person = Person::new("krhap");
     let scratch = Scratch::on_drive();
