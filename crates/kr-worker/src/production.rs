@@ -137,12 +137,23 @@ mod tests {
 
     #[test]
     fn a_reading_that_no_integer_column_holds_is_stored_as_no_evidence() {
-        let clock = Apart::new(u64::MAX, 0);
-        let stamp = OrderClock::new(clock as Arc<dyn SharedClock>, BootEpoch::new(7)).stamp();
-        assert!(
-            stamp.columns().1 < 0,
-            "a reading above the signed range is stored where a reader refuses it, and never as a \
-             later reading than the one taken"
-        );
+        let largest = u64::try_from(i64::MAX).expect("the largest integer is not negative");
+        for (reading, stored) in [
+            (0, 0),
+            (largest - 1, i64::MAX - 1),
+            (largest, i64::MAX),
+            (largest + 1, -1),
+            (u64::MAX - 1, -1),
+            (u64::MAX, -1),
+        ] {
+            let clock = Apart::new(reading, 0);
+            let stamp = OrderClock::new(clock as Arc<dyn SharedClock>, BootEpoch::new(7)).stamp();
+            assert_eq!(
+                stamp.columns().1,
+                stored,
+                "a reading of {reading} is stored as {stored}: one above the signed range is \
+                 stored where a reader refuses it, and never as a later reading than the one taken"
+            );
+        }
     }
 }

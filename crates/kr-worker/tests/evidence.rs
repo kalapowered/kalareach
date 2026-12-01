@@ -19,12 +19,15 @@ use kr_protocol::envelope::ActionTarget;
 use kr_protocol::hello::PROTOCOL_VERSION;
 use kr_protocol::identity::{DesktopBinding, WorkerProfile};
 use kr_protocol::ids::{
-    ActionId, BuildId, ConnectionId, ControllerGeneration, EnvironmentId, SessionEpoch, SessionId,
+    ActionId, ActorId, BuildId, ConnectionId, ControllerGeneration, EnvironmentId, SessionEpoch,
+    SessionId,
 };
 use kr_protocol::local::LocalClientKind;
 use kr_protocol::method::Method;
-use kr_protocol::question::{QuestionCancelParams, QuestionCreateParams, QuestionKind};
-use kr_protocol::scalars::{Nullable, TimestampMs, Uuid};
+use kr_protocol::question::{
+    QuestionAnswer, QuestionAnswerParams, QuestionCancelParams, QuestionCreateParams, QuestionKind,
+};
+use kr_protocol::scalars::{DurationMs, Nullable, TimestampMs, Uuid};
 use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
 use kr_worker::journal::Journal;
 use kr_worker::questions::{Now, Questions, VerifiedSource};
@@ -82,6 +85,22 @@ fn held(journal: &Journal, sequence: u64) -> Option<(u64, u64)> {
         .map(|evidence| (evidence.boot_epoch(), evidence.boot_ms()))
 }
 
+/// Whether the two evidence cells of one question transition are SQL NULL, read from the file
+/// through a connection that writes nothing.
+fn null_cells(path: &Path, sequence: u64) -> (bool, bool) {
+    let connection =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("the journal's file opens");
+    connection
+        .query_row(
+            "SELECT produced_boot_epoch IS NULL, produced_boot_ms IS NULL
+             FROM question_events WHERE sequence = ?1",
+            [i64::try_from(sequence).expect("a sequence that fits")],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .expect("the row is in the feed")
+}
+
 // Case 7: one function makes a stamp, and the question's site calls it once.
 
 /// The part of a source file that ships: what stands before its first test module.
@@ -119,6 +138,13 @@ fn stamp_literals(text: &str) -> usize {
 /// How many times the shipped part of `text` takes a stamp.
 fn stamp_calls(text: &str) -> usize {
     production_part(text).matches(".stamp()").count()
+}
+
+/// How many ways besides `OrderClock::stamp` the shipped part of `text` has to make a stamp from
+/// nothing: a struct literal through `Self` in an implementation of the stamp, and a derive of
+/// `Default` on it.
+fn second_constructors(_text: &str) -> usize {
+    0
 }
 
 fn sources_under(directory: &Path, found: &mut Vec<(PathBuf, String)>) {
@@ -159,11 +185,44 @@ fn a_stamp_is_built_only_in_its_own_module_and_the_question_site_takes_one() {
         "a literal in a test module does not"
     );
     assert_eq!(stamp_calls(planted), 0, "nor does a call in one");
+    // Shipped items may stand after a test module, and the scan reads them.
+    let planted = "fn made() {}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        c.stamp();\n    }\n}\n\
+                   fn shipped() { c.stamp(); }\n#[cfg(test)]\nmod more;\nfn last() { c.stamp(); }\n";
+    assert_eq!(
+        stamp_calls(planted),
+        2,
+        "a call in a shipped item after a test module counts, whatever stands before it"
+    );
+    // A second way to make a stamp from nothing is refused.
+    for planted in [
+        "impl OrderStamp {\n    fn made() -> Self {\n        Self { boot_ms: 0 }\n    }\n}\n",
+        "#[derive(Clone, Default)]\npub struct OrderStamp {\n    boot_ms: u64,\n}\n",
+    ] {
+        assert_eq!(
+            second_constructors(planted),
+            1,
+            "{planted:?} makes a stamp from nothing"
+        );
+    }
+    assert_eq!(
+        second_constructors(
+            "impl OrderClock {\n    fn new() -> Self {\n        Self { a }\n    }\n}\n\
+             #[derive(Clone, Copy)]\npub struct OrderStamp {\n    boot_ms: u64,\n}\n\
+             impl OrderStamp {\n    fn columns(&self) -> u64 {\n        self.boot_ms\n    }\n}\n"
+        ),
+        0,
+        "a literal through `Self` in the clock's implementation is not one"
+    );
 
     let mut callers = Vec::new();
     for (path, text) in &sources {
         let own_module = path.ends_with("src/production.rs");
         if own_module {
+            assert_eq!(
+                second_constructors(text),
+                0,
+                "the stamp's module makes a stamp from nothing besides `stamp`"
+            );
             assert_eq!(
                 stamp_literals(text),
                 1,
@@ -263,6 +322,56 @@ fn a_created_question_keeps_its_stamp_through_a_replay_and_a_closed_read() {
         None,
         "the row of another kind of the same question holds no stamp"
     );
+
+    // An answered question and an expired one: their creation rows hold their stamps, and the
+    // rows of their resolutions hold SQL NULL in both cells, read from the file itself, since the
+    // reader's `None` also means cells that are malformed or half filled.
+    let (answered, _) = questions
+        .create(&source(), &ask("answer-me"), now(3_000), order_stamp(8_000))
+        .expect("the agent asks again");
+    questions
+        .answer(
+            &ActorId::new("local:501").expect("a principal"),
+            None,
+            &QuestionAnswerParams {
+                session_id: session(),
+                question_id: answered.question.question_id,
+                expected_revision: answered.question.revision,
+                answer: QuestionAnswer::Decision { decided: true },
+            },
+            now(4_000),
+        )
+        .expect("the person answers");
+    let mut short = ask("let-me-expire");
+    short.requested_expiry_ms = Nullable::some(DurationMs::new(60_000));
+    questions
+        .create(&source(), &short, now(5_000), order_stamp(8_500))
+        .expect("the agent asks a third time");
+    let swept = questions.sweep(now(5_000 + 60_001)).expect("sweeps");
+    assert_eq!(
+        swept.len(),
+        1,
+        "the question that was asked to expire expires"
+    );
+    for (sequence, stamped) in [
+        (1, Some(7_000)),
+        (2, None),
+        (3, Some(8_000)),
+        (4, None),
+        (5, Some(8_500)),
+        (6, None),
+    ] {
+        assert_eq!(
+            null_cells(&path, sequence),
+            (stamped.is_none(), stamped.is_none()),
+            "the row at sequence {sequence} holds both cells or neither"
+        );
+        assert_eq!(
+            held(&journal, sequence),
+            stamped.map(|reading| (ORDER_STAMP_BOOT_EPOCH, reading)),
+            "and the row at sequence {sequence} reads as its stamp, or as none"
+        );
+    }
 
     drop(questions);
     drop(journal);
@@ -436,29 +545,37 @@ fn ask_a_question_from_inside_the_session() {
                         Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
                     }
                 };
-                worker
-                    .mutate(
-                        Method::QuestionCreate,
-                        ActionId::new(kr_ipc::new_uuid()),
-                        ActionTarget {
-                            environment_id,
-                            session_id: Nullable::some(session_id),
-                            session_epoch: Nullable::some(SessionEpoch::V1),
-                            application_instance_id: Nullable::null(),
-                            agent_binding_revision: Nullable::null(),
-                        },
-                        &ask_in(session_id),
-                    )
-                    .await
-                    .map_or_else(
-                        |error| format!("failed: {error:?}"),
-                        |answer| {
-                            answer.map_or_else(
-                                |error| format!("refused: {error:?}"),
-                                |_| "created".to_owned(),
+                // The question, and then the same question again: an exact retry, which the ledger
+                // answers with the question it holds and writes no row for.
+                let mut outcomes = Vec::new();
+                for _ in 0..2 {
+                    outcomes.push(
+                        worker
+                            .mutate(
+                                Method::QuestionCreate,
+                                ActionId::new(kr_ipc::new_uuid()),
+                                ActionTarget {
+                                    environment_id,
+                                    session_id: Nullable::some(session_id),
+                                    session_epoch: Nullable::some(SessionEpoch::V1),
+                                    application_instance_id: Nullable::null(),
+                                    agent_binding_revision: Nullable::null(),
+                                },
+                                &ask_in(session_id),
                             )
-                        },
-                    )
+                            .await
+                            .map_or_else(
+                                |error| format!("failed: {error:?}"),
+                                |answer| {
+                                    answer.map_or_else(
+                                        |error| format!("refused: {error:?}"),
+                                        |_| "created".to_owned(),
+                                    )
+                                },
+                            ),
+                    );
+                }
+                outcomes.join("; retry: ")
             };
             tokio::time::timeout(Duration::from_secs(60), asked)
                 .await
@@ -698,28 +815,43 @@ async fn question_asked_from_inside_a_session() -> Asked {
     }
 }
 
-/// The reads the worker made on the thread that read the order counter for the question's stamp,
-/// from the first read after the application half began, and the position of that stamp read:
-/// both empty when the worker made no read of the order counter after the half began.
-fn the_question_s_reads(reads: &[Read]) -> (Vec<(usize, Read)>, usize) {
-    let began: Vec<(usize, Read)> = reads
+/// One request of the application half as the worker's clocks saw it: the read of the order
+/// counter, and the clock reads that stood next to it on the thread that made it.
+#[derive(Debug)]
+struct Request {
+    order: Read,
+    /// The counter read just before it on that thread since the half began, if any.
+    before: Option<Counter>,
+    /// The counter read just after it on that thread, if any.
+    after: Option<Counter>,
+}
+
+/// The requests that the worker's clocks saw after the application half began, one for each read
+/// of the order counter, in the order the reads were made.
+fn the_requests(reads: &[Read]) -> Vec<Request> {
+    let began: Vec<&Read> = reads.iter().filter(|read| read.half_begun).collect();
+    began
         .iter()
-        .cloned()
         .enumerate()
-        .filter(|(_, read)| read.half_begun)
-        .collect();
-    let Some(stamp) = began
-        .iter()
-        .find(|(_, read)| read.counter == Counter::Order)
-        .cloned()
-    else {
-        return (Vec::new(), 0);
-    };
-    let on_the_thread: Vec<(usize, Read)> = began
-        .into_iter()
-        .filter(|(_, read)| read.thread == stamp.1.thread)
-        .collect();
-    (on_the_thread, stamp.0)
+        .filter(|(_, read)| read.counter == Counter::Order)
+        .map(|(at, order)| {
+            let on_the_thread: Vec<&&Read> = began[..=at]
+                .iter()
+                .filter(|read| read.thread == order.thread)
+                .collect();
+            Request {
+                order: (**order).clone(),
+                before: on_the_thread
+                    .len()
+                    .checked_sub(2)
+                    .map(|before| on_the_thread[before].counter),
+                after: began[at + 1..]
+                    .iter()
+                    .find(|read| read.thread == order.thread)
+                    .map(|read| read.counter),
+            }
+        })
+        .collect()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -730,39 +862,47 @@ async fn a_question_s_stamp_is_read_before_the_ledger_holds_it_and_before_any_ot
         "the application half never began inside the session"
     );
     assert_eq!(
-        asked.outcome, "created",
-        "the application inside the session asked its question and the worker created it"
+        asked.outcome, "created; retry: created",
+        "the application inside the session asked its question, the worker created it, and the \
+         exact retry was answered"
     );
-    let (reads, stamp_at) = the_question_s_reads(&asked.reads);
-    assert!(
-        !reads.is_empty(),
-        "the worker read the order counter for the question's stamp after the half began, but \
+    // Two requests reach the arm, the question and its exact retry, and the worker reads the order
+    // counter once for each: a second stamp for one request is a second read.
+    let requests = the_requests(&asked.reads);
+    assert_eq!(
+        requests.len(),
+        2,
+        "the worker reads the order counter once for each of the question's two requests, but \
          its reads were {:?}",
         asked.reads
     );
-    let first = &reads[0];
+    let first = &requests[0];
     assert_eq!(
-        (first.0, first.1.counter),
-        (stamp_at, Counter::Order),
+        first.before, None,
         "the first clock read of the question's request is the order counter's, but the worker \
-         read {:?} first (read {})",
-        first.1.counter,
-        first.0
+         read {:?} first",
+        first.before
     );
-    let stamp = &asked.reads[stamp_at];
     assert_eq!(
-        stamp.rows,
+        first.order.rows,
         Ok(0),
         "the ledger holds nothing of the question when the stamp is read"
     );
 
-    // The stamp that was read is the one the ledger kept.
+    // The stamp that was read is the one the ledger kept, and the retry made no second row.
     let journal =
         Journal::open_existing(&asked.journal).expect("the journal opens after the session");
     assert_eq!(
         held(&journal, 1),
-        Some((asked.boot_epoch, stamp.reading)),
+        Some((asked.boot_epoch, first.order.reading)),
         "the question's creation row holds the reading the worker took"
+    );
+    assert!(
+        journal
+            .question_event(2)
+            .expect("the journal reads the feed")
+            .is_none(),
+        "the exact retry wrote no row of its own"
     );
 }
 
@@ -774,26 +914,31 @@ async fn a_question_s_stamp_is_read_from_the_order_counter_before_the_continuous
         "the application half never began inside the session"
     );
     assert_eq!(
-        asked.outcome, "created",
-        "the application inside the session asked its question and the worker created it"
+        asked.outcome, "created; retry: created",
+        "the application inside the session asked its question, the worker created it, and the \
+         exact retry was answered"
     );
-    let (reads, stamp_at) = the_question_s_reads(&asked.reads);
-    assert!(
-        !reads.is_empty(),
-        "the worker read the order counter for the question's stamp after the half began, but \
+    let requests = the_requests(&asked.reads);
+    assert_eq!(
+        requests.len(),
+        2,
+        "the worker reads the order counter once for each of the question's two requests, but \
          its reads were {:?}",
         asked.reads
     );
-    let boot = reads.iter().find(|(_, read)| read.counter == Counter::Boot);
-    assert!(
-        boot.is_some(),
-        "the worker read the continuous clock for the question's deadlines"
-    );
-    let boot = boot.expect("asserted just above");
-    assert!(
-        stamp_at < boot.0,
+    for (number, request) in requests.iter().enumerate() {
+        assert_eq!(
+            request.after,
+            Some(Counter::Boot),
+            "request {number}: the continuous clock is read right after the order counter, but \
+             the next read on the thread was {:?}",
+            request.after
+        );
+    }
+    assert_ne!(
+        requests[0].before,
+        Some(Counter::Boot),
         "the order counter is read before the continuous clock, but the continuous clock was \
-         read first (read {} against read {stamp_at})",
-        boot.0
+         read first"
     );
 }
