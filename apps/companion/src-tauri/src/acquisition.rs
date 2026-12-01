@@ -101,6 +101,9 @@ struct Next {
     due: Instant,
     /// The failures in a row since the pairing last settled.
     failures: u32,
+    /// How many marks had been given out ([`Schedule::mark`]) when the entry was made. A mark that
+    /// is given out later is greater than this.
+    made: u64,
 }
 
 /// What the schedule holds.
@@ -153,9 +156,11 @@ impl Schedule {
             if state.marks.contains_key(&id.host_device_id) {
                 return None;
             }
+            let made = state.taken;
             let next = state.entries.entry(id).or_insert(Next {
                 due: now,
                 failures: 0,
+                made,
             });
             if next.due > now {
                 return None;
@@ -186,8 +191,10 @@ impl Schedule {
     /// Drops the entries of the pairings that `current` no longer holds, except an entry that was
     /// made after `mark`: `current` was read after the mark, and a list that was read before an
     /// entry was made cannot say whether its pairing is still held. It never touches a host's turn.
-    pub fn prune(&self, current: &BTreeSet<PairingId>, _mark: u64) {
-        self.lock().entries.retain(|id, _| current.contains(id));
+    pub fn prune(&self, current: &BTreeSet<PairingId>, mark: u64) {
+        self.lock()
+            .entries
+            .retain(|id, next| current.contains(id) || next.made >= mark);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
