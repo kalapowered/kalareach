@@ -1068,6 +1068,8 @@ pub struct Session {
     stopped_reading: std::sync::mpsc::Receiver<()>,
     terminal: Arc<TerminalInput>,
     child: Box<dyn Child + Send + Sync>,
+    /// Whether [`Session::clean_up_with`] has run, which it does once.
+    cleaned_up: bool,
     _master: Box<dyn MasterPty + Send>,
     _directory: tempfile::TempDir,
 }
@@ -1453,6 +1455,7 @@ impl Session {
             stopped_reading,
             terminal,
             child,
+            cleaned_up: false,
             _master: pty.master,
             _directory: directory,
         };
@@ -2996,9 +2999,20 @@ impl DisplayObservation {
     }
 }
 
-impl Drop for Session {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
+impl Session {
+    /// Ends the shell and the thread that reads its terminal, once, and says whether it used
+    /// `hang_up` on the shell.
+    ///
+    /// Dropping the session does this with the hang-up that ends a shell. A case that asks whether
+    /// the clean-up signals a shell that has ended calls it first, with a hang-up that sends
+    /// nothing, so that the answer needs no signal to any process; the call that drop makes then
+    /// finds the clean-up done.
+    pub fn clean_up_with(&mut self, hang_up: impl FnOnce(&mut (dyn Child + Send + Sync))) -> bool {
+        if self.cleaned_up {
+            return false;
+        }
+        self.cleaned_up = true;
+        hang_up(&mut *self.child);
         // The terminal keeps being read while the shell goes away: a process whose last bytes have
         // nowhere to go cannot finish leaving, and a session that cannot be torn down would hold
         // up every test after it.
@@ -3015,6 +3029,15 @@ impl Drop for Session {
         // still hold that terminal would otherwise hold up every case after this one, and a thread
         // that outlives its session is a smaller problem than a suite that cannot be torn down.
         let _ = self.stopped_reading.recv_timeout(READER_STOP);
+        true
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.clean_up_with(|child| {
+            let _ = child.kill();
+        });
     }
 }
 
