@@ -3598,6 +3598,49 @@ async fn a_request_the_gate_withheld_is_the_gates_though_the_gate_has_opened_whe
     );
 }
 
+/// KR-REQ-17.46: a first request that the client's own gate withheld, with no admission held, is a
+/// request that failed: once the gate has opened, a dial asks again twenty seconds after it, not
+/// before.
+#[tokio::test]
+async fn a_first_request_the_gate_withheld_is_asked_again_twenty_seconds_after_it() {
+    let clock = AdmissionClock::standing();
+    let service = Scripted::new(vec![admitted_for_ten_minutes()]);
+    let matrix = Arc::new(Matrix::new());
+    matrix.opens("4");
+    let checked = GateChecked::new(matrix.gate(), Arc::clone(&service));
+    // The gate closes at the first look, after the cache has decided to ask and before the request
+    // runs.
+    let admissions = raced(&checked, &clock, &matrix, &[(0, "5")]);
+    let (host, relays) = (key(0x11), network(&[MANAGED]));
+
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(
+        (checked.made(), checked.withheld(), service.asks()),
+        (1, 1, 0),
+        "the first request was made and the client's own gate withheld it, before the service"
+    );
+
+    matrix.opens("6");
+    for (passed, asks, when) in [
+        (1, 1, "a second"),
+        (18, 1, "nineteen seconds"),
+        (1, 2, "twenty seconds"),
+    ] {
+        clock.advance(Duration::from_secs(passed));
+        admissions.before_dial(&relays, &host, key(0x22)).await;
+        assert_eq!(
+            checked.made(),
+            asks,
+            "{when} after the failure, with the gate open"
+        );
+    }
+    assert_eq!(
+        service.asks(),
+        1,
+        "the request at twenty seconds reached the service"
+    );
+}
+
 /// KR-REQ-17.46: a relay that is not the managed service's is never gated: nothing is asked of the
 /// service, and nothing is reported for it.
 #[tokio::test]
