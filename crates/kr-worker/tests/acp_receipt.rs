@@ -521,7 +521,8 @@ fn kr_req_12_27_a_datagram_socket_is_refused_for_its_kind_and_closed() {
 /// did.
 ///
 /// The space of a control message is rounded up to eight bytes, so on Linux a buffer sized for one
-/// descriptor holds two, and a third is what does not fit.
+/// descriptor holds two: two descriptors are no cut message there, and a third is what does not
+/// fit.
 ///
 /// Linux only: its kernel closes what it did not install, so a short buffer is safe there.
 #[cfg(target_os = "linux")]
