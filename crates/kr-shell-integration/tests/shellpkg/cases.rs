@@ -8063,6 +8063,64 @@ pub fn a_shell_that_ends_on_the_line_for_a_kept_interrupt_is_named_as_ended(kind
     );
 }
 
+/// The check that a shell serves after a teardown names a shell that has ended, with how it
+/// ended, and does not describe it as a reader that was given keys and did not read them.
+///
+/// A shell that has ended leaves the terminal and the endpoint with nothing to say, so each step
+/// that waits for the reader fails at once, and the words of a live shell that does not read are
+/// the wrong words for it. The shell ends itself: a key is bound to a widget that kills the shell
+/// by its own process number, so it ends where the key is read. Nothing here signals a number
+/// from outside. The key is typed once as a key of the teardown and once as the first of the keys
+/// that put the reader back.
+///
+/// # Panics
+///
+/// Panics when the shell does not take the line that binds the key, when the check comes back
+/// with success from a shell that was to end, and when its failure does not begin with the shell
+/// having ended and name the signal that ended it.
+#[cfg(unix)]
+pub fn a_shell_that_a_key_ends_is_named_as_ended_by_the_serving_check(kind: ShellKind) {
+    let places: [(&[&[u8]], &str); 2] = [
+        (&[CTRL_G], "a key of the teardown"),
+        (&[], "the first key that puts the reader back"),
+    ];
+    for (teardown, place) in places {
+        let package = Package::built(kind);
+        let mut session = Session::start(&package);
+        session.first_prompt();
+        session.forget_events();
+        let arming = format!(
+            "kr-end-the-shell() {{ kill -KILL $$; }}; zle -N kr-end-the-shell; \
+             bindkey -M emacs '^G' kr-end-the-shell; bindkey -M viins '^G' kr-end-the-shell; \
+             bindkey -M vicmd '^G' kr-end-the-shell; {}",
+            print_assembled(kind, "kr-key-armed")
+        );
+        assert!(
+            session.run(&arming, "kr-key-armed"),
+            "the shell did not take the line that binds the key that ends it:\n{}",
+            session.terminal_output()
+        );
+        let outcome = session.within_budget(Deadline::after(Duration::from_secs(30)), |session| {
+            session.serving_after_teardown(teardown, "kr-served")
+        });
+        let failure = match outcome {
+            Ok(left) => panic!("a shell that ended at {place} was said to serve: {left}"),
+            Err(failure) => failure,
+        };
+        assert!(
+            failure.starts_with("the shell ended"),
+            "a shell that ended at {place} was not named as ended:\n{failure}"
+        );
+        assert!(
+            failure
+                .lines()
+                .next()
+                .is_some_and(|first| first.contains("Killed")),
+            "the failure for {place} does not name the signal that ended the shell:\n{failure}"
+        );
+    }
+}
+
 #[cfg(test)]
 mod fence_failure_words {
     use super::first_line_of_a_fence_failure;
