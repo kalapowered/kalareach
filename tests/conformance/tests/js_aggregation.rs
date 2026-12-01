@@ -13,7 +13,7 @@ use kr_conformance::report::{self, Document, Gathered, Options, Outcome};
 use kr_conformance::run::Executed;
 
 const PACKAGE: &str = "apps/companion";
-const FILE: &str = "apps/companion/src/forms.test.ts";
+const FILE: &str = "apps/companion/test/forms.test.ts";
 const ROW: &str = "KR-REQ-29.01";
 
 fn core_plan() -> Plan {
@@ -437,9 +437,8 @@ fn executed_over(report: &serde_json::Value) -> Executed {
 #[test]
 fn a_report_with_an_unknown_status_fails_its_step_and_its_tests_though_the_command_exits_0() {
     let report = |file: &str, test: &str| {
-        let name = format!("{PACKAGE}/src/forms.test.ts");
         serde_json::json!({ "testResults": [{
-            "name": name, "status": file, "message": "",
+            "name": FILE, "status": file, "message": "",
             "assertionResults": [{
                 "ancestorTitles": [], "title": "t", "status": test,
                 "location": { "line": 3, "column": 3 }
@@ -601,7 +600,7 @@ fn a_report_of_a_step_that_does_not_cover_the_file_adds_no_run() {
         &[(3, "t")],
         &[
             ran(
-                covering(&["apps/companion/src/**"]),
+                covering(&["apps/companion/test/**"]),
                 report_of(vec![case(3, "t", Passed)]),
             ),
             ran(
@@ -627,7 +626,7 @@ fn a_report_of_a_step_that_does_not_cover_the_file_adds_no_run() {
     let alone = assembled(
         &[(3, "t")],
         &[ran(
-            covering(&["apps/companion/src/**"]),
+            covering(&["apps/companion/test/**"]),
             report_of(vec![case(3, "t", Passed)]),
         )],
     );
@@ -919,7 +918,7 @@ fn the_command_of_a_test_is_the_reporting_steps_with_its_config_and_both_name_jo
         .expect("a command");
     assert_eq!(
         command,
-        "pnpm --dir apps/companion exec vitest run --config vitest.second.ts src/forms.test.ts -t '^suite(?: > | )t \\(a\\)$'"
+        "pnpm --dir apps/companion exec vitest run --config vitest.second.ts test/forms.test.ts -t '^suite(?: > | )t \\(a\\)$'"
     );
     let first_only = assembled(
         &[(3, "t (a)")],
@@ -947,14 +946,14 @@ fn the_generated_command_selects_the_case_it_names_in_the_installed_vitest() {
         "the packages are installed: {modules:?}"
     );
     let project = tempfile::tempdir().expect("a project");
-    std::fs::create_dir(project.path().join("src")).expect("a folder");
+    std::fs::create_dir(project.path().join("test")).expect("a folder");
     std::fs::write(
         project.path().join("package.json"),
         r#"{"private":true,"type":"module"}"#,
     )
     .expect("a manifest");
     std::fs::write(
-        project.path().join("src/forms.test.ts"),
+        project.path().join("test/forms.test.ts"),
         "import { describe, expect, it } from 'vitest';\n\
          describe('suite (a)', () => {\n  it('selects [this] one', () => { expect(1).toBe(1); });\n  \
          it('and not this one', () => { expect(1).toBe(2); });\n});\n",

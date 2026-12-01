@@ -14,7 +14,7 @@ use kr_conformance::report::{self, Document, Gathered, Options, Outcome};
 use kr_conformance::run::Executed;
 
 const PACKAGE: &str = "apps/companion";
-const FILE: &str = "apps/companion/browser/forms.spec.ts";
+const FILE: &str = "apps/companion/test/forms.spec.ts";
 const ROW: &str = "KR-REQ-29.01";
 
 fn core_plan() -> Plan {
@@ -22,7 +22,7 @@ fn core_plan() -> Plan {
     Plan::load(&repository, None).expect("core's plan file")
 }
 
-/// The step of core's plan that runs the companion's unit tests, which covers the whole package.
+/// The step of core's plan that runs the companion's unit tests, which covers its `test` folder.
 fn vitest_step() -> Step {
     core_plan()
         .steps(
@@ -209,7 +209,7 @@ fn each_project_of_one_spec_is_a_record_of_its_own_naming_its_project() {
                 report_of(vec![case(99, "unit", None, Passed)]),
             ),
             ran(
-                playwright_step(&WRAPPER, &["apps/companion/browser/**"]),
+                playwright_step(&WRAPPER, &["apps/companion/test/**"]),
                 report_of(vec![
                     case(12, "submits", Some("one"), Passed),
                     case(12, "submits", Some("two"), Failed),
@@ -261,11 +261,11 @@ fn the_command_of_a_playwright_test_is_the_steps_with_its_project_and_the_file_a
             .map(|test| test.command.clone())
             .collect::<Vec<_>>()
     };
-    let covers = ["apps/companion/browser/**"];
+    let covers = ["apps/companion/test/**"];
     assert_eq!(
         on(playwright_step(&DIRECT, &covers), Some("one")),
         [Some(
-            "KR_E2E_BROWSERS=1 pnpm -C apps/companion exec playwright test --project=one '(^|/)browser/forms\\.spec\\.ts$:12'"
+            "KR_E2E_BROWSERS=1 pnpm -C apps/companion exec playwright test --project=one '(^|/)test/forms\\.spec\\.ts$:12'"
                 .to_owned()
         )]
     );
@@ -283,7 +283,7 @@ fn the_command_of_a_playwright_test_is_the_steps_with_its_project_and_the_file_a
     assert_eq!(
         on(playwright_step(&spelled, &covers), Some("two")),
         [Some(
-            "KR_E2E_BROWSERS=1 pnpm -C apps/companion exec playwright test --project=two '(^|/)browser/forms\\.spec\\.ts$:12' --workers=1"
+            "KR_E2E_BROWSERS=1 pnpm -C apps/companion exec playwright test --project=two '(^|/)test/forms\\.spec\\.ts$:12' --workers=1"
                 .to_owned()
         )]
     );
@@ -303,7 +303,7 @@ fn the_command_of_a_playwright_test_is_the_steps_with_its_project_and_the_file_a
     assert_eq!(
         on(placed, None),
         [Some(
-            "cd apps/companion && KR_E2E_BROWSERS=1 pnpm exec playwright test '(^|/)browser/forms\\.spec\\.ts$:12'"
+            "cd apps/companion && KR_E2E_BROWSERS=1 pnpm exec playwright test '(^|/)test/forms\\.spec\\.ts$:12'"
                 .to_owned()
         )]
     );
@@ -319,7 +319,7 @@ fn a_playwright_test_no_report_names_gets_a_command_without_a_project() {
         12,
         "submits",
         &[ran(
-            playwright_step(&DIRECT, &["apps/companion/browser/**"]),
+            playwright_step(&DIRECT, &["apps/companion/test/**"]),
             report_of(vec![case(30, "another", Some("one"), Passed)]),
         )],
     );
@@ -329,7 +329,7 @@ fn a_playwright_test_no_report_names_gets_a_command_without_a_project() {
     let (note, rest) = note_and_command(command);
     assert_eq!(
         rest,
-        "KR_E2E_BROWSERS=1 pnpm -C apps/companion exec playwright test '(^|/)browser/forms\\.spec\\.ts$:12'"
+        "KR_E2E_BROWSERS=1 pnpm -C apps/companion exec playwright test '(^|/)test/forms\\.spec\\.ts$:12'"
     );
     assert!(
         note.is_some_and(|note| note.contains("this command runs every case at this line")),
@@ -385,10 +385,7 @@ fn a_test_no_report_holds_never_gets_the_command_of_another_runner() {
     };
     let other = || report_of(vec![case(30, "another", Some("one"), Passed)]);
     let playwright = |covers: &[&str]| playwright_step(&DIRECT, covers);
-    let planned = Plan::of_steps(
-        "typescript",
-        vec![playwright(&["apps/companion/browser/**"])],
-    );
+    let planned = Plan::of_steps("typescript", vec![playwright(&["apps/companion/test/**"])]);
     assert_eq!(command_of(planned, Vec::new()), None);
     for playwright_first in [false, true] {
         let vitest = ran(vitest_step(), other());
@@ -416,11 +413,11 @@ fn a_test_no_report_holds_never_gets_the_command_of_another_runner() {
 #[test]
 fn the_file_in_a_playwright_command_is_anchored_at_its_end_and_at_a_folder() {
     use js::Outcome::Passed;
-    let step = playwright_step(&DIRECT, &["apps/companion/browser/**"]);
+    let step = playwright_step(&DIRECT, &["apps/companion/test/**"]);
     let found = commands(step, vec![case(12, "submits", Some("one"), Passed)]);
     let pattern = found[0].rsplit(' ').next().expect("a word");
     assert!(
-        pattern.starts_with("'(^|/)browser/") && pattern.ends_with("\\.spec\\.ts$:12'"),
+        pattern.starts_with("'(^|/)test/") && pattern.ends_with("\\.spec\\.ts$:12'"),
         "{pattern}"
     );
 }
@@ -450,12 +447,12 @@ fn a_filter_a_project_and_a_shard_among_the_steps_words_are_replaced() {
         "-g",
         "@smoke",
     ];
-    let step = playwright_step(&words, &["apps/companion/browser/**"]);
+    let step = playwright_step(&words, &["apps/companion/test/**"]);
     let found = commands(step, vec![case(12, "submits", Some("one"), Passed)]);
     assert_eq!(
         found,
         [
-            "KR_E2E_BROWSERS=1 pnpm exec playwright test --project=one '(^|/)browser/forms\\.spec\\.ts$:12' --config playwright.config.ts -g @smoke"
+            "KR_E2E_BROWSERS=1 pnpm exec playwright test --project=one '(^|/)test/forms\\.spec\\.ts$:12' --config playwright.config.ts -g @smoke"
         ]
     );
 }
@@ -466,7 +463,7 @@ fn a_filter_a_project_and_a_shard_among_the_steps_words_are_replaced() {
 #[test]
 fn a_project_name_that_is_a_wildcard_marks_the_command_as_possibly_wider() {
     use js::Outcome::Passed;
-    let step = playwright_step(&DIRECT, &["apps/companion/browser/**"]);
+    let step = playwright_step(&DIRECT, &["apps/companion/test/**"]);
     let found = commands(
         step.clone(),
         vec![case(12, "submits", Some("wide*"), Passed)],
@@ -491,7 +488,7 @@ fn a_project_name_that_is_a_wildcard_marks_the_command_as_possibly_wider() {
 #[test]
 fn generated_tests_at_one_line_share_a_command_that_says_it_runs_every_case_there() {
     use js::Outcome::{Failed, Passed};
-    let step = playwright_step(&DIRECT, &["apps/companion/browser/**"]);
+    let step = playwright_step(&DIRECT, &["apps/companion/test/**"]);
     let shared = commands(
         step.clone(),
         vec![
@@ -532,7 +529,7 @@ fn generated_tests_at_one_line_share_a_command_that_says_it_runs_every_case_ther
 #[test]
 fn a_command_through_a_wrapper_says_it_may_run_more_than_the_test() {
     use js::Outcome::Passed;
-    let step = playwright_step(&WRAPPER, &["apps/companion/browser/**"]);
+    let step = playwright_step(&WRAPPER, &["apps/companion/test/**"]);
     let found = commands(step, vec![case(12, "submits", Some("one"), Passed)]);
     let (note, rest) = note_and_command(&found[0]);
     assert!(
@@ -542,7 +539,7 @@ fn a_command_through_a_wrapper_says_it_may_run_more_than_the_test() {
     );
     assert_eq!(
         rest,
-        "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --project=one '(^|/)browser/forms\\.spec\\.ts$:12'"
+        "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --project=one '(^|/)test/forms\\.spec\\.ts$:12'"
     );
 }
 
@@ -555,7 +552,7 @@ fn a_command_through_a_wrapper_says_it_may_run_more_than_the_test() {
 #[test]
 fn the_selection_of_a_playwright_test_comes_right_after_the_test_subcommand() {
     use js::Outcome::Passed;
-    let covers = ["apps/companion/browser/**"];
+    let covers = ["apps/companion/test/**"];
     let on = |words: &[&str], project: Option<&str>| {
         let found = commands(
             playwright_step(words, &covers),
@@ -570,15 +567,15 @@ fn the_selection_of_a_playwright_test_comes_right_after_the_test_subcommand() {
     };
     assert_eq!(
         on(&words(&["--", "--flag"]), Some("one")),
-        "KR_E2E_BROWSERS=1 pnpm exec playwright test --project=one '(^|/)browser/forms\\.spec\\.ts$:12' -- --flag"
+        "KR_E2E_BROWSERS=1 pnpm exec playwright test --project=one '(^|/)test/forms\\.spec\\.ts$:12' -- --flag"
     );
     assert_eq!(
         on(&words(&["--update-snapshots"]), None),
-        "KR_E2E_BROWSERS=1 pnpm exec playwright test '(^|/)browser/forms\\.spec\\.ts$:12' --update-snapshots"
+        "KR_E2E_BROWSERS=1 pnpm exec playwright test '(^|/)test/forms\\.spec\\.ts$:12' --update-snapshots"
     );
     assert_eq!(
         on(&words(&["--update-snapshots", "--", "--flag"]), None),
-        "KR_E2E_BROWSERS=1 pnpm exec playwright test '(^|/)browser/forms\\.spec\\.ts$:12' --update-snapshots -- --flag"
+        "KR_E2E_BROWSERS=1 pnpm exec playwright test '(^|/)test/forms\\.spec\\.ts$:12' --update-snapshots -- --flag"
     );
     assert_eq!(
         on(
@@ -593,7 +590,7 @@ fn the_selection_of_a_playwright_test_comes_right_after_the_test_subcommand() {
             ],
             Some("one")
         ),
-        "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --project=one '(^|/)browser/forms\\.spec\\.ts$:12' -- custom"
+        "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --project=one '(^|/)test/forms\\.spec\\.ts$:12' -- custom"
     );
 }
 
@@ -605,7 +602,7 @@ fn the_selection_of_a_playwright_test_comes_right_after_the_test_subcommand() {
 #[test]
 fn a_test_word_is_playwrights_subcommand_only_after_playwright_or_its_cli() {
     use js::Outcome::Passed;
-    let covers = ["apps/companion/browser/**"];
+    let covers = ["apps/companion/test/**"];
     let on = |words: &[&str]| {
         let found = commands(
             playwright_step(words, &covers),
@@ -614,7 +611,7 @@ fn a_test_word_is_playwrights_subcommand_only_after_playwright_or_its_cli() {
         let (note, rest) = note_and_command(&found[0]);
         (note.is_some(), rest.to_owned())
     };
-    let pattern = "'(^|/)browser/forms\\.spec\\.ts$:12'";
+    let pattern = "'(^|/)test/forms\\.spec\\.ts$:12'";
     assert_eq!(
         on(&["pnpm", "-C", "apps/companion", "test", "--reporter=json"]),
         (
@@ -698,12 +695,12 @@ fn the_spaced_value_of_a_reporter_or_a_shard_leaves_the_command_with_its_option(
             "--retries",
             "2",
         ],
-        &["apps/companion/browser/**"],
+        &["apps/companion/test/**"],
     );
     let found = commands(step, vec![case(12, "submits", Some("one"), Passed)]);
     assert_eq!(
         note_and_command(&found[0]).1,
-        "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --retries 2 --project=one '(^|/)browser/forms\\.spec\\.ts$:12'"
+        "KR_E2E_BROWSERS=1 pnpm -C apps/companion e2e --retries 2 --project=one '(^|/)test/forms\\.spec\\.ts$:12'"
     );
 }
 
@@ -741,7 +738,7 @@ what = 'the companion end-to-end tests'
 platforms = ['linux']
 reading = 'playwright'
 package = 'apps/companion'
-covers = ['apps/companion/browser/**']
+covers = ['apps/companion/test/**']
 output = '{evidence}/conformance/e2e.json'
 command = ['pnpm', '-C', 'apps/companion', 'exec', 'playwright', 'test', '--reporter=list,json']
 env = { PLAYWRIGHT_JSON_OUTPUT_FILE = '{output}' }

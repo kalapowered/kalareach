@@ -83,9 +83,10 @@ fn a_vitest_step_covers_its_package_unless_it_names_what_it_covers() {
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: core's
-/// own plan names neither key, so each of its Vitest steps reads as it did before the keys.
+/// own plan names no `config` on any Vitest step and a `covers` on none but the companion's, so each
+/// of the others reads as it did before the keys.
 #[test]
-fn core_plan_names_neither_key_on_any_step() {
+fn core_plan_names_neither_key_on_a_vitest_step_besides_the_companions_covers() {
     let plan = Plan::load(&repository(), None).expect("core's plan file");
     let mut seen = 0;
     for step in plan.steps(
@@ -102,7 +103,9 @@ fn core_plan_names_neither_key_on_any_step() {
         {
             seen += 1;
             assert_eq!(config, &None, "{directory}");
-            assert_eq!(covers, &[format!("{directory}/**")], "{directory}");
+            if directory != "apps/companion" {
+                assert_eq!(covers, &[format!("{directory}/**")], "{directory}");
+            }
         }
     }
     assert!(seen >= 3, "{seen}");
