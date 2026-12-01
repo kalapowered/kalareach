@@ -7,13 +7,14 @@
  * control's box. So what a reading finds is the same in an engine that answers at once and in one
  * that answers late. No case counts readings against time, so a runner that is slow cannot fail one
  * where the helper is right: a case that does not need the end of the time given to a stop gives it
- * none (`NEVER`), and a case that does lets the page's own function hold its thread past `BOUND`, as
- * a stalled runner does, and asks only what is true at any frame rate. A case of a lost answer gives
- * the one call it hangs on purpose the short bound (`LOST_WITHIN`) and every call that the page
- * answers the helper's own, which the page keeps waiting past (`SLOW_ANSWER`). The control stands at 2000 px
- * from the top of a tall page, 40 px high, between a bar that covers the top 100 px and a window that
- * ends at 700 px: a scroll of 1700 puts it at 300 px, in its room, and a scroll of 1000 puts it far
- * below the window's foot.
+ * none (`NEVER`); a case that does reads on for `BOUND`, and two of them let the page's own function
+ * hold its thread past it, as a stalled runner does, and ask only what is true at any frame rate. A
+ * case that frames are taken in turn releases the page's frames itself, one at a time, so that no
+ * timing decides it. A case of a lost answer gives the one call it hangs on purpose the short bound
+ * (`LOST_WITHIN`) and every call that the page answers the helper's own, which the page keeps
+ * waiting past (`SLOW_ANSWER`). The control stands at 2000 px from the top of a tall page, 40 px
+ * high, between a bar that covers the top 100 px and a window that ends at 700 px: a scroll of 1700
+ * puts it at 300 px, in its room, and a scroll of 1000 puts it far below the window's foot.
  */
 
 import { expect, test, type Page } from '@playwright/test'
@@ -45,7 +46,8 @@ const HELD_AT_SETTLING = 400
 /** What the page's own function gives back for one reading. */
 interface Reading {
   label: string
-  frame: number
+  /** How many frames the case had released when the reading was taken (0 where the page draws its own). */
+  released: number
   scroll: number
   top: number
   bottom: number
@@ -64,13 +66,17 @@ const PAGE = `<!doctype html>
 <button id="control">the control</button>
 <script>
   const control = document.getElementById('control')
-  // The page counts its own frames, so that a case can say in which frame a reading was taken.
-  let frame = 0
-  const tick = () => {
-    frame += 1
-    requestAnimationFrame(tick)
+  // A case that takes frames in turn puts this in the place of the page's frames: a frame comes when
+  // the case releases it, one at a time, and a reading says how many were released before it.
+  const frames = { waiting: [], released: 0 }
+  window.takeFramesInTurn = () => {
+    window.requestAnimationFrame = (call) => frames.waiting.push(call)
   }
-  requestAnimationFrame(tick)
+  window.framesWaiting = () => frames.waiting.length
+  window.releaseFrame = () => {
+    frames.released += 1
+    for (const call of frames.waiting.splice(0)) call(performance.now())
+  }
   // A plan gives the step of the n-th reading since the key: where the page is scrolled to, the ring,
   // the control's name, and how long the function holds the thread before it measures.
   const plans = {
@@ -80,6 +86,8 @@ const PAGE = `<!doctype html>
     movedInTheRoom: (n) => ({ scroll: n <= 2 ? 1700 : 1650, ring: 2 }),
     // In its room and still.
     still: () => ({ scroll: 1700, ring: 2 }),
+    // Cut at the first two readings, then in its room and still.
+    cutThenStill: (n) => ({ scroll: n <= 2 ? 1000 : 1700, ring: 2 }),
     // In its room and still, with the thread held at every reading for longer than the short bound.
     slow: () => ({ scroll: 1700, ring: 2, hold: ${String(SLOW_ANSWER)} }),
     // In its room and still, and the control of the first two readings is another than the one after.
@@ -117,7 +125,7 @@ const PAGE = `<!doctype html>
     const box = control.getBoundingClientRect()
     return {
       label: step.label ?? 'the control',
-      frame,
+      released: frames.released,
       scroll: window.scrollY,
       top: box.top - step.ring,
       bottom: box.bottom + step.ring,
@@ -142,7 +150,7 @@ function measure(page: Page): Promise<Reading | null> {
   return page.evaluate(() => (window as unknown as { measure: () => Reading | null }).measure())
 }
 
-/** What `settle` compares: the control and where it stands. The frame of a reading is not among them. */
+/** What `settle` compares: the control and where it stands. The frames released before a reading are not among them. */
 function figures(reading: Reading): Figures {
   const { scroll, top, bottom, ring, pane } = reading
   return { label: reading.label, at: { scroll, top, bottom, ring, pane } }
@@ -167,6 +175,29 @@ async function settled(
   const answered = await settle(page, { site: SITE, read, figures, findingsOf, ...bounds })
   if (answered === null) throw new Error('nothing held focus')
   return answered
+}
+
+/** Releases one frame of the page each time the helper waits for one, until `run` is done. */
+async function releasingFrames(page: Page, run: Promise<unknown>): Promise<void> {
+  let done = false
+  const finished = run.then(
+    () => {
+      done = true
+    },
+    () => {
+      done = true
+    }
+  )
+  while (!done) {
+    const waiting = await page.evaluate(() => (window as unknown as { framesWaiting: () => number }).framesWaiting())
+    if (waiting > 0) {
+      await page.evaluate(() => {
+        ;(window as unknown as { releaseFrame: () => void }).releaseFrame()
+      })
+    } else {
+      await Promise.race([finished, new Promise((resolve) => setTimeout(resolve, 5))])
+    }
+  }
 }
 
 const lateNotes = (): string[] =>
@@ -223,20 +254,31 @@ test.describe('settling a stop', () => {
     expect(lateNotes()).toEqual([])
   })
 
-  test('takes each reading that settles a stop in a frame of its own', async ({ page }) => {
-    await pressedOn(page, 'still')
-    const frames: number[] = []
-    const answered = await settled(page, { answerWithin: NEVER }, async () => {
-      const reading = await measure(page)
-      if (reading !== null) frames.push(reading.frame)
-      return reading
+  // The case releases a frame only when the helper waits for one, so a reading taken without a frame
+  // between it and the one before shows in the frames released at each reading.
+  for (const { plan, stop, readings } of [
+    { plan: 'still', stop: 'is clean and still', readings: CLEAN_READINGS },
+    { plan: 'cutThenStill', stop: 'is cut at its first readings', readings: 2 + CLEAN_READINGS }
+  ]) {
+    test(`takes each reading of a stop that ${stop} in a frame of its own`, async ({ page }) => {
+      await pressedOn(page, plan)
+      await page.evaluate(() => {
+        ;(window as unknown as { takeFramesInTurn: () => void }).takeFramesInTurn()
+      })
+      const released: number[] = []
+      const run = settled(page, { answerWithin: NEVER }, async () => {
+        const reading = await measure(page)
+        if (reading !== null) released.push(reading.released)
+        return reading
+      })
+      await releasingFrames(page, run)
+      const answered = await run
+      expect(answered.readings).toBe(readings)
+      expect(released, 'the frames released when each reading was taken: one more than at the reading before').toEqual(
+        Array.from({ length: readings }, (_, at) => at)
+      )
     })
-    expect(answered.readings).toBe(CLEAN_READINGS)
-    expect(frames, 'the page frame of each reading').toHaveLength(CLEAN_READINGS)
-    for (const [at, frame] of frames.entries()) {
-      if (at > 0) expect(frame, `the frame of reading ${String(at + 1)} against the one before`).toBeGreaterThan(frames[at - 1])
-    }
-  })
+  }
 
   test('ends a stop that is still cut at the bound, with the first reading, how it moved and how long it was read', async ({
     page
@@ -337,6 +379,25 @@ test.describe('settling a stop', () => {
       })
     ).rejects.toThrow(
       new RegExp(`^the case: the page gave no answer to a read in ${String(LOST_WITHIN)} ms, after its reading 1, the control, while its focus was being read`)
+    )
+  })
+
+  test('says which stop a read that fails at once belongs to, with the failure in its own words', async ({ page }) => {
+    await pressedOn(page, 'still')
+    await expect(settled(page, {}, () => Promise.reject(new Error('the page has no top bar')))).rejects.toThrow(
+      /^the case: a read of the page failed before its first reading: the page has no top bar$/
+    )
+  })
+
+  test('says which stop and which control a frame that fails at once belongs to', async ({ page }) => {
+    await pressedOn(page, 'still')
+    await page.evaluate(() => {
+      window.requestAnimationFrame = () => {
+        throw new Error('the page refuses frames')
+      }
+    })
+    await expect(settled(page, { answerWithin: NEVER })).rejects.toThrow(
+      /^the case: a frame of the page failed after its reading 1, the control: .*the page refuses frames/
     )
   })
 
