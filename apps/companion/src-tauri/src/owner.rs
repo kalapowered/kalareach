@@ -290,9 +290,13 @@ impl Owner {
 
     /// Asks every owned host once what it wants confirmed, one after another.
     async fn cycle(&self) {
+        // The mark comes before the list: a review that refreshes a host while this cycle visits can
+        // make the schedule of a pairing that this list does not hold, and the prune below must
+        // leave that schedule alone. A mark taken after the list, or after the visits, would not.
+        let mark = self.acquirer.mark();
+        let read = self.device.read_owner_hosts();
         // A list that cannot be read is read as no host, as everywhere else the owned hosts are
         // listed; it says nothing about the pairings, so it prunes nothing.
-        let read = self.device.read_owner_hosts();
         let owned = read.as_deref().unwrap_or_default();
         for host in owned {
             self.refresh(host).await;
@@ -300,7 +304,7 @@ impl Owner {
         let owns = |host: &DeviceId| owned.iter().any(|owned| owned.host_device_id == *host);
         let current: BTreeSet<PairingId> = owned.iter().map(PairingId::of).collect();
         if read.is_ok() {
-            self.acquirer.prune(&current);
+            self.acquirer.prune(&current, mark);
         }
         self.sessions.retain_current(&current);
         // A challenge's reference outlives its host's visits until the challenge expires, and no
@@ -520,10 +524,15 @@ impl Acquirer {
         tauri::async_runtime::spawn(attempt(turn, steps));
     }
 
-    /// Drops the schedule of every pairing that is not in `current`. Called only with a list of
-    /// hosts that was read.
-    fn prune(&self, current: &BTreeSet<PairingId>) {
-        self.schedule.prune(current);
+    /// A mark for a list of hosts that is about to be read.
+    fn mark(&self) -> u64 {
+        self.schedule.mark()
+    }
+
+    /// Drops the schedule of every pairing that is not in `current`, except one that was made after
+    /// `mark`. Called only with a list of hosts that was read after the mark was taken.
+    fn prune(&self, current: &BTreeSet<PairingId>, mark: u64) {
+        self.schedule.prune(current, mark);
     }
 }
 

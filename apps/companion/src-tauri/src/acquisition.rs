@@ -112,6 +112,8 @@ struct State {
     marks: BTreeMap<DeviceId, u64>,
     /// The turns started, which numbers them.
     turns: u64,
+    /// The marks given out ([`Schedule::mark`]), which numbers them. It only goes up.
+    taken: u64,
 }
 
 /// When each pairing is due, and which host has a turn running. A handle is cheap to clone, and
@@ -172,9 +174,19 @@ impl Schedule {
         })))
     }
 
-    /// Drops the entries of the pairings that `current` no longer holds. It never touches a
-    /// host's turn.
-    pub fn prune(&self, current: &BTreeSet<PairingId>) {
+    /// A mark for a list of pairings that is about to be read. An entry that [`Self::start`] makes
+    /// after this call is made after the mark, and [`Self::prune`] given this mark leaves it alone.
+    #[must_use]
+    pub fn mark(&self) -> u64 {
+        let mut state = self.lock();
+        state.taken += 1;
+        state.taken
+    }
+
+    /// Drops the entries of the pairings that `current` no longer holds, except an entry that was
+    /// made after `mark`: `current` was read after the mark, and a list that was read before an
+    /// entry was made cannot say whether its pairing is still held. It never touches a host's turn.
+    pub fn prune(&self, current: &BTreeSet<PairingId>, _mark: u64) {
         self.lock().entries.retain(|id, _| current.contains(id));
     }
 
@@ -1178,7 +1190,7 @@ mod tests {
         let now = base();
         let turn = schedule.start(id, now);
         assert!(turn.is_some(), "an unseen pairing is due at once");
-        schedule.prune(&BTreeSet::new());
+        schedule.prune(&BTreeSet::new(), schedule.mark());
         turn.expect("a turn")
             .finish(Ended::Settled(Again::Recheck), now + secs(1));
         assert_eq!(
@@ -1196,8 +1208,8 @@ mod tests {
         let turn = schedule.start(id, now);
         assert!(turn.is_some(), "an unseen pairing is due at once");
         // The pairing leaves the list of hosts, and returns.
-        schedule.prune(&BTreeSet::new());
-        schedule.prune(&BTreeSet::from([id]));
+        schedule.prune(&BTreeSet::new(), schedule.mark());
+        schedule.prune(&BTreeSet::from([id]), schedule.mark());
         assert_eq!(schedule.marks(), 1, "prune leaves the mark");
         assert!(
             schedule.start(id, now + secs(1)).is_none(),
@@ -1247,7 +1259,7 @@ mod tests {
                 turn.expect("a turn")
                     .finish(Ended::Settled(Again::Recheck), now);
             }
-            schedule.prune(&current);
+            schedule.prune(&current, schedule.mark());
         }
         assert_eq!(
             schedule.entries(),
@@ -1283,13 +1295,46 @@ mod tests {
     }
 
     #[test]
+    fn u4_an_entry_made_after_the_mark_stays_through_a_prune_that_does_not_name_it() {
+        let schedule = Schedule::new(Rates::PRODUCT);
+        let before = pairing(1, 1);
+        let after = pairing(2, 1);
+        let now = base();
+        // Each pairing settled, so that its entry holds a delay.
+        let turn = schedule.start(before, now);
+        assert!(turn.is_some(), "an unseen pairing is due at once");
+        turn.expect("a turn")
+            .finish(Ended::Settled(Again::Recheck), now);
+        let mark = schedule.mark();
+        let turn = schedule.start(after, now);
+        assert!(turn.is_some(), "an unseen pairing is due at once");
+        turn.expect("a turn")
+            .finish(Ended::Settled(Again::Recheck), now);
+        // A list that was read after the mark and names neither pairing.
+        schedule.prune(&BTreeSet::new(), mark);
+        assert_eq!(
+            schedule.entries(),
+            1,
+            "the entry made before the mark goes and the entry made after it stays"
+        );
+        assert!(
+            schedule.start(after, now + secs(1)).is_none(),
+            "the pairing made after the mark keeps its delay"
+        );
+        assert!(
+            schedule.start(before, now + secs(1)).is_some(),
+            "the pairing made before the mark has no entry, so it is due at once"
+        );
+    }
+
+    #[test]
     fn u4_prune_leaves_every_mark() {
         let schedule = Schedule::new(Rates::PRODUCT);
         let now = base();
         let one = schedule.start(pairing(1, 1), now);
         let two = schedule.start(pairing(2, 1), now);
         assert!(one.is_some() && two.is_some(), "two hosts, two turns");
-        schedule.prune(&BTreeSet::new());
+        schedule.prune(&BTreeSet::new(), schedule.mark());
         assert_eq!(schedule.marks(), 2, "prune leaves each host's mark");
         drop((one, two));
         assert_eq!(schedule.marks(), 0, "the turns' ends free the hosts");
