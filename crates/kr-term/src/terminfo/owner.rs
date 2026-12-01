@@ -1154,6 +1154,27 @@ mod tests {
         );
     }
 
+    /// KR-REQ-08.11: the resetting string is held from the fresh engine as well as from the states an
+    /// application can leave behind. A string that sets a mode that stands at its default in a fresh
+    /// engine changes it there, and changes nothing in a state where an application already set it.
+    #[test]
+    fn a_resetting_string_that_sets_another_mode_is_seen_from_the_fresh_engine() {
+        let rmkx = "\x1b[?1l\x1b[?2004h";
+        assert!(
+            only_the_cursor_keys_change(&away_from_defaults(1003), &[PINNED_SMKX, rmkx], false),
+            "bracketed paste is set already, so setting it changes nothing"
+        );
+        assert!(
+            !only_the_cursor_keys_change(b"", &[PINNED_SMKX, rmkx], false),
+            "a fresh engine has bracketed paste reset, so the string sets it"
+        );
+        let coverage = coverage_of(&planted(PINNED_SMKX, rmkx, &[]));
+        assert!(
+            !entry(&coverage, "rmkx").supported,
+            "{rmkx:?} sets bracketed paste"
+        );
+    }
+
     /// KR-REQ-08.11: the states that the mode strings are held from give every tracked mode a value
     /// that is not its default in at least one of them (the mouse tracking modes are one state and so
     /// are the mouse encodings, so each of those modes is the one in force in a state of its own), and
