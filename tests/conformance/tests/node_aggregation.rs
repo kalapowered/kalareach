@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use kr_conformance::id::Identifier;
 use kr_conformance::js::{self, Case, Report};
 use kr_conformance::map::{Binding, Key, Map, Place};
-use kr_conformance::plan::{Platform, Reading, Step};
+use kr_conformance::plan::{self, Platform, Reading, Step};
 use kr_conformance::plan_file::{Plan, Values};
 use kr_conformance::report::{self, Document, Gathered, Options};
 use kr_conformance::run::Executed;
@@ -23,9 +23,11 @@ fn core_plan() -> Plan {
     Plan::load(&repository, None).expect("core's plan file")
 }
 
-/// The step of core's plan that runs the companion's unit tests, which covers the whole package.
+/// The step of core's plan that runs the companion's unit tests, widened to cover the whole package:
+/// core's step names only the package's `test` folder, and the cases here put a Node test file of
+/// another folder under it.
 fn vitest_step() -> Step {
-    core_plan()
+    let mut step = core_plan()
         .steps(
             Platform::Linux,
             &["typescript".to_owned()],
@@ -34,7 +36,11 @@ fn vitest_step() -> Step {
         )
         .into_iter()
         .find(|step| matches!(&step.reading, Reading::Vitest { directory, .. } if directory == PACKAGE))
-        .expect("the companion's Vitest step")
+        .expect("the companion's Vitest step");
+    if let Reading::Vitest { covers, .. } = &mut step.reading {
+        *covers = vec![format!("{PACKAGE}/**")];
+    }
+    step
 }
 
 /// The words of a node step's command: the reporter and its destination, which hold placeholders,
@@ -339,7 +345,9 @@ fn a_test_two_tests_deep_takes_the_pattern_of_the_outermost_test() {
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
 /// test that no report of the run holds never gets the command of another runner: where only the
-/// plan's Node step covers it, and where it and a Vitest step both do, it gets none.
+/// plan's Node step covers it, and where it and a Vitest step both do, it gets none. The Vitest step
+/// is core's, with its `covers` set to the package (`apps/companion/**`), so that both readers cover
+/// the Node test file whatever the live plan's own `covers` is; the case first asserts that both do.
 #[test]
 fn a_test_no_report_holds_never_gets_the_command_of_another_runner() {
     let command_of = |plan: Plan, executed: Vec<Executed>| {
@@ -349,6 +357,20 @@ fn a_test_no_report_holds_never_gets_the_command_of_another_runner() {
     };
     let other = || report_of(vec![case(FILE, 30, &["another"])]);
     let node = || node_step(&WORDS, &COVERS);
+    // Each step of the case covers the file, so that no change of a `covers` makes the rule's
+    // assertions below pass without reaching the rule.
+    let wide = || node_step(&WORDS, &["apps/companion/**"]);
+    for step in [vitest_step(), node(), wide()] {
+        let (_, covers) = step
+            .reading
+            .package_cover()
+            .expect("a step that names a package");
+        assert!(
+            covers.iter().any(|pattern| plan::matches(pattern, FILE)),
+            "the step {} covers {FILE}: {covers:?}",
+            step.id
+        );
+    }
     // The step is in the plan and did not run: no report holds the test.
     let planned = Plan::of_steps("typescript", vec![node()]);
     assert_eq!(command_of(planned, Vec::new()), None);
@@ -356,7 +378,6 @@ fn a_test_no_report_holds_never_gets_the_command_of_another_runner() {
     let planned = Plan::of_steps("typescript", vec![node()]);
     assert_eq!(command_of(planned, vec![ran(node(), other())]), None);
     // A Vitest step covers the file too, in either order.
-    let wide = || node_step(&WORDS, &["apps/companion/**"]);
     for node_first in [false, true] {
         let vitest = ran(vitest_step(), other());
         let browser = ran(wide(), other());
