@@ -307,10 +307,20 @@ impl From<TaggedAnswer> for AdmissionAnswer {
     }
 }
 
+/// What a request for an admission came to, when it did not fail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// The service was asked and answered.
+    Answered(AdmissionAnswer),
+    /// The client's own release gate was closed, so nothing was sent and the service said nothing.
+    /// The cache keeps this as a request that failed, except that an admission it holds stays.
+    Withheld,
+}
+
 /// Where pairing admissions are obtained.
 pub trait PairingAdmissionService: Send + Sync + std::fmt::Debug {
     /// Asks for an admission for a pair of endpoints at one relay.
-    fn admit<'a>(&'a self, request: &'a AdmissionRequest) -> ServiceFuture<'a, AdmissionAnswer>;
+    fn admit<'a>(&'a self, request: &'a AdmissionRequest) -> ServiceFuture<'a, Asked>;
 }
 
 /// The managed pairing-admission client.
@@ -353,45 +363,54 @@ impl ManagedPairingAdmission {
 }
 
 impl PairingAdmissionService for ManagedPairingAdmission {
-    fn admit<'a>(&'a self, request: &'a AdmissionRequest) -> ServiceFuture<'a, AdmissionAnswer> {
+    fn admit<'a>(&'a self, request: &'a AdmissionRequest) -> ServiceFuture<'a, Asked> {
         Box::pin(async move {
-            self.service.when_the_gate_is_open()?;
-            let body = RelayAdmissionIssueBody::of(request);
-            let signing_input = body.signing_input()?;
-            let answer = self
-                .service
-                .post_signed(
-                    RELAY_ADMISSION_PATH,
-                    RELAY_ADMISSION_ISSUE_METHOD,
-                    body,
-                    signing_input,
-                    None,
-                )
-                .await?;
-            let data = match relay::data_of(&answer, RELAY_ADMISSION_ISSUE_METHOD) {
-                Ok(data) => data,
-                // A refusal in the service's envelope under a status of the 5xx class is the
-                // service failing on its side. Only here is the status still known.
-                Err(ClientError::Refused {
-                    error,
-                    retry_after_seconds,
-                    ..
-                }) if (500..600).contains(&answer.status) => {
-                    return Ok(AdmissionAnswer::Faulted {
-                        code: error.code,
-                        retry_after_seconds,
-                    });
-                }
-                Err(error) => return Err(error),
-            };
-            serde_json::from_value::<TaggedAnswer>(data)
-                .map(AdmissionAnswer::from)
-                .map_err(|_| {
-                    // The service answered, so an admission may have been issued. A caller does not
-                    // ask again blindly, and nothing about the answer is quoted.
-                    relay::unreadable(200, "this client cannot read its admission answer")
-                })
+            if self.service.when_the_gate_is_open().is_err() {
+                return Ok(Asked::Withheld);
+            }
+            self.request(request).await.map(Asked::Answered)
         })
+    }
+}
+
+impl ManagedPairingAdmission {
+    /// Sends the request and reads what the service answers.
+    async fn request(&self, request: &AdmissionRequest) -> Result<AdmissionAnswer, ClientError> {
+        let body = RelayAdmissionIssueBody::of(request);
+        let signing_input = body.signing_input()?;
+        let answer = self
+            .service
+            .post_signed(
+                RELAY_ADMISSION_PATH,
+                RELAY_ADMISSION_ISSUE_METHOD,
+                body,
+                signing_input,
+                None,
+            )
+            .await?;
+        let data = match relay::data_of(&answer, RELAY_ADMISSION_ISSUE_METHOD) {
+            Ok(data) => data,
+            // A refusal in the service's envelope under a status of the 5xx class is the
+            // service failing on its side. Only here is the status still known.
+            Err(ClientError::Refused {
+                error,
+                retry_after_seconds,
+                ..
+            }) if (500..600).contains(&answer.status) => {
+                return Ok(AdmissionAnswer::Faulted {
+                    code: error.code,
+                    retry_after_seconds,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        serde_json::from_value::<TaggedAnswer>(data)
+            .map(AdmissionAnswer::from)
+            .map_err(|_| {
+                // The service answered, so an admission may have been issued. A caller does not
+                // ask again blindly, and nothing about the answer is quoted.
+                relay::unreadable(200, "this client cannot read its admission answer")
+            })
     }
 }
 
@@ -894,7 +913,14 @@ impl PairingAdmissions {
 
     /// Asks the service, and keeps what it answers.
     async fn ask(&self, key: Key, request: AdmissionRequest) {
-        let answer = self.service.admit(&request).await;
+        let answer = match self.service.admit(&request).await {
+            Ok(Asked::Answered(answer)) => Ok(answer),
+            Ok(Asked::Withheld) => Err(ClientError::refusal(
+                ErrorCode::UnsupportedCapability,
+                crate::shown!("the release gate is closed"),
+            )),
+            Err(error) => Err(error),
+        };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         // The time is read under the lock, so that answers are applied at times that are in order: a
         // task that was paused between the answer and the lock cannot bring back an answer that has

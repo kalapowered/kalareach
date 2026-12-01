@@ -14,7 +14,7 @@ use kr_client::retry::UserAction;
 use kr_client::services::account::AccountToken;
 use kr_client::services::matrix::{HeldMatrix, Pins, ReleaseGate};
 use kr_client::services::{
-    AdmissionRequest, LeaseEndReason, LeaseRequest, ManagedPairingAdmission,
+    AdmissionRequest, Asked, LeaseEndReason, LeaseRequest, ManagedPairingAdmission,
     ManagedRelayLeaseService, PairingAdmissionService, RelayDirection, RelayLeaseAnswer,
     RelayLeaseService, ServiceSigner,
 };
@@ -235,8 +235,11 @@ async fn a_skewed_build_is_refused_what_takes_a_new_lease_and_nothing_else() {
         is_the_route_error(&refused),
         "a new lease gets the route error"
     );
-    let refused = admissions.admit(&admission()).await.expect_err("a refusal");
-    assert!(is_the_route_error(&refused), "an admission gets it too");
+    assert_eq!(
+        admissions.admit(&admission()).await.expect("no failure"),
+        Asked::Withheld,
+        "an admission is withheld too"
+    );
     assert_eq!(
         host.arrived(LEASE),
         asked_leases,
@@ -276,7 +279,10 @@ async fn a_listed_build_and_a_build_with_no_copy_of_its_own_are_refused_nothing(
     host.read(&supporting("4"), this_build());
     let (leases, admissions) = (host.leases(), host.admissions());
     granted(&leases).await;
-    assert!(admissions.admit(&admission()).await.is_ok());
+    assert!(matches!(
+        admissions.admit(&admission()).await,
+        Ok(Asked::Answered(_))
+    ));
     assert_eq!(host.arrived(LEASE), 1);
     assert_eq!(host.arrived(ADMISSION), 1);
 
@@ -284,7 +290,10 @@ async fn a_listed_build_and_a_build_with_no_copy_of_its_own_are_refused_nothing(
     let host = Host::start();
     let (leases, admissions) = (host.leases(), host.admissions());
     granted(&leases).await;
-    assert!(admissions.admit(&admission()).await.is_ok());
+    assert!(matches!(
+        admissions.admit(&admission()).await,
+        Ok(Asked::Answered(_))
+    ));
     assert_eq!((host.arrived(LEASE), host.arrived(ADMISSION)), (1, 1));
 
     // A copy an older build read, which lists nothing for this one: not this build's finding, so
@@ -293,7 +302,10 @@ async fn a_listed_build_and_a_build_with_no_copy_of_its_own_are_refused_nothing(
     host.read(&skewing("5"), PackageVersion::new(0, 77, 4));
     let (leases, admissions) = (host.leases(), host.admissions());
     granted(&leases).await;
-    assert!(admissions.admit(&admission()).await.is_ok());
+    assert!(matches!(
+        admissions.admit(&admission()).await,
+        Ok(Asked::Answered(_))
+    ));
     assert_eq!((host.arrived(LEASE), host.arrived(ADMISSION)), (1, 1));
 
     // The same copy, read again by this build, is its finding: now a new lease is refused.
@@ -361,7 +373,10 @@ async fn this_builds_gate_serves_the_versions_the_matrix_lists_and_refuses_those
     for build in [previous, kr_protocol::hello::PACKAGE_VERSION, next] {
         let (leases, admissions) = gated(build);
         granted(&leases).await;
-        assert!(admissions.admit(&admission()).await.is_ok(), "{build}");
+        assert!(
+            matches!(admissions.admit(&admission()).await, Ok(Asked::Answered(_))),
+            "{build}"
+        );
         asked += 1;
         assert_eq!(web.requests_to(LEASE), asked, "{build} was served a lease");
         assert_eq!(web.requests_to(ADMISSION), asked, "{build} was admitted");
@@ -370,8 +385,11 @@ async fn this_builds_gate_serves_the_versions_the_matrix_lists_and_refuses_those
         let (leases, admissions) = gated(build);
         let refused = leases.issue(&lease(None)).await.expect_err("a refusal");
         assert!(is_the_route_error(&refused), "{build}");
-        let refused = admissions.admit(&admission()).await.expect_err("a refusal");
-        assert!(is_the_route_error(&refused), "{build}");
+        assert_eq!(
+            admissions.admit(&admission()).await.expect("no failure"),
+            Asked::Withheld,
+            "{build}"
+        );
         assert_eq!(web.requests_to(LEASE), asked, "{build} sent nothing");
         assert_eq!(web.requests_to(ADMISSION), asked, "{build} sent nothing");
     }

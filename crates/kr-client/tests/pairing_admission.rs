@@ -19,10 +19,10 @@ use kr_client::retry::UserAction;
 use kr_client::services::admission::RelayAdmissionIssueBody;
 use kr_client::services::matrix::{HeldMatrix, Pins, ReleaseGate};
 use kr_client::services::{
-    AdmissionAnswer, AdmissionClock, AdmissionRequest, Alternative, Alternatives, LeaseRequest,
-    ManagedPairingAdmission, ManagedRelayLeaseService, PairingAdmissionService, PairingAdmissions,
-    RelayDirection, RelayLeaseService, RelayRefusal, ServiceFuture, ServiceHeader, ServiceHttp,
-    ServiceHttpAnswer, ServiceSigner,
+    AdmissionAnswer, AdmissionClock, AdmissionRequest, Alternative, Alternatives, Asked,
+    LeaseRequest, ManagedPairingAdmission, ManagedRelayLeaseService, PairingAdmissionService,
+    PairingAdmissions, RelayDirection, RelayLeaseService, RelayRefusal, ServiceFuture,
+    ServiceHeader, ServiceHttp, ServiceHttpAnswer, ServiceSigner,
 };
 use kr_client::{ClientError as Error, Result};
 use kr_crypto::keys::AuthorisationKeyPair;
@@ -284,11 +284,11 @@ struct PanicsFirst {
 }
 
 impl PairingAdmissionService for PanicsFirst {
-    fn admit<'a>(&'a self, _request: &'a AdmissionRequest) -> ServiceFuture<'a, AdmissionAnswer> {
+    fn admit<'a>(&'a self, _request: &'a AdmissionRequest) -> ServiceFuture<'a, Asked> {
         let nth = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
         Box::pin(async move {
             assert!(nth > 1, "the task of the first request panics");
-            unable(None)
+            unable(None).map(Asked::Answered)
         })
     }
 }
@@ -947,7 +947,7 @@ async fn the_services_four_answers_are_read() {
     );
 
     // Admitted, with what the service says it holds.
-    let answered = admit.admit(&request(MANAGED)).await.expect("an answer");
+    let answered = answer(admit.admit(&request(MANAGED)).await).expect("an answer");
     assert_eq!(
         answered,
         AdmissionAnswer::Admitted {
@@ -959,10 +959,8 @@ async fn the_services_four_answers_are_read() {
     assert_eq!((asked[0].host, asked[0].candidate), (key(0x11), key(0x22)));
 
     // A relay the service does not carry is not named to anything.
-    let answered = admit
-        .admit(&request("https://relay.other.test"))
-        .await
-        .expect("an answer");
+    let answered =
+        answer(admit.admit(&request("https://relay.other.test")).await).expect("an answer");
     assert_eq!(answered, AdmissionAnswer::NotManaged);
 
     // A relay is known by the URL the Worker's registry reads, whichever way each side spells the
@@ -972,10 +970,7 @@ async fn the_services_four_answers_are_read() {
         AdmissionBehaviour::Admit,
     );
     assert!(matches!(
-        admit
-            .admit(&request("https://relay-2.reach.kala.to"))
-            .await
-            .expect("an answer"),
+        answer(admit.admit(&request("https://relay-2.reach.kala.to")).await).expect("an answer"),
         AdmissionAnswer::Admitted { .. }
     ));
 
@@ -985,7 +980,7 @@ async fn the_services_four_answers_are_read() {
         alternatives,
         retry_after_seconds,
         ..
-    } = admit.admit(&request(MANAGED)).await.expect("an answer")
+    } = answer(admit.admit(&request(MANAGED)).await).expect("an answer")
     else {
         panic!("a spent budget is unavailable capacity");
     };
@@ -1009,9 +1004,18 @@ async fn the_services_four_answers_are_read() {
         .await
         .expect("a lease");
     assert_eq!(
-        admit.admit(&request(MANAGED)).await.expect("an answer"),
+        answer(admit.admit(&request(MANAGED)).await).expect("an answer"),
         AdmissionAnswer::NotNeeded
     );
+}
+
+/// The answer of a request that was made: these cases set no gate on the client, so nothing is
+/// withheld.
+fn answer(asked: Result<Asked>) -> Result<AdmissionAnswer> {
+    asked.map(|asked| match asked {
+        Asked::Answered(answer) => answer,
+        Asked::Withheld => panic!("a client with no gate withheld a request"),
+    })
 }
 
 /// A service whose answers a test scripts, for what the wire cannot be made to do: never answer,
@@ -1102,7 +1106,7 @@ impl Scripted {
 }
 
 impl PairingAdmissionService for Scripted {
-    fn admit<'a>(&'a self, _request: &'a AdmissionRequest) -> ServiceFuture<'a, AdmissionAnswer> {
+    fn admit<'a>(&'a self, _request: &'a AdmissionRequest) -> ServiceFuture<'a, Asked> {
         let nth = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
         Box::pin(async move {
             if let Some(gate) = &self.gate {
@@ -1114,11 +1118,12 @@ impl PairingAdmissionService for Scripted {
             }
             let mut answers = self.answers.lock().expect("the script");
             self.answered.fetch_add(1, Ordering::SeqCst);
-            if answers.len() > 1 {
+            let answer = if answers.len() > 1 {
                 answers.remove(0)
             } else {
                 answers[0].clone_answer()
-            }
+            };
+            answer.map(Asked::Answered)
         })
     }
 }
@@ -1278,8 +1283,8 @@ async fn kr_req_17_48_an_unavailable_answer_with_an_empty_list_is_held_as_one_wi
             )
         };
         let (entries, none) = (
-            read(&with_entries).admit(&request(MANAGED)).await,
-            read(&with_none).admit(&request(MANAGED)).await,
+            answer(read(&with_entries).admit(&request(MANAGED)).await),
+            answer(read(&with_none).admit(&request(MANAGED)).await),
         );
         assert_eq!(
             entries.expect("an answer"),
@@ -3285,8 +3290,8 @@ async fn a_standing_admission_is_the_services_own_word_and_is_not_reported_as_a_
     }
 }
 
-/// A service that refuses a request as the managed client's own gate does, before it asks anything:
-/// with the gate closed the answer is the client's refusal, and with it open `inner` answers.
+/// A service that withholds a request as the managed client's own gate does, before it asks anything:
+/// with the gate closed the outcome is `Withheld`, and with it open `inner` answers.
 #[derive(Debug)]
 struct GateChecked {
     gate: Arc<ReleaseGate>,
@@ -3294,10 +3299,10 @@ struct GateChecked {
 }
 
 impl PairingAdmissionService for GateChecked {
-    fn admit<'a>(&'a self, request: &'a AdmissionRequest) -> ServiceFuture<'a, AdmissionAnswer> {
+    fn admit<'a>(&'a self, request: &'a AdmissionRequest) -> ServiceFuture<'a, Asked> {
         Box::pin(async move {
-            if let Some(route) = self.gate.closed() {
-                return Err(route.into_client_error());
+            if self.gate.closed().is_some() {
+                return Ok(Asked::Withheld);
             }
             self.inner.admit(request).await
         })

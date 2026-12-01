@@ -163,7 +163,7 @@ pub use account::{
     ManagedAccountService, SignedInAccount,
 };
 pub use admission::{
-    AdmissionAnswer, AdmissionClock, AdmissionRequest, ManagedPairingAdmission,
+    AdmissionAnswer, AdmissionClock, AdmissionRequest, Asked, ManagedPairingAdmission,
     PairingAdmissionService, PairingAdmissions, RelayRefusal,
 };
 pub use alternatives::{Alternative, Alternatives, Offered, told_capacity};
