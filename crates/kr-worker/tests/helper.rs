@@ -1155,7 +1155,7 @@ async fn kr_req_11_26_a_call_behind_a_refused_jobs_disposal_answers_at_once() {
     let polled = next.as_mut().poll(&mut Context::from_waker(&waker));
     assert!(
         matches!(polled, Poll::Ready(Reading::Unknown)),
-        "a call behind the disposal of a refused job's input did not answer at once"
+        "a call behind the disposal of a refused job's input did not answer at once: {polled:?}"
     );
     assert_eq!(ran.load(Ordering::SeqCst), 0, "the refused call's job ran");
 
@@ -1632,18 +1632,27 @@ fn a_note_that_fails() {
     panic!("a note that fails");
 }
 
-/// Makes a helper that holds `marker`, lets `act` use it, and waits until the helper's thread has
-/// ended and nothing holds the helper's state: the marker's count is then one again. A thread that
-/// does not end shows only at the bound.
-async fn thread_ends_after<Act, Done>(what: &str, act: Act)
+/// Makes a helper with a watch on its thread, lets `act` use it, and waits until the helper's
+/// thread has ended and nothing holds the helper's state, or has waited for work again: the watch's
+/// count is one again once the thread has ended. `act` answers how often the thread had waited
+/// just before the last thing it did that lets the thread end, and gives the helper up. Answers the
+/// watch, for the case to assert on: a thread that waits again instead of ending shows at once, and
+/// a thread that does nothing shows only at the bound.
+async fn thread_ends_after<Act, Done>(what: &str, act: Act) -> Arc<ThreadFault>
 where
-    Act: FnOnce(Helper) -> Done,
-    Done: Future<Output = ()>,
+    Act: FnOnce(Helper, Arc<ThreadFault>) -> Done,
+    Done: Future<Output = usize>,
 {
-    let marker = Arc::new(());
-    let helper = marked_helper(&Rooms::new(HELPER_ROOM), &marker);
-    act(helper).await;
-    until(|| Arc::strong_count(&marker) == 1, BOUND, what).await;
+    let watch = ThreadFault::watching();
+    let helper = Helper::with_thread_fault(&Rooms::new(HELPER_ROOM), Arc::clone(&watch));
+    let waited = act(helper, Arc::clone(&watch)).await;
+    until(
+        || Arc::strong_count(&watch) == 1 || watch.parks() > waited,
+        BOUND,
+        what,
+    )
+    .await;
+    watch
 }
 
 /// KR-REQ-11.26: the helper's thread ends once a waited call's result has been taken and the helper
@@ -1657,9 +1666,19 @@ async fn kr_req_11_26_the_thread_ends_after_a_waited_calls_result_is_taken() {
     let watch = ThreadFault::watching();
     let helper = Helper::with_thread_fault(&Rooms::new(HELPER_ROOM), Arc::clone(&watch));
     assert_answers(&helper).await;
+    // The call is not polled before the thread waits: its job is queued when it is made. The job is
+    // held at a gate, and the count is read while it is held: the thread cannot wait while it runs
+    // the job, and every wait for the reservation that the call took first is counted by then, so
+    // the next wait is the one for the result.
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let call = helper.call(far(), move |_| {
+        at_gate.wait();
+        3_u32
+    });
+    until(|| gate.arrived() == 1, BOUND, "the job is held").await;
     let waits = watch.parks();
-    // The call is not polled before the thread waits: its job is queued when it is made.
-    let call = helper.call(far(), |_| 3_u32);
+    gate.open();
     until(
         || watch.parks() > waits,
         BOUND,
@@ -1688,46 +1707,77 @@ async fn kr_req_11_26_the_thread_ends_after_a_waited_calls_result_is_taken() {
 /// the helper is gone.
 #[tokio::test]
 async fn kr_req_11_26_the_thread_ends_after_an_unused_reservation_is_dropped() {
-    thread_ends_after(
-        "the thread did not end after a reservation was dropped",
-        |helper| async move {
+    let watch = thread_ends_after(
+        "the thread neither ended nor waited again after a reservation was dropped",
+        |helper, watch| async move {
             let reservation = helper.reserve().expect("a room");
+            until(
+                || watch.parks() >= 1,
+                BOUND,
+                "the thread waits for the reservation to be used",
+            )
+            .await;
+            let waited = watch.parks();
             drop(reservation);
+            waited
         },
     )
     .await;
+    assert_eq!(
+        Arc::strong_count(&watch),
+        1,
+        "the thread waited again after a reservation was dropped"
+    );
 }
 
 /// KR-REQ-11.26: the helper's thread ends once a disposal has run and the helper is gone.
 #[tokio::test]
 async fn kr_req_11_26_the_thread_ends_after_a_disposal_has_run() {
-    thread_ends_after(
-        "the thread did not end after a disposal",
-        |helper| async move {
+    let watch = thread_ends_after(
+        "the thread neither ended nor waited again after a disposal",
+        |helper, watch| async move {
+            let reservation = helper.reserve().expect("a room");
+            until(
+                || watch.parks() >= 1,
+                BOUND,
+                "the thread waits for the reservation to be used",
+            )
+            .await;
+            let waited = watch.parks();
             let drops = Arc::new(Drops::default());
-            helper
-                .reserve()
-                .expect("a room")
-                .dispose(Box::new(Probe(Arc::clone(&drops))));
+            reservation.dispose(Box::new(Probe(Arc::clone(&drops))));
             until(|| drops.count() == 1, BOUND, "the payload was dropped").await;
+            waited
         },
     )
     .await;
+    assert_eq!(
+        Arc::strong_count(&watch),
+        1,
+        "the thread waited again after a disposal"
+    );
 }
 
 /// KR-REQ-11.26: the helper's thread ends once a call whose caller left before its job ended has
 /// been settled and the helper is gone.
 #[tokio::test]
 async fn kr_req_11_26_the_thread_ends_after_a_call_its_caller_left_is_settled() {
-    thread_ends_after(
-        "the thread did not end after a call was cancelled",
-        |helper| async move {
+    let watch = thread_ends_after(
+        "the thread neither ended nor waited again after a call was cancelled",
+        |helper, watch| async move {
             let (gate, held) = held_thread(&helper).await;
             drop(held);
+            let waited = watch.parks();
             gate.open();
+            waited
         },
     )
     .await;
+    assert_eq!(
+        Arc::strong_count(&watch),
+        1,
+        "the thread waited again after a call was cancelled"
+    );
 }
 
 /// KR-REQ-11.26: a job whose caller dropped its future before the deadline does nothing, though it
