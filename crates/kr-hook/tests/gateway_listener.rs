@@ -103,23 +103,61 @@ impl Up {
 /// number and never the arguments.
 fn arguments_of(recorded: &ProcessStartIdentity) -> String {
     let pid = recorded.pid.get();
-    let number = u32::try_from(pid).expect("a process number fits in 32 bits");
-    let is_recorded = |when: &str| {
-        let current = kr_ipc::identity::process_start_identity(number).unwrap_or_else(|error| {
-            panic!("process {pid} was running {when} its arguments were read: {error}")
-        });
-        assert!(
-            current == *recorded,
-            "the process with the number {pid} {when} its arguments were read is the process whose start the case recorded"
-        );
-    };
-    is_recorded("before");
-    let listed = std::process::Command::new("ps")
-        .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
-        .output()
-        .expect("the process listing runs");
-    is_recorded("after");
-    String::from_utf8_lossy(&listed.stdout).into_owned()
+    arguments_between(
+        recorded,
+        || {
+            let number = u32::try_from(pid).map_err(|error| error.to_string())?;
+            kr_ipc::identity::process_start_identity(number).map_err(|error| error.to_string())
+        },
+        || {
+            let listed = std::process::Command::new("ps")
+                .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
+                .output()
+                .expect("the process listing runs");
+            String::from_utf8_lossy(&listed.stdout).into_owned()
+        },
+    )
+    .unwrap_or_else(|why| panic!("{why}"))
+}
+
+/// The sequence of a read of one process's arguments: its start identity (`start`), the listing,
+/// its start identity again, and the comparison of both readings with `recorded`. The listing is
+/// not run for a process that cannot be read, and what the listing printed is given back only when
+/// both readings are the recorded one. The reason of a failure names the number and never the
+/// arguments.
+fn arguments_between(
+    recorded: &ProcessStartIdentity,
+    start: impl Fn() -> Result<ProcessStartIdentity, String>,
+    listing: impl Fn() -> String,
+) -> Result<String, String> {
+    let pid = recorded.pid.get();
+    let before = start().map_err(|why| {
+        format!("process {pid} was running before its arguments were read: {why}")
+    })?;
+    let listed = listing();
+    let after = start()
+        .map_err(|why| format!("process {pid} was running after its arguments were read: {why}"))?;
+    same_process(recorded, &before, &after)?;
+    Ok(listed)
+}
+
+/// Whether both readings of a process's start identity, the one before a read of its arguments and
+/// the one after it, are `recorded`. Each is compared, so that a number that another process holds
+/// at either end of the read is a failure.
+fn same_process(
+    recorded: &ProcessStartIdentity,
+    before: &ProcessStartIdentity,
+    after: &ProcessStartIdentity,
+) -> Result<(), String> {
+    let pid = recorded.pid.get();
+    for (when, reading) in [("before", before), ("after", after)] {
+        if reading != recorded {
+            return Err(format!(
+                "the process with the number {pid} {when} its arguments were read is not the process whose start the case recorded"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// KR-REQ-12.14: no address the listener publishes has a network form, and its socket and the
@@ -363,43 +401,93 @@ fn environment_of(recorded: &ProcessStartIdentity) -> Vec<Vec<u8>> {
     entries
 }
 
-/// KR-REQ-12.14: the arguments of a process are read only for the process whose start the case
-/// recorded, so that a number which another process holds, or which no process holds, is a failed
-/// read.
+/// KR-REQ-12.14: the arguments of a process are given back only when the process's start identity,
+/// read before the listing and again after it, is the one the case recorded both times, so that a
+/// number which another process holds at either end of the read, or which no process holds, is a
+/// failed read.
 ///
-/// What is read: `arguments_of` for the number of this program's own process with a start one tick
-/// later than the process has, and for a number above the largest that a system gives, with this
-/// process's start. Each must fail before any listing is run, the first for the reason that the
-/// start read before the listing is not the recorded one, the second for the reason that no such
-/// process runs. The case starts no process, since a failed read stops before the listing.
+/// What is read: `arguments_between`, the sequence that `arguments_of` runs, with readings and a
+/// listing that the case supplies, for a recorded identity and: two readings that equal it, whose
+/// listing is given back and was run once; a first reading that is another start (the number is
+/// held by another process); a second reading that is another start (the number was given again
+/// during the listing); a first reading that fails (no process runs); and a second reading that
+/// fails (the process ended during the listing). Each failure must name its own reason, and a
+/// first reading that fails must run no listing. The case starts no process: the readings and the
+/// listing are the case's own.
 #[test]
 fn kr_req_12_14_the_arguments_of_a_process_are_read_only_for_the_process_recorded() {
-    let own = kr_ipc::identity::process_start_identity(std::process::id())
-        .expect("this program's start identity");
-    let later = ProcessStartIdentity::new(own.pid.get(), own.source, own.start_value.get() + 1);
-    let absent = ProcessStartIdentity::new(4_000_000_000, own.source, own.start_value.get());
-    for (what, identity, reason) in [
+    use kr_protocol::identity::ProcessStartSource::LinuxProcStat;
+
+    let recorded = ProcessStartIdentity::new(4242, LinuxProcStat, 1000);
+    let reused = ProcessStartIdentity::new(4242, LinuxProcStat, 1001);
+    let runs = std::cell::Cell::new(0_u32);
+    let listing = || {
+        runs.set(runs.get() + 1);
+        "the program and its arguments".to_owned()
+    };
+    let ok = |identity: &ProcessStartIdentity| Ok(identity.clone());
+    let none = || Err::<ProcessStartIdentity, String>("no such process".to_owned());
+    // For each: what it is, the first and the second reading, the reason a failure must name (none
+    // where the read must succeed), and how often the listing must have run.
+    let cases = [
         (
-            "a number that holds another start",
-            later,
-            "before its arguments were read is the process whose start the case recorded",
+            "two readings that are the recorded start",
+            ok(&recorded),
+            ok(&recorded),
+            None,
+            1,
         ),
         (
-            "a number that no process holds",
-            absent,
-            "was running before its arguments were read",
+            "a first reading that is another start",
+            ok(&reused),
+            ok(&recorded),
+            Some("before its arguments were read is not the process whose start the case recorded"),
+            1,
         ),
-    ] {
-        let failed = std::panic::catch_unwind(|| arguments_of(&identity))
-            .expect_err("the arguments of a process that was not recorded are not read");
-        let message = failed
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| failed.downcast_ref::<&str>().map(|text| (*text).to_owned()))
-            .unwrap_or_default();
-        assert!(
-            message.contains(reason),
-            "the read for {what} fails for the reason that it names"
+        (
+            "a second reading that is another start",
+            ok(&recorded),
+            ok(&reused),
+            Some("after its arguments were read is not the process whose start the case recorded"),
+            1,
+        ),
+        (
+            "a first reading that fails",
+            none(),
+            ok(&recorded),
+            Some("was running before its arguments were read"),
+            0,
+        ),
+        (
+            "a second reading that fails",
+            ok(&recorded),
+            none(),
+            Some("was running after its arguments were read"),
+            1,
+        ),
+    ];
+    for (what, first, second, reason, listed) in cases {
+        runs.set(0);
+        let readings = std::cell::RefCell::new(vec![second, first]);
+        let outcome = arguments_between(
+            &recorded,
+            || readings.borrow_mut().pop().expect("two readings at most"),
+            listing,
+        );
+        match reason {
+            None => assert!(
+                outcome == Ok("the program and its arguments".to_owned()),
+                "with {what} the arguments are given back"
+            ),
+            Some(reason) => assert!(
+                outcome.as_ref().is_err_and(|why| why.contains(reason)),
+                "with {what} the read fails, for the reason that it names"
+            ),
+        }
+        assert_eq!(
+            runs.get(),
+            listed,
+            "with {what} the listing runs as often as it may"
         );
     }
 }
