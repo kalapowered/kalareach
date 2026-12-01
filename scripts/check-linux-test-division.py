@@ -16,6 +16,10 @@ and fails when
   * the `rust` job's `Test` step is not a plain `cargo test --locked -p <package> ...` list: a
     `--workspace` or an `--exclude` form is refused, because the lists are the division, and so is
     any other flag, and a job with no such step or with two of them,
+  * a leg of the matrix job has no `Test` step, has two, or has one whose command is anything but
+    `cargo test --locked ${{ matrix.packages }}` (a flag after the packages would run fewer tests
+    of the leg's packages with every list holding), or the job has a `Test` step that names no leg
+    in its `if`,
   * the matrix has a test leg twice, lacks one of the two, or has a test part besides them (the
     Test steps are one for each part, so an extra part would run packages no step names), where a
     part is read as GitHub reads it: quoted or plain, with a comment after it, in any case,
@@ -35,8 +39,10 @@ that holds, a member left out of each list, a member in two lists or in all thre
 one list, a name that is no member, a word that is no package, an empty list, a `--workspace` form, an
 `--exclude` form, a flag beyond `--locked`, a `Test` step that is missing or written twice, a leg that
 is missing, a leg twice, a third leg (also quoted, in another case, or with a comment, or with its
-`part` key in quotes with or without an escape, in capitals, spaced or complex) and a part in a form
-not read. Each fault must be refused and named, and the division that holds must pass.
+`part` key in quotes with or without an escape, in capitals, spaced or complex), a part in a form
+not read, and a leg's `Test` step with a flag after its packages, with a command that is not the
+matrix one, missing, written twice, or naming no leg. Each fault must be refused and named, and the
+division that holds must pass.
 """
 
 import argparse
@@ -52,6 +58,7 @@ MATRIX_JOB = "rust-tests"
 LEGS = ["tests-2", "tests-3"]
 JOBS = [RUST_JOB, *LEGS]
 TEST_STEP = "Test"
+LEG_COMMAND = "cargo test --locked ${{ matrix.packages }}"
 
 
 def job_text(workflow, name):
@@ -145,11 +152,11 @@ def leg_lists(workflow):
     return {part: words for part, words in entries(workflow) if part in LEGS and words is not None}
 
 
-def test_steps(workflow):
-    """The steps of the `rust` job called `Test`, each as its lines: a step starts at a `- ` six
-    spaces in and runs to the next."""
+def test_steps(workflow, job=RUST_JOB):
+    """The steps of a job (the `rust` job by default) called `Test`, each as its lines: a step starts
+    at a `- ` six spaces in and runs to the next."""
     steps = []
-    for line in job_text(workflow, RUST_JOB):
+    for line in job_text(workflow, job):
         if re.match(r"      - ", line):
             steps.append([line])
         elif steps:
@@ -210,8 +217,51 @@ def rust_list(workflow):
     return names, odd, faults
 
 
+def leg_of(step):
+    """The leg a step runs on, read from its own `if:` as `${{ matrix.part == '<leg>' }}`, or `None`
+    for a step with no such condition, and the condition's text."""
+    for line in step[1:]:
+        matched = re.match(r"        if:\s*(.*)$", line)
+        if matched:
+            condition = re.sub(r"\s+#.*$", "", matched.group(1)).strip()
+            named = re.fullmatch(r"\$\{\{\s*matrix\.part\s*==\s*'([A-Za-z0-9_-]+)'\s*\}\}", condition)
+            return (named.group(1) if named else None), condition
+    return None, ""
+
+
+def leg_test_faults(workflow):
+    """What is wrong with the `Test` steps of the matrix job: each leg has one, on the leg its `if`
+    names, and its command is exactly LEG_COMMAND. The leg's `packages` value is the division, and a
+    flag after it (`--lib`, `--no-run`, a test name) would run fewer tests of those packages than
+    the list says, with every list still holding."""
+    faults = []
+    held = {leg: [] for leg in LEGS}
+    for step in test_steps(workflow, MATRIX_JOB):
+        leg, condition = leg_of(step)
+        if leg in held:
+            held[leg].append(step)
+        else:
+            faults.append(
+                f"a {TEST_STEP} step of the {MATRIX_JOB} job does not run on one leg: its condition is `{condition or 'none'}`"
+            )
+    for leg in LEGS:
+        if not held[leg]:
+            faults.append(f"the {leg} leg has no step called {TEST_STEP}")
+        elif len(held[leg]) > 1:
+            faults.append(f"the {leg} leg has {len(held[leg])} steps called {TEST_STEP}")
+        for step in held[leg]:
+            words = run_words(step)
+            if words != LEG_COMMAND.split():
+                shown = " ".join(words) if words is not None else "no `run:` text"
+                faults.append(
+                    f"the {leg} leg's {TEST_STEP} step runs `{shown}`, not `{LEG_COMMAND}`: the leg's packages are its division"
+                )
+    return faults
+
+
 def problems(workflow, members):
     """What is wrong with the division of `members` in `workflow`, one sentence for each fault."""
+    leg_faults = leg_test_faults(workflow)
     faults = [
         f"the matrix has a line in a form the check does not read: {text}"
         for text in unreadable(workflow)
@@ -233,7 +283,7 @@ def problems(workflow, members):
     rust_names, rust_odd, step_faults = rust_list(workflow)
     faults.extend(step_faults)
     if faults:
-        return faults
+        return faults + leg_faults
     lists = {RUST_JOB: (rust_names, rust_odd)}
     for leg in LEGS:
         lists[leg] = packages_of(found[leg])
@@ -263,7 +313,7 @@ def problems(workflow, members):
     for job in JOBS:
         for name in sorted(named[job] - set(members)):
             faults.append(f"{job}: {name} is not a package of the workspace")
-    return faults
+    return faults + leg_faults
 
 
 def workspace_members(locked):
@@ -301,11 +351,21 @@ def check(locked):
     return 0
 
 
-def fixture(rust, first, second, extra=(), raw="", test="cargo test --locked", steps=1):
+def fixture(
+    rust, first, second, extra=(), raw="", test="cargo test --locked", steps=1, legs=None, raw_steps=""
+):
     """A workflow with a `rust` job whose `Test` step runs `rust` (a list of names), a `rust-tests`
     job whose two legs name `first` and `second` (a leg given as `None` is left out), and a job
     before and after them. `test` is the step's command up to its packages, and `steps` the number
-    of steps called Test."""
+    of steps called Test. The matrix job has a Test step for each part, running the command in
+    `legs` (a map of a part to the commands of its Test steps, one step for each, by default the
+    command the check holds each leg to), and `raw_steps` after them."""
+    legs = {part: [LEG_COMMAND] for part in LEGS} | (legs or {})
+    leg_steps = "".join(
+        f"      - name: Test\n        if: ${{{{ matrix.part == '{part}' }}}}\n        run: {command}\n"
+        for part in LEGS
+        for command in legs[part]
+    )
 
     def entry(part, names):
         words = " ".join(f"-p {name}" for name in names)
@@ -355,9 +415,9 @@ def fixture(rust, first, second, extra=(), raw="", test="cargo test --locked", s
         + "".join(entry(part, names) for part, names in extra)
         + raw
         + "    steps:\n"
-        "      - name: Test\n"
-        "        run: cargo test --locked ${{ matrix.packages }}\n"
-        "  after:\n"
+        + leg_steps
+        + raw_steps
+        + "  after:\n"
         "    runs-on: x\n"
     )
 
@@ -592,6 +652,39 @@ def self_test():
                 raw="          - { name: rust-tests-4, part: tests-4 }\n",
             ),
             ["a form the check does not read: - { name: rust-tests-4, part: tests-4 }"],
+        ),
+        (
+            "a flag after a leg's packages",
+            fixture(*holds, legs={"tests-2": [LEG_COMMAND + " --lib"]}),
+            [f"the tests-2 leg's Test step runs `{LEG_COMMAND} --lib`, not `{LEG_COMMAND}`"],
+        ),
+        (
+            "a leg's command without --locked",
+            fixture(*holds, legs={"tests-3": ["cargo test ${{ matrix.packages }}"]}),
+            ["the tests-3 leg's Test step runs `cargo test ${{ matrix.packages }}`"],
+        ),
+        (
+            "a leg's command that does not run the matrix packages",
+            fixture(*holds, legs={"tests-3": ["cargo test --locked -p alpha"]}),
+            ["the tests-3 leg's Test step runs `cargo test --locked -p alpha`"],
+        ),
+        (
+            "a leg with no Test step",
+            fixture(*holds, legs={"tests-2": []}),
+            ["the tests-2 leg has no step called Test"],
+        ),
+        (
+            "a leg with two Test steps",
+            fixture(*holds, legs={"tests-3": [LEG_COMMAND, LEG_COMMAND]}),
+            ["the tests-3 leg has 2 steps called Test"],
+        ),
+        (
+            "a Test step of the matrix job that names no leg",
+            fixture(
+                *holds,
+                raw_steps="      - name: Test\n        run: cargo test --locked ${{ matrix.packages }}\n",
+            ),
+            ["a Test step of the rust-tests job does not run on one leg"],
         ),
     ]
     failed = False
