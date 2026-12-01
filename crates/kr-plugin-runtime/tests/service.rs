@@ -7481,10 +7481,27 @@ mod admission {
             .await,
             "the event under the later registration was never written"
         );
+        // The charge reads zero when the client has written the last event, which is before the
+        // tee has read it. A request written after the events is answered only once the host has
+        // read them, so the tee has kept every frame by the time this one is answered.
+        let written = session
+            .client
+            .deliver(
+                request.binding_id,
+                newer,
+                &components::scrape("se-deliver", "x"),
+            )
+            .await
+            .under(newer);
         assert_eq!(
             session.seen.after_the_unbind(),
-            ["register_binding", "event"],
-            "the event of the ended registration reached the host, or the later one did not"
+            ["register_binding", "event", "event"],
+            "the event of the ended registration reached the host, or a later one did not"
+        );
+        assert!(
+            written.is_ok(),
+            "the connection did not stay open for a request under the later registration: \
+             {written:?}"
         );
         assert!(
             session.client.offered_bytes() < LARGE as u64,
