@@ -471,6 +471,8 @@ fn a_reference_that_moves_after_the_comparison_stays_as_the_other_writer_set_it(
             after_paths: usize::MAX,
             act: None,
             before_rename: None,
+            before_checks: None,
+            trace: None,
             after_claim: Some(std::sync::Arc::new(move || {
                 git_raw(&racing, ["update-ref", "refs/heads/main", wrote.as_str()]);
             })),
@@ -1207,6 +1209,8 @@ fn an_apply_detects_an_access_control_list_tampered_during_staging_and_refuses()
             }
             true
         })),
+        before_checks: None,
+        trace: None,
         after_claim: None,
         refuse_staging_record: false,
         stop: false,
@@ -1311,6 +1315,8 @@ fn a_crash_after_one_file_never_yields_an_atomic_success_receipt() {
         after_paths: 1,
         act: None,
         before_rename: None,
+        before_checks: None,
+        trace: None,
         after_claim: None,
         refuse_staging_record: false,
         stop: true,
@@ -1431,6 +1437,8 @@ fn an_external_write_between_the_recheck_and_the_rename_is_a_conflict_after_part
                 .expect("the other writer writes");
         })),
         before_rename: None,
+        before_checks: None,
+        trace: None,
         after_claim: None,
         refuse_staging_record: false,
         stop: false,
@@ -1745,6 +1753,8 @@ fn a_write_in_the_window_this_host_cannot_close_is_recoverable_from_the_before_v
             }
             true
         })),
+        before_checks: None,
+        trace: None,
         after_claim: None,
         refuse_staging_record: false,
         stop: false,
@@ -1836,6 +1846,8 @@ fn a_destination_that_does_not_hold_what_was_installed_is_never_recorded_as_writ
             }
             true
         })),
+        before_checks: None,
+        trace: None,
         after_claim: None,
         refuse_staging_record: false,
         stop: false,
@@ -2669,6 +2681,8 @@ fn stopped_between_staging_and_publishing(
         after_paths: usize::MAX,
         act: None,
         before_rename: Some(std::sync::Arc::new(|path: &str| path != "README.md")),
+        before_checks: None,
+        trace: None,
         after_claim: None,
         refuse_staging_record: false,
         stop: false,
@@ -3184,6 +3198,8 @@ fn a_staged_name_this_host_cannot_look_at_stays_recorded_until_it_is_resolved() 
             }
             true
         })),
+        before_checks: None,
+        trace: None,
         after_claim: None,
         refuse_staging_record: false,
         stop: false,
@@ -3448,6 +3464,8 @@ fn a_journal_that_refuses_the_staging_record_leaves_no_directory_behind() {
         after_paths: usize::MAX,
         act: None,
         before_rename: None,
+        before_checks: None,
+        trace: None,
         after_claim: None,
         refuse_staging_record: true,
         stop: false,

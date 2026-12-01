@@ -294,6 +294,8 @@ fn a_hold_is_turned_away_while_a_direct_apply_is_writing() {
             });
         })),
         before_rename: None,
+        before_checks: None,
+        trace: None,
         after_claim: None,
         refuse_staging_record: false,
         stop: false,

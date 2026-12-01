@@ -129,6 +129,17 @@ pub struct ApplyOrder<'a> {
 #[cfg(feature = "fault-injection")]
 pub type BeforeRename = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// What a test runs for one path after the path's staged copy exists and before this host asks
+/// any question about the destination, named by that path.
+///
+/// Answering `false` abandons the apply right there, exactly as [`BeforeRename`] does.
+#[cfg(feature = "fault-injection")]
+pub type BeforeChecks = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The steps one apply takes, in the order it takes them, each as one entry.
+#[cfg(feature = "fault-injection")]
+pub type Trace = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
 /// What a test does to an apply that is already running.
 ///
 /// Two things a real apply meets and a test cannot otherwise reach: a daemon that dies part way
@@ -146,6 +157,12 @@ pub struct Fault {
     /// Run this immediately before one path's rename, which is the one window this host states it
     /// cannot close.
     pub before_rename: Option<BeforeRename>,
+    /// Run this for one path once its staged copy exists and before any question about the
+    /// destination is asked, which is where a test makes the destination or the staged copy
+    /// differ from what the checks that follow will read.
+    pub before_checks: Option<BeforeChecks>,
+    /// Record each step of the apply, in the order it is taken, with the path it is for.
+    pub trace: Option<Trace>,
     /// Run this immediately after the claim on the action is taken and before anything is read or
     /// written for it, which is the interval a request spends between being admitted and having
     /// an effect.
@@ -165,11 +182,53 @@ impl std::fmt::Debug for Fault {
             .field("after_paths", &self.after_paths)
             .field("acts", &self.act.is_some())
             .field("acts_before_rename", &self.before_rename.is_some())
+            .field("acts_before_checks", &self.before_checks.is_some())
+            .field("traces", &self.trace.is_some())
             .field("acts_after_claim", &self.after_claim.is_some())
             .field("refuses_staging_record", &self.refuse_staging_record)
             .field("stop", &self.stop)
             .finish()
     }
+}
+
+/// Writes one entry of the trace, when a test asked for one.
+#[cfg(feature = "fault-injection")]
+fn record_step(fault: Option<&Fault>, step: &str, path: &str) {
+    if let Some(trace) = fault.and_then(|fault| fault.trace.as_ref()) {
+        let entry = if path.is_empty() {
+            step.to_owned()
+        } else {
+            format!("{step} {path}")
+        };
+        trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(entry);
+    }
+}
+
+/// Runs a test's hook for one path, which goes on unless the hook answers `false`.
+#[cfg(feature = "fault-injection")]
+fn hook_lets_it_go_on(hook: Option<&BeforeRename>, path: &str) -> bool {
+    hook.is_none_or(|act| act(path))
+}
+
+/// Writes the trace entry for a step in the same expression as the call that takes the step, so
+/// that a step moved or removed in the code moves or goes from the trace with it. Without the
+/// fault-injection feature this is the call alone.
+#[cfg(feature = "fault-injection")]
+macro_rules! traced {
+    ($fault:expr, $step:expr, $path:expr, $call:expr) => {{
+        record_step($fault, $step, $path);
+        $call
+    }};
+}
+
+#[cfg(not(feature = "fault-injection"))]
+macro_rules! traced {
+    ($fault:expr, $step:expr, $path:expr, $call:expr) => {
+        $call
+    };
 }
 
 /// What one apply cannot promise, in this host's own words.
@@ -1324,7 +1383,14 @@ fn direct(
     // Staged and validated: every byte is written into a private directory of this host's own and
     // read back against its digest, so a recoverable copy of what this apply meant to install
     // exists before the destination is touched.
-    stage(service, &staged_name, &operations)?;
+    #[cfg(feature = "fault-injection")]
+    let fault = service.fault();
+    traced!(
+        fault.as_ref(),
+        "staged-validated",
+        "",
+        stage(service, &staged_name, &operations)?
+    );
     // Once installation can begin, every exit goes through the outcome: a failure after a write
     // that returned early would leave a caller with an ordinary error and no record of what had
     // already landed.
@@ -1714,10 +1780,7 @@ fn run_operations(
             operation,
             expected,
             #[cfg(feature = "fault-injection")]
-            fault
-                .as_ref()
-                .and_then(|fault| fault.before_rename.as_ref())
-                .map(|act| act.as_ref() as &dyn Fn(&str) -> bool),
+            fault.as_ref(),
         )?;
         #[cfg(feature = "fault-injection")]
         if matches!(installed, Installed::Abandoned) {
@@ -2021,7 +2084,7 @@ fn install(
     path: &str,
     operation: &Operation,
     expected: Option<&AffectedVersion>,
-    #[cfg(feature = "fault-injection")] before_rename: Option<&dyn Fn(&str) -> bool>,
+    #[cfg(feature = "fault-injection")] fault: Option<&Fault>,
 ) -> Result<Installed> {
     let name = RelativeName::parse(path)?;
     let components = name.components();
@@ -2048,20 +2111,45 @@ fn install(
         Operation::Refuse(detail) => return Ok(Installed::Unresolved(detail.clone())),
         Operation::Remove => {
             // A removal has nothing to stage. The recheck is the last thing before it.
-            if let Some(conflict) = recheck(profile, repository, &here, &leaf_name, expected, path)?
-            {
+            #[cfg(feature = "fault-injection")]
+            if !traced!(
+                fault,
+                "before-checks",
+                path,
+                hook_lets_it_go_on(fault.and_then(|fault| fault.before_checks.as_ref()), path)
+            ) {
+                return Ok(Installed::Abandoned);
+            }
+            if let Some(conflict) = recheck(
+                profile,
+                repository,
+                &here,
+                &leaf_name,
+                expected,
+                path,
+                #[cfg(feature = "fault-injection")]
+                fault,
+            )? {
                 return Ok(conflict);
             }
             #[cfg(feature = "fault-injection")]
-            if let Some(act) = before_rename
-                && !act(path)
-            {
+            if !traced!(
+                fault,
+                "before-rename",
+                path,
+                hook_lets_it_go_on(fault.and_then(|fault| fault.before_rename.as_ref()), path)
+            ) {
                 return Ok(Installed::Abandoned);
             }
-            if location_stopped_admitting(repository) {
+            if traced!(
+                fault,
+                "location",
+                path,
+                location_stopped_admitting(repository)
+            ) {
                 return Ok(withdrawn_before_publishing());
             }
-            if let Err(error) = here.remove(&leaf_name) {
+            if let Err(error) = traced!(fault, "remove", path, here.remove(&leaf_name)) {
                 return Ok(Installed::Unresolved(error.to_string()));
             }
             here.sync(kr_flush::NameKind::File)?;
@@ -2268,9 +2356,32 @@ fn install(
         // holds either file, and the destination can be edited while it waits, so the check is
         // made again before every attempt.
         #[cfg(feature = "fault-injection")]
-        let mut before_rename = before_rename;
+        let mut hooks_pending = true;
         let unchanged = || -> ControlFlow<Result<Installed>> {
-            match recheck(profile, repository, &here, &leaf_name, expected, path) {
+            // A test's faults act once, on the first attempt.
+            #[cfg(feature = "fault-injection")]
+            let first_attempt = std::mem::take(&mut hooks_pending);
+            #[cfg(feature = "fault-injection")]
+            if first_attempt
+                && !traced!(
+                    fault,
+                    "before-checks",
+                    path,
+                    hook_lets_it_go_on(fault.and_then(|fault| fault.before_checks.as_ref()), path)
+                )
+            {
+                return ControlFlow::Break(Ok(Installed::Abandoned));
+            }
+            match recheck(
+                profile,
+                repository,
+                &here,
+                &leaf_name,
+                expected,
+                path,
+                #[cfg(feature = "fault-injection")]
+                fault,
+            ) {
                 Ok(None) => {}
                 Ok(Some(conflict)) => return ControlFlow::Break(Ok(conflict)),
                 Err(error) => return ControlFlow::Break(Err(error)),
@@ -2278,31 +2389,54 @@ fn install(
             // The protection the copy carries is still the destination's: a list, an account or a
             // mode given to the destination while the rename waits would otherwise go with the
             // file the copy replaces, and the read-back after it would find what was carried.
-            if carried.from_destination && !published_with(&here, &leaf_name, &carried) {
+            if carried.from_destination
+                && !traced!(
+                    fault,
+                    "permissions",
+                    path,
+                    published_with(&here, &leaf_name, &carried)
+                )
+            {
                 return ControlFlow::Break(Ok(Installed::Unresolved(
                     "the destination's permissions changed while this host was publishing over \
                      it, so it published nothing"
                         .to_owned(),
                 )));
             }
-            // A test's fault acts once, before the first attempt.
             #[cfg(feature = "fault-injection")]
-            if let Some(act) = before_rename.take()
-                && !act(path)
+            if first_attempt
+                && !traced!(
+                    fault,
+                    "before-rename",
+                    path,
+                    hook_lets_it_go_on(fault.and_then(|fault| fault.before_rename.as_ref()), path)
+                )
             {
                 return ControlFlow::Break(Ok(Installed::Abandoned));
             }
             // The location this destination is reached through still admits the caller: the
             // last thing before the content becomes the destination's.
-            if location_stopped_admitting(repository) {
+            if traced!(
+                fault,
+                "location",
+                path,
+                location_stopped_admitting(repository)
+            ) {
                 return ControlFlow::Break(Ok(withdrawn_before_publishing()));
             }
             // The content this host is about to publish has to still be the file it wrote. A name
             // replaced between the creation and here is a file this host neither wrote nor
             // checked, and publishing it would put content in the destination that this apply
             // never validated.
-            match staged_directory.open_read(&content, ObjectPolicy::ReadableFile) {
-                Ok(found) if found.identity() == content_identity => ControlFlow::Continue(()),
+            match traced!(
+                fault,
+                "staged-identity",
+                path,
+                staged_directory.open_read(&content, ObjectPolicy::ReadableFile)
+            ) {
+                Ok(found) if found.identity() == content_identity => {
+                    traced!(fault, "rename", path, ControlFlow::Continue(()))
+                }
                 _ => ControlFlow::Break(Ok(Installed::Unresolved(
                     "the content this host staged is not the file it wrote any more, so it \
                      published nothing"
@@ -2629,11 +2763,17 @@ fn recheck(
     name: &RelativeName,
     expected: Option<&AffectedVersion>,
     path: &str,
+    #[cfg(feature = "fault-injection")] fault: Option<&Fault>,
 ) -> Result<Option<Installed>> {
     let Some(expected) = expected else {
         return Ok(None);
     };
-    let here = match read_destination(directory, name) {
+    let here = match traced!(
+        fault,
+        "recheck-content",
+        path,
+        read_destination(directory, name)
+    ) {
         Ok(here) => here,
         Err(error) => return Ok(Some(Installed::Unresolved(error.to_string()))),
     };
@@ -2644,7 +2784,12 @@ fn recheck(
         // Read now, for this path: an index read at the start of the run describes what was there
         // before every earlier operation, and a request that says what the index holds is asking
         // about the index at the moment its own path is written.
-        let index = match read_index(profile, repository) {
+        let index = match traced!(
+            fault,
+            "recheck-index",
+            path,
+            read_index(profile, repository)
+        ) {
             Ok(index) => index,
             Err(error) => return Ok(Some(Installed::Unresolved(error.to_string()))),
         };
