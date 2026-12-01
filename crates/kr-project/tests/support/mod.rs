@@ -367,7 +367,8 @@ pub struct TerminalRun {
     pub stderr: String,
 }
 
-/// Opens the master end of a pseudo-terminal that no program started from this process inherits.
+/// Opens the master end of a pseudo-terminal, close-on-exec, so that a program this process starts
+/// does not inherit it on the targets named below.
 ///
 /// A copy of that end in another process keeps the terminal open after the program that wrote to it
 /// has ended, and tests start programs on several threads at once. So the end is opened with its
