@@ -359,7 +359,8 @@ fn charge(pairing: &kr_client::pairing::candidate::Pairing, wanted: Option<u32>)
     }
 }
 
-/// The directories of the pairing records are excluded from the device's backup.
+/// The directories of the pairing records and of the copy of the release matrix are excluded from
+/// the device's backup.
 #[cfg(target_os = "ios")]
 fn backup<R: tauri::Runtime>(app: &tauri::AppHandle<R>, data: &Path) -> Vec<Check> {
     [
@@ -374,6 +375,10 @@ fn backup<R: tauri::Runtime>(app: &tauri::AppHandle<R>, data: &Path) -> Vec<Chec
         (
             "the recovery records are out of the backup",
             crate::recovery::DIRECTORY,
+        ),
+        (
+            "the copy of the release matrix is out of the backup",
+            crate::device::RELEASE_MATRIX_DIRECTORY,
         ),
     ]
     .into_iter()

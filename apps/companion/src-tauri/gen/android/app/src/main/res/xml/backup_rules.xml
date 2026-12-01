@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  What Android 11 and earlier back up. The same exclusion as `data_extraction_rules.xml`: the photos
-  the camera path leaves in this application's Pictures folder under its external files.
+  What Android 11 and earlier back up. The same exclusions as `data_extraction_rules.xml`: the photos
+  the camera path leaves in this application's Pictures folder under its external files, and the
+  copy of the signed release matrix, which is read again and which a restored backup must not bring
+  back. The application's data directory is the `root` domain.
 -->
 <full-backup-content>
     <exclude domain="external" path="Pictures" />
+    <exclude domain="root" path="release-matrix" />
 </full-backup-content>

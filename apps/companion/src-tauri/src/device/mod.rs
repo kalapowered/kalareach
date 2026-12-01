@@ -35,7 +35,7 @@ use kr_client::pairing::link::{EndpointPool, HostLink, IrohLink};
 use kr_client::pairing::paired::{PairedHost, PairedHosts, Resumable};
 use kr_client::pairing::room::RoomConnector;
 use kr_client::services::matrix::Pins;
-use kr_client::services::matrix::reader::{MatrixReader, RealPace, Seen};
+use kr_client::services::matrix::reader::{MatrixReader, PERIOD, RealPace, Seen, Wall};
 use kr_client::services::{ManagedPairingAdmission, PairingAdmissions, ServiceHttp};
 use kr_crypto::store::SecretStore;
 use kr_pairing::budget::DurableClientBudgetStore;
@@ -432,7 +432,13 @@ impl Parts {
             managed: Some(ManagedService {
                 origin,
                 http: Arc::new(http),
-                pins: Some(Pins::production()),
+                // A build with the testing seams holds no keys, so it never reads the production
+                // matrix and never gates its own admissions by a version no tier lists.
+                pins: if cfg!(feature = "testing") {
+                    None
+                } else {
+                    Some(Pins::production())
+                },
                 #[cfg(feature = "testing")]
                 after_the_look: None,
             }),
@@ -507,14 +513,25 @@ impl Device {
                         let signer = Arc::new(crate::recovery::DeviceSigner::new(
                             identity.keys.authorisation.clone(),
                         ));
+                        // One gate, in two places: the cache looks at it before it asks, and the
+                        // request looks at it again, which catches a skew found in between.
+                        let gate = matrix.as_ref().map(MatrixReader::gate);
                         let admit = ManagedPairingAdmission::new(
                             managed.origin.clone(),
                             managed.http,
                             signer,
                         );
+                        let admit = match &gate {
+                            Some(gate) => admit.gated_by(Arc::clone(gate)),
+                            None => admit,
+                        };
                         let admissions =
                             PairingAdmissions::new(Arc::new(admit), &managed.origin)
                                 .map_err(|error| CommandError::local_failure(error.to_string()))?;
+                        let admissions = match gate {
+                            Some(gate) => admissions.gated_by(gate),
+                            None => admissions,
+                        };
                         #[cfg(feature = "testing")]
                         let admissions = match managed.after_the_look {
                             Some(hook) => {
@@ -587,6 +604,22 @@ impl Device {
                 }
             }
         });
+        if self.matrix.is_some() {
+            // The reader reads at once and nothing here waits for it. It follows this device through
+            // a weak handle, so a device that is dropped ends the reader's task.
+            let device = Arc::downgrade(self);
+            tauri::async_runtime::spawn(async move {
+                if let Some(device) = device.upgrade()
+                    && let Some(matrix) = &device.matrix
+                {
+                    let weak = Arc::downgrade(&device);
+                    matrix.run(move || {
+                        weak.upgrade()
+                            .map(|device| Wall::new(kr_ipc::now_ms().get(), device))
+                    });
+                }
+            });
+        }
         match self.pairing.hosts.resumable_attempt() {
             Resumable::Attempt(attempt) => {
                 let _ = self.run(|pairing, progress| async move {
@@ -607,12 +640,31 @@ impl Device {
 
     /// Reads the release matrix now when the copy this computer holds is due, and waits for the
     /// read.
+    ///
+    /// A copy is due when none of this origin is held, when another build read it, when it was read
+    /// a period ago or more, and when it is dated later than the clock (a copy from another device,
+    /// or a clock set back). The reader itself does not begin a read within a minute of the last, so
+    /// however often this is asked, one computer makes at most one request a minute.
     pub async fn read_if_due(&self) {
-        let _ = self.matrix.as_ref();
+        let Some(matrix) = &self.matrix else {
+            return;
+        };
+        let now_ms = kr_ipc::now_ms().get();
+        let period_ms = u64::try_from(PERIOD.as_millis()).unwrap_or(u64::MAX);
+        let due = matrix.view().is_none_or(|view| {
+            !view.by_this_build
+                || view.fetched_at_ms > now_ms
+                || now_ms - view.fetched_at_ms >= period_ms
+        });
+        if due {
+            matrix.read(now_ms).await;
+        }
     }
 
-    /// The application came back to the front: reads the release matrix when the copy is due, on a
-    /// task of its own.
+    /// The application came back to the front, or an attempt starts: reads the release matrix when
+    /// the copy is due, on a task of its own that nothing waits for. A person who returns to the
+    /// front and pairs is the moment the gate matters, and no read is promised while the application
+    /// is in the background.
     pub fn resumed(self: &Arc<Self>) {
         let device = Arc::clone(self);
         tauri::async_runtime::spawn(async move { device.read_if_due().await });
@@ -1152,6 +1204,9 @@ impl Device {
                 (device.changed)();
             }
         }));
+        drop(running);
+        // The attempt does not wait for it.
+        self.resumed();
         Ok(())
     }
 }

@@ -440,20 +440,28 @@ fn build_account(
 }
 
 /// Lets go of what a phone read and has not used when the application stops being in front: the
-/// invitation held for the person, and an intake that waits for the answer to the alert. The event
-/// is the platform's (`onPause` on Android); nothing in the page can produce it.
+/// invitation held for the person, and an intake that waits for the answer to the alert. When the
+/// application comes back to the front the release matrix is read if the copy is due. The events
+/// are the platform's (`onPause` and `onResume` on Android, the first `onResume` ignored); nothing
+/// in the page can produce them.
 #[cfg(target_os = "android")]
 fn watch_suspension(app: &tauri::AppHandle) {
     use tauri::Manager as _;
 
     for (_, window) in app.webview_windows() {
         let handle = app.clone();
-        window.on_window_event(move |event| {
-            if matches!(event, tauri::WindowEvent::Suspended)
-                && let Ok(device) = handle.state::<AppState>().device()
-            {
-                device.suspend();
+        window.on_window_event(move |event| match event {
+            tauri::WindowEvent::Suspended => {
+                if let Ok(device) = handle.state::<AppState>().device() {
+                    device.suspend();
+                }
             }
+            tauri::WindowEvent::Resumed => {
+                if let Ok(device) = handle.state::<AppState>().device() {
+                    device.resumed();
+                }
+            }
+            _ => {}
         });
     }
 }
@@ -593,15 +601,25 @@ fn watch_for_unlock(app: &tauri::AppHandle) {
 /// start before it could not, starts what needs them, and then tells the page, so that what the page
 /// asks for next is there. A try that fails tells the page the words that now stand where the
 /// pairing screen would be: the device is no longer locked, and the cause is another.
+///
+/// When the records are open already, the application has come back to the front, and the device
+/// reads the release matrix if its copy is due. This is the one call that platform makes at every
+/// entry into the foreground, which the window's own events are not known to survive on iOS.
 #[cfg(target_os = "ios")]
 fn open_after_unlock(app: &tauri::AppHandle) {
+    use tauri::Manager as _;
+
     match open_records(app) {
         Opening::Opened => {
             start_with_records(app);
             tell_the_page_the_records_are_open(app);
         }
         Opening::Failed => tell_the_page_the_records_are_not_open(app),
-        Opening::AlreadyOpen => {}
+        Opening::AlreadyOpen => {
+            if let Ok(device) = app.state::<AppState>().device() {
+                device.resumed();
+            }
+        }
     }
 }
 
@@ -783,6 +801,35 @@ const fn keep_records_out_of_backup(
     _data: &std::path::Path,
 ) -> Result<()> {
     Ok(())
+}
+
+/// Makes the folder the copy of the release matrix is kept in, before the device that reads the
+/// matrix opens. It never stops the device from opening: with no folder the device finds no copy
+/// and keeps what a read accepts in memory only.
+///
+/// On a phone the folder is kept out of the backup, as the pairing records' folders are. A folder
+/// that cannot be marked is purged and removed, since a copy in it may have come from a backup, and
+/// the matrix is read again at the next start. When even the removal fails the folder is left, and
+/// the reader keeps its copy there.
+#[cfg(target_os = "ios")]
+fn prepare_the_copy_folder<R: tauri::Runtime>(app: &tauri::AppHandle<R>, data: &std::path::Path) {
+    let folder = data.join(device::RELEASE_MATRIX_DIRECTORY);
+    if let Err(error) = keep_out_of_backup(app, &folder) {
+        tracing::warn!(%error, "no copy of the release matrix is kept, because its folder cannot be kept out of the backup");
+        if let Err(error) = std::fs::remove_dir_all(&folder)
+            && folder.exists()
+        {
+            tracing::warn!(%error, "the folder of the copy of the release matrix cannot be removed");
+        }
+    }
+}
+
+/// The same on every other system, where the folder is only made.
+#[cfg(not(target_os = "ios"))]
+fn prepare_the_copy_folder<R: tauri::Runtime>(_app: &tauri::AppHandle<R>, data: &std::path::Path) {
+    if let Err(error) = std::fs::create_dir_all(data.join(device::RELEASE_MATRIX_DIRECTORY)) {
+        tracing::warn!(%error, "no copy of the release matrix is kept, because its folder cannot be made");
+    }
 }
 
 /// Opens the sync service setting, which needs no keys, and starts telling the page about the
@@ -1131,6 +1178,7 @@ pub fn start_pairing<R: tauri::Runtime>(
 
     use tauri::{Emitter as _, Manager as _};
 
+    prepare_the_copy_folder(app, data);
     let emitter = app.clone();
     let device = device::Device::with(data, parts, move || {
         if let Ok(device) = emitter.state::<AppState>().device() {

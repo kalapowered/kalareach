@@ -62,6 +62,9 @@ const fn available<R: Runtime>(_app: &AppHandle<R>) -> bool {
 /// The listener runs on the system's thread for the notification, so it starts any work of its
 /// own on another. Where nothing is held back, it is never called.
 ///
+/// The application's own listener also reads the release matrix at each entry into the foreground
+/// when the copy is due, so every call it gets is one such entry.
+///
 /// # Errors
 ///
 /// Returns an error when the native half cannot be asked to listen.
