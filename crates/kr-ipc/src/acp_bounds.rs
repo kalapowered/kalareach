@@ -98,47 +98,4 @@ impl Bounds {
         cleanup_wait: Duration::from_secs(1),
         ending_bound: Duration::from_secs(16),
     };
-
-    /// The default bounds with every wait divided by `divisor`, for a case that has to see a
-    /// bound run out in a short time. The count of rooms stays as it is, and the relations between
-    /// the waits that rest on a sum of whole seconds do not hold for a divisor above one.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `divisor` is zero.
-    #[cfg(feature = "testing")]
-    #[must_use]
-    pub fn shortened(divisor: u32) -> Self {
-        let shorter = |wait: Duration| wait / divisor;
-        let default = Self::DEFAULT;
-        Self {
-            connect_wait: shorter(default.connect_wait),
-            write_wait: shorter(default.write_wait),
-            send_wait: shorter(default.send_wait),
-            tick: shorter(default.tick),
-            plan_wait: shorter(default.plan_wait),
-            report_deadline: shorter(default.report_deadline),
-            go_wait: shorter(default.go_wait),
-            exec_wait: shorter(default.exec_wait),
-            request_wait: shorter(default.request_wait),
-            orphan_wait: shorter(default.orphan_wait),
-            short_collect: shorter(default.short_collect),
-            gate_life: shorter(default.gate_life),
-            hello_deadline: shorter(default.hello_deadline),
-            verify_deadline: shorter(default.verify_deadline),
-            copy_deadline: shorter(default.copy_deadline),
-            admit_phase: shorter(default.admit_phase),
-            report_frame_wait: shorter(default.report_frame_wait),
-            go_deadline: shorter(default.go_deadline),
-            executed_wait: shorter(default.executed_wait),
-            image_phase: shorter(default.image_phase),
-            hand_over_wait: shorter(default.hand_over_wait),
-            helper_room: default.helper_room,
-            start_lock_wait: shorter(default.start_lock_wait),
-            session_budget: shorter(default.session_budget),
-            collect_wait: shorter(default.collect_wait),
-            cleanup_wait: shorter(default.cleanup_wait),
-            ending_bound: shorter(default.ending_bound),
-        }
-    }
 }
