@@ -2122,7 +2122,7 @@ impl Drop for Traffic {
 /// daemon started, with the real worker, and the case shows that the host's process ended and that
 /// the session's root shell runs after it, with the worker and both programs. The end is shown by
 /// the wait that observed it, whose result the case asserts; the assertion adds no evidence of its
-/// own. The suite runs on Unix only, and the evidence ran on Linux only.
+/// own. The suite runs on Unix only, and core-ci runs it on Linux and macOS.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_plugin_runtime_that_ends_with_a_registration_unanswered_takes_no_worker_with_it_and_its_bindings_come_back()
  {

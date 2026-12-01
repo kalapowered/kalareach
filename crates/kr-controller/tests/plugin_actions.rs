@@ -773,9 +773,10 @@ fn deadline_given(refusal: &kr_protocol::error::ProtocolError) -> Option<u64> {
 /// here), by the refusal naming the deadline the call was given: more than the 500 ms that the
 /// round trip is allowed and not more than 1.5 s, so the five second ceiling did not end it. The
 /// worker's clock is a manual one that stays where it is, so the action's own deadline never
-/// passes and the receipt is not an expiry. The evidence ran on Linux only. Not claimed: a shipped
-/// package's route (the binding is made by the test), and Windows, where a shipped worker reaches
-/// an action's preparation only through the gateway route, which is Unix only.
+/// passes and the receipt is not an expiry. Core-ci runs this case on Linux, Windows and macOS.
+/// Not claimed: a shipped package's route (the binding is made by the test), and Windows, where a
+/// shipped worker reaches an action's preparation only through the gateway route, which is Unix
+/// only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_23_30_a_component_that_does_not_answer_costs_its_action_and_nothing_else() {
     let Some(acting) = Acting::start_on(Arc::new(kr_transport::clock::ManualClock::new())).await
@@ -892,11 +893,11 @@ async fn kr_req_11_31_the_native_terminal_goes_on_while_a_call_to_the_component_
 /// gives, and not the caller's deadline, which a call held too long gives. The case runs on the
 /// system clock with a 60 s lifetime, so the bound that can end the call first is the worker's
 /// five second ceiling on a preparation: a kill that has not ended the connection within it leaves
-/// the call to that ceiling, whose refusal is the caller's deadline, and the case fails. The
-/// evidence ran on Linux only. Not claimed: a shipped package's route (the binding is made by the
-/// test), Windows, where a shipped worker reaches an action's preparation only through the gateway
-/// route, which is Unix only, and what else the kill leaves running, which the plugin runtime
-/// suite shows with the real worker and a real shell.
+/// the call to that ceiling, whose refusal is the caller's deadline, and the case fails. Core-ci
+/// runs this case on Linux, Windows and macOS. Not claimed: a shipped package's route (the binding
+/// is made by the test), Windows, where a shipped worker reaches an action's preparation only
+/// through the gateway route, which is Unix only, and what else the kill leaves running, which the
+/// plugin runtime suite shows with the real worker and a real shell.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_23_30_a_runtime_that_ends_during_the_call_costs_its_action_a_retryable_code() {
     let Some(acting) = Acting::start().await else {
@@ -1031,9 +1032,10 @@ async fn kr_req_23_30_an_action_whose_component_is_not_there_is_rejected_for_the
 /// component's last call; the earlier calls are not read. The two bounds race: a call has a 10 ms
 /// deadline and 1e9 units of fuel, and a host whose epoch thread gets no time for long enough lets
 /// the fuel end the call, which fails this case with the fuel in the reason. The worker's clock is
-/// a manual one, so no deadline of an action passes. The evidence ran on Linux only. Not claimed: a
-/// shipped package's route (the binding is made by the test), and Windows, where a shipped worker
-/// reaches an action's preparation only through the gateway route, which is Unix only.
+/// a manual one, so no deadline of an action passes. Core-ci runs this case on Linux, Windows and
+/// macOS. Not claimed: a shipped package's route (the binding is made by the test), and Windows,
+/// where a shipped worker reaches an action's preparation only through the gateway route, which is
+/// Unix only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_11_31_a_component_that_faults_disables_its_binding_and_the_native_terminal_goes_on()
 {

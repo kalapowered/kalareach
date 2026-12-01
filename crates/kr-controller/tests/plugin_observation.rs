@@ -378,11 +378,11 @@ async fn kr_req_11_39_the_terminal_drains_and_is_answered_while_the_runtime_has_
 ///
 /// KR-REQ-27.05, plugin timeouts: this case shows that a component that never returns from an
 /// observation is ended by the runtime's allowance for the call, the deadline or the fuel, whichever
-/// comes first, and that the report is the runtime's allowance report and not a trap. The evidence
-/// ran on Linux only. Not claimed: which of the two ended it; a shipped package's route (the
-/// binding is made by the test); and Windows, where a shipped worker opens the gateway transport
-/// that this case sends its frame through only on Unix, so a connector's frames do not reach a
-/// component the way this case sends them.
+/// comes first, and that the report is the runtime's allowance report and not a trap. Core-ci runs
+/// this case on Linux, Windows and macOS. Not claimed: which of the two ended it; a shipped
+/// package's route (the binding is made by the test); and Windows, where a shipped worker opens the
+/// gateway transport that this case sends its frame through only on Unix, so a connector's frames
+/// do not reach a component the way this case sends them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_11_38_an_observation_that_never_returns_is_stopped_by_its_bound_and_the_binding_goes_on()
  {
