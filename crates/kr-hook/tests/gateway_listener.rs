@@ -527,7 +527,7 @@ fn kr_req_12_14_the_message_for_an_environment_entry_never_prints_the_credential
 /// where it is a short identifier that holds no part of the credential, and never a value. And the record of creations that the worker's places of
 /// creation write before they make a process: in this launch it holds the server's start, the
 /// one creation the case begins the record before, and no probe, question or check, which this
-/// launch does not run. The credential is searched for in all its forms. The control for the
+/// launch does not run. The credential is searched for in its six forms. The control for the
 /// reading is the terminal's own arguments, which hold the terminal's address as the product
 /// passes it, where a credential in a URL would be, the server's, which hold the server's own
 /// mode, the terminal's environment, which holds the variable the shell exported, the server's
@@ -741,7 +741,7 @@ fn agent_instances(shell: &Gateway) -> kr_protocol::recovery::AgentInstancesResu
 /// while the launch is up (`pulled`: `agent.instances` as the service returns it whole, the other
 /// four as the broker's functions answer them); and the launch profile the broker holds for the
 /// instance (as JSON), the instance's binding, the live bindings, the pending resources and the
-/// resource snapshot. The credential is searched for in all its forms, in three scans in this
+/// resource snapshot. The credential is searched for in its six forms, in three scans in this
 /// order: what the broker holds, what is pulled, and what the view is told. The control for the
 /// search is each form planted in a text of its own, and the control for the reading is that the
 /// view was told the instance began and ended, the pending approval's inspection answers with its
@@ -753,9 +753,18 @@ fn agent_instances(shell: &Gateway) -> kr_protocol::recovery::AgentInstancesResu
 /// is found by the scan of what is pulled; the end summary leaves that list, so a credential in it
 /// is found only by the scan of what the view is told.
 ///
-/// Not read: the frames the worker's service writes around these answers, what the controller
-/// sends over the transport, the controller's attention and push items, and anything on Windows,
-/// where no gateway runs.
+/// Not read, and no argument is made here that they are clean: three answers the worker's service
+/// gives a client. `events.snapshot` answers with the session's snapshot and a page of agent
+/// resources; the resources are read here as the broker holds them and as `agent.instances`
+/// returns them, and the snapshot's own frame and cursors are not read. `events.subscribe`
+/// delivers the session's events to a client's connection from a cursor; the case reads what the
+/// session sends its view, which is not a client's subscription. `session.read` and
+/// `history.page` answer with the session's metadata and state and its retained history, which this
+/// case does not read. Also not read: the frames the service writes around the answers that are
+/// read, what the controller sends over the transport, the controller's attention and push items,
+/// and a Windows launch, where no gateway runs: the case
+/// `kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_windows_launch` in
+/// `launch_windows.rs` reads that launch.
 #[test]
 fn kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_launch() {
     // A session served by a worker service, whose package decodes approvals: the inspection of a
