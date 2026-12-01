@@ -57,7 +57,9 @@ const WRITER_NAME: &str = "kr-perf-writer";
 /// How long any single call to the daemon may take.
 const LIVENESS: Duration = Duration::from_secs(120);
 
-/// How long, after the last create, every managed session is given to show a queued job.
+/// How long, counted from once every line is typed and the reading connection is made and tested
+/// between reads, every managed session is given to show a queued job. Each read has the bound
+/// [`LIVENESS`] of its own.
 const QUEUED_WITHIN: Duration = Duration::from_secs(60);
 
 /// Two of the host's debounce periods, which the sessions are then left for before they are read
@@ -623,7 +625,7 @@ async fn a_managed_session_with_a_typed_writer_queues_one_description_job() {
             .unwrap_or_else(|failure| panic!("reading the sessions: {failure}"));
     }
     println!(
-        "probe: first reading, {:?} after the sessions were made:\n{}",
+        "probe: first reading, {:?} after the lines were typed:\n{}",
         began.elapsed(),
         table(&host, &first)
     );
