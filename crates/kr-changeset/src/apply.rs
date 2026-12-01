@@ -131,8 +131,9 @@ pub struct ApplyOrder<'a> {
 #[cfg(feature = "fault-injection")]
 pub type BeforeRename = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-/// What a test runs for one path after the path's staged copy exists and before this host asks
-/// any question about the destination, named by that path.
+/// What a test runs for one path before the checks that decide its rename or its removal, named by
+/// that path. A write has its staged copy by then, and the destination's permissions are carried
+/// over it; a removal has neither.
 ///
 /// Answering `false` abandons the apply right there, exactly as [`BeforeRename`] does.
 #[cfg(feature = "fault-injection")]
@@ -160,9 +161,10 @@ pub struct Fault {
     /// destination, and immediately before the rename or the removal: the one window this host
     /// states it cannot close.
     pub before_rename: Option<BeforeRename>,
-    /// Run this for one path once its staged copy exists and before any question about the
-    /// destination is asked, which is where a test makes the destination or the staged copy
-    /// differ from what the checks that follow will read.
+    /// Run this for one path before the checks that decide its rename or its removal, which is
+    /// where a test makes the destination or the staged copy differ from what those checks will
+    /// read. A write has its staged copy by then, and the destination's permissions are carried
+    /// over it.
     pub before_checks: Option<BeforeChecks>,
     /// Record each step of the apply, in the order it is taken, with the path it is for.
     pub trace: Option<Trace>,
@@ -2069,10 +2071,10 @@ enum Installed {
 /// 3. the destination's own permissions are read and put on the temporary;
 /// 4. the destination's permissions are compared again with what was put on the temporary, the
 ///    location is asked again, and the staged name is confirmed to still be the file this host
-///    created; the first of these to refuse is kept and nothing after it is asked;
+///    created; the first of these to refuse is kept and no later check of this step is asked;
 /// 5. the destination is **rechecked here**, against that same parent handle, which is as late as
 ///    this platform permits and is the last question asked before the rename: what it finds is
-///    what the path comes to, and only when it finds the content as the request expects is a
+///    what the path comes to, and only when it finds the destination as the request expects is a
 ///    refusal of step 4 returned;
 /// 6. the rename;
 /// 7. the destination is opened again and its content compared with what was meant to land.
@@ -2370,12 +2372,12 @@ fn install(
         // still the file this host created. The first refusal ends those checks and is only kept.
         // The destination is rechecked next, on the object the parent handle names rather than on
         // a path resolved earlier, and that recheck is the last question asked before the rename:
-        // when it finds the content other than the request expects, that is the answer, and
-        // otherwise the kept refusal is returned. A write that lands during those checks is
-        // therefore found; one that lands after the recheck is not, and is the limitation this
-        // class states. On Windows the rename is tried again while another program holds either
-        // file, and the destination can be edited while it waits, so all of it is asked again
-        // before every attempt.
+        // when it finds the destination other than the request expects, or cannot read it, that
+        // is the answer, and otherwise the kept refusal is returned. A write that lands during
+        // those checks is therefore found; one that lands after the recheck is not, and is the
+        // limitation this class states. On Windows the rename is tried again while another program
+        // holds either file, and the destination can be edited while it waits, so all of it is
+        // asked again before every attempt.
         #[cfg(feature = "fault-injection")]
         let mut hooks_pending = true;
         let unchanged = || -> ControlFlow<Result<Installed>> {

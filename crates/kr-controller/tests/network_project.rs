@@ -5109,9 +5109,12 @@ async fn a_device_reaches_no_working_copy_in_the_owners_location_or_a_withdrawn_
 enum WithdrawnAt {
     /// Between two paths, once the first is written and confirmed.
     BetweenPaths,
-    /// Once the first path is staged and before this host asks any question about its
-    /// destination.
+    /// Once the first path is staged and its destination's permissions are carried, and before
+    /// the checks that decide its rename.
     BeforePublishing,
+    /// As `BeforePublishing`, together with another writer's change to the first path's
+    /// destination.
+    BeforePublishingAndWritten,
     /// After the last check of the first path, immediately before its rename.
     AfterTheLastCheck,
 }
@@ -5211,6 +5214,25 @@ async fn apply_two_paths_while_the_owner_withdraws_the_location(
             refuse_staging_record: false,
             detail: String::new(),
         },
+        WithdrawnAt::BeforePublishingAndWritten => {
+            let readme = granted.root.join("withdrawn").join("README.md");
+            kr_changeset::apply::Fault {
+                after_paths: usize::MAX,
+                act: None,
+                stop: false,
+                before_rename: None,
+                before_checks: Some(std::sync::Arc::new(move |_| {
+                    withdraw();
+                    std::fs::write(&readme, "somebody else wrote this\n")
+                        .expect("the other writer writes the file");
+                    true
+                })),
+                trace: None,
+                after_claim: None,
+                refuse_staging_record: false,
+                detail: String::new(),
+            }
+        }
         WithdrawnAt::AfterTheLastCheck => kr_changeset::apply::Fault {
             after_paths: usize::MAX,
             act: None,
@@ -5394,6 +5416,45 @@ async fn a_location_withdrawn_while_a_path_is_staged_has_nothing_published_into_
     granted.stop().await;
 }
 
+/// KR-REQ-23.44, KR-REQ-14.28: the owner withdraws the location while the first path of an apply is
+/// staged, and another writer changes that path's destination at the same moment. The recheck finds
+/// the change and that is the answer, whatever the withdrawn location refused: the path is a
+/// conflict, not an unresolved path, the apply stops there, and the second path is not attempted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_location_withdrawn_together_with_a_change_while_a_path_is_staged_is_a_conflict() {
+    use kr_protocol::changeset::{ApplyOutcomeClass, DiffApplyResult, PathProgressState};
+
+    let _place = take_a_place().await;
+    let Some((outcome, written, granted)) = apply_two_paths_while_the_owner_withdraws_the_location(
+        "a_location_withdrawn_together_with_a_change_while_a_path_is_staged_is_a_conflict",
+        WithdrawnAt::BeforePublishingAndWritten,
+        "extra.txt",
+    )
+    .await
+    else {
+        return;
+    };
+    assert_eq!(written, 0, "the apply wrote neither path");
+    assert_eq!(
+        std::fs::read_to_string(granted.root.join("withdrawn").join("README.md"))
+            .expect("the file is still there"),
+        "somebody else wrote this\n",
+        "the other writer's bytes are still there"
+    );
+    let answer: DiffApplyResult = typed(&outcome.expect("the apply is settled and answered"));
+    assert_eq!(
+        answer.outcome.0,
+        Some(ApplyOutcomeClass::UncertainOutcome),
+        "{answer:?}"
+    );
+    assert_eq!(
+        states_of(&answer),
+        [PathProgressState::Conflicted, PathProgressState::Skipped],
+        "{answer:?}"
+    );
+    granted.stop().await;
+}
+
 /// KR-REQ-23.44: the owner withdraws the location after the last check of the first path of an
 /// apply and before its rename. That rename is not stopped: the first path is published and
 /// confirmed. The apply's next look at the location is the first check of the second path, which
@@ -5435,22 +5496,17 @@ async fn a_location_withdrawn_after_the_last_check_of_a_path_publishes_it_and_st
     granted.stop().await;
 }
 
-/// KR-REQ-23.44: the owner withdraws the location while an apply is about to remove a path, which
-/// takes a file away with no staging at all. The path is not removed. The control is the same apply
-/// with the location standing, which removes it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_location_withdrawn_before_a_removal_leaves_the_path_where_it_is() {
-    use kr_protocol::changeset::{ApplyOutcomeClass, DiffApplyResult, PathProgressState};
+/// Applies a version that removes `README.md` to a working copy of a device twice, and returns what
+/// the second apply was told. The first apply is the control: the location stands, and the file is
+/// removed. During the second the owner withdraws the location before the checks of the removal,
+/// and another writer writes the file at that moment when `and_a_writer` says so.
+async fn remove_a_path_while_the_owner_withdraws_the_location(
+    test: &str,
+    and_a_writer: bool,
+) -> Option<(std::result::Result<ParamsValue, ClientError>, Granted)> {
+    use kr_protocol::changeset::{ApplyOutcomeClass, DiffApplyResult};
 
-    let _place = take_a_place().await;
-    let Some(granted) = Granted::on_a_qualified_host_holding(
-        "a_location_withdrawn_before_a_removal_leaves_the_path_where_it_is",
-        CHANGE_RIGHTS,
-    )
-    .await
-    else {
-        return;
-    };
+    let granted = Granted::on_a_qualified_host_holding(test, CHANGE_RIGHTS).await?;
     let env = granted.host.environment_id;
     // The version deletes the tracked file, so applying it removes the file from a destination.
     let review = a_working_copy(&granted, "review").await;
@@ -5458,7 +5514,6 @@ async fn a_location_withdrawn_before_a_removal_leaves_the_path_where_it_is() {
     let version = device_captures(&granted, review).await;
     let control = a_working_copy(&granted, "control").await;
     let withdrawn = a_working_copy(&granted, "withdrawn").await;
-    let readme = |name: &str| granted.root.join(name).join("README.md");
 
     let removed: DiffApplyResult = typed(
         &remote_mutation(
@@ -5475,9 +5530,13 @@ async fn a_location_withdrawn_before_a_removal_leaves_the_path_where_it_is() {
         Some(ApplyOutcomeClass::Applied),
         "{removed:?}"
     );
-    assert!(!readme("control").exists(), "the control removed the file");
+    assert!(
+        !granted.root.join("control").join("README.md").exists(),
+        "the control removed the file"
+    );
 
     let withdraw = the_owner_withdrawing_the_devices_destination(&granted).await;
+    let readme = granted.root.join("withdrawn").join("README.md");
     let service = granted.host.controller().changesets().service();
     service.inject(Some(kr_changeset::apply::Fault {
         after_paths: usize::MAX,
@@ -5486,6 +5545,10 @@ async fn a_location_withdrawn_before_a_removal_leaves_the_path_where_it_is() {
         before_rename: None,
         before_checks: Some(std::sync::Arc::new(move |_| {
             withdraw();
+            if and_a_writer {
+                std::fs::write(&readme, "somebody else wrote this\n")
+                    .expect("the other writer writes the file");
+            }
             true
         })),
         trace: None,
@@ -5501,8 +5564,27 @@ async fn a_location_withdrawn_before_a_removal_leaves_the_path_where_it_is() {
     )
     .await;
     service.inject(None);
+    Some((outcome, granted))
+}
+
+/// KR-REQ-23.44: the owner withdraws the location while an apply is about to remove a path, which
+/// takes a file away with no staging at all. The path is not removed. The control is the same apply
+/// with the location standing, which removes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_location_withdrawn_before_a_removal_leaves_the_path_where_it_is() {
+    use kr_protocol::changeset::{ApplyOutcomeClass, DiffApplyResult, PathProgressState};
+
+    let _place = take_a_place().await;
+    let Some((outcome, granted)) = remove_a_path_while_the_owner_withdraws_the_location(
+        "a_location_withdrawn_before_a_removal_leaves_the_path_where_it_is",
+        false,
+    )
+    .await
+    else {
+        return;
+    };
     assert!(
-        readme("withdrawn").exists(),
+        granted.root.join("withdrawn").join("README.md").exists(),
         "the file is still there: {outcome:?}"
     );
     let answer: DiffApplyResult = typed(&outcome.expect("the apply is settled and answered"));
@@ -5514,6 +5596,43 @@ async fn a_location_withdrawn_before_a_removal_leaves_the_path_where_it_is() {
     assert_eq!(
         states_of(&answer),
         [PathProgressState::Unresolved],
+        "{answer:?}"
+    );
+    granted.stop().await;
+}
+
+/// KR-REQ-23.44, KR-REQ-14.28: the owner withdraws the location and another writer changes the
+/// file at the same moment, before the checks of a removal. The recheck finds the change and that
+/// is the answer, whatever the withdrawn location refused: the path is a conflict, not an
+/// unresolved path, and the file is not taken away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_location_withdrawn_together_with_a_change_before_a_removal_is_a_conflict() {
+    use kr_protocol::changeset::{ApplyOutcomeClass, DiffApplyResult, PathProgressState};
+
+    let _place = take_a_place().await;
+    let Some((outcome, granted)) = remove_a_path_while_the_owner_withdraws_the_location(
+        "a_location_withdrawn_together_with_a_change_before_a_removal_is_a_conflict",
+        true,
+    )
+    .await
+    else {
+        return;
+    };
+    assert_eq!(
+        std::fs::read_to_string(granted.root.join("withdrawn").join("README.md"))
+            .expect("the file is still there"),
+        "somebody else wrote this\n",
+        "the other writer's bytes are still there: {outcome:?}"
+    );
+    let answer: DiffApplyResult = typed(&outcome.expect("the apply is settled and answered"));
+    assert_eq!(
+        answer.outcome.0,
+        Some(ApplyOutcomeClass::UncertainOutcome),
+        "{answer:?}"
+    );
+    assert_eq!(
+        states_of(&answer),
+        [PathProgressState::Conflicted],
         "{answer:?}"
     );
     granted.stop().await;
