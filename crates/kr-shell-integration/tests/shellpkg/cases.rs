@@ -7953,6 +7953,16 @@ pub fn a_line_after_the_recovery_keys_keeps_its_first_byte_when_the_shell_is_slo
         // The recovery keys, and the line that proves the shell works typed behind them.
         let outcome = session.fenced_after_a_command_or_the_screen(30 + round);
         if outcome.is_err() {
+            // A shell that has ended answers no second line, and a whole window spent waiting for
+            // one says less about it than the process does.
+            if let Some(ended) = session.how_the_shell_ended() {
+                panic!(
+                    "round {} of {ROUNDS}: {ended}, during the recovery or the line typed after \
+                     its keys; what the first failure reported:\n{}",
+                    round + 1,
+                    outcome.as_ref().err().map_or("", String::as_str)
+                );
+            }
             // Either the recovery or the line behind its keys did not complete. A second line
             // goes in, with the whole window to be answered in, so that the failure says what was
             // observed after it: whether the shell answered the second line or not.
