@@ -1607,6 +1607,36 @@ fn each_linux_test_job_checks_the_division_before_its_test_step() {
     }
 }
 
+/// Each leg of the `rust-tests` job has one Test step whose command is exactly
+/// `cargo test --locked ${{ matrix.packages }}`: the leg's matrix entry is the division, and a flag
+/// after the packages (`--lib`, `--no-run`, a test name) would run fewer tests of the packages the
+/// division gives it without any list, cargo form or class of the other cases changing.
+#[test]
+fn each_leg_of_the_rust_tests_job_runs_exactly_the_command_that_selects_its_packages() {
+    let workflow = landing_workflow();
+    assert!(
+        jobs_of(&workflow).iter().any(|name| name == "rust-tests"),
+        "the landing workflow has no rust-tests job"
+    );
+    let text = job(&workflow, "rust-tests");
+    let expected: Vec<String> = LINUX_TEST_TOOL
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    for part in LINUX_PARTS {
+        let tests: Vec<String> = steps_called(&text, "Test")
+            .into_iter()
+            .filter(|step| runs_on_leg(step, part))
+            .collect();
+        assert_eq!(tests.len(), 1, "the {part} leg has not one Test step");
+        assert_eq!(
+            run_words(&tests[0]),
+            expected,
+            "the {part} leg's Test step does not run exactly {LINUX_TEST_TOOL}"
+        );
+    }
+}
+
 /// Each job's Test step has a limit of its own, which is its estimate and half as much again,
 /// rounded up to 5 minutes: the build counted at the longest build seen, 28.4 minutes, and each
 /// package's programs at the slower measurement, so that on a runner as slow as that the estimate
@@ -1944,17 +1974,76 @@ fn each_linux_test_job_builds_the_programs_its_suites_start_before_its_test_step
     }
 }
 
+/// The `.rs` files under a folder, without descending into a build or a dependency folder.
+fn rust_sources(folder: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path
+                .file_name()
+                .is_some_and(|name| name != "target" && name != "node_modules")
+            {
+                rust_sources(&path, found);
+            }
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            found.push(path);
+        }
+    }
+}
+
+/// The package a source file belongs to: the `name` of the `[package]` of the nearest manifest above it.
+fn package_of_source(path: &Path) -> Option<String> {
+    path.ancestors().skip(1).find_map(|folder| {
+        let manifest = fs::read_to_string(folder.join("Cargo.toml")).ok()?;
+        manifest
+            .lines()
+            .map(str::trim)
+            .skip_while(|line| *line != "[package]")
+            .skip(1)
+            .take_while(|line| !line.starts_with('['))
+            .find_map(|line| {
+                line.split_once('=')
+                    .filter(|(key, _)| key.trim() == "name")
+                    .map(|(_, value)| value.trim().trim_matches('"').to_owned())
+            })
+    })
+}
+
+/// Whether a text names the variable as a whole name, not as the start of a longer one.
+fn names_variable(text: &str, variable: &str) -> bool {
+    text.match_indices(variable).any(|(at, _)| {
+        text[at + variable.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| !(next.is_ascii_alphanumeric() || next == '_'))
+    })
+}
+
+/// The packages of a leg of the `rust-tests` job, from the `-p` words of its matrix entry.
+fn leg_packages(job: &str, part: &str) -> Vec<String> {
+    let leg = matrix_legs(job)
+        .into_iter()
+        .find(|leg| leg.part == part)
+        .unwrap_or_else(|| panic!("the rust-tests job's matrix has no {part} leg"));
+    packages_after_p(&leg.packages)
+}
+
 /// Each job sets up what its packages read and no more. The Test step of each job sets the
-/// `KR_REQUIRE_*` variables that its packages read: `kr-ipc` and `kr-transfer` read the filesystem
-/// one and `kr-transport` the segmentation one (the `rust` job), `kr-controller` the filesystem one,
-/// `kr-cli` the service manager one and, with `kr-worker`, the SSH one, and `kr-worker` the
-/// multiplexer one. A step installs a program for a job when a package of its list starts it: the
+/// `KR_REQUIRE_*` variables that its packages read, found by a search of the crates' and the tests'
+/// source files for each variable: a file that names one belongs to the package of the nearest
+/// manifest above it, that package is in one of the three lists, and the Test step of that list's
+/// job sets the variable, while no job sets a variable that none of its packages reads. A step
+/// installs a program for a job when a package of its list starts it: the
 /// command line's login-item cases start the desktop file validator and read the entry with GLib's
 /// own parser, so its leg takes the desktop packages whole, and the suite that resolves a Windows
 /// build takes the cross compiler with it; the SSH server and tmux go with the command line and the
-/// worker; the controller's mount cases take the filesystem helper, as `kr-ipc` and `kr-transfer`
-/// do in the `rust` job, which also keeps the desktop packages, for the companion's backend, and zsh,
-/// for the agents' end-to-end crate.
+/// worker, and so does zsh, which the command line's terminal-profile cases read the profile command
+/// with when the host has it; the controller's mount cases take the filesystem helper, as `kr-ipc`
+/// and `kr-transfer` do in the `rust` job, which also keeps the desktop packages, for the
+/// companion's backend, and zsh, for the agents' end-to-end crate.
 #[test]
 fn each_linux_test_job_sets_up_what_its_packages_read() {
     let workflow = landing_workflow();
@@ -1973,6 +2062,8 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
         assert_eq!(held.len(), 1, "the {part} leg has not one Test step");
         held[0].clone()
     };
+    // The variables that the one Test step of the undivided job set for every package. Which job
+    // sets each is not written here: it is the job whose list holds a package that reads it.
     let variables = [
         "KR_REQUIRE_SSHD",
         "KR_REQUIRE_FUSE",
@@ -1980,36 +2071,62 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
         "KR_REQUIRE_MULTIPLEXERS",
         "KR_REQUIRE_SEGMENTATION",
     ];
-    for (label, step, expected) in [
-        (
-            "the rust job",
-            rust_test.clone(),
-            ["KR_REQUIRE_FUSE", "KR_REQUIRE_SEGMENTATION"].as_slice(),
-        ),
+    let jobs = [
+        ("the rust job", rust_packages(&workflow), rust_test.clone()),
         (
             "the tests-2 leg",
+            leg_packages(&tests, "tests-2"),
             leg_test("tests-2"),
-            ["KR_REQUIRE_FUSE"].as_slice(),
         ),
         (
             "the tests-3 leg",
+            leg_packages(&tests, "tests-3"),
             leg_test("tests-3"),
-            [
-                "KR_REQUIRE_SSHD",
-                "KR_REQUIRE_SERVICE_MANAGER",
-                "KR_REQUIRE_MULTIPLEXERS",
-            ]
-            .as_slice(),
         ),
-    ] {
-        for variable in variables {
+    ];
+    // This suite names each variable to check the workflow and reads none of them.
+    let mut sources = Vec::new();
+    for folder in ["crates", "tests"] {
+        rust_sources(&repository().join(folder), &mut sources);
+    }
+    sources.retain(|path| !path.ends_with("tests/conformance/tests/ci_evidence.rs"));
+    for variable in variables {
+        let mut readers: Vec<String> = sources
+            .iter()
+            .filter(|path| {
+                fs::read_to_string(path).is_ok_and(|text| names_variable(&text, variable))
+            })
+            .map(|path| {
+                package_of_source(path)
+                    .unwrap_or_else(|| panic!("{} belongs to no package", path.display()))
+            })
+            .collect();
+        readers.sort();
+        readers.dedup();
+        assert!(
+            !readers.is_empty(),
+            "no source file of a crate or a test names {variable}: the search finds no reader"
+        );
+        for reader in &readers {
+            assert!(
+                jobs.iter()
+                    .any(|(_, packages, _)| packages.contains(reader)),
+                "{reader} reads {variable} and is in none of the three jobs' lists"
+            );
+        }
+        for (label, packages, step) in &jobs {
+            let reads: Vec<&String> = readers
+                .iter()
+                .filter(|reader| packages.contains(reader))
+                .collect();
             let set = step
                 .lines()
                 .any(|line| line.trim() == format!("{variable}: \"1\""));
             assert_eq!(
                 set,
-                expected.contains(&variable),
-                "{label}'s Test step does not set exactly the variables its packages read: {variable}"
+                !reads.is_empty(),
+                "{label}'s Test step does not set exactly the variables its packages read: \
+                 {variable} is read by {reads:?} of its packages"
             );
         }
     }
@@ -2025,8 +2142,11 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
         ("libwebkit2gtk-4.1-dev", [1, 0, 1]),
         ("path: ~/.cache/kalareach/apt/desktop", [2, 0, 2]),
         ("apt-install.sh --deadline 300 openssh-server", [0, 0, 1]),
-        ("apt-install.sh --deadline 300 tmux", [0, 0, 1]),
+        ("apt-install.sh --deadline 300 tmux zsh", [0, 0, 1]),
         ("apt-install.sh --deadline 300 zsh", [1, 0, 0]),
+        ("zsh --version", [1, 0, 1]),
+        ("test -x /usr/bin/zsh", [1, 0, 1]),
+        ("tmux -V", [0, 0, 1]),
         ("apt-install.sh --deadline 300 fuse3", [1, 1, 0]),
         ("gcc-mingw-w64-x86-64", [1, 0, 1]),
         ("path: ~/.cache/kalareach/apt/mingw", [2, 0, 2]),
