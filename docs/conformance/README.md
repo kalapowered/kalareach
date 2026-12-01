@@ -101,9 +101,9 @@ repository, reads no file but the result and starts no program. It exits 0 when 
 summary, whatever the summary says about the run, because a failed run has a summary too. It exits 2,
 with its reason and no file written, when the result is missing, cannot be read, is not JSON, has
 another schema, lacks a member that a result of this program holds (a result of an older program
-has no `run.tool` and no `run.plan`), or holds a part that is not `<number>/<parts>`; it also
-exits 2 when `--out` exists, since nothing is overwritten, or its directory does not, or an option is
-missing.
+has no `run.tool` and no `run.plan`), or holds a part that is not `<number>/<parts>`. It also
+exits 2 when `--out` exists (nothing is overwritten), when its directory does not, or when an option
+is missing.
 
 ### Groups
 
@@ -1385,8 +1385,8 @@ the summary takes them as stated. The bounds are the program's own limits and no
 specification's tables, so a tool release does not prove which revision of the specification a
 repository cites.
 
-`passed` is false for a run that failed, and the summary of a failed run is still written: the gate
-refuses it. The conformance workflow keeps each job's summary as the artifact
+A run that failed has `passed` false, and its summary is still written; the gate refuses it. The
+conformance workflow keeps each job's summary as the artifact
 `conformance-summary-<platform>-part-<n>`, beside `conformance-<platform>-part-<n>`, which holds the
 full result and its evidence.
 
