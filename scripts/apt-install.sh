@@ -47,10 +47,16 @@
 #      digest, with a suffix from the run when the entry repairs one, since a cache entry cannot be
 #      replaced under its own name.
 #
-# Every bound is `sudo timeout --kill-after=G T ...`, with `timeout` inside `sudo` so that it can
+# Every bound is `sudo -n timeout --kill-after=G T ...`, with `timeout` inside `sudo` so that it can
 # signal the root process on every runner image, and G + T equal to the bound, where G is 10 s or,
 # for a bound of 10 s or less, the bound less 1 s. A call is never given less than 2 s and never
 # given 0, which `timeout` reads as no limit. The last line of the output is the summary.
+#
+# The script never waits for a person. Every `sudo` is given `-n`, with which it refuses where it
+# would ask for a password, as it does on a runner, where it asks for none. A call that shows that
+# `sudo` wants a password, or that a program of the call is not installed (`sudo`, `timeout`, `env`
+# or `apt-get`: status 127, or `sudo`'s own words), ends the script at once with status 3 and words
+# that say why, since another attempt would meet the same refusal.
 set -euo pipefail
 
 usage() {
@@ -100,7 +106,8 @@ case "$archive" in '' | /?*) ;; *) usage ;; esac
 
 start=$SECONDS
 work=$(mktemp -d)
-trap 'sudo rm -rf -- "$work"' EXIT
+# A removal that fails must not change the status the script ends with.
+trap 'sudo -n rm -rf -- "$work" || rm -rf -- "$work" || true' EXIT
 
 # The seconds left before the deadline.
 remaining() {
@@ -119,14 +126,34 @@ pause() {
   fi
 }
 
+# unusable_call STATUS LOG: ends the script when the call that STATUS and LOG belong to could not be
+# made: `sudo -n` refused because it wants a password, or a program of the call is not installed.
+# The status of a program that the shell, `env` or `timeout` could not find is 127; `sudo` says
+# "command not found" itself and exits 1 when it cannot find the program it is to run.
+unusable_call() {
+  local status=$1 log=$2
+  if grep -q 'sudo: .*a password is required' "$log"; then
+    echo "apt-install: sudo asks for a password and this script never waits for a person; run it as root or with a sudo that asks for none" >&2
+    exit 3
+  fi
+  if [ "$status" -eq 127 ] || grep -q '^sudo: .*command not found' "$log"; then
+    echo "apt-install: a program of the call is not installed (sudo, timeout, env or apt-get), so no later attempt can succeed" >&2
+    exit 3
+  fi
+}
+
 # run_apt BOUND LOG ARGUMENT...: `apt-get ARGUMENT...` as root, ended inside BOUND seconds, its
-# output shown and kept in LOG. The status is apt's, or timeout's 124 and 137.
+# output shown and kept in LOG. The status is apt's, or timeout's 124 and 137. A call that cannot be
+# made ends the script (see unusable_call).
 run_apt() {
   local bound=$1 log=$2 grace=10 status=0
   shift 2
   [ "$grace" -lt "$bound" ] || grace=$((bound - 1))
-  echo "apt-install: sudo timeout --kill-after=$grace $((bound - grace)) env DEBIAN_FRONTEND=noninteractive apt-get $*"
-  sudo timeout --kill-after="$grace" "$((bound - grace))" env DEBIAN_FRONTEND=noninteractive apt-get "$@" 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
+  echo "apt-install: sudo -n timeout --kill-after=$grace $((bound - grace)) env DEBIAN_FRONTEND=noninteractive apt-get $*"
+  sudo -n timeout --kill-after="$grace" "$((bound - grace))" env DEBIAN_FRONTEND=noninteractive apt-get "$@" 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
+  if [ "$status" -ne 0 ]; then
+    unusable_call "$status" "$log"
+  fi
   return "$status"
 }
 
@@ -259,7 +286,7 @@ seed_archives() {
         continue
       fi
       echo "apt-install: removed $file, the list names other bytes"
-      sudo rm -f -- "$cache_dir/$file"
+      sudo -n rm -f -- "$cache_dir/$file"
       grep -vxF -- "$file" "$work/seeded.txt" > "$work/seeded.next" || true
       mv -- "$work/seeded.next" "$work/seeded.txt"
     fi
@@ -268,7 +295,7 @@ seed_archives() {
     fi
     [ -e "$archive/$file" ] || [ -L "$archive/$file" ] || continue
     if valid_file "$size" "$hash" "$archive/$file"; then
-      sudo cp -- "$archive/$file" "$cache_dir/$file"
+      sudo -n cp -- "$archive/$file" "$cache_dir/$file"
       echo "$file" >> "$work/seeded.txt"
       echo "apt-install: seeded $file"
     else
@@ -415,8 +442,8 @@ fi
 
 install_status=0
 if [ "${#all[@]}" -gt 0 ]; then
-  echo "apt-install: sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --no-download --yes ${all[*]}"
-  sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --no-download --yes "${all[@]}" || install_status=$?
+  echo "apt-install: sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --no-download --yes ${all[*]}"
+  sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --no-download --yes "${all[@]}" || install_status=$?
 fi
 if [ -n "$archive" ]; then
   if [ "$install_status" -eq 0 ]; then
