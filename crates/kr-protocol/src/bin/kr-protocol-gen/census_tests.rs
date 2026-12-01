@@ -1703,6 +1703,157 @@ fn census_keeps_method_descriptions_by_method_name() {
     assert_ne!(first, second);
 }
 
+/// A commit of `repo` that holds `text` at `path` on top of what the last commit holds; its hash.
+fn commit_over(repo: &Repo, path: &str, text: &str, note: &str) -> String {
+    repo.write(path, text);
+    repo.write("note", note);
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", note]);
+    repo.git(&["rev-parse", "HEAD"]).trim().to_owned()
+}
+
+#[test]
+fn census_exits_2_for_an_input_that_does_not_parse() {
+    let json = "{ \"unfinished\": ";
+    let source = "// the declaration is not here\n";
+    let inputs = [
+        (
+            "protocol",
+            "packages/protocol/schema/kalareach-protocol.schema.json",
+            json,
+        ),
+        (
+            "worker-table",
+            "crates/kr-protocol/worker-surface.json",
+            json,
+        ),
+        (
+            "method-authority",
+            "packages/protocol/schema/method-authority.json",
+            json,
+        ),
+        (
+            "sdk",
+            "packages/plugin-sdk/schema/kalareach-plugin-sdk.schema.json",
+            json,
+        ),
+        (
+            "package-contract",
+            "packages/plugin-sdk/schema/package-contract.json",
+            json,
+        ),
+        ("plugin-host", "crates/kr-protocol/src/retained.rs", source),
+        ("public-majors", "crates/kr-protocol/src/hello.rs", source),
+    ];
+    // At the head.
+    let repo = Repo::new("unparseable-head");
+    let release = repo.commit(&Tree::at("0.78.0"), "the release");
+    let tag = repo.release("0.78.0", &release);
+    let control = repo.commit(&Tree::at("0.79.0"), "every input");
+    let report = run(&repo, &tag, &control);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    for (input, path, text) in inputs {
+        let head = commit_over(&repo, path, text, input);
+        let report = run(&repo, &tag, &head);
+        assert_eq!(report.exit, 2, "{input}: {}", report.text);
+        assert!(
+            names_an_input(&report, input),
+            "{input}: {:?}",
+            report.errors
+        );
+        assert!(records(&report).is_empty(), "{input}: {}", report.text);
+        repo.commit(&Tree::at("0.79.0"), "every input again");
+    }
+    // At the base.
+    let whole = pair("unparseable-base", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let report = run_pair(&whole);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    for (input, path, text) in inputs {
+        let repo = Repo::new(&format!("unparseable-base-{input}"));
+        repo.commit(&Tree::at("0.78.0"), "the tree of the release");
+        let base = commit_over(&repo, path, text, input);
+        let tag = repo.release("0.78.0", &base);
+        let head = repo.commit(&Tree::at("0.79.0"), "after");
+        let report = run(&repo, &tag, &head);
+        assert_eq!(report.exit, 2, "{input}: {}", report.text);
+        assert!(
+            names_an_input(&report, input),
+            "{input}: {:?}",
+            report.errors
+        );
+        assert!(records(&report).is_empty(), "{input}: {}", report.text);
+    }
+}
+
+#[test]
+fn census_exits_2_for_a_release_record_that_does_not_parse() {
+    let head = |record: Record| Tree {
+        record,
+        ..Tree::at("0.79.0")
+    };
+    let fixture = pair("bad-record", &Tree::at("0.78.0"), &head(Record::Matching));
+    let control = strict(&fixture.repo, &fixture.tag, &fixture.head);
+    assert_eq!(control.exit, 0, "{:?}", control.errors);
+    let good = matching_record(&fixture.tag, &fixture.base);
+    let without = |key: &str| -> String {
+        good.lines()
+            .filter(|line| !line.starts_with(&format!("{key}=")))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    };
+    let variants = [
+        ("no release", without("release")),
+        ("no commit", without("commit")),
+        (
+            "a key twice",
+            format!("{good}release=0.78.0+000000000000\n"),
+        ),
+        (
+            "a line that is no key and value",
+            format!("{good}garbage\n"),
+        ),
+    ];
+    for (name, text) in variants {
+        let commit = fixture.repo.commit(&head(Record::Text(text)), name);
+        let report = run(&fixture.repo, &fixture.tag, &commit);
+        assert_eq!(report.exit, 2, "{name}: {}", report.text);
+        assert!(records(&report).is_empty(), "{name}: {}", report.text);
+        assert!(
+            report.errors.iter().any(|error| error.contains("RELEASE")),
+            "{name}: {:?}",
+            report.errors
+        );
+    }
+}
+
+#[test]
+fn census_exits_2_when_the_release_tags_are_not_origins() {
+    let fixture = pair("foreign-tags", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    // A release tag that only this checkout has.
+    let later = fixture.repo.commit(&Tree::at("0.78.1"), "a later release");
+    let tag = format!("packages/v0.78.1+{}", &later[..12]);
+    fixture.repo.git(&["tag", &tag, &later]);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 2, "{}", report.text);
+    assert!(records(&report).is_empty(), "{}", report.text);
+    assert!(
+        report.errors.iter().any(|error| error.contains("origin")),
+        "{:?}",
+        report.errors
+    );
+    // The same tag on origin too: the checkout agrees again.
+    fixture.repo.git(&["push", "-q", "origin", &tag]);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    // A release tag that only origin has.
+    fixture.repo.git(&["tag", "-d", &tag]);
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 2, "{}", report.text);
+    assert!(records(&report).is_empty(), "{}", report.text);
+}
+
 fn words(arguments: &[&str]) -> Vec<String> {
     arguments
         .iter()
