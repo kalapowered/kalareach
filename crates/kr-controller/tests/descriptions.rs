@@ -28,7 +28,7 @@ use kr_crypto::keys::DeviceKeys;
 use kr_crypto::store::open_store_in;
 use kr_describe::budget::GIB;
 use kr_describe::processor::{Feature, Features};
-use kr_describe::resource::{HostConditions, PowerSource, ThermalState};
+use kr_describe::resource::{HostConditions, PauseReason, PowerSource, ThermalState};
 use kr_describe::testing::{
     CATALOGUE_VARIABLE, Output, SCRIPT_VARIABLE, STARTED_PREFIX, Script, TestAsset, TestCatalogue,
     TestProfile,
@@ -1921,6 +1921,120 @@ async fn the_owners_description_budgets_apply_to_the_next_admission_without_a_re
         environment.figures().started,
         1,
         "one process, never restarted"
+    );
+    environment.stop().await;
+}
+
+/// What the host has counted once it has taken what the daemon posted to it and published the turn
+/// that followed, read once and not waited for.
+async fn figures_once_the_host_has_taken_what_was_posted(
+    environment: &Environment,
+) -> kr_controller::describe::Figures {
+    assert!(
+        environment
+            .controller()
+            .descriptions()
+            .until_host_has_taken_what_was_posted_within(PATIENCE)
+            .await,
+        "the host took what was posted within {PATIENCE:?}"
+    );
+    environment.figures()
+}
+
+/// The conditions of a host on battery power with room to spare.
+fn on_battery_with_room() -> HostConditions {
+    HostConditions::measured(
+        16 * GIB,
+        12 * GIB,
+        PowerSource::Battery,
+        ThermalState::Nominal,
+    )
+}
+
+/// Raising the memory reserve pauses descriptions for memory and for nothing else, and lifting it
+/// admits them again when the document sets no reserve. The host reads battery power and the
+/// document allows inference on battery, so a raise that dropped what the document says would show
+/// as a pause for battery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn raising_the_reserve_pauses_for_memory_alone_and_lifting_it_admits() {
+    let environment = Environment::start(Setup {
+        conditions: on_battery_with_room(),
+        ..Setup::new()
+    })
+    .await;
+    environment.configure(None, Some(true)).await;
+    let admitted = figures_once_the_host_has_taken_what_was_posted(&environment).await;
+
+    environment
+        .controller()
+        .set_description_reserve(Some(u64::MAX / 2));
+    let raised = figures_once_the_host_has_taken_what_was_posted(&environment).await;
+    assert_eq!(
+        raised.memory_reserve,
+        admitted.memory_reserve + 1,
+        "{raised:?}"
+    );
+    assert_eq!(raised.battery, admitted.battery, "{raised:?}");
+    assert_eq!(
+        raised.reason_in_force,
+        Some(PauseReason::MemoryReserve),
+        "{raised:?}"
+    );
+    assert_eq!(admitted.reason_in_force, None, "{admitted:?}");
+
+    environment.controller().set_description_reserve(None);
+    let lifted = figures_once_the_host_has_taken_what_was_posted(&environment).await;
+    assert_eq!(lifted.reason_in_force, None, "{lifted:?}");
+    assert_eq!(lifted.memory_reserve, raised.memory_reserve, "{lifted:?}");
+    environment.stop().await;
+}
+
+/// Lifting a raised reserve puts back the reserve the document sets, which here is more than this
+/// host has to spare: the pause for memory the document causes stands after the lift, and the
+/// raise changes the reason of nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lifting_the_raised_reserve_leaves_the_reserve_the_document_sets() {
+    let environment = Environment::start(Setup {
+        conditions: on_battery_with_room(),
+        ..Setup::new()
+    })
+    .await;
+    let before = figures_once_the_host_has_taken_what_was_posted(&environment).await;
+    the_owner_chooses(&environment, None, Some(12 * GIB)).await;
+    environment.configure(None, Some(true)).await;
+    let from_the_document = figures_once_the_host_has_taken_what_was_posted(&environment).await;
+    assert_eq!(
+        from_the_document.memory_reserve,
+        before.memory_reserve + 1,
+        "{from_the_document:?}"
+    );
+    assert_eq!(
+        from_the_document.reason_in_force,
+        Some(PauseReason::MemoryReserve),
+        "{from_the_document:?}"
+    );
+
+    environment
+        .controller()
+        .set_description_reserve(Some(u64::MAX / 2));
+    let raised = figures_once_the_host_has_taken_what_was_posted(&environment).await;
+    assert_eq!(
+        raised.reason_in_force,
+        Some(PauseReason::MemoryReserve),
+        "{raised:?}"
+    );
+    assert_eq!(raised.battery, from_the_document.battery, "{raised:?}");
+
+    environment.controller().set_description_reserve(None);
+    let lifted = figures_once_the_host_has_taken_what_was_posted(&environment).await;
+    assert_eq!(
+        lifted.reason_in_force,
+        Some(PauseReason::MemoryReserve),
+        "the document's own reserve is back: {lifted:?}"
+    );
+    assert_eq!(
+        lifted.memory_reserve, from_the_document.memory_reserve,
+        "{lifted:?}"
     );
     environment.stop().await;
 }

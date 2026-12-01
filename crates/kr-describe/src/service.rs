@@ -493,6 +493,32 @@ pub struct JobCounts {
     pub dropped_answers: u64,
 }
 
+/// How many times inference was paused, counted for each reason it was paused for.
+///
+/// A pause is counted when it begins, and again when its reason changes to another while it lasts,
+/// for the reason it changed to; a pause that ends, and one that goes on, count nothing. A reader
+/// takes a pause as the difference between two readings, so a reading neither adds nor resets, and
+/// a pause that began before the first reading is not counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PauseEpisodes {
+    /// Pauses because loading would have left less than the reserve.
+    pub memory_reserve: u64,
+    /// Pauses because the reserve stopped holding while the model was resident.
+    pub memory_pressure: u64,
+    /// Pauses because the host is thermally limited.
+    pub thermal: u64,
+    /// Pauses because the host is on battery and inference on battery is not enabled.
+    pub battery: u64,
+    /// Pauses because the host cannot read a signal the decision needs.
+    pub signal_unqualified: u64,
+    /// Pauses because an owner turned inference off.
+    pub disabled: u64,
+    /// Pauses because the selected profile's files are not here.
+    pub not_downloaded: u64,
+    /// Pauses because the description process failed three times running.
+    pub inference_failed: u64,
+}
+
 /// What the description process has.
 #[derive(Clone, Debug)]
 enum Model {
@@ -927,6 +953,25 @@ impl DescriptionService {
     #[must_use]
     pub const fn inference_restarts(&self) -> u64 {
         self.inference_restarts
+    }
+
+    /// Returns how many pauses inference has entered, counted for each reason.
+    #[must_use]
+    pub fn pause_episodes(&self) -> PauseEpisodes {
+        PauseEpisodes::default()
+    }
+
+    /// Returns the reason inference is paused for now, when it is.
+    #[must_use]
+    pub fn reason_in_force(&self) -> Option<PauseReason> {
+        None
+    }
+
+    /// Returns how many times the process was found past its memory ceiling: ended for it, reported
+    /// by a job that ended at it, or reported with a peak above it.
+    #[must_use]
+    pub fn ceiling_ends(&self) -> u64 {
+        0
     }
 
     /// Returns how every job has ended, counted.

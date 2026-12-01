@@ -15,11 +15,11 @@ use kr_describe::profile::catalogue::MetGates;
 use kr_describe::prompt::Prompt;
 use kr_describe::queue::Priority;
 use kr_describe::resource::{
-    HostConditions, PauseReason, PowerSource, ResourceSettings, ResourceState, ThermalState,
+    HostConditions, PauseReason, PowerSource, ResourceSettings, ResourceState, Signal, ThermalState,
 };
 use kr_describe::service::{
     Answered, DescriptionService, DownloadProgress, Handles, HostPlacement, Instruction, Outcome,
-    ProcessEnd, RESTART_FIRST_MS, RESTART_MOST_MS, UnloadReason, Work,
+    PauseEpisodes, ProcessEnd, RESTART_FIRST_MS, RESTART_MOST_MS, UnloadReason, Work,
 };
 use kr_describe::store::DescriptionStore;
 use kr_describe::testing::{Output, answer_of, at_next_close, at_next_decision};
@@ -722,6 +722,456 @@ fn a_job_that_was_being_stopped_when_its_process_passed_the_ceiling_ends_as_the_
             "{form:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// How many times inference is paused, and for what
+// ---------------------------------------------------------------------------------------------
+
+/// Conditions of a host that is thermally limited and has nothing else wrong with it.
+fn hot_host() -> HostConditions {
+    HostConditions::measured(
+        16 * GIB,
+        12 * GIB,
+        PowerSource::Mains,
+        ThermalState::Critical,
+    )
+}
+
+/// Conditions of a host on battery.
+fn host_on_battery() -> HostConditions {
+    HostConditions::measured(
+        16 * GIB,
+        12 * GIB,
+        PowerSource::Battery,
+        ThermalState::Nominal,
+    )
+}
+
+/// Conditions of a host with almost no free memory.
+fn host_short_of_memory() -> HostConditions {
+    HostConditions::measured(16 * GIB, GIB, PowerSource::Mains, ThermalState::Nominal)
+}
+
+/// A service whose model is loaded and which has no job in flight, and the moment it stood at.
+fn with_a_model_loaded() -> (DescriptionService, Reading) {
+    let mut service = service();
+    queue(&mut service, &session(1), "kalareach", at(0));
+    let Instruction::Generate { id, request, .. } = loaded(&mut service, at(3_000)) else {
+        panic!("the job is sent");
+    };
+    let now = at(3_500);
+    assert!(matches!(
+        service
+            .finished(id, produced(&request.prompt, 0), now)
+            .expect("the answer"),
+        Outcome::Published { .. }
+    ));
+    (service, now)
+}
+
+/// A restart delay after the process passed its ceiling is one pause for memory pressure, however
+/// many times the host looks at it while it runs, and nothing counts when the delay ends.
+#[test]
+fn a_restart_delay_after_the_ceiling_is_one_pause_however_often_it_is_looked_at() {
+    let mut service = service();
+    queue(&mut service, &session(1), "kalareach", at(0));
+    let Instruction::Generate { .. } = loaded(&mut service, at(3_000)) else {
+        panic!("the job is sent");
+    };
+    service
+        .process_ended(ProcessEnd::MemoryCeiling, at(3_100))
+        .expect("the end");
+    assert_eq!(service.pause_episodes().memory_pressure, 1);
+    let delay_ends = 3_100 + RESTART_FIRST_MS;
+    for turn in 1..=10 {
+        let now = at(3_100 + turn * (RESTART_FIRST_MS / 11));
+        assert_eq!(
+            service.next(&roomy(), now).expect("an instruction"),
+            Instruction::Wait {
+                until_ms: Some(delay_ends)
+            },
+            "turn {turn}"
+        );
+        assert_eq!(service.pause_episodes().memory_pressure, 1, "turn {turn}");
+        assert_eq!(
+            service.reason_in_force(),
+            Some(PauseReason::MemoryPressure),
+            "turn {turn}"
+        );
+    }
+    service
+        .next(&roomy(), at(delay_ends + 100))
+        .expect("an instruction");
+    assert_eq!(service.pause_episodes().memory_pressure, 1);
+    assert_eq!(service.reason_in_force(), None);
+}
+
+/// The pause that three failures in a row leave while the restart delay runs is one pause, however
+/// many times the host looks at it, and the first two failures pause nothing.
+#[test]
+fn the_pause_after_three_failures_in_a_row_is_one_pause_however_often_it_is_looked_at() {
+    let mut service = service();
+    for ended_at in [0, 1_500] {
+        service
+            .process_ended(ProcessEnd::Exited, at(ended_at))
+            .expect("the end");
+        service.next(&roomy(), at(ended_at + 1)).expect("a wait");
+    }
+    assert_eq!(service.pause_episodes(), PauseEpisodes::default());
+    service
+        .process_ended(ProcessEnd::Exited, at(4_000))
+        .expect("the end");
+    let delay_ends = service.restart_not_before_ms().expect("a delay");
+    for turn in 1..=10 {
+        let now = at(4_000 + turn * 300);
+        assert!(
+            now.monotonic_ms() < delay_ends,
+            "turn {turn} is in the delay"
+        );
+        service.next(&roomy(), now).expect("an instruction");
+        assert_eq!(
+            service.pause_episodes(),
+            PauseEpisodes {
+                inference_failed: 1,
+                ..PauseEpisodes::default()
+            },
+            "turn {turn}"
+        );
+        assert_eq!(
+            service.reason_in_force(),
+            Some(PauseReason::InferenceFailed),
+            "turn {turn}"
+        );
+    }
+}
+
+/// Reading the counts again, and a setting sent while the host is paused, change no count: a setting
+/// makes the policy again, and the pause the next look finds is the one that was there.
+#[test]
+fn reading_the_counts_and_sending_settings_during_a_pause_change_no_count() {
+    let mut service = service();
+    service.next(&hot_host(), at(0)).expect("an instruction");
+    let counts = PauseEpisodes {
+        thermal: 1,
+        ..PauseEpisodes::default()
+    };
+    assert_eq!(service.pause_episodes(), counts);
+    for turn in 1..=5 {
+        assert_eq!(service.pause_episodes(), counts, "a second reading, {turn}");
+        service.set_enabled(true);
+        service.set_on_battery(false);
+        service.set_owner_budgets(None, None);
+        service
+            .next(&hot_host(), at(turn * 100))
+            .expect("an instruction");
+        assert_eq!(service.pause_episodes(), counts, "after a setting, {turn}");
+        assert_eq!(service.reason_in_force(), Some(PauseReason::Thermal));
+    }
+}
+
+/// A change of reason between two pauses counts once, for the reason it changed to; a resume counts
+/// nothing; a second pause counts again.
+#[test]
+fn a_change_of_reason_counts_once_a_resume_counts_nothing_and_a_second_pause_counts_again() {
+    let mut service = service();
+    service.next(&hot_host(), at(0)).expect("an instruction");
+    let thermal = PauseEpisodes {
+        thermal: 1,
+        ..PauseEpisodes::default()
+    };
+    assert_eq!(service.pause_episodes(), thermal);
+
+    for now in [100, 200] {
+        service
+            .next(&host_on_battery(), at(now))
+            .expect("an instruction");
+    }
+    let then_battery = PauseEpisodes {
+        battery: 1,
+        ..thermal
+    };
+    assert_eq!(service.pause_episodes(), then_battery);
+    assert_eq!(service.reason_in_force(), Some(PauseReason::Battery));
+
+    service.next(&roomy(), at(300)).expect("an instruction");
+    assert_eq!(service.pause_episodes(), then_battery);
+    assert_eq!(service.reason_in_force(), None);
+
+    service.next(&hot_host(), at(400)).expect("an instruction");
+    assert_eq!(
+        service.pause_episodes(),
+        PauseEpisodes {
+            thermal: 2,
+            ..then_battery
+        }
+    );
+}
+
+/// A model let go for a pause, so that the pause then reads as one with nothing loaded, and a
+/// signal that changes name while the host cannot read one, start no new pause.
+#[test]
+fn letting_the_model_go_and_naming_another_signal_start_no_new_pause() {
+    let (mut resident, now) = with_a_model_loaded();
+    let unload = resident
+        .next(&hot_host(), now.after_ms(100))
+        .expect("an instruction");
+    let thermal = PauseEpisodes {
+        thermal: 1,
+        ..PauseEpisodes::default()
+    };
+    assert_eq!(resident.pause_episodes(), thermal);
+    assert_eq!(
+        unload,
+        Instruction::Unload {
+            why: UnloadReason::Paused(PauseReason::Thermal)
+        }
+    );
+    resident
+        .next(&hot_host(), now.after_ms(200))
+        .expect("an instruction");
+    assert_eq!(resident.pause_episodes(), thermal);
+
+    let mut unreadable_host = service();
+    let no_physical = HostConditions {
+        physical_memory_bytes: Signal::Unqualified {
+            why: "this build cannot read it here",
+        },
+        ..roomy()
+    };
+    let no_available = HostConditions {
+        available_memory_bytes: Signal::Unqualified {
+            why: "this build cannot read it here",
+        },
+        ..roomy()
+    };
+    unreadable_host
+        .next(&no_physical, at(0))
+        .expect("an instruction");
+    let unreadable = PauseEpisodes {
+        signal_unqualified: 1,
+        ..PauseEpisodes::default()
+    };
+    assert_eq!(unreadable_host.pause_episodes(), unreadable);
+    assert_eq!(
+        unreadable_host.reason_in_force(),
+        Some(PauseReason::SignalUnqualified {
+            signal: "physical_memory"
+        })
+    );
+    unreadable_host
+        .next(&no_available, at(100))
+        .expect("an instruction");
+    assert_eq!(unreadable_host.pause_episodes(), unreadable);
+    assert_eq!(
+        unreadable_host.reason_in_force(),
+        Some(PauseReason::SignalUnqualified {
+            signal: "available_memory"
+        })
+    );
+}
+
+/// A process the daemon ended for passing its ceiling is one ceiling end and one restart. The model
+/// was let go with the process, so the next look is told to wait and not to unload, and the delay
+/// is the first failure's, set once.
+#[test]
+fn a_process_ended_at_its_ceiling_counts_one_ceiling_end_and_sets_the_delay_once() {
+    let mut service = service();
+    queue(&mut service, &session(1), "kalareach", at(0));
+    let Instruction::Generate { .. } = loaded(&mut service, at(3_000)) else {
+        panic!("the job is sent");
+    };
+    service
+        .process_ended(ProcessEnd::MemoryCeiling, at(3_100))
+        .expect("the end");
+    assert_eq!(service.ceiling_ends(), 1);
+    assert_eq!(service.inference_restarts(), 1);
+    assert_eq!(
+        service.restart_not_before_ms(),
+        Some(3_100 + RESTART_FIRST_MS)
+    );
+    assert_eq!(
+        service.next(&roomy(), at(3_200)).expect("an instruction"),
+        Instruction::Wait {
+            until_ms: Some(3_100 + RESTART_FIRST_MS)
+        }
+    );
+}
+
+/// A job whose process peaked above the ceiling publishes its description, and the peak counts as
+/// one ceiling end and no restart.
+#[test]
+fn a_job_that_peaks_above_the_ceiling_publishes_and_counts_one_ceiling_end() {
+    let mut service = service();
+    queue(&mut service, &session(1), "kalareach", at(0));
+    let Instruction::Generate { id, request, .. } = loaded(&mut service, at(3_000)) else {
+        panic!("the job is sent");
+    };
+    let ceiling = Budgets::DEFAULTS.process_memory_ceiling_bytes;
+    let outcome = service
+        .finished(id, produced(&request.prompt, ceiling + 1), at(3_500))
+        .expect("the answer");
+    assert_eq!(service.ceiling_ends(), 1);
+    assert!(matches!(outcome, Outcome::Published { .. }), "{outcome:?}");
+    assert_eq!(service.counts().published, 1);
+    assert_eq!(service.inference_restarts(), 0);
+    assert_eq!(service.pause_episodes().memory_pressure, 1);
+}
+
+/// A job the process ended because it passed the ceiling fails, and counts as one ceiling end and no
+/// restart.
+#[test]
+fn a_job_ended_at_the_ceiling_fails_and_counts_one_ceiling_end() {
+    let mut service = service();
+    queue(&mut service, &session(1), "kalareach", at(0));
+    let Instruction::Generate { id, .. } = loaded(&mut service, at(3_000)) else {
+        panic!("the job is sent");
+    };
+    let outcome = service
+        .finished(
+            id,
+            Answered::Ended {
+                why: JobEnd::MemoryCeiling,
+                detail: None,
+            },
+            at(3_500),
+        )
+        .expect("the answer");
+    assert_eq!(service.ceiling_ends(), 1);
+    assert!(matches!(outcome, Outcome::Failed { .. }), "{outcome:?}");
+    assert_eq!(service.counts().failed, 1);
+    assert_eq!(service.inference_restarts(), 0);
+    assert_eq!(service.pause_episodes().memory_pressure, 1);
+}
+
+/// A pause for memory pressure that only the conditions cause is one pause and no ceiling end.
+#[test]
+fn a_pause_the_conditions_cause_alone_counts_one_pause_and_no_ceiling_end() {
+    let (mut service, now) = with_a_model_loaded();
+    let unload = service
+        .next(&host_short_of_memory(), now.after_ms(100))
+        .expect("an instruction");
+    assert_eq!(service.pause_episodes().memory_pressure, 1);
+    assert_eq!(
+        unload,
+        Instruction::Unload {
+            why: UnloadReason::Paused(PauseReason::MemoryPressure)
+        }
+    );
+    assert_eq!(service.ceiling_ends(), 0);
+    assert_eq!(service.inference_restarts(), 0);
+}
+
+/// A process that passed its deadline is one restart and no ceiling end: the restart sets a delay
+/// and pauses nothing while it runs.
+#[test]
+fn a_process_that_passed_its_deadline_counts_a_restart_and_no_ceiling_end() {
+    let mut service = service();
+    queue(&mut service, &session(1), "kalareach", at(0));
+    let Instruction::Generate { .. } = loaded(&mut service, at(3_000)) else {
+        panic!("the job is sent");
+    };
+    service
+        .process_ended(ProcessEnd::PastDeadline, at(3_100))
+        .expect("the end");
+    assert_eq!(service.inference_restarts(), 1);
+    assert_eq!(service.ceiling_ends(), 0);
+    assert_eq!(
+        service.restart_not_before_ms(),
+        Some(3_100 + RESTART_FIRST_MS)
+    );
+    service.next(&roomy(), at(3_200)).expect("an instruction");
+    assert_eq!(service.reason_in_force(), None);
+    assert_eq!(service.pause_episodes(), PauseEpisodes::default());
+}
+
+/// A pause that starts and stops while one job is in flight counts once: the host is hot at one look
+/// and cool at the next, before the cancellation of the job is answered.
+#[test]
+fn a_pause_that_starts_and_stops_inside_one_job_counts_once() {
+    let mut service = service();
+    queue(&mut service, &session(1), "kalareach", at(0));
+    let Instruction::Generate { id, .. } = loaded(&mut service, at(3_000)) else {
+        panic!("the job is sent");
+    };
+    let cancel = service
+        .next(&hot_host(), at(3_050))
+        .expect("an instruction");
+    assert_eq!(service.pause_episodes().thermal, 1);
+    assert_eq!(
+        cancel,
+        Instruction::Cancel {
+            id,
+            work: Work::Job
+        }
+    );
+    assert_eq!(
+        service.next(&roomy(), at(3_060)).expect("an instruction"),
+        Instruction::Wait { until_ms: None }
+    );
+    assert_eq!(service.pause_episodes().thermal, 1);
+    assert_eq!(service.reason_in_force(), None);
+}
+
+/// A pause for another reason during a restart delay counts as the reason it entered, and when it
+/// ends while the delay still runs, the pause for the restart counts again; the end of the delay
+/// counts nothing.
+#[test]
+fn a_pause_during_a_restart_delay_counts_and_the_delay_counts_again_after_it() {
+    let mut service = service();
+    queue(&mut service, &session(1), "kalareach", at(0));
+    let Instruction::Generate { .. } = loaded(&mut service, at(3_000)) else {
+        panic!("the job is sent");
+    };
+    service
+        .process_ended(ProcessEnd::MemoryCeiling, at(3_100))
+        .expect("the end");
+    let delay_ends = 3_100 + RESTART_FIRST_MS;
+    assert_eq!(service.pause_episodes().memory_pressure, 1);
+
+    service.set_enabled(false);
+    service.next(&roomy(), at(3_200)).expect("an instruction");
+    assert_eq!(service.reason_in_force(), Some(PauseReason::Disabled));
+    assert_eq!(
+        service.pause_episodes(),
+        PauseEpisodes {
+            memory_pressure: 1,
+            disabled: 1,
+            ..PauseEpisodes::default()
+        }
+    );
+
+    service.set_enabled(true);
+    for now in [3_300, 3_400] {
+        service.next(&roomy(), at(now)).expect("an instruction");
+        assert_eq!(
+            service.reason_in_force(),
+            Some(PauseReason::MemoryPressure),
+            "the delay runs until {delay_ends}"
+        );
+        assert_eq!(
+            service.pause_episodes(),
+            PauseEpisodes {
+                memory_pressure: 2,
+                disabled: 1,
+                ..PauseEpisodes::default()
+            },
+            "at {now}"
+        );
+    }
+
+    service
+        .next(&roomy(), at(delay_ends + 100))
+        .expect("an instruction");
+    assert_eq!(service.reason_in_force(), None);
+    assert_eq!(
+        service.pause_episodes(),
+        PauseEpisodes {
+            memory_pressure: 2,
+            disabled: 1,
+            ..PauseEpisodes::default()
+        }
+    );
 }
 
 /// KR-PERF-009: every attempt is measured once, however it ends. Its queue wait and execution go

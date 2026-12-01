@@ -206,6 +206,28 @@ pub struct Figures {
     pub pid: Option<u32>,
     /// How many times inference was restarted after a failure.
     pub restarts: u64,
+    /// How many times the process was found past its memory ceiling.
+    pub ceiling_ends: u64,
+    /// The reason inference is paused for as of this reading, when it is.
+    pub reason_in_force: Option<kr_describe::resource::PauseReason>,
+    /// Pauses because loading would have left less than the reserve. Each pause counts once, when
+    /// it begins or its reason changes to this one; read a pause as the difference between two
+    /// readings.
+    pub memory_reserve: u64,
+    /// Pauses because the reserve stopped holding while the model was resident.
+    pub memory_pressure: u64,
+    /// Pauses because the host is thermally limited.
+    pub thermal: u64,
+    /// Pauses because the host is on battery and inference on battery is not enabled.
+    pub battery: u64,
+    /// Pauses because the host cannot read a signal the decision needs.
+    pub signal_unqualified: u64,
+    /// Pauses because an owner turned inference off.
+    pub disabled: u64,
+    /// Pauses because the selected profile's files are not here.
+    pub not_downloaded: u64,
+    /// Pauses because the description process failed three times running.
+    pub inference_failed: u64,
     /// How many sessions the host tracks.
     pub sessions: usize,
     /// Whether a load is in the process.
@@ -1309,6 +1331,7 @@ impl Thread {
             kr_describe::budget::Budgets::DEFAULTS.session_cooldown_ms,
             |session_id| service.standing(session_id, now).cadence_ms,
         );
+        let episodes = service.pause_episodes();
         let figures = Figures {
             jobs: service.counts(),
             in_flight: service.in_flight(),
@@ -1316,6 +1339,16 @@ impl Thread {
             started: self.driver.started(),
             pid: self.driver.pid(),
             restarts: service.inference_restarts(),
+            ceiling_ends: service.ceiling_ends(),
+            reason_in_force: service.reason_in_force(),
+            memory_reserve: episodes.memory_reserve,
+            memory_pressure: episodes.memory_pressure,
+            thermal: episodes.thermal,
+            battery: episodes.battery,
+            signal_unqualified: episodes.signal_unqualified,
+            disabled: episodes.disabled,
+            not_downloaded: episodes.not_downloaded,
+            inference_failed: episodes.inference_failed,
             sessions: service.live_sessions(),
             loading: service.is_loading(),
             gated: service.publication_gated(),

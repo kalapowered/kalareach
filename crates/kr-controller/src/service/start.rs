@@ -243,6 +243,13 @@ impl Controller {
         }
     }
 
+    /// Raises the memory reserve the description host keeps free, or lifts the raise, for this
+    /// crate's own tests.
+    #[cfg(feature = "testing")]
+    pub fn set_description_reserve(&self, reserve: Option<u64>) {
+        let _ = reserve;
+    }
+
     /// Where the description process is, what it is told, which profiles it may choose from, and
     /// the clock and conditions the host reads: the shipped ones, unless a test placed others.
     fn description_placement(&self, state_dir: &std::path::Path) -> crate::describe::Placement {
