@@ -17,10 +17,11 @@
 //! SHA-256 of canonical JSON, which is the text `serde_json::Value::to_string` gives (members
 //! sorted, no spaces), of `{"kind": <kind>, "before": <value or null>, "after": <value or null>}`;
 //! for a line of the walker it is of `{"at": .., "detail": .., "kind": <kind>}`. A value is read
-//! from the commit as it stands, and only the schema layers take the annotations out of it. A
-//! difference is a new line, never a changed digest of an old one, so a decision about a value does
-//! not carry over to the next value of the same key. The kinds are printed in `== kinds`, separated
-//! by `, `.
+//! from the commit as it stands, and only the schema layers take the annotations out of it. In layer
+//! N, in the text lines and in the tables a difference is a new line, never a changed digest of an
+//! old one, so a decision about a value does not carry over to the next value of the same key; a
+//! line of the walker holds no value, so a second change of one keyword at one place gives the same
+//! line, and layer N tells the two apart. The kinds are printed in `== kinds`, separated by `, `.
 //!
 //! The two schemas (`protocol` and `sdk`) print three layers:
 //!
@@ -41,10 +42,14 @@
 //! * text lines (`<definition>#text`, kind `text`) hold every annotation inside a definition, by its
 //!   JSON pointer from the definition, and print for each definition whose annotations differ,
 //!   a new or gone definition included, read against nothing. The schema's own annotations and those
-//!   of the entries of its root `properties` are in no text line. For `Method` the digest is over
-//!   the annotations that do not belong to a branch's description, by pointer, and the sorted pairs
-//!   of method name and description of its branches, so that methods which change places print
-//!   nothing.
+//!   of the entries of its root `properties` are in no text line. The value of a side is a JSON
+//!   object from the RFC 6901 pointer of each annotation (a `~` in a key is written `~0` and a `/`
+//!   `~1`; the definition itself is the empty pointer) to its text, `null` where the definition is
+//!   not there, and the digest is over `{"kind": "text", "before": .., "after": ..}` of the two
+//!   sides. For `Method` the value is `{"annotations": {<pointer>: <text>, ..}, "methods":
+//!   [[<method name>, <description or null>], ..]}`: the annotations are those that are not a
+//!   branch's description, by pointer, and the pairs of its branches are sorted by name and then
+//!   by description, `null` first, so that methods which change places print nothing.
 //!
 //! The other inputs have no layers. Each top-level member that is not a keyed list is a line, keyed
 //! by its name. A keyed list prints one line for each row (`methods:<name>`) and none of its own;
@@ -81,11 +86,13 @@ const MAJORS_PATH: &str = "crates/kr-protocol/src/hello.rs";
 const NOT_IMPLEMENTED: [&str; 3] = ["lock", "limits", "command-line"];
 
 /// What the census does not see, in the words the output prints.
-const NOT_SEEN: [&str; 4] = [
-    "the title and the description of a schema's own root and of the entries of its properties",
+const NOT_SEEN: [&str; 6] = [
+    "the title and the description of a schema's own root, inside its keywords and inside the entries of its properties",
     "the structure of the component interface beyond its text and its diff",
     "the frames that the plugin host protocols name",
-    "the order of the rows of a keyed list",
+    "the order of the rows of a keyed list and of the names of a list of names",
+    "a keyed list, a list of names or a root properties object that is absent on one side and empty on the other",
+    "the layout of a JSON file: its white space, the order of its members and a member it repeats",
 ];
 
 /// What a census is asked to read and how.
@@ -987,15 +994,24 @@ fn base_check(
         }
         ("not-applied".to_owned(), "not-applied".to_owned())
     } else {
-        let before = predecessor::before(repository, head)
-            .ok()
-            .and_then(|releases| releases.last().cloned());
-        let Some(before) = before else {
-            notes.push("no release below the head's level is tagged in its history".to_owned());
-            return Ok(BaseCheck {
-                lines: base_lines(release, "none", "none", notes),
-                agree: false,
-            });
+        let before = predecessor::before(repository, head).and_then(|releases| {
+            releases
+                .last()
+                .cloned()
+                .ok_or_else(|| "no release below the head's level is listed".to_owned())
+        });
+        let before = match before {
+            Ok(before) => before,
+            Err(reason) => {
+                notes.push(format!(
+                    "the release before the head cannot be named: {}",
+                    first_line(&reason)
+                ));
+                return Ok(BaseCheck {
+                    lines: base_lines(release, "none", "none", notes),
+                    agree: false,
+                });
+            }
         };
         if before.tag != release.tag {
             notes.push(format!(
