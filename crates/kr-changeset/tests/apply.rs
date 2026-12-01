@@ -1784,6 +1784,10 @@ fn a_write_in_the_window_this_host_cannot_close_is_recoverable_from_the_before_v
 
 /// KR-REQ-14.29: a rename that installed something other than the validated content is caught
 /// rather than recorded as a success.
+///
+/// KR-REQ-14.28, the part about validated content: the copy this host staged and validated is what
+/// it renames into place, and a staged copy that somebody replaced before the rename is caught: the
+/// path is left unresolved and nothing is recorded as written.
 #[cfg(not(windows))]
 #[test]
 fn a_destination_that_does_not_hold_what_was_installed_is_never_recorded_as_written() {
