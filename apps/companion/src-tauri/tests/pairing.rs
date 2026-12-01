@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -5351,4 +5351,273 @@ async fn w14_a_host_that_names_another_manifest_for_a_held_generation_is_asked_n
         watched.stopped().await,
         "the scripted host did not stop within {AWAITED:?}"
     );
+}
+
+/// How many of the later pairing's visits the case that holds an answer waits for, to show that the
+/// host is asked on no second connection meanwhile.
+const LATER_VISITS: usize = 5;
+
+/// Whether the watcher that `weak` names is gone, once it is or once `AWAITED` has passed.
+async fn owner_gone_within(weak: &Weak<Owner>) -> bool {
+    let limit = Instant::now() + AWAITED;
+    loop {
+        let gone = weak.upgrade().is_none();
+        if gone || Instant::now() >= limit {
+            return gone;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Whether every connection that carried a request for a checkpoint to `host` has ended, once they
+/// have, or false once `AWAITED` has passed for one of them.
+async fn attempts_ended(host: &ScriptedHost) -> bool {
+    loop {
+        let connections = connections_with(&host.log(), Method::BackupCheckpoint);
+        for connection in &connections {
+            if ended_connection(host, *connection).await.is_none() {
+                return false;
+            }
+        }
+        if connections_with(&host.log(), Method::BackupCheckpoint) == connections {
+            return true;
+        }
+    }
+}
+
+/// KR-REQ-20.12: an answer that comes after the pairing was replaced settles nothing for the
+/// replacing pairing, and the replacing pairing is asked only after the earlier ask has ended. The
+/// host holds the earlier pairing's answer; the pairing is forgotten and the host paired again as
+/// another identity. While the answer is held the host is asked on no second connection, whatever
+/// the later pairing's visits do. Once the answer is released the earlier pairing's settle is
+/// superseded, the later pairing is asked as itself on a connection of its own after the earlier
+/// one ended, still owes a checkpoint while its own answer is held, and is settled by that answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w7_an_answer_that_comes_after_the_pairing_was_replaced_settles_nothing_for_the_later_one()
+{
+    let watched = Watched::start(Step::Held(Box::new(Step::Checkpoint(a_checkpoint(1, 1))))).await;
+    assert!(
+        watched.is_some(),
+        "the scripted host did not start within {AWAITED:?}"
+    );
+    let watched = watched.expect("the scripted host started");
+    let (host, device) = (&watched.host, &watched.device);
+    host.until_withheld(1).await;
+    let held = host.asked(Method::BackupCheckpoint);
+    assert_eq!(held.len(), 1, "the earlier pairing's ask is held: {held:?}");
+    let attempt = held[0].connection;
+    assert!(
+        device.forget_host(host.record.host_device_id).is_ok(),
+        "the earlier pairing is forgotten"
+    );
+    let later_id = DeviceId::new(kr_ipc::new_uuid());
+    let later = host.pair(&watched.owner_keys, later_id);
+    device
+        .pairing()
+        .hosts
+        .record(later.clone())
+        .expect("the host is recorded under the pairing that replaces the earlier one");
+    let visits = asks_by(
+        host,
+        later_id,
+        Method::OwnerConfirmationPending,
+        LATER_VISITS,
+    )
+    .await;
+    assert!(
+        visits.len() >= LATER_VISITS,
+        "the later pairing is visited while the earlier ask is held: {} visits",
+        visits.len()
+    );
+    let log = host.log();
+    let attempts = connections_with(&log, Method::BackupCheckpoint);
+    assert_eq!(
+        attempts,
+        BTreeSet::from([attempt]),
+        "a second connection asked for the checkpoint while the earlier ask was held"
+    );
+    assert!(
+        !log.iter()
+            .any(|seen| seen.connection == attempt && seen.event == Event::Ended),
+        "the earlier ask's connection ended before the answer was released"
+    );
+    host.release();
+    let ended = ended_connection(host, attempt).await;
+    assert!(ended.is_some(), "the earlier ask's connection ends");
+    let ended = ended.expect("the connection ended");
+    let first = asked_as(host, later_id, Method::BackupCheckpoint).await;
+    assert!(
+        first.is_some(),
+        "the later pairing is asked for its checkpoint as itself"
+    );
+    let first = first.expect("the later pairing was asked");
+    assert!(
+        first.at >= ended.at,
+        "the later pairing was asked before the earlier ask's connection ended"
+    );
+    assert_ne!(
+        first.connection, attempt,
+        "the later pairing was asked on the earlier ask's connection"
+    );
+    assert_eq!(
+        state_of(device, &later),
+        Acquisition::Owed,
+        "the earlier pairing's answer settled the later pairing"
+    );
+    host.release();
+    assert!(
+        says(device, &later, Acquisition::Told).await,
+        "the later pairing's own answer settles it"
+    );
+    assert!(
+        watched.stopped().await,
+        "the scripted host did not stop within {AWAITED:?}"
+    );
+}
+
+/// KR-REQ-20.12: a watcher that is dropped ends with its owner, while an ask of its own is held, and
+/// the watcher that starts over the same directory asks the pairings that owe a checkpoint at its
+/// first visit and no pairing that holds one. One host named a checkpoint, one published nothing and
+/// one is owed, its ask held until the first watcher is gone; the second watcher asks the owed host
+/// at once, asks the host that published nothing at once and again after `empty_every`, and asks the
+/// host whose checkpoint is held no time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w11_a_restart_asks_the_pairings_that_owe_a_checkpoint_and_no_settled_one() {
+    let owner_keys = DeviceKeys::generate().expect("keys");
+    let settled = started(&owner_keys, "the settled host").await;
+    let empty = started(&owner_keys, "the empty host").await;
+    let owed = started(&owner_keys, "the owed host").await;
+    assert!(
+        settled.is_some() && empty.is_some() && owed.is_some(),
+        "a scripted host did not start within {AWAITED:?}"
+    );
+    let (settled, empty, owed) = (
+        settled.expect("the settled host started"),
+        empty.expect("the empty host started"),
+        owed.expect("the owed host started"),
+    );
+    settled.script(Step::Checkpoint(a_checkpoint(1, 1)));
+    empty.script(Step::NothingPublished);
+    owed.script(Step::Held(Box::new(Step::PermissionDenied)));
+    let data = tempfile::tempdir().expect("a directory");
+    let device = support::scripted::owner_device(&settled, &owner_keys, data.path());
+    for host in [&empty, &owed] {
+        device
+            .pairing()
+            .hosts
+            .record(host.record.clone())
+            .expect("the host is recorded");
+    }
+    let first = Owner::with_rates(
+        Arc::clone(&device),
+        StubCeremony::answering(CeremonyOutcome::Confirmed),
+        WATCH_RATES,
+        || {},
+    );
+    first.start();
+    assert!(
+        says(&device, &settled.record, Acquisition::Told).await,
+        "the first watcher keeps the checkpoint that the host names"
+    );
+    assert!(
+        says(&device, &empty.record, Acquisition::NothingPublished).await,
+        "the first watcher keeps that the host published nothing"
+    );
+    owed.until_withheld(1).await;
+    let held = owed.asked(Method::BackupCheckpoint);
+    assert_eq!(held.len(), 1, "the owed host's ask is held: {held:?}");
+    let weak = Arc::downgrade(&first);
+    drop(first);
+    assert!(
+        owner_gone_within(&weak).await,
+        "the watcher is still alive after its owner was dropped, while an ask of its own is held"
+    );
+    assert!(
+        !owed
+            .log()
+            .iter()
+            .any(|seen| seen.connection == held[0].connection && seen.event == Event::Ended),
+        "the ask of the dropped watcher ended before the answer was released"
+    );
+    owed.release();
+    owed.script(Step::PermissionDenied);
+    let ended = (
+        attempts_ended(&settled).await,
+        attempts_ended(&empty).await,
+        attempts_ended(&owed).await,
+    );
+    assert_eq!(
+        ended,
+        (true, true, true),
+        "the first watcher's connections did not end within {AWAITED:?}: the settled host, the empty one, the owed one"
+    );
+    let before = [
+        settled.asked(Method::BackupCheckpoint).len(),
+        empty.asked(Method::BackupCheckpoint).len(),
+        owed.asked(Method::BackupCheckpoint).len(),
+    ];
+    let visited = settled.asked(Method::OwnerConfirmationPending).len();
+    let restarted = Instant::now();
+    let second = Owner::with_rates(
+        Arc::clone(&device),
+        StubCeremony::answering(CeremonyOutcome::Confirmed),
+        WATCH_RATES,
+        || {},
+    );
+    second.start();
+    let owed_asks = asks(&owed, Method::BackupCheckpoint, before[2] + 1).await;
+    let empty_asks = asks(&empty, Method::BackupCheckpoint, before[1] + 2).await;
+    assert!(
+        owed_asks.len() > before[2],
+        "the second watcher asked the owed host nothing"
+    );
+    assert!(
+        empty_asks.len() >= before[1] + 2,
+        "the second watcher asked the host that published nothing less than twice"
+    );
+    let at_once = WATCH_RATES.visit_every + SLACK;
+    let owed_after = owed_asks[before[2]].at.duration_since(restarted);
+    assert!(
+        owed_after <= at_once,
+        "the owed host was asked {owed_after:?} after the restart, later than {at_once:?}"
+    );
+    let empty_after = empty_asks[before[1]].at.duration_since(restarted);
+    assert!(
+        empty_after <= at_once,
+        "the host that published nothing was asked {empty_after:?} after the restart, later than {at_once:?}"
+    );
+    let gap = empty_asks[before[1] + 1]
+        .at
+        .duration_since(empty_asks[before[1]].at);
+    assert!(
+        gap >= WATCH_RATES.empty_every,
+        "the host that published nothing was asked again after {gap:?}, sooner than {:?}",
+        WATCH_RATES.empty_every
+    );
+    let visits = asks(
+        &settled,
+        Method::OwnerConfirmationPending,
+        visited + LATER_VISITS,
+    )
+    .await;
+    assert!(
+        visits.len() >= visited + LATER_VISITS,
+        "the second watcher visits the host whose checkpoint is held"
+    );
+    assert_eq!(
+        settled.asked(Method::BackupCheckpoint).len(),
+        before[0],
+        "the second watcher asked a pairing that holds a checkpoint"
+    );
+    let stopped = (
+        host_stopped(settled).await,
+        host_stopped(empty).await,
+        host_stopped(owed).await,
+    );
+    assert_eq!(
+        stopped,
+        (true, true, true),
+        "a scripted host did not stop within {AWAITED:?}: the settled host, the empty one, the owed one"
+    );
+    drop(second);
 }
