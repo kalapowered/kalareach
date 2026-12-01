@@ -333,6 +333,119 @@ fn environment_of(recorded: &ProcessStartIdentity) -> Vec<Vec<u8>> {
     entries
 }
 
+/// The longest name of an environment entry that a failure prints.
+const NAME_LIMIT: usize = 40;
+
+/// The length of a run of the credential's characters that no message holds.
+const PART: usize = 20;
+
+/// How a failure names the entry at `index` of an environment that holds the credential: by the
+/// index, and by its name only where the entry has one (the text before the first `=`), the name is
+/// an identifier (a letter or an underscore, then letters, digits and underscores) of at most 40
+/// bytes, and the name holds no run of 20 bytes of any form of the credential. An entry with no
+/// name, or a name that is anything else, is named by its index alone, so that a credential that
+/// stands where a name would stand, or is split at its own `=`, is never printed as one.
+fn entry_label(credential: &LaunchCredential, index: usize, entry: &[u8]) -> String {
+    let name = entry
+        .iter()
+        .position(|byte| *byte == b'=')
+        .map(|at| &entry[..at]);
+    match name {
+        Some(name)
+            if name.len() <= NAME_LIMIT
+                && name
+                    .first()
+                    .is_some_and(|first| first.is_ascii_alphabetic() || *first == b'_')
+                && name
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+                && !credential.holds_part(name, PART) =>
+        {
+            format!(
+                "entry {index}, whose name is {}",
+                String::from_utf8_lossy(name)
+            )
+        }
+        _ => format!("entry {index}"),
+    }
+}
+
+/// KR-REQ-12.14: a failure that names an environment entry holding the credential names it by its
+/// index, and by its name only where the name is an identifier of at most 40 bytes that holds no
+/// part of the credential, so that the message never holds 20 consecutive characters of it.
+///
+/// What is read: the message `entry_label` gives, as the environment cases print it, for entries
+/// planted in the form an environment holds them (`NAME=value`, or a text with no `=`): a named
+/// entry that holds each form of a credential, each form alone with no name (the padded base64 form
+/// ends in `=`, which would split 43 of its 44 characters off as a name), each form's first 40
+/// bytes as a name, an entry whose name is 60 bytes long, and names that are no identifier. The
+/// control for the check is that a
+/// 20-byte part of a form is found as a part and unrelated text is not. The case starts no process,
+/// and its own failures print no credential, whole or in part.
+#[test]
+fn kr_req_12_14_the_message_for_an_environment_entry_never_prints_the_credential() {
+    const PLANTED: &str = "a9c29c465995faa0778d4f55a6d9d702571b7cee7ad18a4cec374e9ddca72dc4";
+    const INDEX: usize = 7;
+    let credential = LaunchCredential::from_hexadecimal(PLANTED);
+    for (form, written) in credential.forms() {
+        assert!(
+            credential.holds_part(&written[written.len() - 20..], 20),
+            "the control: a part of the {form} form is found as a part"
+        );
+    }
+    assert!(
+        !credential.holds_part(
+            b"STAND_IN_COMMAND=[\"/bin/sh\", \"-c\", \"sleep 120 & wait\"]",
+            20
+        ),
+        "the control: unrelated text holds no part of a credential"
+    );
+
+    // What each planted entry is, the entry, and the name its message may hold.
+    let mut planted: Vec<(String, Vec<u8>, Option<&str>)> = Vec::new();
+    for (form, written) in credential.forms() {
+        let mut named = b"NOTE=".to_vec();
+        named.extend_from_slice(written);
+        planted.push((format!("the {form} form after a name"), named, Some("NOTE")));
+        planted.push((format!("the {form} form alone"), written.to_vec(), None));
+        let mut cut = written[..written.len().min(40)].to_vec();
+        cut.extend_from_slice(b"=value");
+        planted.push((
+            format!("the first 40 bytes of the {form} form as a name"),
+            cut,
+            None,
+        ));
+        let mut whole = written.to_vec();
+        whole.extend_from_slice(b"=value");
+        planted.push((format!("the {form} form as a name"), whole, None));
+    }
+    let mut long = vec![b'N'; 60];
+    long.extend_from_slice(b"=value");
+    planted.push(("a name of 60 bytes".to_owned(), long, None));
+    for (what, entry) in [
+        ("a name with a space", &b"NOT A NAME=value"[..]),
+        ("a name that starts with a digit", b"1NAME=value"),
+        ("an entry with no name", b"= a value"),
+    ] {
+        planted.push((what.to_owned(), entry.to_vec(), None));
+    }
+    for (what, entry, name) in planted {
+        let message = entry_label(&credential, INDEX, &entry);
+        let expected = name.map_or_else(
+            || format!("entry {INDEX}"),
+            |name| format!("entry {INDEX}, whose name is {name}"),
+        );
+        assert!(
+            message == expected,
+            "the message for {what} is not the one expected, which holds the index and a name only where one may be printed"
+        );
+        assert!(
+            !credential.holds_part(message.as_bytes(), 20),
+            "the message for {what} holds 20 or more consecutive characters of the credential"
+        );
+    }
+}
+
 /// KR-REQ-12.14: the credential is in no argument of the terminal, the server or what the server
 /// started, as they stand at one moment, in no variable of the terminal's or the server's
 /// environment on Linux, and in no word of the record of what the worker's places of creation
@@ -433,16 +546,10 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_the_terminal_the_server_or_w
                 "the control: the environment of {what} holds the variable it was given at its start"
             );
             for (index, entry) in environment.iter().enumerate() {
-                let at = entry.iter().position(|byte| *byte == b'=');
-                let name = &entry[..at.unwrap_or(entry.len())];
                 assert!(
                     up.credential.found_in(entry).is_none(),
-                    "entry {index} of the environment of {what} holds the credential (its name: {})",
-                    if at.is_some() && up.credential.found_in(name).is_none() {
-                        String::from_utf8_lossy(name).into_owned()
-                    } else {
-                        "not printed, since it may hold the credential or is no variable".to_owned()
-                    }
+                    "{} of the environment of {what} holds the credential",
+                    entry_label(&up.credential, index, entry)
                 );
             }
         }
