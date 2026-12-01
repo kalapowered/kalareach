@@ -2842,6 +2842,116 @@ fn an_apply_to_a_directory_with_non_propagating_entries_is_refused_before_any_wr
     );
 }
 
+/// KR-REQ-14.29: the refusal reads the directory a file is published into, at whatever depth that
+/// is, and no other.
+///
+/// An entry marked not to propagate on the work tree's root reaches the files made directly in the
+/// root and nothing inside a directory made there, so a file published into `src` does not miss
+/// it and the apply goes ahead. The same entry on `src` itself is the one a file published there
+/// would miss, and the apply is refused by the path it would have written.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a repository tool, which the repository boundary on Windows refuses to run, so no host runs it yet; run it with --ignored on a Windows host whose boundary runs one"]
+fn the_refusal_reads_the_directory_a_file_is_published_into_and_no_other() {
+    let fixture = Fixture::create();
+    if let Some(refusal) = fixture.repository_tool_refusal() {
+        no_repository_tool_here(&refusal);
+    }
+    let source = ordinary_repository(fixture.work(), "nested-source");
+    write_bytes(&source, "src/lib.rs", b"pub fn answer() -> u32 { 43 }\n");
+    let source_project = fixture
+        .try_adopt("nested-source")
+        .unwrap_or_else(|refusal| no_repository_tool_here(&refusal));
+    let source_workspace = fixture.shared_workspace(source_project, "nested-source");
+    let record = fixture.capture(source_workspace, &include_everything());
+
+    let destination = ordinary_repository(fixture.work(), "nested-destination");
+    let account = account_of(
+        fixture.service().environment_id(),
+        &destination.join("README.md"),
+    )
+    .expect("the destination belongs to an account");
+    let entry_with = |flags: u8| {
+        kr_transfer::WindowsAcl::new(
+            false,
+            vec![kr_transfer::AclEntry::new(
+                0,
+                flags,
+                FILE_ALL_ACCESS,
+                account.clone(),
+            )],
+            Vec::new(),
+        )
+    };
+    let not_propagating = OBJECT_INHERIT | NO_PROPAGATE_INHERIT;
+    write_a_list(&destination.join("src"), Some(&entry_with(not_propagating)))
+        .expect("the directory the file is published into takes an entry that does not propagate");
+    let destination_project = fixture
+        .try_adopt("nested-destination")
+        .expect("the destination is adopted where the source was");
+    let workspace = fixture.shared_workspace(destination_project, "nested-destination");
+    let held = support::read_bytes(&destination, "src/lib.rs");
+    let limitations = apply::limitations(DestinationClass::SharedExisting);
+
+    let affected = expectations(&destination, &["src/lib.rs"]);
+    let order = support::apply_order(
+        reference(&record),
+        DestinationClass::SharedExisting,
+        workspace,
+        &affected,
+        &limitations,
+    );
+    let claim = RecordingClaim::default();
+    let order = ApplyOrder {
+        claim: Some(&claim),
+        ..order
+    };
+    let failure = apply::apply(fixture.service(), &order)
+        .expect_err("an apply into a directory that holds an entry that does not propagate");
+    assert_eq!(
+        failure.code(),
+        ErrorCode::UnsupportedCapability,
+        "{failure}"
+    );
+    assert!(
+        failure.to_string().contains("src/lib.rs"),
+        "the refusal names the path it would have written: {failure}"
+    );
+    assert!(!claim.taken(), "a refused apply never asks for the claim");
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        held,
+        "the destination holds the bytes it held"
+    );
+
+    // The control: the entry is taken off `src` and put on the root, where it reaches the files
+    // made in the root and nothing inside `src`, so the same apply publishes.
+    write_a_list(&destination.join("src"), None).expect("the directory's own entry is taken off");
+    write_a_list(&destination, Some(&entry_with(not_propagating)))
+        .expect("the root takes the entry that does not propagate");
+    let affected = expectations(&destination, &["src/lib.rs"]);
+    let order = support::apply_order(
+        reference(&record),
+        DestinationClass::SharedExisting,
+        workspace,
+        &affected,
+        &limitations,
+    );
+    let result = apply::apply(fixture.service(), &order).expect("the control apply runs");
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::Applied)),
+        "{}: {:?}",
+        result.detail,
+        result.progress
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        b"pub fn answer() -> u32 { 43 }\n",
+        "an entry on the root does not stand in the way of a file published into `src`"
+    );
+}
+
 /// Reads the whole list an object carries, its own entries and its inherited ones alike.
 #[cfg(windows)]
 fn read_whole_list(
