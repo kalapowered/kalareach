@@ -37,7 +37,9 @@
 //!   deadline.
 //! - **A late value has an owner.** What a job made after its caller left is dropped by the thread.
 //! - **A job that panics is caught.** Its caller is told nothing is known, what it owned is dropped
-//!   on the thread, and the next job runs with no new offer. Queued disposals belong to the shared
+//!   on the thread, and the next job runs with no new offer. So is a drop that panics, of a job's
+//!   input or of a late value: the call's claim on the thread and its room end once, whatever a
+//!   destructor does. Queued disposals belong to the shared
 //!   state and only the thread runs them: where no thread can run the queue, the shared state
 //!   forgets what is queued when it drops, so the descriptors stay open in the process until it
 //!   ends and are never closed by the caller.
@@ -592,8 +594,9 @@ fn run_waited<T: Send + 'static>(
 ) {
     let abandoned = matches!(*locked(&slot.state), SlotState::Abandoned);
     let value = if abandoned || std::time::Instant::now() >= deadline {
-        // Nothing is done after the deadline, and what the job owns is dropped here.
-        drop(job);
+        // Nothing is done after the deadline, and what the job owns is dropped here. A drop that
+        // fails is caught, so that the call below is settled whatever a destructor does.
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(job)));
         None
     } else {
         catch_unwind(AssertUnwindSafe(|| job(Within { deadline }))).ok()
@@ -614,7 +617,8 @@ fn run_waited<T: Send + 'static>(
     };
     *state = SlotState::Closed;
     drop(state);
-    drop(value);
+    // A drop that fails is caught: the call's claim on the thread and its room end exactly once.
+    let _ = catch_unwind(AssertUnwindSafe(|| drop(value)));
     slot.finish(shared);
     slot.answered.notify_one();
 }
