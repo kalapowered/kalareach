@@ -277,13 +277,15 @@ cannot be removed stays where it is. A placeholder is filled in a step's `comman
 witness line stays as written, and a `directory` holds none. `{output}` belongs to one step, so
 `[env]` may not hold it, and a step gives it in its own `env`. A path that a placeholder stands for
 has forward slashes on every platform. A `{` with no `}` to close it, or a name in braces that is
-not one of the four, is refused when the plan loads.
+not one of the four, is refused when the plan loads. The command of a step that reads Node also
+takes `{node_reporter}`, the reporter module that the tool embeds (see "What a Node step reports"),
+and no other place takes it.
 
 A step that writes a file for the report to read names it as its `output`, below
 `{evidence}/conformance/` (a directory, for a JUnit lane), and passes it to its tool as `{output}`
 in its command or in one of its variables. A step that names an `output` has to hold `{output}`, and
-a step that holds `{output}` has to name an `output`. A Vitest step, a Playwright step and a lane
-step each name one, and the report reads that file and no word of the command. The run makes the
+a step that holds `{output}` has to name an `output`. A Vitest step, a Playwright step, a Node
+step and a lane step each name one, and the report reads that file and no word of the command. The run makes the
 directory that holds the output before the step runs, and the tool makes the output. Two outputs
 may not be equal or nested, and an output may not be in `logs` or be `result.json`, which are the
 report's own. Each part of an output holds only ASCII letters, digits, `.`, `-` and `_`, is not
@@ -509,7 +511,8 @@ A word whose value holds a placeholder is left out, because the run gives a plac
 and each variable whose value holds one is named in the test's `needs`; such a command can build or
 run differently. The command is for the platform of the result: another host builds other programs.
 The command of a Vitest test is not changed. The command of a Playwright test is the step's own,
-narrowed to the test (see "What a Playwright step reports").
+narrowed to the test (see "What a Playwright step reports"). The command of a Node test is the
+step's options with the test's name pattern and file (see "What a Node step reports").
 
 ## How a test names what it proves
 
@@ -774,7 +777,8 @@ step fails with `the report holds no test`.
 Vitest's report has no count of retries. A test that passed on a retry has `status: "passed"` and
 keeps the failure messages of the attempt that failed, and this reader does not read that sign: such
 a test reads passed, with no flag, and no Vitest report sets `flaky`. A Playwright report does (see
-"What a Playwright step reports"). A reason with the word "flaky" in it does not count.
+"What a Playwright step reports"), and a Node report does not, since Node does not retry a test.
+A reason with the word "flaky" in it does not count.
 
 A case's key is its file, its line, its titles and its project (Vitest has none). Cases with
 different keys pair across steps by key. Cases that share a key in one step are numbered in the
@@ -814,8 +818,8 @@ combine as for any test, with failed before not run:
 
 Each reason begins with the step's number when more than one step covers the test. A test that one
 step attempted and could not read reads failed even when another step never started. A test that no
-step covers is not run, with the reason of the first selected group that has a Vitest or Playwright
-step and a `[[group_absent]]` entry for this platform or, when there is none, the plan's `[unrun]
+step covers is not run, with the reason of the first selected group that has a Vitest, Playwright or
+Node step and a `[[group_absent]]` entry for this platform or, when there is none, the plan's `[unrun]
 typescript` text. The entry fits a group that runs nothing on the platform, as on Windows, and a
 group that runs only some of its tests there. Core's plan gives macOS an entry for the `typescript`
 group, and a macOS run reads it for every keyed TypeScript test that no step the run executed
@@ -933,6 +937,118 @@ Vitest command.
 
 A file that a `[[lane]]` entry names is shown as not built whatever step covers it, so the plan of a
 tree with a Playwright step names no lane for the files that step covers.
+
+### What a Node step reports
+
+A step with the `node` reading runs the tests of one package with Node's own test runner, which
+`package` names, and reads the report that the tool's reporter writes. It takes `covers` as a Vitest
+step does, and covers the package's directory when it names none. It takes no `config` and no
+`lane`. Its command is `node --test` with two options that the loader checks:
+
+```toml
+command = ['node', '--test', '--test-reporter={node_reporter}', '--test-reporter-destination={output}', 'units.test.mjs']
+```
+
+- `{node_reporter}` is the absolute path, with forward slashes, of the reporter module that the tool
+  embeds (`tests/conformance/node-reporter.mjs`). The run writes it to `{scratch}` before the first
+  step starts, and it goes when the scratch directory goes. No other place takes the word: the
+  loader refuses it in the command of a step with another reading, in a variable and in an
+  `output`.
+- Both options are written in the `=` form, once each. A step that lacks either, names either twice,
+  or writes either as two words (`--test-reporter {node_reporter}`) is refused when the plan loads,
+  with the form to write. Node pairs a destination with a reporter by position, and the loader reads
+  a word of `node --test` that does not start with a dash as a test file, so a value in a word of
+  its own would be taken for one. The same holds for every option of the step with a value: write
+  `--import=<module>`, not `--import <module>`.
+
+The module writes JSON lines. The first is
+`{"type":"node:version","version":"22.23.2"}`, naming the Node that ran. Each line after it is one of
+Node's `test:start`, `test:pass` and `test:fail` events, as `{"type": ..., "data": {...}}`, with the
+names Node gives its fields: `name`, `nesting`, `line`, `column`, `file`, `skip`, `todo`,
+`details.type` and, for a failed test, `details.error` with `failureType`, `exitCode`, `signal` and
+`message`, the first line of the failure's own message. The Windows form of the reporter's path is
+not tested.
+
+The reader reads the reports of Node 22.23, every patch release of that line, and refuses any other
+version, a version with no patch number, a patch that is not a number and text after the patch,
+and it names the version it found. To read a new minor of Node, capture its reports as the fixtures
+in `tests/conformance/tests/fixtures/js-reports` are captured, with a `PROVENANCE` file, and check
+the failure words below against that line. Then add the line to the reader's list of versions.
+
+Each test of the report is a case with the file Node gives it, the line its call starts on and its
+titles, which the reader builds from the events that started before it, by nesting: Node writes a
+test's end after the events of the tests inside it. A report whose events do not nest, as when the
+tests of one file run side by side, is refused, since the reader would guess their titles. A suite
+is no case. The cases of a loop that declares several tests at one line are several cases of one
+key, and the aggregation pairs them by their place, as for the other readers. A case has no
+`identity`, since Node gives a test none, and none is flaky, since Node does not retry a test.
+
+A test reads by its events:
+
+- A passed event is passed and a failed event is failed. A test whose own hook (`beforeEach`)
+  failed is failed.
+- A test with `skip` or `todo`, as `true` or as text, reads ignored, whether Node passed or failed
+  it, since Node does not fail its exit for a failing to-do test. The reason is the text, or `skip`
+  or `todo` where the author wrote none, and `skip` wins where a test has both.
+- A suite whose `before` or `after` hook failed (`hookFailed`) is an error of the step, with the
+  suite's titles and the first line of the failure. Node cancels the tests under a failed `before`
+  hook (`cancelledByParent`), and they read not run, with the reason that their suite's set-up hook
+  failed, so a keyed test under a failed hook never reads passed.
+- A suite that failed because a test in it failed (`subtestsFailed`), or because its parent ended,
+  adds nothing, since the test holds the failure. Any other failure of a suite is an error.
+- Any other test that Node cancelled (`cancelledByParent`, as for the child of a test that timed
+  out) reads failed, with the reason that its parent ended before it did.
+- Node reports each file it runs as a test named by the file's path, on line 1. When the file declares
+  no test, or the name pattern selects none in it, that test passes and the reader drops it. When the
+  file fails to load, that test fails, and the reader gives the step an error that names the file
+  and its exit code.
+
+The reader refuses a report that is missing, a line that is not JSON, an event of another type, an
+event with a field the reader needs missing or of the wrong type, and a report whose version it does
+not read. A report with no test and no error is no report, and its step fails with `the report holds
+no test`. A report that holds an error is a failed step whose cases still count, as for the other
+readers. A step whose report holds a case for a file that none of its `covers` patterns match is a
+problem of the result.
+
+A test's `command` is `node <options> --test-name-pattern=<pattern> <file>`, with the step's
+variables that hold no placeholder in front, and `cd <directory> && ` before them where the step has
+a directory. The options are the words of the step's command that start with a dash and hold no
+placeholder, so the reporter's two options and the step's test files stay out, and the file is
+relative to the step's directory. The pattern starts at `^`, ends at `$` and holds the test's titles
+joined by one space, each with its regular-expression characters escaped. Node matches a pattern
+against a test's own title and against the titles above it joined by one space, so ` > ` between
+titles matches nothing.
+
+Node also selects a test when the pattern matches the name of a test or a suite above it, not only
+the test's own title. A command can therefore run more than the test it stands beside, and it says
+so in a note in front of it, `: '<words>' && <command>`, which every POSIX shell runs as nothing:
+
+- `may run more than this case: another test of this file has the same titles`: the report holds a
+  second case in the file with the same titles, as the rows of a loop that give one title do. The rows
+  of a loop whose titles differ have no note.
+- `may run more than this case: other tests of this file match its pattern through a name of their
+  own or of a suite or test above them`: the test has tests inside it, or is named like a suite.
+- `may run more than this case: it is declared inside another test, which runs with all the tests
+  inside it`: Node runs no test whose parent test the pattern does not select, so the command of a
+  test declared inside another test is the parent's.
+
+A test that no report holds gets no command from a Node step, since the command needs the titles that
+only a report gives. It gets none from another runner either: a test that a Node step covers never
+gets the command of a Vitest or Playwright step, and a plan with a Node step gives an unrun test no
+Vitest command.
+
+A selection that holds a Node step reads TypeScript, as one with a Vitest or Playwright step does.
+The map keys a package's tests with the same compiler and facts script whatever runs them, and a
+JavaScript file of the package is read like a TypeScript one. The map keys a call by the name of its
+callee, so `test`, `it`, `describe` and `suite` are keyed from a default import (`import test from
+'node:test'`) and from named imports (`import { test, describe } from 'node:test'`). The line that
+Node reports for a test is the line the map keys, for a call split over several lines, a `describe`
+and its tests, a loop and a chain of modifiers. The limits are these:
+
+- An aliased import (`import { test as check } from 'node:test'`) and a subtest declared with
+  `t.test(...)` are not keyed.
+- The tests inside a `describe.skip(...)` give Node no event, so a keyed test there reads not run.
+- A report whose tests run side by side is refused, as above.
 
 ### Tests another toolchain builds
 
