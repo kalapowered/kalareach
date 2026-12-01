@@ -618,7 +618,7 @@ def feature_differences(whole, job, held):
 
 def resolve(arguments, cwd=None, cache=None):
     """The features Cargo resolves for the packages `arguments` select, in each view, as
-    {view: {(name, version): {features}}}."""
+    {view: {(name, version, source): {features}}}."""
     key = (cwd, tuple(arguments))
     if cache is not None and key in cache:
         return cache[key]
@@ -794,7 +794,8 @@ def targets():
 # keyed by package, job, view (`target`, the copy a case runs against, or `host`, the copy that build
 # scripts and procedural macros run with), direction (`less`, which is all there is today) and
 # feature, with the reason that it does not change what a case does. A package that Cargo holds in
-# more than one version is named `name@version`. Each row names a job or two, the view, who asks for
+# more than one version is named `name@version`, and one that it holds from more than one source in a
+# version `name@version (source)`. Each row names a job or two, the view, who asks for
 # the features (the member packages whose own dependency graph brings them in: adding any one of them
 # to the job's list gives the job that copy of the feature, and none of them is in it, as `cargo tree`
 # shows), the effect that the reason rests on, and the (package, features) pairs it holds for, listed
