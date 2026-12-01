@@ -1567,9 +1567,12 @@ fn the_linux_tests_run_in_the_rust_job_and_in_two_legs_of_the_rust_tests_job() {
     );
 }
 
-/// The division's check runs, put through its own cases first and then against the workspace, in a
-/// step that is not disabled and that stands before the Test step of each of the three jobs, so that
-/// removing a leg, or the check, cannot leave packages that run in no job and still pass.
+/// The division's check runs, put through its own cases first and then against the workspace, and
+/// then the comparison of the features each job builds with and of the test targets that need a
+/// feature, in a step that is not disabled and that stands before the Test step of each of the three
+/// jobs, so that removing a leg, or a check, cannot leave packages that run in no job, a feature a
+/// job lacks or a test target that Cargo skips there and still pass. Each command stands on a line
+/// of its own, with nothing after it that could swallow its failure.
 #[test]
 fn each_linux_test_job_checks_the_division_before_its_test_step() {
     let workflow = landing_workflow();
@@ -1584,12 +1587,18 @@ fn each_linux_test_job_checks_the_division_before_its_test_step() {
         for tool in [
             "python3 scripts/check-linux-test-division.py self-test",
             "python3 scripts/check-linux-test-division.py check --locked",
+            "python3 scripts/check-linux-test-division.py features",
+            "python3 scripts/check-linux-test-division.py targets",
         ] {
             let held: Vec<String> = steps_of(&text)
                 .into_iter()
                 .filter(|step| step.lines().any(|line| starts(line, tool)))
                 .collect();
             assert_eq!(held.len(), 1, "one step of the {name} job runs {tool}");
+            assert!(
+                held[0].lines().any(|line| line.trim() == tool),
+                "the {name} job's step runs {tool} with more on its line than the command"
+            );
             assert!(
                 !is_disabled(&held[0]),
                 "the {name} job's step that runs {tool} is disabled"
@@ -2498,7 +2507,9 @@ fn each_leg_of_the_rust_tests_job_has_its_own_cache_entry_fetches_every_target_a
 
 /// The division's check script holds the three lists to the workspace: it passes its own cases, one
 /// for each fault it names and one division that holds, and it passes on the workflow and the
-/// workspace as they stand. A row that changes a list, the matrix or the script ends here.
+/// workspace as they stand, in its three commands: the packages (`check`), the features each job
+/// builds with against the whole workspace's (`features`) and the test targets that need a feature
+/// (`targets`). A row that changes a list, the matrix or the script ends here.
 #[test]
 fn the_linux_test_division_holds_every_package_once() {
     let script = repository().join("scripts/check-linux-test-division.py");
@@ -2506,7 +2517,12 @@ fn the_linux_test_division_holds_every_package_once() {
         script.is_file(),
         "scripts/check-linux-test-division.py does not exist"
     );
-    for arguments in [&["self-test"][..], &["check", "--locked"][..]] {
+    for arguments in [
+        &["self-test"][..],
+        &["check", "--locked"][..],
+        &["features"][..],
+        &["targets"][..],
+    ] {
         let output = Command::new("python3")
             .arg(&script)
             .args(arguments)
@@ -2519,6 +2535,30 @@ fn the_linux_test_division_holds_every_package_once() {
             output.status.code(),
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// The command line's `upgrade` suite and its Windows suite are test targets that every Linux test
+/// job's build skips and the one workspace step skipped too, because their feature is on in no
+/// `cargo test` of the workspace; `scripts/check-linux-test-division.py` names them with the job
+/// that runs them instead. The contract script's `upgrade` function runs the first and its `windows`
+/// function the second, each with the feature, so that renaming or dropping either leaves no run of
+/// a suite that the check lists as run elsewhere.
+#[test]
+fn the_upgrade_suites_that_no_linux_test_job_builds_run_in_the_contract_script_with_their_feature()
+{
+    let script = fs::read_to_string(repository().join("scripts/contract-cases.sh"))
+        .expect("the script that runs the contract cases");
+    let commands = contract_commands(&script);
+    for (function, target) in [("upgrade", "upgrade"), ("windows", "upgrade_windows")] {
+        assert!(
+            commands.iter().any(|(at, words)| at == function
+                && runs_target(words, "kr-cli", target)
+                && words
+                    .windows(2)
+                    .any(|pair| pair == ["--features", "upgrade-suite"])),
+            "`{function}` does not run kr-cli's `{target}` suite with `--features upgrade-suite`"
         );
     }
 }
