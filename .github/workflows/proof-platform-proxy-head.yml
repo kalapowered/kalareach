@@ -1,0 +1,72 @@
+# A proof run of the Windows cases of the platform's proxy settings on a hosted Windows runner; it lives on a proof branch only.
+name: proof-platform-proxy-head
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: windows
+    runs-on: windows-2025
+    timeout-minutes: 150
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Place libsodium's archives
+        uses: ./.github/actions/libsodium-archive
+
+      - name: What this runner is
+        shell: pwsh
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          $PSVersionTable.PSVersion.ToString()
+          git rev-parse HEAD
+          whoami
+
+      - name: Build the control daemon, the worker and the forwarder the suites run
+        run: cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
+
+      - name: Test the proxy settings of the platform
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path proof-logs | Out-Null
+          cargo test --locked -p kr-controller --lib net::platform_proxy:: -- --nocapture 2>&1 |
+            Tee-Object -FilePath proof-logs/lib.log
+          $code = $LASTEXITCODE
+          "== invocation exit $code" | Tee-Object -FilePath proof-logs/lib.log -Append
+          exit $code
+
+      - name: Test the daemon's chain over the registry and the scan of the package's sources
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          cargo test --locked -p kr-controller --test platform_proxy -- --nocapture 2>&1 |
+            Tee-Object -FilePath proof-logs/chain.log
+          $code = $LASTEXITCODE
+          "== invocation exit $code" | Tee-Object -FilePath proof-logs/chain.log -Append
+          exit $code
+
+      - name: Keep the logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: proof-platform-proxy-head-logs
+          path: proof-logs
+          if-no-files-found: warn
