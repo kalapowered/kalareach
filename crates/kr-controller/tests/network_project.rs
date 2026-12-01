@@ -6343,14 +6343,20 @@ async fn both_project_lists(granted: &mut Granted) -> (ProjectListResult, Projec
 }
 
 /// KR-REQ-23.42: a device may not name a remote at all, so a credential broker or a password it
-/// names is refused with it, and neither reaches an answer.
+/// names is refused with it.
 ///
-/// A caller bounded by a grant is refused every remote before the credential policy reads the
-/// address, and before anything is fetched. A local-path remote that names a credential broker and
-/// an https remote whose address carries a password are each refused as permission denied, in the
-/// words of that refusal and not of the credential policy's. Nothing is created, neither the owner's
-/// list nor the device's changes, and neither the password nor the broker's name is in the refusal
-/// or in either list. The control is the clone of the device's own source location, which completes.
+/// A caller bounded by a grant is refused every remote by the grant rule, before the credential
+/// policy reads the address and before anything is fetched. A local-path remote that names a
+/// credential broker and an https remote whose address carries a password are each refused as
+/// permission denied, in the words of that refusal and not of the credential policy's. Nothing is
+/// created: neither the owner's list nor the device's changes. The refusal does not repeat the
+/// broker's name or the password. The control is the clone of the device's own source location,
+/// which completes.
+///
+/// What it does not show is that no secret reaches an answer. The two planted strings are not
+/// secrets the host can hold, because it refuses a password in an address for every caller and
+/// makes only one broker. The case reads the refusal's text and the two project lists, not every
+/// answer a device is given, and it runs no fetch that fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_device_cannot_name_a_remote_or_a_credential_broker_and_no_secret_reaches_an_answer() {
     let _place = take_a_place().await;
