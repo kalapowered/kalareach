@@ -1,0 +1,127 @@
+name: Companion focus reads on Linux
+
+# Runs the companion's keyboard focus cases in WebKit on a hosted Linux runner, 200 times each, and
+# nothing else: the setup assistant's focus walk (the capabilities step at the largest text size,
+# 1280 points wide), and the cases of apps/companion/e2e/focus-room.spec.ts that read where a focused
+# control stands after a key or a focus call: the walk and the skip link in three views at 480 points
+# wide (the narrowest window, at the largest text size, in the three views with the most stops), and
+# every case of the terminal's cursor, the conversation pane's controls and fields, the pairing code
+# field and the host's answer. A push to the proof branch is the only trigger, and nothing here
+# lands. A push of a commit the branch already has starts no run: the next proof is a new commit or a
+# re-run of this run. No secret and no stored credential; the logs and the artifact are public.
+#
+# The set-up steps are those of the companion job in core-ci.yml, minus the toolchain, the desktop
+# build dependencies and Chromium, which the cases do not use. After the runs, a step counts, from
+# the runs' JSON reports, the cases that ran and the stops that were read late (the page answered the
+# key or the focus call after the first reading), so that a green run says whether the cases had to
+# wait for the page on this runner.
+
+on:
+  push:
+    branches: ["proof/focus-settle-walks"]
+
+permissions:
+  contents: read
+
+jobs:
+  focus-reads:
+    name: focus reads, WebKit on Linux, 200 runs each
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+    steps:
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        timeout-minutes: 5
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 11.14.0
+
+      - name: Install Node
+        timeout-minutes: 5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22.23.1
+          cache: pnpm
+
+      - name: Use the Ubuntu archive hosts
+        timeout-minutes: 2
+        run: bash scripts/ubuntu-archive-hosts.sh
+
+      - name: Restore the browsers' system packages' archives
+        id: playwright-archives
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/playwright
+          key: apt-v1-playwright-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-playwright-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the system packages of the browsers
+        timeout-minutes: 65
+        run: bash scripts/apt-install.sh --deadline 3600 --archive ~/.cache/kalareach/apt/playwright --names-from scripts/playwright-system-packages.sh
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: Install the browser the case drives
+        timeout-minutes: 15
+        run: pnpm -C apps/companion exec playwright install webkit
+
+      - name: Drive the walk and the skip link in three views 200 times in WebKit
+        timeout-minutes: 120
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: /tmp/kr-test-artifacts/focus-room-walk-and-skip-link.json
+        run: |
+          pnpm -C apps/companion e2e --project=webkit \
+            --grep "(shows a control that takes focus whole below the top bar in the (attention|session conversation|session terminal) view at the largest text size, 480 wide|brings the start of the (attention|session conversation|session terminal) view below the top bar when the skip link is followed at the largest text size, 480 wide)" \
+            --repeat-each=200 --reporter=list,json
+
+      - name: Drive the cursor, the pane, the pairing field and the host's answer 200 times in WebKit
+        if: ${{ !cancelled() }}
+        timeout-minutes: 120
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: /tmp/kr-test-artifacts/focus-room-sites.json
+        run: |
+          pnpm -C apps/companion e2e --project=webkit \
+            --grep "(brings the terminal's cursor into view when the keyboard reaches it|shows a control in the conversation pane whole when|leaves a text field that is in view in the conversation pane|brings a text field that the conversation pane cuts|brings the pairing code field that lies half past the foot|keeps the control that takes focus in view when a host's answer removes)" \
+            --repeat-each=200 --reporter=list,json
+
+      - name: Drive the setup focus walk 200 times in WebKit
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: /tmp/kr-test-artifacts/setup-focus-walk.json
+        run: |
+          pnpm -C apps/companion e2e --project=webkit \
+            --grep "shows a control that takes focus whole below any top bar and above the setup bar on the capabilities step at the largest text size, 1280 wide" \
+            --repeat-each=200 --reporter=list,json
+
+      - name: Count the stops that the page answered late
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          for report in focus-room-walk-and-skip-link focus-room-sites setup-focus-walk; do
+            file="$KR_TEST_ARTIFACTS_DIR/$report.json"
+            test -s "$file"
+            echo "$report runs: $(jq '[.. | objects | select(has("results"))] | length' "$file")"
+            echo "$report stops read late: $(jq '[.. | objects | select(has("results")) | .annotations[]? | select(.type == "a control that answered the key late")] | length' "$file")"
+            jq -r '.. | objects | select(has("results")) | .annotations[]? | select(.type == "a control that answered the key late") | .description' "$file" | head -40
+          done
+
+      - name: Keep the evidence
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: focus-reads-evidence
+          path: ${{ env.KR_TEST_ARTIFACTS_DIR }}
+          if-no-files-found: error
