@@ -6,6 +6,8 @@
 //! this crate's own [`Device`] and [`Owner`], built from parts a test gives: a secret store in
 //! memory rather than this computer's keychain, the host's room, and endpoints on loopback.
 
+#[path = "../../../../crates/kr-controller/tests/support/backup_seed.rs"]
+mod backup_seed;
 #[path = "../../../../crates/kr-controller/tests/net_support/mod.rs"]
 mod net_support;
 mod support;
@@ -33,7 +35,7 @@ use kr_client::pairing::owner::{Ceremony, CeremonyKind, CeremonyOutcome, ReviewO
 use kr_client::pairing::paired::{PairedHost, PairedHosts, PendingAttempt, Resumable};
 use kr_client::pairing::room::{RoomError, RoomSocket};
 use kr_crypto::keys::DeviceKeys;
-use kr_crypto::store::{MemoryStore, SecretStore};
+use kr_crypto::store::{MemoryStore, SecretStore, store_device_keys};
 use kr_protocol::backup_checkpoint::HostCheckpoint;
 use kr_protocol::confirmation::ConfirmationSubject;
 use kr_protocol::error::ErrorCode;
@@ -5620,4 +5622,90 @@ async fn w11_a_restart_asks_the_pairings_that_owe_a_checkpoint_and_no_settled_on
         "a scripted host did not stop within {AWAITED:?}: the settled host, the empty one, the owed one"
     );
     drop(second);
+}
+
+/// KR-REQ-20.12: a host that had published nothing when this computer read it, and publishes a
+/// generation afterwards, is asked again and settles to the checkpoint it names, end to end with a
+/// real daemon. The daemon holds one key set, as a daemon does in the product, so that it proves
+/// its checkpoint with the key its pairing declares, which is the proof that the client's read
+/// takes. The file says that the host published nothing, as the client's own read and settle leave
+/// it when a device is committed as an owner; the daemon then publishes a generation, and a watcher
+/// started after that settles the pairing to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w13_a_host_that_publishes_after_the_first_read_is_asked_again_and_settles() {
+    let owner_keys = DeviceKeys::generate().expect("keys");
+    let host = Host::start_in_one_key_store(&owner_keys).await;
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+    store_device_keys(&*secrets, "device", &owner_keys).expect("the owner's keys are kept");
+    let data = tempfile::tempdir().expect("a directory");
+    let owner = device(
+        data.path(),
+        secrets,
+        Arc::new(host.room.clone()),
+        &Arc::new(Capture::default()),
+    );
+    support::record_owned(&owner, &host, "the real host");
+    let mut owned = owner.owner_hosts();
+    assert_eq!(owned.len(), 1, "this computer owns the one host");
+    let record = owned.remove(0);
+
+    let session = dialled(&owner, &record).await;
+    let answer = read_checkpoint(&session, &record)
+        .await
+        .expect("the host answers the first read");
+    assert!(
+        matches!(
+            answer,
+            kr_client::pairing::checkpoint::Answer::NothingPublished
+        ),
+        "the host has published nothing: {answer:?}"
+    );
+    assert!(
+        owner
+            .pairing()
+            .hosts
+            .checkpoints()
+            .settle_checkpoint(&record, &answer, SEEDED_AT_MS)
+            .is_ok(),
+        "the answer settles the pairing"
+    );
+    drop(session);
+    assert_eq!(
+        state_of(&owner, &record),
+        Acquisition::NothingPublished,
+        "the file says that the host published nothing"
+    );
+
+    let service = host.controller().backup();
+    let published = backup_seed::SeededBackups::set_up(service).publish(service, 3);
+    let watcher = Owner::with_rates(
+        Arc::clone(&owner),
+        StubCeremony::answering(CeremonyOutcome::Confirmed),
+        WATCH_RATES,
+        || {},
+    );
+    watcher.start();
+    assert!(
+        says(&owner, &record, Acquisition::Told).await,
+        "the watcher settles the pairing to the generation that the host published after the first read"
+    );
+    let kr_client::pairing::checkpoint::Held::Read { entries, owed, .. } =
+        owner.pairing().hosts.checkpoints().held_checkpoints()
+    else {
+        panic!("the checkpoints are readable");
+    };
+    assert_eq!(owed, 0, "the host has answered");
+    assert_eq!(entries.len(), 1, "one archive is held");
+    assert_eq!(
+        entries[0].archive_id,
+        backup_seed::SeededBackups::archive_id()
+    );
+    assert_eq!(entries[0].service_origin, published.service_origin);
+    assert_eq!(entries[0].backup_generation, published.backup_generation);
+    assert_eq!(
+        entries[0].encrypted_manifest_hash,
+        published.encrypted_manifest_hash
+    );
+    drop(watcher);
+    host.stop().await;
 }
