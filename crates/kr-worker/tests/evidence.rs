@@ -245,11 +245,32 @@ fn a_stamp_is_built_only_in_its_own_module_and_the_question_site_takes_one() {
         "impl From<(BootEpoch, u64)> for OrderStamp {\n    fn from((boot_epoch, boot_ms): \
          (BootEpoch, u64)) -> Self {\n        Self { boot_epoch, boot_ms }\n    }\n}\n",
         "impl Default for OrderStamp {\n    fn default() -> Self {\n        make()\n    }\n}\n",
+        // The type may stand behind a path, a reference or a wrapped header.
+        "impl Default for super::OrderStamp {\n    fn default() -> Self {\n        make()\n    }\n}\n",
+        "impl From<(BootEpoch, u64)> for crate::production::OrderStamp {\n    fn from(_: (BootEpoch, u64)) \
+         -> Self {\n        make()\n    }\n}\n",
+        "impl<T: Into<u64>> From<T>\n    for OrderStamp\nwhere\n    T: Copy,\n{\n    fn from(_: T) -> Self \
+         {\n        make()\n    }\n}\n",
+        "impl<'a> From<&'a u64> for &'a OrderStamp {\n    fn from(_: &'a u64) -> Self {\n        make()\n    }\n}\n",
     ] {
         assert_eq!(
             second_constructors(planted),
             1,
             "{planted:?} makes a stamp from nothing"
+        );
+    }
+    // A trait implementation over the stamp for another type, or for another type whose name
+    // only begins with the stamp's, makes none.
+    for planted in [
+        "impl PartialEq<OrderStamp> for u64 {\n    fn eq(&self, _: &OrderStamp) -> bool {\n        true\n    }\n}\n",
+        "impl fmt::Debug for OrderStampReader {\n    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {\n        Ok(())\n    }\n}\n",
+        "impl Clone for OrderClock {\n    fn clone(&self) -> Self {\n        make()\n    }\n}\n",
+        "impl From<OrderStamp> for Wrapper<OrderStamp> {\n    fn from(_: OrderStamp) -> Self {\n        make()\n    }\n}\n",
+    ] {
+        assert_eq!(
+            second_constructors(planted),
+            0,
+            "{planted:?} makes no stamp"
         );
     }
     assert_eq!(
