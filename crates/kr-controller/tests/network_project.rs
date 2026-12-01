@@ -6335,6 +6335,128 @@ async fn a_device_reaches_nothing_outside_the_locations_the_owner_authorised_for
     granted.stop().await;
 }
 
+/// What the owner and the device are each shown by `project.list`.
+async fn both_project_lists(granted: &mut Granted) -> (ProjectListResult, ProjectListResult) {
+    let params = ProjectListParams {
+        environment_id: granted.host.environment_id,
+    };
+    let owners: ProjectListResult =
+        locally(&mut granted.control, Method::ProjectList, &params).await;
+    let devices: ProjectListResult = granted
+        .session
+        .read(Method::ProjectList, &params)
+        .await
+        .expect("project.list is served to the device");
+    (owners, devices)
+}
+
+/// KR-REQ-23.42: a device may not name a remote at all, so a credential broker or a password it
+/// names is refused with it, and neither reaches an answer.
+///
+/// A caller bounded by a grant is refused every remote before the credential policy reads the
+/// address, and before anything is fetched. A local-path remote that names a credential broker and
+/// an https remote whose address carries a password are each refused as permission denied, in the
+/// words of that refusal and not of the credential policy's. Nothing is created, neither the owner's
+/// list nor the device's changes, and neither the password nor the broker's name is in the refusal
+/// or in either list. The control is the clone of the device's own source location, which completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_cannot_name_a_remote_or_a_credential_broker_and_no_secret_reaches_an_answer() {
+    let _place = take_a_place().await;
+    let Some(mut granted) = Granted::on_a_qualified_host(
+        "a_device_cannot_name_a_remote_or_a_credential_broker_and_no_secret_reaches_an_answer",
+    )
+    .await
+    else {
+        return;
+    };
+    let secret = "pw-4f9a1c7e-not-a-real-password";
+    let broker = kr_project::credential::OS_SECRET_STORE;
+    let (owners_before, devices_before) = both_project_lists(&mut granted).await;
+
+    let remotes = [
+        (
+            "with-a-broker",
+            RemoteSpecification {
+                remote_name: "origin".to_owned(),
+                transport: RemoteTransport::LocalPath,
+                url: granted.root.join("src").display().to_string(),
+                provider: String::new(),
+                credential_broker: broker.to_owned(),
+            },
+        ),
+        (
+            "with-a-password",
+            RemoteSpecification {
+                remote_name: "origin".to_owned(),
+                transport: RemoteTransport::Https,
+                url: format!("https://someone:{secret}@example.invalid/team/repo.git"),
+                provider: String::new(),
+                credential_broker: String::new(),
+            },
+        ),
+    ];
+    for (name, remote) in remotes {
+        let clone = granted.clone_into(name, CloneSource::Remote { remote });
+        let refused = granted.refused(Method::ProjectClone, &clone).await;
+        assert_eq!(
+            refused.code(),
+            ErrorCode::PermissionDenied,
+            "{name}: {refused}"
+        );
+        assert!(
+            said(&refused).contains("does not clone a remote"),
+            "{name}: {refused}"
+        );
+        for hidden in [secret, broker] {
+            assert!(
+                !refused.to_string().contains(hidden),
+                "{name}: the refusal carries {hidden}"
+            );
+        }
+        assert!(
+            !granted.root.join(name).exists(),
+            "{name}: a refused clone created nothing"
+        );
+    }
+    let (owners, devices) = both_project_lists(&mut granted).await;
+    assert_eq!(owners.projects.len(), owners_before.projects.len());
+    assert_eq!(devices.projects.len(), devices_before.projects.len());
+    for list in [&owners, &devices] {
+        for hidden in [secret, broker] {
+            assert!(
+                !format!("{list:?}").contains(hidden),
+                "a list carries {hidden}"
+            );
+        }
+    }
+
+    // The control: the clone of the device's own source location completes, and both lists then hold
+    // it, still without either.
+    let cloned: ProjectCloneResult = typed(
+        &remote_mutation(
+            &granted.session,
+            granted.host.environment_id,
+            Method::ProjectClone,
+            &granted.clone_of_src("taken"),
+        )
+        .await
+        .expect("the clone through the device's own locations"),
+    );
+    assert_eq!(cloned.operation.state, OperationState::Completed);
+    let (owners, devices) = both_project_lists(&mut granted).await;
+    assert_eq!(owners.projects.len(), owners_before.projects.len() + 1);
+    assert_eq!(devices.projects.len(), devices_before.projects.len() + 1);
+    for list in [&owners, &devices] {
+        for hidden in [secret, broker] {
+            assert!(
+                !format!("{list:?}").contains(hidden),
+                "a list carries {hidden}"
+            );
+        }
+    }
+    granted.stop().await;
+}
+
 /// Authorises `path` as the owner's own location, which names no grant.
 async fn authorise_owner_location(
     control: &mut LocalClient,
