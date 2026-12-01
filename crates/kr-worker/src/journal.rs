@@ -7136,8 +7136,26 @@ mod tests {
     /// character for each of the source's, so that an offset in one is the same place in the other.
     /// What is left is the code, whose braces and attributes mean what they say.
     fn code_of(text: &str) -> Vec<char> {
+        lexed(text).0
+    }
+
+    /// A source's string literals, each as the text between its quotes with its escapes as they are
+    /// written, in the order they stand.
+    fn string_literals(text: &str) -> Vec<String> {
+        let chars: Vec<char> = text.chars().collect();
+        lexed(text)
+            .1
+            .into_iter()
+            .map(|span| chars[span].iter().collect())
+            .collect()
+    }
+
+    /// A source's code, as [`code_of`] gives it, and the span of each string literal's text between
+    /// its quotes.
+    fn lexed(text: &str) -> (Vec<char>, Vec<std::ops::Range<usize>>) {
         let chars: Vec<char> = text.chars().collect();
         let mut code = chars.clone();
+        let mut literals = Vec::new();
         let mut blank = |from: usize, to: usize| {
             for c in &mut code[from..to.min(chars.len())] {
                 if *c != '\n' {
@@ -7189,6 +7207,7 @@ mod tests {
                 {
                     end += 1;
                 }
+                literals.push(at + 2 + hashes..end.min(chars.len()));
                 end = (end + 1 + hashes).min(chars.len());
                 blank(at, end);
                 at = end;
@@ -7197,6 +7216,7 @@ mod tests {
                 while end < chars.len() && chars[end] != '"' {
                     end += if chars[end] == '\\' { 2 } else { 1 };
                 }
+                literals.push(at + 1..end.min(chars.len()));
                 end = (end + 1).min(chars.len());
                 blank(at, end);
                 at = end;
@@ -7214,7 +7234,7 @@ mod tests {
                 at += 1;
             }
         }
-        code
+        (code, literals)
     }
 
     /// Where the item that follows an attribute begins its body, when it is a module: the offset of
@@ -7306,14 +7326,17 @@ mod tests {
         kept
     }
 
-    /// `text` with its SQL comments replaced by a space: `/* ... */`, and `--` up to the end of the
-    /// line.
+    /// `text`, the text of one statement, with its SQL comments replaced by a space: `/* ... */`,
+    /// and `--` up to the end of the line. An opener with no closer after it is plain text.
     fn without_comments(text: &str) -> String {
         let mut kept = String::with_capacity(text.len());
         let mut rest = text;
         while let Some(first) = rest.chars().next() {
-            if let Some(after) = rest.strip_prefix("/*") {
-                rest = after.split_once("*/").map_or("", |(_, after)| after);
+            if let Some((_, after)) = rest
+                .strip_prefix("/*")
+                .and_then(|inside| inside.split_once("*/"))
+            {
+                rest = after;
                 kept.push(' ');
             } else if let Some(after) = rest.strip_prefix("--") {
                 rest = after.split_once('\n').map_or("", |(_, after)| after);
@@ -7357,50 +7380,108 @@ mod tests {
         (!name.is_empty()).then_some((name, end))
     }
 
-    /// Where `table`'s name ends, when the statement text from `at` names it: after the action of
-    /// an `UPDATE OR <action>`, and with or without a schema before the name.
-    fn table_named_at(text: &str, mut at: usize, table: &str) -> Option<usize> {
-        if let Some(action) = text[at..].strip_prefix("or ") {
-            let word = action.split(' ').next().unwrap_or_default();
-            if ["replace", "ignore", "abort", "fail", "rollback"].contains(&word) {
-                at += 3 + word.len() + 1;
+    /// A table that a statement text names after a verb: its name, or none where the name is built
+    /// when the statement is made (a placeholder, or a name that stands outside the text), and
+    /// where the name ends.
+    struct Named {
+        name: Option<String>,
+        end: usize,
+    }
+
+    /// Where a name that is built when the statement is made ends, when one begins at `at`: it is a
+    /// placeholder in braces, or it is what the text leaves for the program to add.
+    fn built_name_at(text: &str, mut at: usize) -> Option<usize> {
+        let skip = |mut at: usize| {
+            while text[at..].starts_with(['\\', ' ']) {
+                at += 1;
             }
+            at
+        };
+        at = skip(at);
+        at = skip(at + usize::from(text[at..].starts_with(['"', '`', '['])));
+        let rest = &text[at..];
+        (rest.is_empty() || rest.starts_with('{'))
+            .then(|| rest.find('}').map_or(text.len(), |close| at + close + 1))
+    }
+
+    /// The table that the statement text from `at` names, after the action of an `UPDATE OR
+    /// <action>` and the `IF EXISTS` of a `DROP TABLE`, with or without a schema before the name.
+    fn table_after(text: &str, mut at: usize) -> Option<Named> {
+        let skip = |mut at: usize| {
+            while text[at..].starts_with(['\\', ' ']) {
+                at += 1;
+            }
+            at
+        };
+        at = skip(at);
+        if let Some(action) = text[at..].strip_prefix("or ") {
+            let word: String = action
+                .chars()
+                .take_while(char::is_ascii_alphabetic)
+                .collect();
+            if ["replace", "ignore", "abort", "fail", "rollback"].contains(&word.as_str()) {
+                at = skip(at + 3 + word.len());
+            }
+        }
+        if text[at..].starts_with("if exists ") {
+            at = skip(at + "if exists ".len());
+        }
+        if let Some(end) = built_name_at(text, at) {
+            return Some(Named { name: None, end });
         }
         let (first, end) = name_at(text, at)?;
         let dot = end + (text[end..].len() - text[end..].trim_start_matches(' ').len());
         if text[dot..].starts_with('.') {
+            if let Some(end) = built_name_at(text, dot + 1) {
+                return Some(Named { name: None, end });
+            }
             let (name, end) = name_at(text, dot + 1)?;
-            return (name == table).then_some(end);
+            return Some(Named {
+                name: Some(name.to_owned()),
+                end,
+            });
         }
-        (first == table).then_some(end)
+        Some(Named {
+            name: Some(first.to_owned()),
+            end,
+        })
     }
 
-    /// The offsets in `text` just after the name of `table` where a statement that begins with
-    /// `lead` names it.
-    fn named_after<'a>(
-        text: &'a str,
-        lead: &'a str,
-        table: &'a str,
-    ) -> impl Iterator<Item = usize> + 'a {
+    /// The offsets in `text` just after `lead` where it stands as a verb: a space, a quote, a
+    /// backtick, a bracket or the backslash of an escaped quote comes next, so a name may follow
+    /// at once.
+    fn verbs_after<'a>(text: &'a str, lead: &'a str) -> impl Iterator<Item = usize> + 'a {
         text.match_indices(lead)
-            .filter_map(move |(at, _)| table_named_at(text, at + lead.len(), table))
+            .map(move |(at, _)| at + lead.len())
+            .filter(|&after| {
+                text[after..]
+                    .chars()
+                    .next()
+                    .is_some_and(|next| matches!(next, ' ' | '"' | '`' | '[' | '\\'))
+            })
     }
 
-    /// Whether a statement in `text` updates, deletes or replaces a row of `table`: an `UPDATE`
-    /// (with an `OR <action>` or without), a `DELETE FROM`, a `REPLACE INTO` (which `INSERT OR
-    /// REPLACE INTO` holds), or an `INSERT INTO` (with an `OR <action>` or without) that carries an
-    /// `ON CONFLICT` clause before the statement ends. The table is named bare, with a schema
-    /// (spaces may stand around the dot), or quoted in any of the three ways SQLite reads, and a
+    /// The tables that a statement in `text` updates, deletes or replaces rows of, or drops: an
+    /// `UPDATE` (with an `OR <action>` or without), a `DELETE FROM`, a `REPLACE INTO` (which
+    /// `INSERT OR REPLACE INTO` holds), an `INSERT INTO` (with an `OR <action>` or without) that
+    /// carries an `ON CONFLICT` clause before the statement ends, a `DROP TABLE`, and an `ALTER
+    /// TABLE` that drops a column, or whose table is built at run time and that does not add one.
+    /// Each is named in the text, or is none where the name is built when the statement is made.
+    /// The table is named bare, with a schema (spaces may stand around the dot), or quoted in any
+    /// of the three ways SQLite reads, and a quote or a bracket may follow the verb at once. A
     /// comment or a line continuation may stand before the name. The statement ends at a semicolon
-    /// or where another statement begins. A name that is built when the statement is made, such as
-    /// a `{table}` in a format string, is outside the scan.
-    fn changes_a_row_of(text: &str, table: &str) -> bool {
-        let text = without_comments(text);
-        let text = text
+    /// or where another statement begins.
+    fn tables_changed(statement: &str) -> Vec<Option<String>> {
+        let stripped = without_comments(statement);
+        let mut text = stripped
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
             .to_lowercase();
+        if stripped.ends_with(char::is_whitespace) {
+            // A name that the program adds after the text stands after this space.
+            text.push(' ');
+        }
         let ends_at =
             |after: usize| {
                 let rest = &text[after..];
@@ -7416,35 +7497,121 @@ mod tests {
                     })
                     .map_or(rest.len(), |(at, _)| at)
             };
-        ["update ", "delete from ", "replace into "]
-            .iter()
-            .any(|lead| named_after(&text, lead, table).next().is_some())
-            || [
-                "insert into ",
-                "insert or replace into ",
-                "insert or ignore into ",
-                "insert or abort into ",
-                "insert or fail into ",
-                "insert or rollback into ",
-            ]
-            .iter()
-            .flat_map(|lead| named_after(&text, lead, table))
-            .any(|after| text[after..after + ends_at(after)].contains("on conflict"))
+        let mut changed = Vec::new();
+        for lead in ["update", "delete from", "replace into", "drop table"] {
+            changed.extend(
+                verbs_after(&text, lead)
+                    .filter_map(|after| table_after(&text, after))
+                    .map(|named| named.name),
+            );
+        }
+        for lead in [
+            "insert into",
+            "insert or replace into",
+            "insert or ignore into",
+            "insert or abort into",
+            "insert or fail into",
+            "insert or rollback into",
+        ] {
+            changed.extend(
+                verbs_after(&text, lead)
+                    .filter_map(|after| table_after(&text, after))
+                    .filter(|named| {
+                        text[named.end..named.end + ends_at(named.end)].contains("on conflict")
+                    })
+                    .map(|named| named.name),
+            );
+        }
+        for after in verbs_after(&text, "alter table") {
+            let Some(named) = table_after(&text, after) else {
+                continue;
+            };
+            let action: String = text[named.end..]
+                .trim_start_matches([' ', '\\', '"', '`', ']'])
+                .chars()
+                .take_while(char::is_ascii_alphabetic)
+                .collect();
+            let changes = if named.name.is_some() {
+                action == "drop"
+            } else {
+                action != "add"
+            };
+            if changes {
+                changed.push(named.name);
+            }
+        }
+        changed
     }
+
+    /// Whether a statement in `text` updates, deletes, replaces or drops what `table` holds, or
+    /// drops the table: what [`tables_changed`] reads, for the one table. A statement whose table
+    /// is built when it is made (a `{table}` in a format string, a constant in one, or a name that
+    /// the program adds after the text) is none of any table's here: the scan of a source refuses
+    /// it, but at one site.
+    fn changes_a_row_of(text: &str, table: &str) -> bool {
+        tables_changed(text)
+            .iter()
+            .any(|name| name.as_deref() == Some(table))
+    }
+
+    /// The one statement of production text that names its table at run time and is allowed to:
+    /// the receipt journal's prune, which runs one `DELETE` over each table of a list that stands
+    /// in front of it, in the file at the path. The list names none of the two event tables.
+    const RUN_TIME_SITE: (&str, &str) = (
+        "src/journal.rs",
+        "DELETE FROM {table} WHERE (actor_id, action_id) IN ({SELECT})",
+    );
 
     /// The names in the list that the one allowed site walks: the string literals of the array in
-    /// the `for table in [...]` loop that stands in front of the site's statement.
-    fn run_time_site_tables(_production: &str) -> Vec<String> {
-        Vec::new()
+    /// the `for table in [...]` loop that stands in front of the site's statement, empty when the
+    /// text holds no such statement or the loop does not stand right before it.
+    fn run_time_site_tables(production: &str) -> Vec<String> {
+        let Some(site) = production.find(RUN_TIME_SITE.1) else {
+            return Vec::new();
+        };
+        let Some(loop_at) = production[..site].rfind("for table in [") else {
+            return Vec::new();
+        };
+        let list_at = loop_at + "for table in ".len();
+        let Some(close) = production[list_at..].find(']') else {
+            return Vec::new();
+        };
+        if site - loop_at > 400 || list_at + close > site {
+            return Vec::new();
+        }
+        string_literals(&production[list_at..=list_at + close])
     }
 
-    /// What the scan refuses in the production text of the source at `path`, each as a sentence.
+    /// What the scan refuses in the production text of the source at `path`, each as a sentence: a
+    /// statement in one of its string literals that changes a row of one of the two event tables
+    /// or drops one, and a statement of that kind that names its table at run time, but at the one
+    /// site that is allowed to, as it stands, once, with a list of tables that holds neither of
+    /// the two. A comment is stripped only inside the text of one literal.
     fn refused_in(path: &str, production: &str) -> Vec<String> {
-        ["host_events", "question_events"]
-            .into_iter()
-            .filter(|table| changes_a_row_of(production, table))
-            .map(|table| format!("{path} updates, deletes or replaces a row of {table}"))
-            .collect()
+        let site = run_time_site_tables(production);
+        let site_stands = path.ends_with(RUN_TIME_SITE.0)
+            && production.matches(RUN_TIME_SITE.1).count() == 1
+            && !site.is_empty()
+            && site
+                .iter()
+                .all(|name| !["host_events", "question_events"].contains(&name.as_str()));
+        let mut refused = Vec::new();
+        for literal in string_literals(production) {
+            let changed = tables_changed(&literal);
+            for table in ["host_events", "question_events"] {
+                if changed.iter().any(|name| name.as_deref() == Some(table)) {
+                    refused.push(format!(
+                        "{path} updates, deletes, replaces or drops a row of {table}: {literal:?}"
+                    ));
+                }
+            }
+            if changed.contains(&None) && !(site_stands && literal == RUN_TIME_SITE.1) {
+                refused.push(format!(
+                    "{path} names the table of a changing statement at run time: {literal:?}"
+                ));
+            }
+        }
+        refused
     }
 
     #[test]
