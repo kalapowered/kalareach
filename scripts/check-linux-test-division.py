@@ -427,54 +427,113 @@ def job_lists(workflow):
 
 # What a job builds its packages with, against what the one step that ran the whole workspace built
 # with. A leg runs `cargo test -p <its packages>`, and Cargo unifies features over those packages
-# alone, so a feature that only a package of another job asks for is left out of it. Two views of the
-# graph, each as `cargo tree` takes its edges: the first merges the host and the target copies of a
-# package, as the whole workspace's one step built them; the second is the target build alone, so
-# that a merge cannot hide a difference of the copy a case runs against. The merged view is the
-# union of the features of every unit that `cargo test -p <packages> --no-run` builds.
-VIEWS = {"merged": "normal,build,dev", "target": "normal,dev,no-proc-macro"}
+# alone, so a feature that only a package of another job asks for is left out of it. A package is
+# built twice when something builds it for the host (a build script's dependency, a procedural macro
+# and what it uses), and each copy has the features of its own: the target copy is the one a case
+# runs against, the host copy the one that a build script or a macro runs with. The two are compared
+# apart, each against the whole workspace's, so that the features of one copy never stand in for the
+# other's. The target copy is read from the target build alone (`cargo tree` without build
+# dependencies and procedural macros); the host copy is every node of the full listing that stands
+# below a build dependency or a procedural macro.
+VIEWS = ("target", "host")
+TARGET_EDGES = "normal,dev,no-proc-macro"
+ALL_EDGES = "normal,build,dev"
 # A line of `cargo tree -f "{p} {f}"`: the name, `v` and the version, any of `(proc-macro)` and a
 # source in parentheses, and the package's features.
 NODE = re.compile(r"^(\S+) v(\S+)(?: \([^)]*\))*(?: (\S+))?$")
+# The lead of a line of the indented listing: four columns for each level, the last four of a
+# package's line being its branch; a `[build-dependencies]` or `[dev-dependencies]` line has none.
+LEAD = re.compile(r"^((?:│   |    )*)((?:├── |└── )?)(.*)$")
+
+
+def read_node(text):
+    """The (name, version, features, procedural macro) of a package's line, or None."""
+    text = text.strip()
+    while text.endswith(" (*)"):
+        text = text[: -len(" (*)")]
+    matched = NODE.match(text)
+    if not matched:
+        return None
+    name, version, features = matched.groups()
+    found = set(features.split(",")) if features else set()
+    found.discard("")
+    return name, version, found, "(proc-macro)" in text
 
 
 def unified_features(tree):
     """The features each package of a `cargo tree` listing has, as {(name, version): {features}}."""
     found = {}
     for line in tree.splitlines():
-        line = line.strip()
-        while line.endswith(" (*)"):
-            line = line[: -len(" (*)")]
-        matched = NODE.match(line)
-        if not matched:
-            continue
-        name, version, features = matched.groups()
-        found.setdefault((name, version), set()).update(features.split(",") if features else [])
-        found[(name, version)].discard("")
+        node = read_node(line)
+        if node:
+            found.setdefault(node[:2], set()).update(node[2])
     return found
 
 
-def feature_differences(whole, job):
+def host_features(tree, target):
+    """The features of each package's host copy in a listing made with the indented prefix, as
+    {(name, version): {features}}, with a package that has no host copy left out. A package's line is
+    a host copy when it stands below a `[build-dependencies]` line, is a procedural macro, or stands
+    below a host copy; a selected package is listed once for each copy it has, and the line that has the
+    target copy's features (`target`) is that copy, any other is the host copy."""
+    host = {}
+    host_at = {}
+    edge = {}
+    taken = set()
+    for line in tree.splitlines():
+        lead, branch, text = LEAD.match(line.rstrip()).groups()
+        if text.startswith("["):
+            level = len(lead) // 4 + 1
+            for deeper in [known for known in edge if known > level]:
+                del edge[deeper]
+            edge[level] = text
+            continue
+        node = read_node(text)
+        if not node:
+            continue
+        name, version, found, macro = node
+        level = len(lead) // 4 + (1 if branch else 0)
+        for deeper in [known for known in edge if known > level]:
+            del edge[deeper]
+        key = (name, version)
+        if level == 0:
+            # The first line with the target copy's features is that copy; any other line is the host copy.
+            is_host = key in taken or found != target.get(key)
+            if not is_host:
+                taken.add(key)
+        else:
+            is_host = host_at.get(level - 1, False) or macro or edge.get(level) == "[build-dependencies]"
+        host_at[level] = is_host
+        if is_host:
+            host.setdefault(key, set()).update(found)
+    return host
+
+
+def versioned_names(cwd=None):
+    """The names that `Cargo.lock` holds in more than one version."""
+    with open(os.path.join(cwd or ".", "Cargo.lock"), encoding="utf-8") as file:
+        names = re.findall(r'^name = "([^"]+)"$', file.read(), re.M)
+    return {name for name in set(names) if names.count(name) > 1}
+
+
+def label(key, versioned):
+    """How a table names a package: its name, and for a name that has several versions its version
+    too, as `name@version`."""
+    return f"{key[0]}@{key[1]}" if key[0] in versioned else key[0]
+
+
+def feature_differences(whole, job, versioned):
     """What the job's packages have less or more than the whole workspace's, as sorted tuples of
-    (package, `less` or `more`, feature)."""
+    (package label, `less` or `more`, feature)."""
     differences = set()
     for key, features in job.items():
         if key not in whole:
             continue
         for feature in whole[key] - features:
-            differences.add((key[0], "less", feature))
+            differences.add((label(key, versioned), "less", feature))
         for feature in features - whole[key]:
-            differences.add((key[0], "more", feature))
+            differences.add((label(key, versioned), "more", feature))
     return sorted(differences)
-
-
-def unlisted(differences, job, allowed):
-    """The differences of `job`, as (package, job, direction, feature), that `allowed` does not name."""
-    return [
-        (package, job, direction, feature)
-        for package, direction, feature in differences
-        if (package, job, direction, feature) not in allowed
-    ]
 
 
 def resolve(arguments, cwd=None, cache=None):
@@ -483,15 +542,10 @@ def resolve(arguments, cwd=None, cache=None):
     key = (cwd, tuple(arguments))
     if cache is not None and key in cache:
         return cache[key]
-    found = {}
-    for view, edges in VIEWS.items():
-        found[view] = unified_features(
-            cargo(
-                ["tree", "--locked", "-e", edges, "--target", TRIPLE, "--prefix", "none", "-f", "{p} {f}"]
-                + arguments,
-                cwd,
-            )
-        )
+    base = ["tree", "--locked", "--target", TRIPLE, "-f", "{p} {f}"]
+    target = unified_features(cargo(base + ["-e", TARGET_EDGES, "--prefix", "none"] + arguments, cwd))
+    host = host_features(cargo(base + ["-e", ALL_EDGES] + arguments, cwd), target)
+    found = {"target": target, "host": host}
     if cache is not None:
         cache[key] = found
     return found
@@ -503,23 +557,36 @@ def list_arguments(names):
 
 def feature_faults(lists, allowed, cwd=None):
     """The differences between the features each job's list builds with and those of the whole
-    workspace that `allowed` does not name, as (sentences, differences seen)."""
+    workspace that `allowed` does not name, as (sentences, differences seen). A difference is keyed
+    by package label, job, view, direction and feature."""
     cache = {}
+    versioned = versioned_names(cwd)
     whole = resolve(["--workspace"], cwd, cache)
     faults = []
     seen = set()
     for job, names in lists.items():
         built = resolve(list_arguments(names), cwd, cache)
-        differences = set()
         for view in VIEWS:
-            differences.update(feature_differences(whole[view], built[view]))
-        seen.update((package, job, direction, feature) for package, direction, feature in differences)
-        for package, _, direction, feature in unlisted(sorted(differences), job, allowed):
-            faults.append(
-                f"{job} builds {package} with {feature} {direction} than the whole workspace's one step, "
-                f"and FEATURE_DIFFERENCES has no entry for it"
-            )
+            for package, direction, feature in feature_differences(whole[view], built[view], versioned):
+                key = (package, job, view, direction, feature)
+                seen.add(key)
+                if key not in allowed:
+                    faults.append(
+                        f"{job} builds {package} with {feature} {direction} than the whole workspace's one step "
+                        f"in the {view} copy, and FEATURE_DIFFERENCES has no entry for it"
+                    )
     return faults, seen
+
+
+def host_triple():
+    """The platform that Cargo builds build scripts and procedural macros for here."""
+    answer = subprocess.run(
+        [os.environ.get("RUSTC", "rustc"), "-vV"], capture_output=True, text=True, check=False, timeout=CARGO_LIMIT
+    )
+    for line in answer.stdout.splitlines():
+        if line.startswith("host: "):
+            return line[len("host: "):].strip()
+    raise SystemExit("rustc -vV names no host")
 
 
 def features():
@@ -528,7 +595,14 @@ def features():
     faults, seen = feature_faults(job_lists(workflow), FEATURE_DIFFERENCES)
     for fault in faults:
         print(f"check-linux-test-division: {fault}", file=sys.stderr)
-    for entry in sorted(set(FEATURE_DIFFERENCES) - seen):
+    stale = sorted(set(FEATURE_DIFFERENCES) - seen)
+    host = host_triple()
+    if host != TRIPLE:
+        # Build scripts and procedural macros are built for the machine's own platform, so the host
+        # copies read here are not the runner's: an entry of the host view cannot be judged stale.
+        print(f"the host copies here are built for {host}, not for {TRIPLE}: entries of the host view are not judged")
+        stale = [entry for entry in stale if entry[2] != "host"]
+    for entry in stale:
         print(f"note: FEATURE_DIFFERENCES names {entry}, which no longer differs; remove it")
     if not faults:
         print(
@@ -610,24 +684,26 @@ def targets():
 
 
 # What a job's build has less of than the one step that ran the whole workspace, each feature
-# keyed by package, job, direction (`less`, which is all there is today) and feature, with the reason
-# that it does not change what a case does. Each row names a job or two, who asks for the features
-# (the member packages whose own dependency graph brings them in: adding any one of them to the
-# job's list gives the job the feature, and none of them is in it, as `cargo tree` shows), the
-# effect that the reason rests on, and the (package, features) pairs it holds for, listed one by one.
-# A reason is the cause and the effect, and a `{job}` in an effect is the job it holds for. Every
-# program of the three jobs lists the same cases as the same program of the one workspace step's
-# build (`cargo test --no-run` for the workspace and for each list, then each program's `--list`,
-# on Linux when the division was made), so no case is compiled out; the effects say what that list
-# does not: a feature that only adds items cannot change a case of a package that does not name them,
-# and the ones that can change behaviour without changing an item are named one by one, with the code
-# that answers for them. A difference with no entry here fails `features`; an entry that no longer
-# differs is noted.
+# keyed by package, job, view (`target`, the copy a case runs against, or `host`, the copy that build
+# scripts and procedural macros run with), direction (`less`, which is all there is today) and
+# feature, with the reason that it does not change what a case does. A package that Cargo holds in
+# more than one version is named `name@version`. Each row names a job or two, the view, who asks for
+# the features (the member packages whose own dependency graph brings them in: adding any one of them
+# to the job's list gives the job that copy of the feature, and none of them is in it, as `cargo tree`
+# shows), the effect that the reason rests on, and the (package, features) pairs it holds for, listed
+# one by one. A reason is the cause and the effect, and a `{job}` in an effect is the job it holds for.
+# Every program of the three jobs lists the same cases as the same program of the one workspace step's
+# build (`cargo test --no-run` for the workspace and for each list, then each program's `--list`, on
+# Linux when the division was made), so no case is compiled out; the effects say what that list does
+# not: a feature that only adds items cannot change a case of a package that does not name them, and
+# the ones that can change behaviour without changing an item are named one by one, with the code that
+# answers for them. A difference with no entry here fails `features`; an entry that no longer differs
+# is noted.
 ITEMS = (
     "a feature that adds items or optional code to a dependency: a package of {job} that used an item it gates would not compile, and no program of {job} lists a case less than the one workspace step's build did; an effect on behaviour that leaves the interface alone was not traced"
 )
-MERGED = (
-    "the difference is in the merged view only: the target-only view shows none, so the target copy that {job}'s cases run against has the features the whole workspace's has, and the difference is in a host copy (a build script's or a procedural macro's dependency) or in a copy that {job} does not build; not traced further"
+HOST_COPY = (
+    "a feature that adds items or optional code to a dependency that only build scripts and procedural macros of {job} are built with (the host copy, which no case runs against): one that used an item it gates would not compile, and no program of {job} lists a case less than the one workspace step's build did; what the host copy computes with the feature (code that a script or macro generates) was not traced"
 )
 WINDOWS = (
     "turns on code, or a dependency, that exists only for Windows targets (`cfg(windows)`), so nothing of it is built for the Linux target"
@@ -661,45 +737,44 @@ CLIENT_DEFAULT = (
 )
 
 FEATURE_ROWS = [
-    ("tests-2 tests-3", ("kr-codex-stand-in",), FLOAT_PARSING, (("serde_json", "float_roundtrip"),)),
-    ("rust", ("kr-cli",), ITEMS, (("rmcp", "client transport-child-process"),)),
-    ("rust", ("kr-cli", "kr-controller", "kr-worker"), ITEMS, (("proc-macro2", "span-locations"),)),
-    ("tests-2", ("companion-platform", "companion-tauri", "kr-cli"), ITEMS, (("proc-macro2", "span-locations"),)),
-    ("tests-2", ("companion-platform", "companion-tauri", "kr-cli", "kr-e2e-agents", "kr-faults", "kr-hook", "kr-plugin-host", "kr-plugin-runtime", "kr-plugin-sdk"), ITEMS, (("indexmap", "serde"),)),
-    ("tests-2", ("kr-cli", "kr-e2e-agents", "kr-faults", "kr-hook"), ITEMS, (("chrono", "serde"), ("schemars", "chrono04"),)),
-    ("tests-2", ("kr-cli", "kr-faults", "kr-term-probe"), ITEMS, (("rustix", "stdio"),)),
-    ("tests-2", ("kr-cli", "kr-shell-integration"), ITEMS, (("rustix", "thread"),)),
-    ("tests-2 tests-3", ("companion-platform", "companion-tauri"), ITEMS, (("bitflags", "serde serde_core"), ("futures-executor", "default"), ("icu_properties", "default"),)),
-    ("tests-2 tests-3", ("companion-platform", "companion-tauri", "kr-client", "kr-transport"), ITEMS, (("serde_core", "default"), ("serde_json", "raw_value"),)),
-    ("tests-2 tests-3", ("companion-platform", "companion-tauri", "kr-codex-stand-in"), ITEMS, (("regex-syntax", "default"),)),
-    ("tests-2 tests-3", ("companion-platform", "companion-tauri", "kr-plugin-host", "kr-plugin-runtime"), ITEMS, (("smallvec", "union"),)),
-    ("tests-2 tests-3", ("companion-tauri",), ITEMS, (("linux-raw-sys", "system"), ("rgb", "argb as-bytes bytemuck default grb"), ("rustix", "system"),)),
-    ("tests-2 tests-3", ("kr-client", "kr-transport"), ITEMS, (("form_urlencoded", "default"), ("hyper-util", "server service"), ("iroh", "test-utils"), ("tower", "make"),)),
-    ("tests-2 tests-3", ("kr-describe-model", "kr-plugin-host", "kr-plugin-runtime"), ITEMS, (("simdutf8", "public_imp"),)),
-    ("tests-2 tests-3", ("kr-e2e-agents", "kr-e2e-m1b"), ITEMS, (("rusqlite", "serialize"),)),
-    ("tests-2 tests-3", ("kr-plugin-host", "kr-plugin-runtime"), ITEMS, (("hashbrown", "serde"), ("smallvec", "serde"),)),
-    ("tests-2 tests-3", ("kr-transfer",), ITEMS, (("rustix", "mount"),)),
-    ("tests-3", "any one of the 48 members outside the list brings it in (it is asked for in the graph of every one of them)", ITEMS, (("nom", "default"),)),
-    ("tests-3", ("companion-platform", "companion-tauri", "kr-client", "kr-controller", "kr-transport"), ITEMS, (("time", "formatting macros parsing"),)),
-    ("tests-3", ("kr-client", "kr-codex-stand-in", "kr-controller", "kr-transport"), ITEMS, (("num-bigint", "default"),)),
-    ("tests-3", ("kr-client", "kr-controller", "kr-describe-model", "kr-transport"), ITEMS, (("tracing-core", "default"),)),
-    ("tests-3", ("kr-client", "kr-controller", "kr-transport"), ITEMS, (("chrono", "clock iana-time-zone"), ("iroh-metrics", "service"), ("iroh-relay", "server test-utils"), ("noq", "platform-verifier"), ("noq-proto", "platform-verifier"), ("reqwest", "json"), ("ring", "std"), ("simdutf8", "default"),)),
-    ("tests-2", "any one of the 49 members outside the list brings it in (it is asked for in the graph of every one of them)", MERGED, (("syn", "visit"),)),
-    ("tests-2 tests-3", ("companion-platform", "companion-tauri"), MERGED, (("bit-set", "default"), ("foldhash", "default std"), ("serde_json", "unbounded_depth"), ("stable_deref_trait", "alloc default std"), ("zlib-rs", "std"),)),
-    ("tests-2 tests-3", ("companion-tauri",), MERGED, (("ureq", "_ring _rustls _tls rustls rustls-no-provider rustls-webpki-roots"),)),
-    ("tests-2 tests-3", ("kr-plugin-host", "kr-plugin-runtime"), MERGED, (("bumpalo", "allocator-api2"),)),
-    ("tests-3", "any one of the 48 members outside the list brings it in (it is asked for in the graph of every one of them)", MERGED, (("syn", "visit"),)),
-    ("tests-3", ("kr-client", "kr-controller", "kr-transport"), MERGED, (("displaydoc", "default std"),)),
-    ("tests-2 tests-3", ("kr-client", "kr-transport"), TOWER_EVENTS, (("tower", "log tracing"),)),
-    ("tests-3", ("companion-tauri",), WINDOWS, (("open", "shellexecute-on-windows"),)),
-    ("tests-3", ("kr-client", "kr-controller", "kr-transport"), WINDOWS, (("chrono", "winapi windows-link"),)),
-    ("tests-3", ("kr-changeset", "kr-controller"), CHANGESET_HOOKS, (("kr-changeset", "fault-injection"),)),
-    ("rust", ("kr-cli",), CLI_SEAMS, (("kr-cli", "testing"),)),
-    ("tests-2 tests-3", ("kr-client",), CLIENT_DEFAULT, (("kr-client", "default"),)),
-    ("tests-2 tests-3", ("kr-plugin-sdk",), PLUGIN_SDK_ORDER, (("kr-plugin-sdk", "testing"),)),
-    ("tests-3", ("kr-controller", "kr-ipc"), PROTOCOL_LEVEL, (("kr-protocol", "testing"),)),
-    ("tests-2", ("kr-term", "kr-worker"), TERM_ACCESSORS, (("kr-term", "testing"),)),
-    ("tests-2 tests-3", ("kr-transfer",), TRANSFER_SEAMS, (("kr-transfer", "testing"),)),
+    ("tests-3", "target", ('kr-changeset', 'kr-controller'), CHANGESET_HOOKS, (("kr-changeset", "fault-injection"),)),
+    ("tests-2 tests-3", "target", ('kr-client',), CLIENT_DEFAULT, (("kr-client", "default"),)),
+    ("rust", "target", ('kr-cli',), CLI_SEAMS, (("kr-cli", "testing"),)),
+    ("tests-2 tests-3", "target", ('kr-codex-stand-in',), FLOAT_PARSING, (("serde_json", "float_roundtrip"),)),
+    ("rust", "target", ('kr-cli',), ITEMS, (("rmcp", "client transport-child-process"),)),
+    ("rust tests-2", "target", ('kr-cli',), ITEMS, (("proc-macro2", "span-locations"),)),
+    ("tests-2", "target", ('kr-cli', 'kr-e2e-agents', 'kr-faults', 'kr-hook'), ITEMS, (("chrono", "serde"), ("schemars@1.2.2", "chrono04"),)),
+    ("tests-2", "target", ('kr-cli', 'kr-e2e-agents', 'kr-faults', 'kr-hook', 'kr-plugin-host', 'kr-plugin-runtime', 'kr-plugin-sdk'), ITEMS, (("indexmap@2.14.2", "serde"),)),
+    ("tests-2", "target", ('kr-cli', 'kr-faults', 'kr-term-probe'), ITEMS, (("rustix", "stdio"),)),
+    ("tests-2", "target", ('kr-cli', 'kr-shell-integration'), ITEMS, (("rustix", "thread"),)),
+    ("tests-2 tests-3", "target", ('companion-platform', 'companion-tauri'), ITEMS, (("bitflags@2.13.2", "serde serde_core"), ("futures-executor", "default"), ("icu_properties", "default"),)),
+    ("tests-2 tests-3", "target", ('companion-platform', 'companion-tauri', 'kr-client', 'kr-transport'), ITEMS, (("serde_json", "raw_value"),)),
+    ("tests-2 tests-3", "target", ('companion-platform', 'companion-tauri', 'kr-codex-stand-in'), ITEMS, (("regex-syntax", "default"),)),
+    ("tests-2 tests-3", "target", ('companion-platform', 'companion-tauri', 'kr-plugin-host', 'kr-plugin-runtime'), ITEMS, (("smallvec", "union"),)),
+    ("tests-2 tests-3", "target", ('companion-tauri',), ITEMS, (("linux-raw-sys", "system"), ("rgb", "argb as-bytes bytemuck default grb"), ("rustix", "system"),)),
+    ("tests-2 tests-3", "target", ('kr-client', 'kr-transport'), ITEMS, (("form_urlencoded", "default"), ("hyper-util", "server service"), ("iroh", "test-utils"), ("serde_core", "default"), ("tower", "make"),)),
+    ("tests-2 tests-3", "target", ('kr-describe-model', 'kr-plugin-host', 'kr-plugin-runtime'), ITEMS, (("simdutf8", "public_imp"),)),
+    ("tests-2 tests-3", "target", ('kr-e2e-agents', 'kr-e2e-m1b'), ITEMS, (("rusqlite", "serialize"),)),
+    ("tests-2 tests-3", "target", ('kr-plugin-host', 'kr-plugin-runtime'), ITEMS, (("hashbrown@0.17.1", "serde"), ("smallvec", "serde"),)),
+    ("tests-2 tests-3", "target", ('kr-transfer',), ITEMS, (("rustix", "mount"),)),
+    ("tests-3", "target", ('companion-platform', 'companion-tauri', 'kr-client', 'kr-controller', 'kr-transport'), ITEMS, (("time", "formatting macros parsing"),)),
+    ("tests-3", "target", ('kr-client', 'kr-codex-stand-in', 'kr-controller', 'kr-transport'), ITEMS, (("num-bigint", "default"),)),
+    ("tests-3", "target", ('kr-client', 'kr-controller', 'kr-describe-model', 'kr-transport'), ITEMS, (("tracing-core", "default"),)),
+    ("tests-3", "target", ('kr-client', 'kr-controller', 'kr-transport'), ITEMS, (("chrono", "clock iana-time-zone"), ("iroh-metrics", "service"), ("iroh-relay", "server test-utils"), ("nom@7.1.3", "default"), ("noq", "platform-verifier"), ("noq-proto", "platform-verifier"), ("reqwest", "json"), ("ring", "std"), ("simdutf8", "default"),)),
+    ("tests-2 tests-3", "target", ('kr-plugin-sdk',), PLUGIN_SDK_ORDER, (("kr-plugin-sdk", "testing"),)),
+    ("tests-3", "target", ('kr-controller', 'kr-ipc'), PROTOCOL_LEVEL, (("kr-protocol", "testing"),)),
+    ("tests-2", "target", ('kr-term', 'kr-worker'), TERM_ACCESSORS, (("kr-term", "testing"),)),
+    ("tests-2 tests-3", "target", ('kr-client', 'kr-transport'), TOWER_EVENTS, (("tower", "log tracing"),)),
+    ("tests-2 tests-3", "target", ('kr-transfer',), TRANSFER_SEAMS, (("kr-transfer", "testing"),)),
+    ("tests-3", "target", ('companion-tauri',), WINDOWS, (("open", "shellexecute-on-windows"),)),
+    ("tests-3", "target", ('kr-client', 'kr-controller', 'kr-transport'), WINDOWS, (("chrono", "winapi windows-link"),)),
+    ("tests-2 tests-3", "host", ('companion-platform', 'companion-tauri'), HOST_COPY, (("base64@0.23.1", "default simd-unsafe"), ("flate2", "default miniz_oxide runtime_detection rust_backend"), ("foldhash@0.2.0", "default std"), ("http", "default"), ("proc-macro2", "span-locations"), ("semver", "serde"), ("serde_core", "default"), ("simd-adler32", "const-generics default"), ("toml_datetime@1.1.1+spec-1.1.0", "serde"), ("zlib-rs", "std"),)),
+    ("tests-2 tests-3", "host", ('companion-platform', 'companion-tauri', 'kr-plugin-host', 'kr-plugin-runtime'), HOST_COPY, (("serde", "alloc"), ("serde_core", "alloc"),)),
+    ("tests-2 tests-3", "host", ('companion-tauri',), HOST_COPY, (("linux-raw-sys", "prctl"), ("rustix", "default process"),)),
+    ("tests-2 tests-3", "host", ('kr-describe-model', 'kr-plugin-host', 'kr-plugin-runtime'), HOST_COPY, (("syn@3.0.5", "visit"),)),
+    ("tests-2 tests-3", "host", ('kr-plugin-host', 'kr-plugin-runtime'), HOST_COPY, (("hashbrown@0.17.1", "default-hasher"), ("indexmap@2.14.2", "serde"),)),
+    ("tests-3", "host", ('companion-platform', 'companion-tauri'), HOST_COPY, (("serde_json", "alloc unbounded_depth"),)),
+    ("tests-3", "host", ('kr-client', 'kr-controller', 'kr-transport'), HOST_COPY, (("displaydoc", "default std"),)),
 ]
 
 
@@ -722,8 +797,8 @@ def cause_text(who, job):
 
 
 FEATURE_DIFFERENCES = {
-    (package, job, "less", feature): f"{cause_text(who, job)}; {effect.replace('{job}', JOB_NAMES[job])}"
-    for jobs, who, effect, pairs in FEATURE_ROWS
+    (package, job, view, "less", feature): f"{cause_text(who, job)}; {effect.replace('{job}', JOB_NAMES[job])}"
+    for jobs, view, who, effect, pairs in FEATURE_ROWS
     for job in jobs.split()
     for package, names in pairs
     for feature in names.split()
@@ -819,8 +894,13 @@ def fixture(
 # that nothing turns on, and its example (not a test target) needs the same; `gamma`'s `wide` feature
 # is turned on by `epsilon`'s development dependency, and `delta` depends on `gamma` without it.
 # `iota` turns `testing` on for `alpha` in a build dependency, which only the host copy of `alpha` has.
+def _package(name):
+    return f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n'
+
+
 RESOLUTION_FIXTURE = {
-    "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota"]\nresolver = "3"\n',
+    "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux"]\n'
+    'exclude = ["dup1", "dup2"]\nresolver = "3"\n',
     "alpha/Cargo.toml": '[package]\nname = "alpha"\nversion = "0.1.0"\nedition = "2021"\n[features]\ntesting = []\n'
     '[[test]]\nname = "seam"\npath = "tests/seam.rs"\nrequired-features = ["testing"]\n',
     "beta/Cargo.toml": '[package]\nname = "beta"\nversion = "0.1.0"\nedition = "2021"\n'
@@ -838,10 +918,36 @@ RESOLUTION_FIXTURE = {
     "eta/Cargo.toml": '[package]\nname = "eta"\nversion = "0.1.0"\nedition = "2021"\n'
     '[dependencies]\nalpha = { path = "../alpha" }\n'
     '[[test]]\nname = "viadep"\npath = "tests/viadep.rs"\nrequired-features = ["alpha/testing"]\n',
+    # `kappa` builds `alpha` for the host with none of its features, `iota` with `testing`.
+    "kappa/Cargo.toml": _package("kappa") + '[build-dependencies]\nalpha = { path = "../alpha" }\n',
+    # Two versions of `dup`, each with a feature `x`, outside the workspace: `nu` and `sigma` take
+    # the first without it, `xi` with it, `pi` takes the second with it, `omicron` takes both
+    # under other names, and `tau` and `taux` build the first for the host.
+    "dup1/Cargo.toml": '[package]\nname = "dup"\nversion = "1.0.0"\nedition = "2021"\n[features]\nx = []\n',
+    "dup2/Cargo.toml": '[package]\nname = "dup"\nversion = "2.0.0"\nedition = "2021"\n[features]\nx = []\n',
+    "nu/Cargo.toml": _package("nu") + '[dependencies]\ndup = { path = "../dup1" }\n',
+    "xi/Cargo.toml": _package("xi") + '[dependencies]\ndup = { path = "../dup1", features = ["x"] }\n',
+    "pi/Cargo.toml": _package("pi") + '[dependencies]\ndup = { path = "../dup2", features = ["x"] }\n',
+    "omicron/Cargo.toml": _package("omicron")
+    + '[dependencies]\nold = { path = "../dup1", package = "dup" }\nnew = { path = "../dup2", package = "dup" }\n'
+    '[[test]]\nname = "viaold"\npath = "tests/viaold.rs"\nrequired-features = ["old/x"]\n'
+    '[[test]]\nname = "vianew"\npath = "tests/vianew.rs"\nrequired-features = ["new/x"]\n',
+    "sigma/Cargo.toml": _package("sigma")
+    + '[dependencies]\ndup = { path = "../dup1" }\n'
+    '[[test]]\nname = "vialone"\npath = "tests/vialone.rs"\nrequired-features = ["dup/x"]\n',
+    "tau/Cargo.toml": _package("tau")
+    + '[build-dependencies]\ndup = { path = "../dup1" }\n'
+    '[[test]]\nname = "viabuild"\npath = "tests/viabuild.rs"\nrequired-features = ["dup/x"]\n',
+    "taux/Cargo.toml": _package("taux") + '[build-dependencies]\ndup = { path = "../dup1", features = ["x"] }\n',
+    "dup1/src/lib.rs": "",
+    "dup2/src/lib.rs": "",
 }
-for _member in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota"):
+for _member in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux"):
     RESOLUTION_FIXTURE[f"{_member}/src/lib.rs"] = ""
-for _path in ("alpha/tests/seam.rs", "zeta/tests/never.rs", "zeta/examples/demo.rs", "eta/tests/viadep.rs"):
+for _path in (
+    "alpha/tests/seam.rs", "zeta/tests/never.rs", "zeta/examples/demo.rs", "eta/tests/viadep.rs",
+    "omicron/tests/viaold.rs", "omicron/tests/vianew.rs", "sigma/tests/vialone.rs", "tau/tests/viabuild.rs",
+):
     RESOLUTION_FIXTURE[_path] = ""
 
 
@@ -870,6 +976,17 @@ def resolution_self_test():
     moved = {RUST_JOB: ["beta", "eta"], "tests-2": ["gamma", "delta", "epsilon"], "tests-3": ["zeta", "alpha"]}
     apart = {RUST_JOB: ["alpha", "beta"], "tests-2": ["gamma", "delta", "epsilon"], "tests-3": ["zeta", "eta"]}
     host_only = {RUST_JOB: ["alpha", "iota"], "tests-2": ["gamma", "delta", "epsilon", "beta", "eta"], "tests-3": ["zeta"]}
+    # `alpha` has `testing` in the whole workspace's target copy (`beta`) and host copy (`iota`); this
+    # list gives the target copy `testing` and the host copy none (`kappa`).
+    host_less = {RUST_JOB: ["alpha", "beta", "eta", "kappa"], "tests-2": holds["tests-2"], "tests-3": holds["tests-3"]}
+    rest = {"tests-2": holds["tests-2"], "tests-3": holds["tests-3"]}
+    # `dup` 1.0.0 has `x` in the whole workspace (`xi`) and not here; `dup` 2.0.0 has it in both.
+    one_version = {RUST_JOB: ["nu"]} | rest
+    own_edge = {RUST_JOB: ["sigma", "pi"]} | rest
+    own_edge_on = {RUST_JOB: ["sigma", "xi"]} | rest
+    renamed = {RUST_JOB: ["omicron", "xi"]} | rest
+    built = {RUST_JOB: ["tau", "xi"]} | rest
+    built_on = {RUST_JOB: ["tau", "taux"]} | rest
     cases = [
         ("features: the division that holds", "features", holds, {}, []),
         (
@@ -883,15 +1000,71 @@ def resolution_self_test():
             "features: the same, named for its job",
             "features",
             unified,
-            {("gamma", "tests-2", "less", "wide"): "named"},
+            {("gamma", "tests-2", "target", "less", "wide"): "named"},
             [],
         ),
         (
             "features: the same, named for another job",
             "features",
             unified,
-            {("gamma", RUST_JOB, "less", "wide"): "named"},
+            {("gamma", RUST_JOB, "target", "less", "wide"): "named"},
             ["tests-2 builds gamma with wide less"],
+        ),
+        (
+            "features: a feature that the job's host copy lacks and its target copy has",
+            "features",
+            host_less,
+            {},
+            ["rust builds alpha with testing less than the whole workspace's one step in the host copy"],
+        ),
+        (
+            "features: the same, named for the target copy",
+            "features",
+            host_less,
+            {("alpha", RUST_JOB, "target", "less", "testing"): "named"},
+            ["rust builds alpha with testing less than the whole workspace's one step in the host copy"],
+        ),
+        (
+            "features: the same, named for the host copy",
+            "features",
+            host_less,
+            {("alpha", RUST_JOB, "host", "less", "testing"): "named"},
+            [],
+        ),
+        (
+            "features: a difference of the target copy, named for the host copy",
+            "features",
+            unified,
+            {("gamma", "tests-2", "host", "less", "wide"): "named"},
+            ["tests-2 builds gamma with wide less than the whole workspace's one step in the target copy"],
+        ),
+        (
+            "features: a package of two versions, one of them short of a feature",
+            "features",
+            one_version,
+            {},
+            ["rust builds dup@1.0.0 with x less than the whole workspace's one step in the target copy"],
+        ),
+        (
+            "features: the same, named for its version",
+            "features",
+            one_version,
+            {("dup@1.0.0", RUST_JOB, "target", "less", "x"): "named"},
+            [],
+        ),
+        (
+            "features: the same, named without a version",
+            "features",
+            one_version,
+            {("dup", RUST_JOB, "target", "less", "x"): "named"},
+            ["rust builds dup@1.0.0 with x less"],
+        ),
+        (
+            "features: the same, named for the other version",
+            "features",
+            one_version,
+            {("dup@2.0.0", RUST_JOB, "target", "less", "x"): "named"},
+            ["rust builds dup@1.0.0 with x less"],
         ),
         (
             "targets: the division that holds, a skipped target with its entry, and an example that needs a feature",
@@ -947,12 +1120,13 @@ def resolution_self_test():
     with tempfile.TemporaryDirectory(prefix="check-linux-test-division-") as root:
         write_resolution_fixture(root)
         metadata = json.loads(cargo(["metadata", "--no-deps", "--format-version", "1", "--locked"], root))
-        for what, command, lists, allowed, wanted in cases:
+        for what, command, lists, allowed, wanted, *unwanted in cases:
             if command == "features":
                 found, _ = feature_faults(lists, allowed, root)
             else:
                 found, _ = target_faults(lists, allowed, metadata["packages"], root)
             ok = all(any(want in fault for fault in found) for want in wanted) and bool(found) == bool(wanted)
+            ok = ok and not any(word in fault for word in (unwanted[0] if unwanted else []) for fault in found)
             if not ok:
                 failed = True
                 print(f"self-test: {what}: faults found {found}")
