@@ -1873,6 +1873,98 @@ fn census_exits_2_when_the_release_tags_are_not_origins() {
     assert!(records(&report).is_empty(), "{}", report.text);
 }
 
+#[test]
+fn census_names_what_it_does_not_see() {
+    // None of these changes prints a record, and the lines of `== not seen` say so.
+    let base = Tree {
+        worker: Some(worker(
+            &["ControlFrame"],
+            &["PeerParams", "PeerResult"],
+            &["session.read"],
+            &[],
+        )),
+        host: Some("fixture-host/3,fixture-host/4"),
+        ..Tree::at("0.78.0")
+    };
+    let mut head_worker = worker(
+        &["ControlFrame"],
+        &["PeerResult", "PeerParams"],
+        &["session.read"],
+        &[],
+    );
+    head_worker
+        .as_object_mut()
+        .expect("an object")
+        .remove("events");
+    let mut head = Tree {
+        worker: Some(head_worker),
+        host: Some("fixture-host/4,fixture-host/3"),
+        ..Tree::at("0.79.0")
+    };
+    head.schema
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .expect("a schema")
+        .remove("properties");
+    let fixture = pair("not-seen", &base, &head);
+    // The same members in another layout: no space in place of the indentation.
+    let relaid = commit_over(
+        &fixture.repo,
+        "packages/plugin-sdk/schema/package-contract.json",
+        &contract("0.1.6").to_string(),
+        "the same contract in one line",
+    );
+    let report = run(&fixture.repo, &fixture.tag, &relaid);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(records(&report).is_empty(), "{}", report.text);
+    let unseen: Vec<&str> = report
+        .text
+        .lines()
+        .filter_map(|line| line.strip_prefix("== not seen "))
+        .collect();
+    let says = |words: &[&str]| {
+        unseen
+            .iter()
+            .any(|line| words.iter().all(|word| line.contains(word)))
+    };
+    assert!(says(&["order", "names"]), "{unseen:?}");
+    assert!(says(&["absent", "empty"]), "{unseen:?}");
+    assert!(says(&["layout"]), "{unseen:?}");
+    assert!(says(&["keyword"]), "{unseen:?}");
+}
+
+#[test]
+fn census_gives_the_cause_when_the_release_before_the_head_cannot_be_named() {
+    let repo = Repo::new("wrong-version");
+    // The tag states a version that its commit's package does not.
+    let commit = repo.commit(&Tree::at("0.78.1"), "a commit whose package states 0.78.1");
+    let tag = repo.release("0.78.0", &commit);
+    let head = repo.commit(&Tree::at("0.79.0"), "the head");
+    let report = run(&repo, &tag, &head);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|found| found.starts_with("== base ")
+                && found.contains(" predecessor none ")
+                && found.ends_with(" agree no")),
+        "{}",
+        report.text
+    );
+    let reason = crate::predecessor::before(&repo.directory, &head)
+        .expect_err("the tag states another version than its commit's package");
+    let cause = reason.lines().next().expect("a line");
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|found| found.starts_with("== base-check ") && found.contains(cause)),
+        "{}",
+        report.text
+    );
+}
+
 fn words(arguments: &[&str]) -> Vec<String> {
     arguments
         .iter()
