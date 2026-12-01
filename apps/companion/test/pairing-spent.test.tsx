@@ -122,6 +122,7 @@ describe('a pairing that failed after the host locked its invitation', () => {
     const { controls } = start()
     await screen.findByLabelText('Pairing code')
     attempt(controls, ended({ kind: 'did_not_finish', tries_left: null, invitation_spent: true }))
+    expect(await screen.findByRole('heading', { name: 'Pairing did not finish' })).toBeInTheDocument()
     expect((await screen.findByTestId('failure-sentence')).textContent).toBe(
       'Pairing did not finish. Try again, or ask the host for a new invitation.'
     )

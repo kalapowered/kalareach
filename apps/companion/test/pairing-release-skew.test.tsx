@@ -15,6 +15,7 @@ import { App } from '../src/App'
 import { AppProvider } from '../src/app/state'
 import { fakeHost, type FakeHostControls } from '../src/host/fake'
 import type { AttemptState, PairingFailure } from '../src/host/port'
+import { PURCHASE_WORDS } from './purchase-words'
 
 function start(): { controls: FakeHostControls } {
   const { port, controls } = fakeHost()
@@ -73,10 +74,11 @@ function expectNoWait(said: string): void {
 }
 
 // KR-REQ-17.32: no word of what a person reads, the sentence and the buttons alike, is about
-// price, a plan, buying or a subscription.
+// price, a plan, buying or a subscription: the suite's one list of such words.
 function expectNoWordOfPurchase(said: string): void {
   const action = screen.getByTestId('failure-action').textContent ?? ''
-  expect(`${said} ${action}`).not.toMatch(/\b(pric\w*|plan\w*|purchas\w*|upgrad\w*|buy\w*|subscri\w*)/i)
+  const text = `${said} ${action}`.toLowerCase()
+  for (const word of PURCHASE_WORDS) expect(text, word).not.toContain(word)
 }
 
 describe('a pairing that the managed relay refused because it does not support this version', () => {
@@ -88,6 +90,7 @@ describe('a pairing that the managed relay refused because it does not support t
     const said = await sentence()
     expect(said).toContain('The managed relay does not support this version of KalaReach')
     expect(said).toContain('Update KalaReach on this device')
+    expect(said).toContain('then try again')
     expect(said).not.toContain('can no longer be used')
     expectNoWait(said)
     expect(screen.getByTestId('failure-action').textContent).toBe('Try again')

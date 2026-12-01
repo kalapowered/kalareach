@@ -128,9 +128,10 @@ describe('a pairing that the managed relay could not take', () => {
     expect(screen.getByTestId('failure-action').textContent).toBe('Try again')
   })
 
-  // The client sends paths only with capacity. If a fault held them, the kind decides: the fault is
-  // the service's own failure, and a path is a path the service named for want of capacity.
-  it('shows no list for a fault that holds paths, nor for any kind but capacity', async () => {
+  // The client sends paths only with capacity and with an unsupported version. If a fault or an
+  // unreachable host held them, the kind decides: a fault is the service's own failure, and a path
+  // is a path named for want of capacity or for a version the managed relay does not support.
+  it('shows no list for a fault or an unreachable host that holds paths', async () => {
     const { controls } = start()
     await screen.findByLabelText('Pairing code')
     attempt(

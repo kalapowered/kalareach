@@ -17,6 +17,7 @@ export const PURCHASE_WORDS: readonly string[] = [
   'billing',
   'price',
   'pricing',
+  'plan',
   'free trial',
   'per month'
 ]

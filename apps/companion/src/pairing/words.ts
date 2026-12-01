@@ -191,8 +191,8 @@ function codeWords(
             action: 'try_again'
           }
     case 'release_skew':
-      // Updating this application is what clears the failure, and it is no wait, so the sentence
-      // names no time. The paths that work meanwhile are listed beneath it.
+      // The step is to update this application, which is no wait, so the sentence names no time.
+      // The paths that work meanwhile are listed beneath it.
       return spent
         ? {
             sentence:
