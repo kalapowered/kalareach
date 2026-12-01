@@ -13,9 +13,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::ThreadId;
 use std::time::Duration;
 
-use kr_worker::testing::{
-    HELPER_ROOM, Helper, OwnedRuntime, RUNTIME_END, Reading, Rooms, ThreadFault, Within,
-};
+use kr_worker::testing::{HELPER_ROOM, Helper, OwnedRuntime, Reading, Rooms, ThreadFault, Within};
 use tokio::time::Instant;
 
 /// How long a case waits for something that has to happen before it says it did not. It decides
@@ -417,18 +415,19 @@ async fn kr_req_11_26_a_call_behind_a_job_whose_caller_left_answers_at_once_and_
     assert_eq!(answer, Reading::Unknown, "the first caller left");
     until(|| gate.arrived() == 1, BOUND, "the first job is held").await;
 
-    // Behind it, a call answers at once and its job is never queued.
+    // Behind it, a call answers at once and its job is never queued: its first poll, with the first
+    // job still held, is the answer. No wait stands between the call and the assertion.
     let ran = Arc::new(AtomicUsize::new(0));
     let behind = Arc::clone(&ran);
-    let answer = tokio::time::timeout(
-        BOUND,
-        helper.call(far(), move |_| {
-            behind.fetch_add(1, Ordering::SeqCst);
-        }),
-    )
-    .await
-    .expect("the call behind a job whose caller left answered while that job was held");
-    assert_eq!(answer, Reading::Unknown);
+    let mut call = Box::pin(helper.call(far(), move |_| {
+        behind.fetch_add(1, Ordering::SeqCst);
+    }));
+    let waker = Waker::from(Arc::new(Woken::default()));
+    let polled = call.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(
+        matches!(polled, Poll::Ready(Reading::Unknown)),
+        "the call behind a job whose caller left did not answer at once"
+    );
     gate.open();
     until(
         || rooms.free() == HELPER_ROOM,
@@ -577,17 +576,19 @@ async fn kr_req_11_26_a_disposal_that_waits_keeps_its_room_and_refuses_the_next_
         "a disposal that waits gave its room back"
     );
 
+    // The call's first poll, with the close still waiting, is its answer. No wait stands between
+    // the call and the assertion.
     let ran = Arc::new(AtomicUsize::new(0));
     let behind = Arc::clone(&ran);
-    let answer = tokio::time::timeout(
-        BOUND,
-        helper.call(far(), move |_| {
-            behind.fetch_add(1, Ordering::SeqCst);
-        }),
-    )
-    .await
-    .expect("the call behind a disposal answered while the close was waiting");
-    assert_eq!(answer, Reading::Unknown);
+    let mut call = Box::pin(helper.call(far(), move |_| {
+        behind.fetch_add(1, Ordering::SeqCst);
+    }));
+    let waker = Waker::from(Arc::new(Woken::default()));
+    let polled = call.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(
+        matches!(polled, Poll::Ready(Reading::Unknown)),
+        "the call behind a disposal did not answer at once while the close was waiting"
+    );
     assert_eq!(ran.load(Ordering::SeqCst), 0, "the refused job was queued");
 
     gate.open();
@@ -894,30 +895,37 @@ async fn kr_req_11_26_a_job_that_panics_tells_its_caller_and_frees_its_room_when
 }
 
 /// KR-REQ-11.26: a fixture's runtime ends in bounded time, though a blocking task of its own
-/// never ends.
+/// never ends: its drop gives up on the task and returns while the task is still held.
+///
+/// The drop gives the task `RUNTIME_END`, five seconds, and that is how long this case takes when
+/// the fixture is right. The task waits at its gate for thirty seconds if nothing opens it, so a
+/// fixture that waits for the task returns after the task has ended, and the case sees that in the
+/// task's own mark, not in a measure of time.
 #[tokio::test]
 async fn kr_req_11_26_a_fixtures_runtime_ends_in_bounded_time() {
     let runtime = OwnedRuntime::new();
     let gate = Arc::new(Gate::default());
     let at_gate = Arc::clone(&gate);
-    runtime.spawn_blocking(move || at_gate.wait());
+    let task_ended = Arc::new(AtomicBool::new(false));
+    let marked = Arc::clone(&task_ended);
+    runtime.spawn_blocking(move || {
+        at_gate.wait();
+        marked.store(true, Ordering::SeqCst);
+    });
     until(
         || gate.arrived() == 1,
         BOUND,
         "the blocking task holds a thread of the runtime",
     )
     .await;
-    let ended = Arc::new(AtomicBool::new(false));
-    let marked = Arc::clone(&ended);
-    std::thread::spawn(move || {
-        drop(runtime);
-        marked.store(true, Ordering::SeqCst);
-    });
-    until(
-        || ended.load(Ordering::SeqCst),
-        RUNTIME_END + Duration::from_secs(1),
-        "the runtime ended",
-    )
-    .await;
+    // A runtime is not dropped inside a task of another: the drop runs on a thread of its own, and
+    // the case waits for that thread.
+    std::thread::spawn(move || drop(runtime))
+        .join()
+        .expect("the thread that drops the runtime");
+    assert!(
+        !task_ended.load(Ordering::SeqCst),
+        "the fixture's runtime waited for a blocking task that was still held"
+    );
     gate.open();
 }
