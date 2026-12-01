@@ -633,10 +633,13 @@ async fn the_report_carries_the_held_skew_the_gate_and_the_failure_of_the_last_r
     assert_eq!(report.observed.refused, None);
 }
 
-/// KR-REQ-17.46: a report holds the lock on what the reads met from the moment it copies that state
+/// KR-REQ-17.46: a report holds the lock on what the reads met from the moment it takes the lock
 /// until it has read the held copy and the gate, and lets go of it when it ends. A read records
 /// what it met under the same lock, so a read that has not recorded yet waits until the report has
 /// read the held copy and the gate.
+///
+/// The case looks at the lock at two points of the report: after the report takes the lock and
+/// before it reads the held copy, and after it has read the held copy.
 #[test]
 fn a_report_holds_the_lock_on_what_the_reads_met_until_it_has_read_the_held_copy() {
     let rig = Rig::publishing(&supporting("7"));
@@ -646,13 +649,13 @@ fn a_report_holds_the_lock_on_what_the_reads_met_until_it_has_read_the_held_copy
         "nothing holds the lock outside a report"
     );
 
-    let mut held_by_the_report = None;
-    let report =
-        reader.report_pausing(|| held_by_the_report = Some(reader.observed_lock_is_held()));
+    let mut held_by_the_report = Vec::new();
+    let report = reader.report_pausing(|| held_by_the_report.push(reader.observed_lock_is_held()));
     assert_eq!(
         held_by_the_report,
-        Some(true),
-        "the lock is held between the copy of what the reads met and the read of the held copy"
+        [true, true],
+        "the lock is held after the report takes it and before it reads the held copy, and again \
+         after it has read the held copy"
     );
     assert_eq!(report.observed, Observed::default());
     assert!(
