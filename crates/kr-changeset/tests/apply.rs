@@ -1363,6 +1363,28 @@ fn a_crash_after_one_file_never_yields_an_atomic_success_receipt() {
         "and so does the apply: {}",
         settled.detail
     );
+    // The interrupted apply lists the version it can be recovered from: the destination as it stood
+    // before the apply. `README.md` has been overwritten since, so this is not a reading of the tree
+    // as it is now.
+    let Nullable(Some(before)) = settled.recovery.before_version else {
+        panic!("an interrupted apply names the version it can be recovered from");
+    };
+    let manifest = replacement
+        .manifest(before.change_set_id, before.version)
+        .expect("its manifest");
+    for (path, content) in [
+        ("README.md", &b"a repository\n"[..]),
+        ("src/lib.rs", &b"pub fn answer() -> u32 { 42 }\n"[..]),
+    ] {
+        assert_eq!(
+            replacement
+                .objects()
+                .get(manifest.path(path).expect("it is there").content_digest)
+                .expect("its content"),
+            content,
+            "{path} as the destination held it before the apply"
+        );
+    }
     // The destination really does hold one of the two.
     assert_eq!(
         support::read_bytes(&destination, "README.md"),
