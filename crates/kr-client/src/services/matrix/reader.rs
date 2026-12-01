@@ -313,31 +313,38 @@ impl MatrixReader {
         self.report_after(|| {})
     }
 
-    /// [`Self::report`], running `after_the_lock` once the lock on what the reads met is held and
-    /// before the held copy is read.
-    fn report_after(&self, after_the_lock: impl FnOnce()) -> Report {
+    /// [`Self::report`], calling `after_the_lock` once the lock on what the reads met is held and
+    /// before the held copy is read, and, in a build for tests, again after the held copy is read.
+    fn report_after(&self, mut after_the_lock: impl FnMut()) -> Report {
         let observed = self.shared.observed();
         after_the_lock();
         let (origin, build) = (self.shared.origin.as_str(), self.shared.build);
+        let view = self.shared.held.view(origin, build);
+        let closed = self
+            .shared
+            .held
+            .route_error(origin, build, self.shared.relay_only);
+        #[cfg(any(test, feature = "testing"))]
+        after_the_lock();
         Report {
-            view: self.shared.held.view(origin, build),
-            closed: self
-                .shared
-                .held
-                .route_error(origin, build, self.shared.relay_only),
+            view,
+            closed,
             observed: *observed,
         }
     }
 
-    /// [`Self::report`], running `after_the_lock` once the lock on what the reads met is held and
-    /// before the held copy is read, for a case that looks at the lock there.
+    /// [`Self::report`], calling `after_the_lock` twice, for a case that looks at the lock at both
+    /// points: after the report takes the lock and before it reads the held copy, and after it has
+    /// read the held copy. The closure runs with the lock held, so a closure that takes the lock
+    /// never returns; a call of [`Self::report`] and a wait for a read to record are two ways.
     #[must_use]
     #[cfg(any(test, feature = "testing"))]
-    pub fn report_pausing(&self, after_the_lock: impl FnOnce()) -> Report {
+    pub fn report_pausing(&self, after_the_lock: impl FnMut()) -> Report {
         self.report_after(after_the_lock)
     }
 
     /// Whether the lock on what the reads met is held at this moment, by a report or by a read.
+    /// When the lock is free, this takes it for an instant.
     #[must_use]
     #[cfg(any(test, feature = "testing"))]
     pub fn observed_lock_is_held(&self) -> bool {
