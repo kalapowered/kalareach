@@ -973,9 +973,10 @@ def _package(name):
 # `nu` and `sigma` take the first without it, `xi` takes it with it, `pi` takes the second with it,
 # `omicron` takes both under other names, and `tau` and `taux` build the first for the host, `taux`
 # with the feature; `sigma`, `omicron` and `tau` each have a test target that needs `x` of their own
-# dependency.
+# dependency. `psi` is a procedural macro that depends on the first `dup`, taken by `chi` without its
+# feature `y` and by `chi2` with it.
 RESOLUTION_FIXTURE = {
-    "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux"]\n'
+    "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2"]\n'
     'exclude = ["dup1", "dup2"]\nresolver = "3"\n',
     "alpha/Cargo.toml": '[package]\nname = "alpha"\nversion = "0.1.0"\nedition = "2021"\n[features]\ntesting = []\n'
     '[[test]]\nname = "seam"\npath = "tests/seam.rs"\nrequired-features = ["testing"]\n',
@@ -1016,10 +1017,16 @@ RESOLUTION_FIXTURE = {
     + '[build-dependencies]\ndup = { path = "../dup1" }\n'
     '[[test]]\nname = "viabuild"\npath = "tests/viabuild.rs"\nrequired-features = ["dup/x"]\n',
     "taux/Cargo.toml": _package("taux") + '[build-dependencies]\ndup = { path = "../dup1", features = ["x"] }\n',
+    # A procedural macro with a feature `y` and a dependency on the first `dup`: `chi` takes it
+    # without the feature, `chi2` with it.
+    "psi/Cargo.toml": _package("psi") + '[lib]\nproc-macro = true\n[features]\ny = []\n'
+    '[dependencies]\ndup = { path = "../dup1" }\n',
+    "chi/Cargo.toml": _package("chi") + '[dependencies]\npsi = { path = "../psi" }\n',
+    "chi2/Cargo.toml": _package("chi2") + '[dependencies]\npsi = { path = "../psi", features = ["y"] }\n',
     "dup1/src/lib.rs": "",
     "dup2/src/lib.rs": "",
 }
-for _member in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux"):
+for _member in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2"):
     RESOLUTION_FIXTURE[f"{_member}/src/lib.rs"] = ""
 for _path in (
     "alpha/tests/seam.rs", "zeta/tests/never.rs", "zeta/examples/demo.rs", "eta/tests/viadep.rs",
@@ -1027,6 +1034,8 @@ for _path in (
 ):
     RESOLUTION_FIXTURE[_path] = ""
 RESOLUTION_FIXTURE["zeta/src/tool.rs"] = "fn main() {}\n"
+# `beta` names a module of `alpha`, which the seam premises read.
+RESOLUTION_FIXTURE["beta/src/lib.rs"] = "use alpha::seam::Item;\n"
 
 
 def write_resolution_fixture(root):
@@ -1063,6 +1072,8 @@ def resolution_self_test():
     rest = {"tests-2": holds["tests-2"], "tests-3": holds["tests-3"]}
     # `dup` 1.0.0 has `x` in the whole workspace (`xi`) and not here; `dup` 2.0.0 has it in both.
     one_version = {RUST_JOB: ["nu"]} | rest
+    host_alone = {RUST_JOB: ["kappa"]} | rest
+    macro = {RUST_JOB: ["chi"]} | rest
     own_edge = {RUST_JOB: ["sigma", "pi"]} | rest
     own_edge_on = {RUST_JOB: ["sigma", "xi"]} | rest
     renamed = {RUST_JOB: ["omicron", "xi"]} | rest
@@ -1118,6 +1129,23 @@ def resolution_self_test():
             unified,
             {("gamma", "tests-2", "host", "less", "wide"): "named"},
             ["tests-2 builds gamma with wide less than the whole workspace's one step in the target copy"],
+        ),
+        (
+            "features: a host copy that no package of the list names, built for a build dependency",
+            "features",
+            host_alone,
+            {},
+            ["rust builds alpha with testing less than the whole workspace's one step in the host copy"],
+        ),
+        (
+            "features: a procedural macro and what it uses, built with less",
+            "features",
+            macro,
+            {},
+            [
+                "rust builds psi with y less than the whole workspace's one step in the host copy",
+                "rust builds dup@1.0.0 with x less than the whole workspace's one step in the host copy",
+            ],
         ),
         (
             "features: a package of two versions, one of them short of a feature",
@@ -1263,14 +1291,16 @@ def seam_self_test():
     """The premises that a table reason rests on, on RESOLUTION_FIXTURE and on source text: a premise
     that holds passes, and a second package that depends on the dependency, or a use of it beyond the
     module named, is refused. Returns whether every case did."""
-    premise = (("rust", "alpha", "beta", "seam"),)
     lists = {RUST_JOB: ["alpha", "beta"]}
     more = {RUST_JOB: ["alpha", "beta", "kappa"]}
     other = {RUST_JOB: ["alpha", "kappa"]}
+    # (what, the list, the module that the premise allows, what must be refused): `beta` names
+    # `alpha::seam` in its source.
     cases = [
-        ("the one package that depends on the dependency", lists, []),
-        ("a second package that depends on it", more, ["rust: beta, kappa depend on alpha"]),
-        ("the named package left out of the list", other, ["rust: kappa depends on alpha"]),
+        ("the one package that depends on the dependency", lists, "seam", []),
+        ("a use of a module beyond the one named", lists, "other", ["rust: beta uses alpha::seam in"]),
+        ("a second package that depends on it", more, "seam", ["rust: beta, kappa depend on alpha"]),
+        ("the named package left out of the list", other, "seam", ["rust: kappa depends on alpha"]),
     ]
     failed = False
     with tempfile.TemporaryDirectory(prefix="check-linux-test-division-") as root:
@@ -1278,8 +1308,8 @@ def seam_self_test():
         metadata = json.loads(
             cargo(["metadata", "--format-version", "1", "--locked", "--filter-platform", TRIPLE], root)
         )
-        for what, found, wanted in cases:
-            faults = seam_faults(found, metadata, premise)
+        for what, found, module, wanted in cases:
+            faults = seam_faults(found, metadata, (("rust", "alpha", "beta", module),))
             ok = all(any(want in fault for fault in faults) for want in wanted) and bool(faults) == bool(wanted)
             failed = failed or not ok
             print(f"self-test: seams: {what}: {'ok' if ok else 'WRONG'}")
