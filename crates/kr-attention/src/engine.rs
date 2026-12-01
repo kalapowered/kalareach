@@ -1504,6 +1504,7 @@ impl Engine {
                 let (keyed, _) = automation_subject(subject);
                 self.resolve(AttentionRule::AutomationPaused, &keyed)
             }
+            EventKind::AutomationNotice { .. } => Vec::new(),
         }
     }
 

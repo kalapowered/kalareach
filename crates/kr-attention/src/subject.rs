@@ -19,7 +19,7 @@
 use core::fmt::Write as _;
 
 use kr_protocol::attention::AttentionSource;
-use kr_protocol::ids::{CausalRootId, QuestionId, SessionId, WorkflowId};
+use kr_protocol::ids::{CausalRootId, QuestionId, SessionId, WorkflowId, WorkflowRunId};
 
 use crate::event::{EventCursor, Fingerprint, Origin};
 
@@ -257,6 +257,12 @@ impl Subject {
     pub fn chain(causal_root_id: CausalRootId) -> Self {
         Builder::of(Form::Chain).then(&causal_root_id).done()
     }
+
+    /// A workflow run's notice node, which settled and asked to tell the person.
+    #[must_use]
+    pub fn workflow_notice(_run_id: WorkflowRunId, node_id: &str) -> Self {
+        Builder::of(Form::Workflow).last(&node_id)
+    }
 }
 
 #[cfg(test)]
@@ -316,5 +322,25 @@ mod tests {
                 &EventCursor::in_session(two, AttentionSource::HostEvents, 7)
             )
         );
+    }
+
+    /// KR-REQ-25.20, the subject of a notice node's attention item: it is a form of its own, and a
+    /// node identifier that holds the separator is still only the node's part of it.
+    #[test]
+    fn a_workflow_notice_subject_is_its_own_form() {
+        let run = WorkflowRunId::new(Uuid::from_bytes([1; 16]));
+        let other = WorkflowRunId::new(Uuid::from_bytes([2; 16]));
+        let notice = Subject::workflow_notice(run, "a");
+        assert!(
+            notice.as_str().starts_with("workflow_notice|"),
+            "the subject names its own form, not another's: {}",
+            notice.as_str()
+        );
+        assert_eq!(Form::ALL.len(), 13);
+        // The node's part can hold anything, and what comes after the run is still only it.
+        let holding = Subject::workflow_notice(run, "a|b");
+        assert_ne!(holding, notice);
+        assert_ne!(holding, Subject::workflow_notice(other, "a|b"));
+        assert_ne!(holding, Subject::approval(session(1), &"a|b"));
     }
 }

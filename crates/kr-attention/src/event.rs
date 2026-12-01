@@ -32,6 +32,7 @@
 use kr_protocol::attention::{AttentionAutomationSubject, AttentionSource};
 use kr_protocol::ids::{
     AgentTurnId, ApprovalRequestId, ChangeSetId, GrantId, PluginId, QuestionId, SessionId,
+    WorkflowRunId,
 };
 use kr_protocol::scalars::TimestampMs;
 
@@ -355,6 +356,23 @@ pub enum EventKind {
     AutomationResumed {
         /// What runs again.
         subject: AttentionAutomationSubject,
+    },
+    /// A workflow run's notice node settled and asked to tell the person.
+    AutomationNotice {
+        /// The run the node belongs to.
+        run_id: WorkflowRunId,
+        /// The node, as the workflow's definition names it. With the run it is what the item is
+        /// keyed on: one node of one run is one item.
+        node_id: String,
+        /// The workflow revision or causal chain the run belongs to.
+        subject: AttentionAutomationSubject,
+        /// What the notice says, in the words the workflow's author wrote. The engine keeps them
+        /// clipped to the bound one summary carries.
+        summary: String,
+        /// The grant the workflow acts under, when the journal can name one.
+        ///
+        /// It decides which paired devices may see the item: one whose own grant it is.
+        grant_id: Option<GrantId>,
     },
     /// The authority feed this host reads answered that it was removed from it.
     ///

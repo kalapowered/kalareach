@@ -4,7 +4,7 @@
 //! source that ran ahead, actions answered from their records, and a store that reopens exactly as
 //! it was written.
 
-use kr_attention::engine::Item;
+use kr_attention::engine::{Item, Text};
 use kr_attention::event::{ApplicationNotice, EventCursor, EventKind, Fingerprint, SourceEvent};
 use kr_attention::host::{ActionKey, Answer, Mutation, Performed};
 use kr_attention::{
@@ -18,6 +18,7 @@ use kr_protocol::attention::{
 use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
 use kr_protocol::ids::{
     ActorId, AgentTurnId, ApprovalRequestId, GrantId, PluginId, QuestionId, SessionId, WorkflowId,
+    WorkflowRunId,
 };
 use kr_protocol::scalars::{Nullable, TimestampMs, U64, Uuid};
 
@@ -212,6 +213,26 @@ fn resumed(sequence: u64, subject: AttentionAutomationSubject) -> SourceEvent {
         EventCursor::new(AttentionSource::Automation, sequence),
         TimestampMs::new(NOON + 5_000),
         EventKind::AutomationResumed { subject },
+    )
+}
+
+fn automation_notice(
+    sequence: u64,
+    run_id: WorkflowRunId,
+    node_id: &str,
+    summary: &str,
+    under: Option<GrantId>,
+) -> SourceEvent {
+    SourceEvent::new(
+        EventCursor::new(AttentionSource::Automation, sequence),
+        TimestampMs::new(NOON + 6_000),
+        EventKind::AutomationNotice {
+            run_id,
+            node_id: node_id.to_owned(),
+            subject: workflow(1, 2),
+            summary: summary.to_owned(),
+            grant_id: under,
+        },
     )
 }
 
@@ -1260,6 +1281,88 @@ fn the_workflow_journal_s_numbering_has_holes_that_are_not_gaps() {
     let left = owner_inbox(&attention);
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].automation, Nullable::some(chain));
+}
+
+/// KR-REQ-25.20, the attention item of a workflow's notice node: one notice raises one notable,
+/// trusted item under the grant the event names, holding the workflow author's words clipped to 512
+/// bytes on a character boundary; one item belongs to one node of one run; and the same events
+/// replayed raise the same items and announce nothing.
+#[test]
+fn a_notice_event_raises_an_item_keyed_by_run_and_node() {
+    let run = |byte: u8| WorkflowRunId::new(Uuid::from_bytes([byte; 16]));
+
+    let mut attention = engine();
+    let outcomes = attention
+        .apply(
+            &automation_notice(1, run(1), "build", "the build is done", Some(grant(1))),
+            reading(0),
+        )
+        .expect("the store records the decision");
+    assert_eq!(raised(&outcomes), vec![AttentionRule::AutomationNotice]);
+    let items = owner_inbox(&attention);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].level, AttentionLevel::Notable);
+    assert!(items[0].trusted);
+    assert!(items[0].session_id.0.is_none());
+    let item = only_item(&attention);
+    assert_eq!(item.grant, Some(grant(1)));
+    assert_eq!(item.automation, Some(workflow(1, 2)));
+    assert_eq!(item.text, Text::Host("the build is done".to_owned()));
+
+    // Bytes 0 to 509 are one-byte characters and the euro sign takes bytes 510 to 512, so the 512th
+    // byte lies inside it: the longest prefix that ends on a character boundary is the 510 bytes
+    // before it.
+    let long = format!("{}\u{20ac}{}", "a".repeat(510), "b".repeat(100));
+    assert_eq!(long.len(), 613);
+    let mut clipped = engine();
+    clipped
+        .apply(
+            &automation_notice(1, run(1), "build", &long, None),
+            reading(0),
+        )
+        .expect("the store records the decision");
+    let Text::Host(kept) = only_item(&clipped).text else {
+        panic!("the workflow author's words are kept as the host's text");
+    };
+    assert_eq!(kept.len(), 510);
+    assert_eq!(kept, "a".repeat(510));
+
+    // Two nodes of one run, and the same two nodes of a second run, are four items.
+    let events = [
+        automation_notice(1, run(1), "build", "the build is done", None),
+        automation_notice(2, run(1), "deploy", "the deploy is done", None),
+        automation_notice(3, run(2), "build", "the build is done", None),
+        automation_notice(4, run(2), "deploy", "the deploy is done", None),
+    ];
+    let mut live = engine();
+    let mut announced = false;
+    for (sequence, event) in (0_u64..).zip(&events) {
+        let outcomes = live
+            .apply(event, reading(1_000 * sequence))
+            .expect("the store records the decision");
+        announced |= outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, Outcome::Notified { .. }));
+    }
+    let items = owner_inbox(&live);
+    assert_eq!(items.len(), 4);
+    let keys: std::collections::HashSet<_> = items.iter().map(|item| item.key.clone()).collect();
+    assert_eq!(keys.len(), 4);
+    assert!(announced, "the notices are announced as they happen");
+
+    // The same events read back raise the same four items and announce nothing.
+    let mut replayed = engine();
+    let outcomes = replayed
+        .rebuild(&events, reading(10_000))
+        .expect("the store records the decision");
+    assert_eq!(raised(&outcomes), vec![AttentionRule::AutomationNotice; 4]);
+    assert!(
+        !outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, Outcome::Notified { .. })),
+        "a replay announces nothing"
+    );
+    assert_eq!(owner_inbox(&replayed).len(), 4);
 }
 
 /// A host whose authority feed removed it raises one urgent item of the environment's own, which
