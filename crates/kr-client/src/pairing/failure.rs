@@ -65,6 +65,10 @@ pub enum FailureKind {
         /// The device's own wait, in seconds, until it asks the service again.
         retry_after_seconds: u64,
     },
+    /// The signed release matrix lists no tier for this build, so the device asked the managed
+    /// service for nothing: not a failure of the host, and not the service's refusal. It holds no
+    /// wait, because it ends when the matrix is read again and lists the build.
+    ReleaseSkew,
     /// The host did not match its invitation, so nothing was sent to it.
     HostMismatch,
     /// This device is already paired with the host the invitation is for.
@@ -109,6 +113,7 @@ impl FailureKind {
             | Self::RelayFault {
                 retry_after_seconds,
             } => Some(retry_after_seconds),
+            // `ReleaseSkew` holds no wait on purpose: the gate is read live and ends it.
             _ => None,
         }
     }
@@ -134,6 +139,7 @@ impl Said for FailureKind {
             Self::HostUnreachable => "HostUnreachable",
             Self::RelayCapacity { .. } => "RelayCapacity",
             Self::RelayFault { .. } => "RelayFault",
+            Self::ReleaseSkew => "ReleaseSkew",
             Self::HostMismatch => "HostMismatch",
             Self::AlreadyPaired => "AlreadyPaired",
             Self::NotAnInvitation => "NotAnInvitation",
@@ -275,6 +281,13 @@ impl PairingFailure {
                 },
                 "the managed relay service could not admit this device now",
             ),
+            RelayRefusal::ReleaseSkew { alternatives } => Self {
+                alternatives,
+                ..Self::new(
+                    FailureKind::ReleaseSkew,
+                    "the release matrix lists no tier for this build",
+                )
+            },
         }
     }
 
@@ -414,6 +427,7 @@ mod tests {
                 },
                 "relay_fault",
             ),
+            (FailureKind::ReleaseSkew, "release_skew"),
             (FailureKind::HostMismatch, "host_mismatch"),
             (FailureKind::AlreadyPaired, "already_paired"),
             (FailureKind::NotAnInvitation, "not_an_invitation"),
@@ -428,7 +442,7 @@ mod tests {
             (FailureKind::NewerPairingStarted, "newer_pairing_started"),
             (FailureKind::PairedAgain, "paired_again"),
         ];
-        assert_eq!(kinds.len(), 30);
+        assert_eq!(kinds.len(), 31);
         for (kind, name) in kinds {
             let sent = serde_json::to_value(PairingFailure::new(kind, "a kind")).expect("ok");
             assert_eq!(sent["kind"], serde_json::json!(name), "{name}");
@@ -510,6 +524,42 @@ mod tests {
                 "tries_left": null,
                 "retry_after_seconds": 30,
             })
+        );
+    }
+
+    /// KR-REQ-17.46: a release skew is its own kind, sent with the paths that still work in the
+    /// words the page shows for each and with no wait; with no path the member is absent.
+    #[test]
+    fn a_release_skew_failure_is_sent_with_its_paths_in_the_pages_words_and_no_wait() {
+        use crate::services::Alternative;
+        use crate::services::alternatives::OwnPath;
+
+        let sent = |alternatives| {
+            serde_json::to_value(PairingFailure::of_relay(RelayRefusal::ReleaseSkew {
+                alternatives,
+            }))
+            .expect("ok")
+        };
+
+        assert_eq!(
+            sent(Alternatives::own([
+                OwnPath::DirectConnection,
+                OwnPath::OwnRelay,
+                OwnPath::OwnDiscoveryServer,
+            ])),
+            serde_json::json!({
+                "kind": "release_skew",
+                "tries_left": null,
+                "alternatives": [
+                    Alternative::DirectConnection.words(),
+                    Alternative::OwnRelay.words(),
+                    OwnPath::OwnDiscoveryServer.words(),
+                ],
+            })
+        );
+        assert_eq!(
+            sent(Alternatives::none()),
+            serde_json::json!({"kind": "release_skew", "tries_left": null})
         );
     }
 

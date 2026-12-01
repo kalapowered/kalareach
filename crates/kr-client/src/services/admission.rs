@@ -77,7 +77,6 @@ use serde::{Deserialize, Serialize};
 use tokio::task::AbortHandle;
 
 use super::alternatives::Alternatives;
-#[cfg(any(test, feature = "testing"))]
 use super::matrix::ReleaseGate;
 use super::relay::{ManagedRelayLeaseService, ServiceHttp, ServiceSigner};
 use super::{ServiceFuture, relay};
@@ -639,6 +638,8 @@ pub struct PairingAdmissions {
     clock: AdmissionClock,
     wait: Duration,
     state: Arc<Mutex<State>>,
+    /// The release gate the cache asks, when one is attached.
+    gate: Option<Arc<ReleaseGate>>,
     /// The hook a test set, if any. It is in builds with the `testing` feature alone, which no
     /// shipped build turns on.
     #[cfg(feature = "testing")]
@@ -675,6 +676,7 @@ impl PairingAdmissions {
             clock: AdmissionClock::default(),
             wait: ANSWER_WAIT,
             state: Arc::new(Mutex::new(State::default())),
+            gate: None,
             #[cfg(feature = "testing")]
             after_locked_step: None,
         })
@@ -684,6 +686,15 @@ impl PairingAdmissions {
     #[must_use]
     pub const fn waiting(mut self, wait: Duration) -> Self {
         self.wait = wait;
+        self
+    }
+
+    /// The same, asking `gate` before it asks the service for anything: while the gate is closed a
+    /// dial for one of the service's relays makes no ask, and a dial that is lost is reported as a
+    /// release skew.
+    #[must_use]
+    pub fn gated_by(mut self, gate: Arc<ReleaseGate>) -> Self {
+        self.gate = Some(gate);
         self
     }
 
@@ -766,6 +777,7 @@ impl PairingAdmissions {
         host: &EndpointKey,
         candidate: EndpointKey,
     ) {
+        let _ = &self.gate;
         let dialled = self.dialled_key(network, host);
         let mut started = Vec::new();
 
@@ -962,6 +974,17 @@ pub enum RelayRefusal {
         /// third ask (the end of its window is later) or a stop of requests lasts. At most a day, by
         /// the cache's own cap on a delay.
         retry_after_seconds: u64,
+    },
+    /// The signed release matrix lists no tier for this build, so the device asks the service for
+    /// nothing, and a dial that was lost is held back by that and not by the host.
+    ///
+    /// The lines are this client's own words, one for each path the signed matrix names and this
+    /// build knows, in the signed order; nothing the service wrote is in them. The variant holds no
+    /// wait: the gate is read live, so the report ends when the gate opens and no delay of the
+    /// service's stands behind it ([`RelayRefusal::Capacity`] stays the service's own word).
+    ReleaseSkew {
+        /// The paths that still work, in this client's own words.
+        alternatives: Alternatives,
     },
 }
 

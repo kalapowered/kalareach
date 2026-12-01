@@ -17,8 +17,9 @@ use std::time::Duration;
 use kr_client::pairing::{FailureKind, PairingFailure};
 use kr_client::retry::UserAction;
 use kr_client::services::admission::RelayAdmissionIssueBody;
+use kr_client::services::matrix::{HeldMatrix, Pins, ReleaseGate};
 use kr_client::services::{
-    AdmissionAnswer, AdmissionClock, AdmissionRequest, Alternatives, LeaseRequest,
+    AdmissionAnswer, AdmissionClock, AdmissionRequest, Alternative, Alternatives, LeaseRequest,
     ManagedPairingAdmission, ManagedRelayLeaseService, PairingAdmissionService, PairingAdmissions,
     RelayDirection, RelayLeaseService, RelayRefusal, ServiceFuture, ServiceHeader, ServiceHttp,
     ServiceHttpAnswer, ServiceSigner,
@@ -27,10 +28,11 @@ use kr_client::{ClientError as Error, Result};
 use kr_crypto::keys::AuthorisationKeyPair;
 use kr_crypto::sign::{SigningTranscript, sign};
 use kr_protocol::error::{ErrorCode, ProtocolError};
+use kr_protocol::hello::PackageVersion;
 use kr_protocol::pairing::{NetworkConfig, NetworkHint};
 use kr_protocol::scalars::{AuthorisationKey, EndpointKey, Nullable, Signature64};
 use kr_protocol::service::{GatewayOrigin, ServiceRequestSigner};
-use kr_service_stand_in::{AdmissionBehaviour, Moment, ServiceWeb};
+use kr_service_stand_in::{AdmissionBehaviour, Moment, ServiceWeb, signed_release_matrix};
 
 /// An answer that the service is unable, naming `delay` and the paths that still work.
 fn unable(delay: Option<u64>) -> Result<AdmissionAnswer> {
@@ -2132,6 +2134,9 @@ fn handed_on(refusal: &Option<RelayRefusal>) -> Option<u64> {
                 retry_after_seconds,
             },
         ) => Some(*retry_after_seconds),
+        Some(RelayRefusal::ReleaseSkew { .. }) => {
+            panic!("a release skew holds no wait, and no gate stands in this case")
+        }
         None => None,
     }
 }
@@ -2331,6 +2336,7 @@ async fn kr_req_17_48_a_failed_request_keeps_the_answer_that_still_stands() {
                 assert_eq!(words_of(&kept), alternatives);
             }
             Some(RelayRefusal::Fault { .. }) => assert!(alternatives.is_empty()),
+            Some(RelayRefusal::ReleaseSkew { .. }) => panic!("no gate stands in this case"),
             None => panic!("a failed request replaced the answer that still stood"),
         }
     }
@@ -2978,4 +2984,320 @@ async fn kr_req_17_48_a_request_whose_task_ends_with_no_answer_leaves_the_answer
     }
     hosts.go_to(665);
     assert_eq!(hosts.told(HOST_A), out_of_reach(), "the stop has ended");
+}
+
+/* -------------------------------------------------------------------------- */
+/* The release gate on the cache                                               */
+/* -------------------------------------------------------------------------- */
+
+/// The words this client gives a person for the third path the signed matrix names, a discovery
+/// server of the host owner's own. A service never writes them.
+const DISCOVERY_WORDS: &str = "A discovery server that the host's owner runs.";
+
+/// The build the matrix is read for.
+fn this_build() -> PackageVersion {
+    PackageVersion::new(0, 79, 0)
+}
+
+/// The signed matrix a gate reads: a copy held for one origin, signed by a key the pins hold, as
+/// the service signs it. Each revision lists the build, or lists no tier for it.
+struct Matrix {
+    held: HeldMatrix,
+    key: AuthorisationKeyPair,
+    origin: GatewayOrigin,
+}
+
+impl Matrix {
+    fn new() -> Self {
+        Self {
+            held: HeldMatrix::none(),
+            key: AuthorisationKeyPair::generate().expect("a key pair"),
+            origin: GatewayOrigin::new("https://reach.kala.to").expect("an origin"),
+        }
+    }
+
+    /// The device reads `revision`, whose tiers list the clients up to `highest`.
+    fn read(&self, revision: &str, highest: &str) {
+        let tier = |id: &str, compatible: bool| {
+            serde_json::json!({
+                "id": id,
+                "compatible": compatible,
+                "note": "",
+                "client": { "minimum": "0.70.0", "maximum": highest },
+                "relay": { "minimum": "1.2.0", "maximum": "1.2.99" },
+                "discovery": { "minimum": "1.2.0", "maximum": "1.2.99" },
+            })
+        };
+        let matrix = serde_json::json!({
+            "schemaVersion": 1,
+            "revision": revision,
+            "issuedAt": "2026-10-27",
+            "installedClientWindowDays": 90,
+            "alternatives": ["direct", "self-hosted-relay", "self-hosted-discovery"],
+            "tiers": [tier("compatible", true), tier("current", false)],
+        });
+        let body = serde_json::to_vec(&signed_release_matrix(&matrix, &self.key)).expect("a reply");
+        self.held
+            .accept(
+                &Pins::of(vec![*self.key.public()]),
+                self.origin.as_str(),
+                this_build(),
+                1,
+                &body,
+            )
+            .expect("an accepted reply");
+    }
+
+    /// The device reads a revision that lists no tier for this build: the gate closes.
+    fn closes(&self, revision: &str) {
+        self.read(revision, "0.78.99");
+    }
+
+    /// The device reads a revision that lists this build: the gate opens.
+    fn opens(&self, revision: &str) {
+        self.read(revision, "0.79.99");
+    }
+
+    fn gate(&self) -> Arc<ReleaseGate> {
+        Arc::new(ReleaseGate::new(
+            self.held.clone(),
+            self.origin.clone(),
+            this_build(),
+            false,
+        ))
+    }
+}
+
+/// The cache over `service`, asking the gate of `matrix` before it asks anything.
+fn gated_admissions(
+    service: &Arc<Scripted>,
+    clock: &AdmissionClock,
+    matrix: &Matrix,
+) -> PairingAdmissions {
+    scripted_admissions(Arc::clone(service), clock).gated_by(matrix.gate())
+}
+
+/// The paths the signed matrix names, in this client's words and the signed order.
+fn signed_paths() -> Vec<String> {
+    vec![
+        Alternative::DirectConnection.words().to_owned(),
+        Alternative::OwnRelay.words().to_owned(),
+        DISCOVERY_WORDS.to_owned(),
+    ]
+}
+
+/// The paths a release skew names, as words, when the refusal is one.
+fn skew_paths(refusal: &Option<RelayRefusal>) -> Option<Vec<String>> {
+    match refusal {
+        Some(RelayRefusal::ReleaseSkew { alternatives }) => Some(words_of(alternatives)),
+        _ => None,
+    }
+}
+
+/// KR-REQ-17.46: while the release gate is closed a dial for the service's relay asks the service
+/// for nothing and keeps nothing, and a dial that is lost is told as a release skew with the paths
+/// the signed matrix names, in this client's words and the signed order.
+#[tokio::test]
+async fn a_closed_gate_makes_no_ask_and_a_lost_dial_is_told_as_a_release_skew_with_the_signed_paths()
+ {
+    let clock = AdmissionClock::standing();
+    let service = Scripted::new(vec![unable(None)]);
+    let matrix = Matrix::new();
+    matrix.closes("5");
+    let admissions = gated_admissions(&service, &clock, &matrix);
+    let (host, relays) = (key(0x11), network(&[MANAGED]));
+
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+
+    assert_eq!(service.asks(), 0, "a closed gate sends the service nothing");
+    assert_eq!(
+        skew_paths(&admissions.refusal(&relays, &host)),
+        Some(signed_paths()),
+        "a lost dial is told as a release skew"
+    );
+
+    // Nothing was kept: once the gate opens the entry holds no word, and the first dial asks.
+    matrix.opens("6");
+    assert_eq!(admissions.refusal(&relays, &host), None);
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(service.asks(), 1, "the closed gate counted no ask");
+}
+
+/// KR-REQ-17.46: a skew that is found or cleared is reported at once, however long the service's
+/// own delay stands: the cache reads the gate when it reports, and keeps no verdict. The service
+/// asks for an hour; the gate closes and opens inside it.
+#[tokio::test]
+async fn a_skew_found_or_cleared_is_reported_at_once_while_a_service_delay_stands() {
+    let clock = AdmissionClock::standing();
+    let service = Scripted::new(vec![unable(Some(3600))]);
+    let matrix = Matrix::new();
+    matrix.opens("4");
+    let admissions = gated_admissions(&service, &clock, &matrix);
+    let (host, relays) = (key(0x11), network(&[MANAGED]));
+
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(service.asks(), 1);
+    assert_eq!(
+        reported_as(admissions.refusal(&relays, &host)),
+        no_capacity(3600)
+    );
+
+    matrix.closes("5");
+    assert_eq!(
+        skew_paths(&admissions.refusal(&relays, &host)),
+        Some(signed_paths()),
+        "the closed gate is reported, not the service's delay"
+    );
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(
+        service.asks(),
+        1,
+        "a dial under the closed gate asks nothing"
+    );
+
+    matrix.opens("6");
+    assert_eq!(
+        reported_as(admissions.refusal(&relays, &host)),
+        no_capacity(3600),
+        "the service's own word is the report again"
+    );
+    clock.advance(Duration::from_secs(3599));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(service.asks(), 1, "no ask before the service's own time");
+    clock.advance(Duration::from_secs(1));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(service.asks(), 2, "one ask at the service's own time");
+}
+
+/// KR-REQ-17.46: a skew that is found or cleared is reported at once when the asks are used up. Three
+/// dials with no connection make the three requests the cache allows, each of which fails; the
+/// gate closes and opens after that, and a dial asks again only when the window of ten minutes
+/// after the last request has passed.
+#[tokio::test]
+async fn a_skew_found_or_cleared_is_reported_at_once_while_the_ask_window_is_used_up() {
+    let clock = AdmissionClock::standing();
+    let service = Scripted::new(vec![no_answer()]);
+    let matrix = Matrix::new();
+    matrix.opens("4");
+    let admissions = gated_admissions(&service, &clock, &matrix);
+    let (host, relays) = (key(0x11), network(&[MANAGED]));
+
+    for dial in 0..3 {
+        if dial > 0 {
+            clock.advance(Duration::from_secs(21));
+        }
+        admissions.before_dial(&relays, &host, key(0x22)).await;
+    }
+    assert_eq!(service.asks(), 3, "the three asks of the window are used");
+    assert_eq!(admissions.refusal(&relays, &host), None);
+
+    matrix.closes("5");
+    assert_eq!(
+        skew_paths(&admissions.refusal(&relays, &host)),
+        Some(signed_paths()),
+        "the closed gate is reported though the cache would ask no more"
+    );
+
+    matrix.opens("6");
+    assert_eq!(skew_paths(&admissions.refusal(&relays, &host)), None);
+    clock.advance(Duration::from_secs(10 * 60 - 1));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(service.asks(), 3, "no ask before the window has passed");
+    clock.advance(Duration::from_secs(1));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(service.asks(), 4, "one ask when the window has passed");
+}
+
+/// KR-REQ-17.46: a skew that is found or cleared is reported at once while a request is outstanding,
+/// and no second request is made while the first is alive, whether the gate is closed or open.
+#[tokio::test]
+async fn a_skew_found_or_cleared_is_reported_at_once_while_a_request_is_outstanding() {
+    let clock = AdmissionClock::standing();
+    let (service, release) = Scripted::gated_script(vec![unable(None)]);
+    let matrix = Matrix::new();
+    matrix.opens("4");
+    let admissions = gated_admissions(&service, &clock, &matrix);
+    let (host, relays) = (key(0x11), network(&[MANAGED]));
+
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    service.asked_to(1).await;
+
+    matrix.closes("5");
+    assert_eq!(
+        skew_paths(&admissions.refusal(&relays, &host)),
+        Some(signed_paths()),
+        "the closed gate is reported while the request is on its way"
+    );
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(service.asks(), 1, "a second dial asks nothing");
+
+    matrix.opens("6");
+    assert_eq!(skew_paths(&admissions.refusal(&relays, &host)), None);
+    clock.advance(Duration::from_secs(60));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(
+        service.asks(),
+        1,
+        "no second request is made while the first is alive"
+    );
+
+    release.notify_one();
+    service.answered_to(1).await;
+}
+
+/// KR-REQ-17.46: an admission or an answer that needs none stands for its own time, whatever the
+/// gate says: it is the service's word for that time, and no dial is held back by a skew until it
+/// ends.
+#[tokio::test]
+async fn a_standing_admission_is_the_services_own_word_and_is_not_reported_as_a_skew() {
+    let admitted = Ok(AdmissionAnswer::Admitted {
+        expires_in_seconds: 600,
+        byte_ceiling: 1,
+    });
+    for (answer, lasts) in [(admitted, 600), (Ok(AdmissionAnswer::NotNeeded), 60)] {
+        let clock = AdmissionClock::standing();
+        let service = Scripted::new(vec![answer]);
+        let matrix = Matrix::new();
+        matrix.opens("4");
+        let admissions = gated_admissions(&service, &clock, &matrix);
+        let (host, relays) = (key(0x11), network(&[MANAGED]));
+
+        admissions.before_dial(&relays, &host, key(0x22)).await;
+        assert_eq!(service.asks(), 1);
+        matrix.closes("5");
+
+        clock.advance(Duration::from_secs(lasts - 1));
+        assert_eq!(
+            admissions.refusal(&relays, &host),
+            None,
+            "the standing answer is not a skew ({lasts} s)"
+        );
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(
+            skew_paths(&admissions.refusal(&relays, &host)),
+            Some(signed_paths()),
+            "the closed gate is reported when the answer has ended ({lasts} s)"
+        );
+    }
+}
+
+/// KR-REQ-17.46: a relay that is not the managed service's is never gated: nothing is asked of the
+/// service, and nothing is reported for it.
+#[tokio::test]
+async fn a_relay_that_is_not_the_services_is_never_gated() {
+    let clock = AdmissionClock::standing();
+    let service = Scripted::new(vec![unable(None)]);
+    let matrix = Matrix::new();
+    matrix.closes("5");
+    let admissions = gated_admissions(&service, &clock, &matrix);
+    let (host, relays) = (key(0x11), network(&["https://relay.example.net"]));
+
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+
+    assert_eq!(service.asks(), 0);
+    assert_eq!(
+        admissions.refusal(&relays, &host),
+        None,
+        "a closed gate says nothing of another service's relay"
+    );
 }

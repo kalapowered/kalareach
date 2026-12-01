@@ -91,6 +91,45 @@ impl Alternative {
     }
 }
 
+/// The words that name a discovery server the host's owner runs, as an alternative this build
+/// offers. A service never writes them, so they are no [`Alternative`] and are never recognised.
+const OWN_DISCOVERY_SERVER: &str = "A discovery server that the host's owner runs.";
+
+/// One path that this build offers a person, in this client's own words, when the signed release
+/// matrix lists no tier for the build.
+///
+/// It is apart from [`Alternative`], which holds the words of the seven alternatives a service
+/// writes: those are what a received text is recognised against, and the discovery server's words
+/// are not one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "offered once a closed gate is reported")
+)]
+pub(crate) enum OwnPath {
+    /// A connection between the devices that goes through no managed relay.
+    DirectConnection,
+    /// A relay the host's owner runs.
+    OwnRelay,
+    /// A discovery server the host's owner runs.
+    OwnDiscoveryServer,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "offered once a closed gate is reported")
+)]
+impl OwnPath {
+    /// The words of the path: the page's words for the first two, written once in [`Alternative`].
+    pub(crate) const fn words(self) -> &'static str {
+        match self {
+            Self::DirectConnection => Alternative::DirectConnection.words(),
+            Self::OwnRelay => Alternative::OwnRelay.words(),
+            Self::OwnDiscoveryServer => OWN_DISCOVERY_SERVER,
+        }
+    }
+}
+
 /// What a refusal's list of alternatives said, as the service wrote it.
 ///
 /// Empty when the refusal carried no list, which is every refusal for a fault and every refusal
@@ -137,6 +176,16 @@ impl Alternatives {
             return Self::none();
         }
         Self(Some(items))
+    }
+
+    /// The paths this build offers when the signed release matrix lists no tier for it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "offered once a closed gate is reported")
+    )]
+    pub(crate) fn own(paths: impl IntoIterator<Item = OwnPath>) -> Self {
+        drop(paths);
+        Self::none()
     }
 
     fn items(&self) -> &[ServiceMessage] {

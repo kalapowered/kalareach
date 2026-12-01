@@ -59,6 +59,7 @@ use kr_protocol::service::GatewayOrigin;
 use serde::{Deserialize, Serialize};
 
 use super::ServiceHttp;
+use super::alternatives::OwnPath;
 use crate::error::ClientError;
 use crate::retry::UserAction;
 use crate::shown::Shown;
@@ -397,6 +398,16 @@ impl Alternative {
             Self::Direct => "connect the devices directly",
             Self::SelfHostedRelay => "run a relay of your own",
             Self::SelfHostedDiscovery => "run a discovery server of your own",
+        }
+    }
+
+    /// The path this build offers a person for it, in this client's own words.
+    #[expect(dead_code, reason = "offered once a closed gate is reported")]
+    pub(crate) const fn offered(self) -> OwnPath {
+        match self {
+            Self::Direct => OwnPath::DirectConnection,
+            Self::SelfHostedRelay => OwnPath::OwnRelay,
+            Self::SelfHostedDiscovery => OwnPath::OwnDiscoveryServer,
         }
     }
 
