@@ -1865,6 +1865,31 @@ pub mod configuration {
             .is_some())
     }
 
+    /// The first version of the document that may hold `network.platform_proxy`.
+    ///
+    /// A release whose manifest lists the configuration store below this version does not read
+    /// the member, so an update to it is refused while a document or an accepted copy holds it,
+    /// in any form.
+    pub const FIRST_VERSION_WITH_PLATFORM_PROXY: u64 = 6;
+
+    /// Whether the document `text` has a `platform_proxy` member in its `network`, in any form: a
+    /// value, `null` or an empty object.
+    ///
+    /// A release that lists the configuration store below [`FIRST_VERSION_WITH_PLATFORM_PROXY`]
+    /// refuses a document that names the member whole, whatever it holds, so the updater asks
+    /// whether the member is there and not what this build would make of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when `text` is not JSON: whether it names the member is not known.
+    pub fn holds_platform_proxy(text: &[u8]) -> Result<bool, serde_json::Error> {
+        let document: serde_json::Value = serde_json::from_slice(text)?;
+        Ok(document
+            .get("network")
+            .and_then(|network| network.get("platform_proxy"))
+            .is_some())
+    }
+
     /// The newest version above [`VERSION`] that this build reads without writing it.
     ///
     /// A document at that version is read strictly, as one at [`VERSION`]: a member this build

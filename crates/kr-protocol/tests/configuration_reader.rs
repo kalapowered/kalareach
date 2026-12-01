@@ -525,6 +525,58 @@ fn a_document_names_the_limits_in_every_form_a_release_before_them_refuses() {
     }
 }
 
+/// KR-REQ-10.02: a document names the platform proxy switch when `network` has a `platform_proxy`
+/// member in any form, a value, `null` or an empty object, because a release before it refuses all
+/// of them; a document that does not name the member, and one whose `network` is not a section, do
+/// not. Text that is not JSON is an error and never an answer of "no switch".
+#[test]
+fn a_document_names_the_platform_proxy_switch_in_every_form_a_release_before_it_refuses() {
+    for (text, named) in [
+        (
+            r#"{"version": 6, "network": {"platform_proxy": true}}"#.to_owned(),
+            true,
+        ),
+        (
+            r#"{"version": 6, "network": {"platform_proxy": false}}"#.to_owned(),
+            true,
+        ),
+        (
+            r#"{"version": 6, "network": {"platform_proxy": null}}"#.to_owned(),
+            true,
+        ),
+        (
+            r#"{"version": 5, "network": {"platform_proxy": {}}}"#.to_owned(),
+            true,
+        ),
+        (r#"{"network": {"platform_proxy": true}}"#.to_owned(), true),
+        (fixture("version-6.json"), false),
+        (fixture("version-5.json"), false),
+        (fixture("version-6-limits.json"), false),
+        (r#"{"version": 6}"#.to_owned(), false),
+        (r#"{"network": {}}"#.to_owned(), false),
+        (r#"{"network": null}"#.to_owned(), false),
+        (
+            r#"{"network": [{"platform_proxy": true}]}"#.to_owned(),
+            false,
+        ),
+        (r#"{"platform_proxy": true}"#.to_owned(), false),
+        (r#"{"voice": {"platform_proxy": true}}"#.to_owned(), false),
+        (r#"[]"#.to_owned(), false),
+    ] {
+        assert_eq!(
+            configuration::holds_platform_proxy(text.as_bytes()).expect("a JSON document"),
+            named,
+            "{text}"
+        );
+    }
+    for text in ["", "{", "not json", "{\"network\": {\"platform_proxy\": }}"] {
+        assert!(
+            configuration::holds_platform_proxy(text.as_bytes()).is_err(),
+            "{text:?} is not a document that can be asked"
+        );
+    }
+}
+
 /// KR-REQ-10.02: the platform proxy switch is written only when the owner set it. A document that
 /// never set it and one the owner wrote with `null` are written with no member, so the release
 /// before reads the document of a host that never chose; `false` and `true` are written, and that
