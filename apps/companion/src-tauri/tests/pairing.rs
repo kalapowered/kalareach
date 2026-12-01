@@ -4065,16 +4065,35 @@ async fn asks(host: &ScriptedHost, method: Method, count: usize) -> Vec<Seen> {
     }
 }
 
-/// Whether the file says `wanted` of the pairing that `record` holds, once it does or once
-/// `AWAITED` has passed.
-async fn says(device: &Device, record: &PairedHost, wanted: Acquisition) -> bool {
+/// When the case saw the file say `wanted` of the pairing that `record` holds: at once if it does,
+/// else once it does, or none once `AWAITED` has passed.
+async fn said_at(device: &Device, record: &PairedHost, wanted: Acquisition) -> Option<Instant> {
     let limit = Instant::now() + AWAITED;
     loop {
         if state_of(device, record) == wanted {
-            return true;
+            return Some(Instant::now());
         }
         if Instant::now() >= limit {
-            return false;
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Whether the file says `wanted` of the pairing that `record` holds, once it does or once
+/// `AWAITED` has passed.
+async fn says(device: &Device, record: &PairedHost, wanted: Acquisition) -> bool {
+    said_at(device, record, wanted).await.is_some()
+}
+
+/// Whether the pairing screen shows the host named `name` in contact, once it does or once
+/// `AWAITED` has passed.
+async fn in_contact_within(device: &Device, name: &str) -> bool {
+    let limit = Instant::now() + AWAITED;
+    loop {
+        let shown = support::in_contact_with(device, name) == Some(true);
+        if shown || Instant::now() >= limit {
+            return shown;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -4345,12 +4364,17 @@ async fn w5_an_owed_host_whose_answer_is_not_proven_is_asked_at_growing_gaps() {
 
 /// KR-REQ-20.12: a pairing that holds a checkpoint is looked at again after `recheck_every`, and
 /// asks the host again only if the file no longer holds it; a pairing that holds one makes no
-/// request meanwhile. A file that is removed is written again within `recheck_every` and a visit.
+/// request meanwhile. A file that is removed is asked for again within `recheck_every` and a visit,
+/// and is written again by the settle that follows, within the same time and the settle's own file
+/// steps.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w8_a_removed_file_is_asked_for_again_within_a_recheck() {
     let watched = Watched::start(Step::Checkpoint(a_checkpoint(1, 1))).await;
     let (host, device) = (&watched.host, &watched.device);
-    support::owned_host_shown(device, true).await;
+    assert!(
+        in_contact_within(device, "a scripted host").await,
+        "the pairing screen shows the host in contact"
+    );
     let first = asks(host, Method::BackupCheckpoint, 1).await;
     assert!(
         !first.is_empty(),
@@ -4362,6 +4386,10 @@ async fn w8_a_removed_file_is_asked_for_again_within_a_recheck() {
     );
     // Removed at once, so that the next ask is the first look's after `recheck_every`.
     std::fs::remove_file(watched.file()).expect("the file is removed");
+    let removed = Instant::now();
+    // The file is written again by the settle of the ask that finds it missing: that ask comes
+    // within `recheck_every` and a visit, and the settle's own file steps take the second slack.
+    let restored_by = WATCH_RATES.recheck_every + WATCH_RATES.visit_every + 2 * SLACK;
     let second = asks(host, Method::BackupCheckpoint, 2).await;
     assert!(
         second.len() >= 2,
@@ -4378,9 +4406,11 @@ async fn w8_a_removed_file_is_asked_for_again_within_a_recheck() {
         gap <= longest,
         "the host was asked again {gap:?} after the ask that was settled, later than {longest:?}"
     );
+    let back = said_at(device, &host.record, Acquisition::Told).await;
+    let restored = back.map(|back| back.duration_since(removed));
     assert!(
-        says(device, &host.record, Acquisition::Told).await,
-        "the file is back"
+        restored.is_some_and(|restored| restored <= restored_by),
+        "the file was back {restored:?} after its removal, later than {restored_by:?}"
     );
     // A pairing that holds a checkpoint makes no request across three rechecks.
     tokio::time::sleep(WATCH_RATES.recheck_every * 3).await;
@@ -4401,9 +4431,11 @@ async fn w8_a_removed_file_is_asked_for_again_within_a_recheck() {
         waited <= longest,
         "the host was asked {waited:?} after the removal, later than {longest:?}"
     );
+    let back = said_at(device, &host.record, Acquisition::Told).await;
+    let restored = back.map(|back| back.duration_since(removed));
     assert!(
-        says(device, &host.record, Acquisition::Told).await,
-        "the file is back again"
+        restored.is_some_and(|restored| restored <= restored_by),
+        "the file was back {restored:?} after its second removal, later than {restored_by:?}"
     );
     watched.host.stop().await;
 }
