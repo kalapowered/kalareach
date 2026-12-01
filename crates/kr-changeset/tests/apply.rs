@@ -1349,6 +1349,8 @@ fn a_crash_after_one_file_never_yields_an_atomic_success_receipt() {
     assert_eq!(settled.changed_paths.len(), 1);
     assert_eq!(settled.unresolved_paths.len(), 1);
     assert_ne!(settled.changed_paths[0], settled.unresolved_paths[0]);
+    assert_eq!(settled.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(settled.unresolved_paths, vec!["src/lib.rs".to_owned()]);
     // A path whose outcome this host did not establish says exactly that.
     let unresolved = settled
         .progress
