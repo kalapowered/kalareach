@@ -120,10 +120,11 @@ fn no_planted_helper_runs_during_a_status_or_a_review_refresh() {
 /// status 128, and a patch is printed only by a diff told to skip them all. So three of the four
 /// diffs here are refusals, and the assertions on Git's words are what show that each reached the
 /// point where an armed program would have started, and did not stop for some other reason: the
-/// first line says Git could not run the empty command, and the second names the stage that died
-/// (the external program's, for a diff that was not told to skip it; the text conversion's, for a
-/// diff that was). A driver names an external program of its own for the paths it covers, and the
-/// profile blanks that with the driver's text conversion, so a plain diff is run over two files: one
+/// first line says Git could not run a command, and the second names the stage that died (the
+/// external program's, for a diff that was not told to skip it; the text conversion's, for a diff
+/// that was). A driver names an external program of its own for the paths it covers, and the
+/// profile blanks that together with the driver's text conversion, so a plain diff is run over two
+/// files: one
 /// that the repository's attribute file takes the driver away from, where `diff.external` is the
 /// program Git looks for, and one that the driver covers, where its own program is. The fourth diff
 /// gives the real patch of both changed files, which shows that the repository is one the profile
@@ -247,7 +248,7 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
             assert!(
                 said,
                 "`git {asked}` {} reached the point where the program would have started, and \
-                 found only the empty command the profile blanked it with: {}",
+                 Git could not run a command it was given: {}",
                 ran.how, ran.stderr
             );
             assert!(
@@ -338,9 +339,10 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
 /// condition under which a planted pager would start, and requires that Git wrote to that terminal.
 ///
 /// A pager that `pager.<command>` names takes the place of `core.pager` for that command, so the
-/// pagers are planted in two phases. In the first, `pager.diff` and `pager.status` are true, which
-/// turns paging on for the command and leaves the program to `core.pager`: that is how the
-/// `core.pager` the repository plants is reached by the two commands. In the second, the two keys
+/// pagers are planted in two phases. In the first, `pager.diff` and `pager.status` are true and the
+/// program is left to `core.pager`. A status pages only when its own `pager.status` is set, so the
+/// setting is what reaches `core.pager` for a status; a diff pages through `core.pager` with no
+/// `pager.diff` at all, so `pager.diff=true` keeps the default of a diff. In the second, the two keys
 /// name the marker program themselves. In each phase installed Git runs the same subcommands on a
 /// terminal with the same settings and must leave the sentinel of the pager the phase armed; in the
 /// second phase it is also given `GIT_PAGER` on its own command, which takes the place of
@@ -411,7 +413,7 @@ fn no_planted_pager_runs_when_the_profile_gives_git_a_terminal() {
         planted.escaped()
     };
 
-    // The first phase: `pager.diff` and `pager.status` turn paging on and leave the program to
+    // The first phase: `pager.diff` and `pager.status` are true and leave the program to
     // `core.pager`.
     let first = "in the first phase, with `pager.diff` and `pager.status` true and the planted \
                  `core.pager`";
