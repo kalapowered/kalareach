@@ -104,8 +104,8 @@ fn the_plan_runs_the_two_map_digest_cases_in_one_linux_step_of_the_typescript_gr
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
 /// step that runs the two cases gives each of them a file of its own, one name directly below the
-/// run's scratch folder, which lies outside the repository: the two files are not one, and neither
-/// lies in a folder that nothing has made.
+/// run's scratch folder, which lies outside the repository: the two files are not one, neither is
+/// `.` or `..`, and neither lies in a folder that nothing has made.
 #[test]
 fn the_step_gives_each_map_digest_case_a_file_below_the_scratch_folder() {
     let plan = core_plan();
@@ -115,7 +115,7 @@ fn the_step_gives_each_map_digest_case_a_file_below_the_scratch_folder() {
         let value = step.env.get(variable);
         let name = value.and_then(|value| value.strip_prefix("{scratch}/"));
         assert!(
-            name.is_some_and(|name| !name.is_empty() && !name.contains('/')),
+            name.is_some_and(|name| !matches!(name, "" | "." | "..") && !name.contains('/')),
             "{variable}: {value:?}"
         );
         files.push(value);
