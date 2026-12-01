@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::client_state;
-use common::credential::LaunchCredential;
+use common::credential::{LaunchCredential, shown, shown_bytes};
 use common::{LIVENESS, Placed};
 use kr_protocol::broker::IntegrationMode;
 use kr_protocol::ids::{ApplicationInstanceId, EnvironmentId, SessionId};
@@ -2410,6 +2410,9 @@ fn kr_req_11_23_a_launch_is_bound_to_the_program_it_created_and_the_credential_i
         .trim()
         .to_owned();
     assert_eq!(credential.len(), 64, "the credential is 32 bytes in hex");
+    // The credential in its six forms, read before any control prints what it read: a failed
+    // control prints a text only through `shown` or `shown_bytes`.
+    let forms = LaunchCredential::read(&directory.join("credential"));
     // What the batch file wrote is in the console's code page, which need not be UTF-8, so it is
     // read as bytes. The credential is ASCII, which a code page keeps.
     let environment = std::fs::read(shell.reports.join("bound.set")).expect("the set");
@@ -2424,12 +2427,12 @@ fn kr_req_11_23_a_launch_is_bound_to_the_program_it_created_and_the_credential_i
     assert!(
         holds(&environment, "KR_REGISTRATION="),
         "the program's environment was written: {:?}",
-        String::from_utf8_lossy(&environment)
+        shown_bytes(&forms, &environment)
     );
     assert!(
         holds(&environment, "NOTE=caf"),
         "the variable with a value that is not ASCII reached the program's environment: {:?}",
-        String::from_utf8_lossy(&environment)
+        shown_bytes(&forms, &environment)
     );
     // What the launch published: the registration as the program finds it, and the launch record
     // the backend keeps in its directory. Each is shown to be read by what it names: the
@@ -2439,12 +2442,12 @@ fn kr_req_11_23_a_launch_is_bound_to_the_program_it_created_and_the_credential_i
     assert!(
         holds(&registration, "pid="),
         "the registration was read: {:?}",
-        String::from_utf8_lossy(&registration)
+        shown_bytes(&forms, &registration)
     );
     assert!(
         holds(&record, "\"endpoint\""),
         "the launch record was read: {:?}",
-        String::from_utf8_lossy(&record)
+        shown_bytes(&forms, &record)
     );
     // The answer the shell is given, and the name of every entry in the launch's folder.
     let answered = serde_json::to_vec(&answer).expect("the answer is JSON");
@@ -2460,7 +2463,6 @@ fn kr_req_11_23_a_launch_is_bound_to_the_program_it_created_and_the_credential_i
         .collect::<Vec<_>>()
         .join("\n")
         .into_bytes();
-    let forms = LaunchCredential::read(&directory.join("credential"));
     for (form, planted) in forms.planted() {
         assert_eq!(
             forms.found_in(&planted),
@@ -2571,8 +2573,8 @@ fn kr_req_12_14_the_credential_is_in_no_record_a_client_is_told_of_a_windows_lau
     );
     assert!(
         !began[0].instance.ended_at.is_present(),
-        "the first announcement is of the instance running: {:?}",
-        began[0]
+        "the first announcement is of the instance running: {}",
+        shown(&forms, &format!("{:?}", began[0]))
     );
     let mut pulled = client_state::pulled_from_the_broker(&shell.broker, instance, false);
     let listed = view.runtime.session().agent_instances();
