@@ -876,13 +876,15 @@ fn a_relative_root_finds_the_compiler_the_plan_names() {
 }
 
 /// The script of the tracked step that stands in for a Vitest run of `web/forms.test.ts`: it writes
-/// the report a run of that file would, to the file it is given.
+/// the report a run of that file would, to the file it is given. The file carries the status that a
+/// reporter writes for a file whose tests passed: the reader refuses a file without one.
 const REPORT_SCRIPT: &str = "const fs = require('fs');
 const path = require('path');
 const output = process.argv[2];
 fs.mkdirSync(path.dirname(output), { recursive: true });
 fs.writeFileSync(output, JSON.stringify({ testResults: [{
   name: path.join(process.cwd(), 'web', 'forms.test.ts'),
+  status: 'passed',
   assertionResults: [{
     ancestorTitles: ['the web package'], title: 'keeps its title', status: 'passed',
     location: { line: 5, column: 3 },

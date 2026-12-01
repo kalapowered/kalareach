@@ -418,13 +418,17 @@ fn an_empty_report_and_a_report_without_locations_or_titles_are_refused() {
         vitest::parse(&empty, Path::new("/r")).expect_err("refused"),
         js::HOLDS_NO_TEST
     );
-    let no_location = json!({ "testResults": [{ "name": "/r/a.test.ts", "assertionResults": [
-        { "ancestorTitles": [], "title": "t", "status": "passed" }
-    ] }] });
+    let no_location = json!({ "testResults": [{
+        "name": "/r/a.test.ts", "status": "passed", "assertionResults": [
+            { "ancestorTitles": [], "title": "t", "status": "passed" }
+        ]
+    }] });
     assert!(vitest::parse(&no_location, Path::new("/r")).is_err());
-    let no_title = json!({ "testResults": [{ "name": "/r/a.test.ts", "assertionResults": [
-        { "status": "passed", "location": { "line": 1, "column": 1 } }
-    ] }] });
+    let no_title = json!({ "testResults": [{
+        "name": "/r/a.test.ts", "status": "passed", "assertionResults": [
+            { "status": "passed", "location": { "line": 1, "column": 1 } }
+        ]
+    }] });
     assert!(vitest::parse(&no_title, Path::new("/r")).is_err());
 }
 
