@@ -9,10 +9,10 @@
 //! are recorded by the script in a file of the case's own; a look by number may give a false red
 //! and never leads to an action.
 //!
-//! The three cases about the trial of the host, at the end of the file, run no script of their own:
-//! the trial starts `/bin/sh -c :` and waits for it, the control calls the trial directly, and the
-//! driver starts this test program and waits for it with no bound of its own, since that program
-//! runs one case, which ends by itself at once.
+//! The three cases about the trial of the host, at the end of the file, run no fixture script under
+//! `kr_conformance::tree`: the trial starts `/bin/sh -c :` and waits for it, the control calls the
+//! trial directly, and the driver starts this test program and waits for it with no bound of its
+//! own, since that program runs one case, which ends by itself at once.
 #![cfg(unix)]
 
 use std::path::Path;
@@ -436,8 +436,8 @@ fn the_trial_of_the_host_passes_under_a_parent_that_does_not_ignore_sigchld() {
 
 /// The case that asks for the wait's error, run the way it asks: this test program is started
 /// through `bash` with the script `trap '' CHLD; exec ...`. A `bash` that traps the signal with no
-/// command leaves it ignored for the program it starts (dash and zsh do not), and the program runs
-/// that one case by its name. The script's `2>&1` puts both of the program's streams in one, so a
+/// command leaves it ignored for the program it starts (dash does not), and the program runs that
+/// one case by its name. The script's `2>&1` puts both of the program's streams in one, so a
 /// failure shows what the program said. The driver waits for the program with no bound of its own.
 #[test]
 #[cfg(target_os = "linux")]
