@@ -1436,7 +1436,7 @@ fn kr_req_24_24_a_binding_is_due_its_state_when_quiet_and_never_under_privacy_or
         "a state is not taken in the middle of a replay"
     );
     lane.abandon_replay(binding, NotRestored::Interrupted);
-    lane.set_ready(binding, lane.connection(), registration(1));
+    lane.set_ready(binding, lane.connection(), registration(3));
     lane.offered(binding, start);
     lane.expose(binding, true);
     assert!(
