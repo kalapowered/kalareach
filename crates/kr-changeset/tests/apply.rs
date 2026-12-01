@@ -3978,7 +3978,28 @@ fn a_path_removed_before_the_checks_is_a_conflict_that_stops_the_apply() {
             before_checks: Some(support::for_path("src/lib.rs", removes(root, "src/lib.rs"))),
             ..support::quiet_fault()
         });
-    assert_stopped_at_the_second_path_with_a_conflict(&destination, &result);
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::ConflictAfterPartialWrites)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(result.conflicts.len(), 1);
+    assert_eq!(result.conflicts[0].path, "src/lib.rs");
+    assert_eq!(
+        states_of(&result),
+        [
+            PathProgressState::Written,
+            PathProgressState::Conflicted,
+            PathProgressState::Skipped
+        ],
+        "{result:?}"
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        b"the first change\n"
+    );
+    support::assert_absent(&destination.join("src/main.rs"));
     support::assert_absent(&destination.join("src/lib.rs"));
 }
 
@@ -3999,7 +4020,28 @@ fn a_path_whose_content_and_mode_changed_before_the_checks_is_a_conflict_that_st
             )),
             ..support::quiet_fault()
         });
-    assert_stopped_at_the_second_path_with_a_conflict(&destination, &result);
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::ConflictAfterPartialWrites)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(result.conflicts.len(), 1);
+    assert_eq!(result.conflicts[0].path, "src/lib.rs");
+    assert_eq!(
+        states_of(&result),
+        [
+            PathProgressState::Written,
+            PathProgressState::Conflicted,
+            PathProgressState::Skipped
+        ],
+        "{result:?}"
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        b"the first change\n"
+    );
+    support::assert_absent(&destination.join("src/main.rs"));
     assert_eq!(
         support::read_bytes(&destination, "src/lib.rs"),
         b"somebody else wrote this\n",
@@ -4217,7 +4259,28 @@ fn a_staged_file_replaced_together_with_a_content_change_is_a_conflict_that_stop
             )),
             ..support::quiet_fault()
         });
-    assert_stopped_at_the_second_path_with_a_conflict(&destination, &result);
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::ConflictAfterPartialWrites)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(result.conflicts.len(), 1);
+    assert_eq!(result.conflicts[0].path, "src/lib.rs");
+    assert_eq!(
+        states_of(&result),
+        [
+            PathProgressState::Written,
+            PathProgressState::Conflicted,
+            PathProgressState::Skipped
+        ],
+        "{result:?}"
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        b"the first change\n"
+    );
+    support::assert_absent(&destination.join("src/main.rs"));
     assert_eq!(
         support::read_bytes(&destination, "src/lib.rs"),
         b"somebody else wrote this\n",
