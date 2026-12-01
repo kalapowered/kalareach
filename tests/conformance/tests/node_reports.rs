@@ -672,3 +672,320 @@ fn a_report_of_a_version_line_only_holds_no_test() {
         parsed("{\"type\":\"node:version\",\"version\":\"22.23.2\"}\n").expect_err("no test");
     assert_eq!(refusal, js::HOLDS_NO_TEST);
 }
+
+/// The file that the planted events name.
+const PLANTED: &str = "/r/pkg/a.mjs";
+
+/// One planted event of a test in `PLANTED`, at the nesting, line and column `at`: `kind` is
+/// `test:start`, `test:pass` or `test:fail`, `suite` says whether what ended is a suite, and a failed
+/// event holds the failure word `failure`.
+fn planted_event(kind: &str, name: &str, at: (u64, u64, u64), suite: bool, failure: &str) -> Value {
+    let mut data = json!({
+        "name": name, "nesting": at.0, "line": at.1, "column": at.2, "file": PLANTED
+    });
+    if kind != "test:start" {
+        data["details"] = json!({ "type": if suite { "suite" } else { "test" } });
+    }
+    if kind == "test:fail" {
+        data["details"]["error"] = json!({ "failureType": failure, "message": "it failed" });
+    }
+    json!({ "type": kind, "data": data })
+}
+
+fn start(name: &str, nesting: u64, line: u64) -> Value {
+    planted_event("test:start", name, (nesting, line, 1), false, "")
+}
+
+/// The end of a test that passed.
+fn pass(name: &str, nesting: u64, line: u64) -> Value {
+    planted_event("test:pass", name, (nesting, line, 1), false, "")
+}
+
+/// The end of a suite that passed.
+fn pass_suite(name: &str, nesting: u64, line: u64) -> Value {
+    planted_event("test:pass", name, (nesting, line, 1), true, "")
+}
+
+/// The end of a test that failed with the word `failure`.
+fn fail(name: &str, nesting: u64, line: u64, failure: &str) -> Value {
+    planted_event("test:fail", name, (nesting, line, 1), false, failure)
+}
+
+/// The end of a suite that failed with the word `failure`.
+fn fail_suite(name: &str, nesting: u64, line: u64, failure: &str) -> Value {
+    planted_event("test:fail", name, (nesting, line, 1), true, failure)
+}
+
+/// The report that holds the events `events` after the version line, as the reader reads it.
+fn planted(events: &[Value]) -> Result<Report, String> {
+    let text: String = events.iter().map(|event| format!("{event}\n")).fold(
+        "{\"type\":\"node:version\",\"version\":\"22.23.2\"}\n".to_owned(),
+        |all, line| all + &line,
+    );
+    parsed(&text)
+}
+
+/// KR-REQ-29.01: an end that no start precedes is refused, whether a test ends twice, an end stands
+/// with nothing started, or it stands one level below the tests that have started: a report of such
+/// events would hold a case that no test of the run made.
+#[test]
+fn an_end_that_no_start_precedes_is_refused() {
+    let twice = planted(&[start("a", 0, 3), pass("a", 0, 3), pass("a", 0, 3)])
+        .expect_err("a second end of one start");
+    assert!(
+        twice.contains("line 4") && twice.contains("no test has started there"),
+        "{twice}"
+    );
+    let alone = planted(&[pass("a", 0, 3)]).expect_err("an end with no start");
+    assert!(
+        alone.contains("line 2") && alone.contains("no test has started there"),
+        "{alone}"
+    );
+    let below = planted(&[start("a", 0, 3), pass("b", 1, 4), pass("a", 0, 3)])
+        .expect_err("an end below the tests that have started");
+    assert!(
+        below.contains("line 3") && below.contains("no test has started there"),
+        "{below}"
+    );
+}
+
+/// KR-REQ-29.01: an end at a depth where a test inside it is still open is refused, for a suite that
+/// ends before its test does and for a test that ends at its parent's depth.
+#[test]
+fn an_end_at_a_depth_where_a_deeper_test_is_still_open_is_refused() {
+    let early = planted(&[
+        start("outer", 0, 3),
+        start("inner", 1, 4),
+        pass_suite("outer", 0, 3),
+        pass("inner", 1, 4),
+    ])
+    .expect_err("a suite that ends before its test");
+    assert!(
+        early.contains("line 4") && early.contains("is still open at depth 1"),
+        "{early}"
+    );
+    let shallow = planted(&[
+        start("outer", 0, 3),
+        start("inner", 1, 4),
+        pass("inner", 0, 4),
+    ])
+    .expect_err("an end at a depth that is not the test's");
+    assert!(
+        shallow.contains("line 4") && shallow.contains("is still open at depth 1"),
+        "{shallow}"
+    );
+}
+
+/// KR-REQ-29.01: an end of a test other than the one that started at that depth is refused, whether
+/// its name or its line differs.
+#[test]
+fn an_end_of_a_test_other_than_the_one_started_at_that_depth_is_refused() {
+    let other_name = planted(&[start("a", 0, 3), pass("b", 0, 3)]).expect_err("another name");
+    assert!(
+        other_name.contains("line 3") && other_name.contains("is not it"),
+        "{other_name}"
+    );
+    let other_line = planted(&[start("a", 0, 3), pass("a", 0, 4)]).expect_err("another line");
+    assert!(
+        other_line.contains("line 3") && other_line.contains("is not it"),
+        "{other_line}"
+    );
+}
+
+/// KR-REQ-29.01: a start at a depth where a test has started and not ended is refused, whether the
+/// open test is a top-level one or one inside a suite: a start must not drop the tests that are
+/// open.
+#[test]
+fn a_start_at_a_depth_where_a_test_is_open_is_refused() {
+    let top = planted(&[start("a", 0, 3), start("b", 0, 5), pass("b", 0, 5)])
+        .expect_err("a start over an open test");
+    assert!(
+        top.contains("line 3") && top.contains("has started at that depth and not ended"),
+        "{top}"
+    );
+    let inner = planted(&[
+        start("outer", 0, 3),
+        start("x", 1, 4),
+        start("y", 1, 6),
+        pass("y", 1, 6),
+        pass_suite("outer", 0, 3),
+    ])
+    .expect_err("a start over an open sibling");
+    assert!(
+        inner.contains("line 4") && inner.contains("has started at that depth and not ended"),
+        "{inner}"
+    );
+}
+
+/// KR-REQ-29.01: a report that ends with a test that has started and not ended is refused, naming
+/// the tests: a run that stopped early, as a clean exit from inside a suite does, would give a green
+/// step with tests that never ran.
+#[test]
+fn a_report_that_ends_with_tests_that_have_not_ended_is_refused() {
+    let inside = planted(&[
+        start("outer", 0, 3),
+        start("inner", 1, 4),
+        pass("inner", 1, 4),
+    ])
+    .expect_err("a suite that never ended");
+    assert!(
+        inside.contains("started and not ended") && inside.contains("outer"),
+        "{inside}"
+    );
+    let alone = planted(&[start("a", 0, 3)]).expect_err("a test that never ended");
+    assert!(alone.contains("started and not ended"), "{alone}");
+    let nested = planted(&[start("outer", 0, 3), start("inner", 1, 4)]).expect_err("two open");
+    assert!(nested.contains("outer > inner"), "{nested}");
+}
+
+/// KR-REQ-29.01: a test that Node cancelled because its parent ended first reads failed when the
+/// test that ended did not fail in a set-up hook: here a test timed out with a test open inside it,
+/// and then the tear-down hook of the suite failed, which cancelled nothing.
+#[test]
+fn a_test_that_a_timeout_cancelled_reads_failed_when_the_suites_teardown_fails_after_it() {
+    let report = planted(&[
+        start("suite", 0, 3),
+        start("slow test", 1, 4),
+        start("child", 2, 5),
+        fail("child", 2, 5, "cancelledByParent"),
+        fail("slow test", 1, 4, "testTimeoutFailure"),
+        fail_suite("suite", 0, 3, "hookFailed"),
+    ])
+    .expect("the report is read");
+    let child = one(&report, PLANTED, &["suite", "slow test", "child"]);
+    assert_eq!(child.outcome, Outcome::Failed);
+    assert!(text_of(child).contains("parent"), "{child:?}");
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+}
+
+/// KR-REQ-29.01: the tests inside a test that a failed set-up hook cancelled are cancelled by the
+/// same set-up: they read not run as their parent does, and a test that ends cancelled leaves them to
+/// the suite's failure.
+#[test]
+fn the_tests_inside_a_test_that_a_failed_set_up_cancelled_read_not_run_too() {
+    let report = planted(&[
+        start("suite", 0, 3),
+        start("test", 1, 4),
+        start("sub", 2, 5),
+        fail("sub", 2, 5, "cancelledByParent"),
+        fail("test", 1, 4, "cancelledByParent"),
+        fail_suite("suite", 0, 3, "hookFailed"),
+    ])
+    .expect("the report is read");
+    for titles in [&["suite", "test"][..], &["suite", "test", "sub"]] {
+        let case = one(&report, PLANTED, titles);
+        assert_eq!(case.outcome, Outcome::NotRun, "{titles:?}");
+        assert!(text_of(case).contains("set-up"), "{titles:?}: {case:?}");
+    }
+}
+
+/// KR-REQ-29.01: a test cancelled under a suite that ended for another reason than a failed hook
+/// stays failed when a suite above it fails in a hook later: no set-up of that suite cancelled it.
+#[test]
+fn a_cancelled_test_under_a_suite_that_ended_for_another_reason_reads_failed() {
+    let report = planted(&[
+        start("outer", 0, 3),
+        start("inner", 1, 4),
+        start("test", 2, 5),
+        fail("test", 2, 5, "cancelledByParent"),
+        fail_suite("inner", 1, 4, "subtestsFailed"),
+        fail_suite("outer", 0, 3, "hookFailed"),
+    ])
+    .expect("the report is read");
+    let case = one(&report, PLANTED, &["outer", "inner", "test"]);
+    assert_eq!(case.outcome, Outcome::Failed);
+    assert!(text_of(case).contains("parent"), "{case:?}");
+}
+
+/// KR-REQ-29.01: only the file that Node reports as a test is dropped: a test of another name at the
+/// file's first line, one named by the file's path inside a suite, and one named by it at another
+/// line or column each read as a case.
+#[test]
+fn a_test_that_only_looks_like_the_files_own_test_is_a_case() {
+    let own = |nesting: u64, line: u64, column: u64| {
+        vec![
+            planted_event(
+                "test:start",
+                "pkg/a.mjs",
+                (nesting, line, column),
+                false,
+                "",
+            ),
+            planted_event("test:pass", "pkg/a.mjs", (nesting, line, column), false, ""),
+        ]
+    };
+    let mut events = own(0, 1, 1);
+    events.extend([start("real", 0, 5), pass("real", 0, 5)]);
+    let dropped = planted(&events).expect("the report is read");
+    assert_eq!(dropped.cases.len(), 1, "{:?}", dropped.cases);
+    assert_eq!(dropped.cases[0].titles, ["real"]);
+
+    let other_name = planted(&[start("other", 0, 1), pass("other", 0, 1)]).expect("read");
+    assert_eq!(other_name.cases.len(), 1, "{:?}", other_name.cases);
+    assert_eq!(other_name.cases[0].titles, ["other"]);
+
+    let mut inside = vec![start("suite", 0, 1)];
+    inside.extend(own(1, 1, 1));
+    inside.push(pass_suite("suite", 0, 1));
+    let nested = planted(&inside).expect("read");
+    assert_eq!(nested.cases.len(), 1, "{:?}", nested.cases);
+    assert_eq!(nested.cases[0].titles, ["suite", "pkg/a.mjs"]);
+
+    let later_line = planted(&own(0, 2, 1)).expect("read");
+    assert_eq!(later_line.cases.len(), 1, "{:?}", later_line.cases);
+    let later_column = planted(&own(0, 1, 2)).expect("read");
+    assert_eq!(later_column.cases.len(), 1, "{:?}", later_column.cases);
+}
+
+/// KR-REQ-29.01: an event with no column, no file or no failure word, and a directive that is
+/// `false`, are each refused with the field's name, since a default for any of them could stand for
+/// a test that passed.
+#[test]
+fn an_event_that_lacks_a_column_a_file_or_a_failure_word_is_refused() {
+    let without = |field: &str| {
+        let mut event = start("t", 0, 3);
+        event["data"].as_object_mut().expect("data").remove(field);
+        event
+    };
+    let lacking_column = planted(&[without("column")]).expect_err("no column");
+    assert!(lacking_column.contains("`column`"), "{lacking_column}");
+    let lacking_file = planted(&[without("file")]).expect_err("no file");
+    assert!(lacking_file.contains("`file`"), "{lacking_file}");
+    let mut no_word = fail("t", 0, 3, "testCodeFailure");
+    no_word["data"]["details"]["error"]
+        .as_object_mut()
+        .expect("error")
+        .remove("failureType");
+    let lacking_word = planted(&[start("t", 0, 3), no_word]).expect_err("no failure word");
+    assert!(
+        lacking_word.contains("`details.error.failureType`"),
+        "{lacking_word}"
+    );
+    let mut false_skip = pass("t", 0, 3);
+    false_skip["data"]["skip"] = false.into();
+    let refusal = planted(&[start("t", 0, 3), false_skip]).expect_err("a skip that is false");
+    assert!(refusal.contains("`skip`"), "{refusal}");
+}
+
+/// KR-REQ-29.01: a suite that failed for a reason of its own, which is neither a failed hook nor a
+/// failed test inside it, is an error of the report.
+#[test]
+fn a_suite_that_failed_for_a_reason_of_its_own_is_an_error_of_the_report() {
+    let report = planted(&[
+        start("suite", 0, 3),
+        start("t", 1, 4),
+        pass("t", 1, 4),
+        fail_suite("suite", 0, 3, "testTimeoutFailure"),
+    ])
+    .expect("the report is read");
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    assert!(
+        report.errors[0].contains("the suite suite failed:"),
+        "{:?}",
+        report.errors
+    );
+    assert_eq!(
+        one(&report, PLANTED, &["suite", "t"]).outcome,
+        Outcome::Passed
+    );
+}
