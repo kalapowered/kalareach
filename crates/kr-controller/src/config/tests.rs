@@ -1093,7 +1093,7 @@ fn an_edit_refuses_a_document_at_a_version_this_build_does_not_know() {
         &Change::SleepInhibition(SleepInhibitionSetting::MainsOnly),
     )
     .expect_err("a document this build must not rewrite");
-    assert!(format!("{refused}").contains("version 7"), "{refused}");
+    assert!(format!("{refused}").contains("version 8"), "{refused}");
     assert_eq!(
         std::fs::read(&path).expect("still there"),
         written,
