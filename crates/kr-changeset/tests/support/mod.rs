@@ -619,11 +619,27 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    git_raw_fed(directory, arguments, b"")
+}
+
+/// Runs installed Git directly with `input` on its standard input, for building a fixture that Git
+/// makes only from a list it reads there.
+///
+/// # Panics
+///
+/// Panics when the invocation fails, which in a test means the fixture could not be built.
+pub fn git_raw_fed<I, S>(directory: &Path, arguments: I, input: &[u8]) -> String
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    use std::io::Write as _;
+    use std::process::Stdio;
     let arguments: Vec<std::ffi::OsString> = arguments
         .into_iter()
         .map(|argument| argument.as_ref().to_owned())
         .collect();
-    let output = Command::new("git")
+    let mut child = Command::new("git")
         .arg("-C")
         .arg(directory)
         .arg("-c")
@@ -645,8 +661,19 @@ where
         .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
         .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
         .env("LC_ALL", "C")
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("installed Git runs");
+    // The input is small and Git reads it before it answers, so writing it first cannot block.
+    child
+        .stdin
+        .take()
+        .expect("Git's input is piped")
+        .write_all(input)
+        .expect("Git reads its input");
+    let output = child.wait_with_output().expect("installed Git finishes");
     assert!(
         output.status.success(),
         "git {arguments:?} in {} failed: {}",
@@ -904,24 +931,46 @@ pub const CHILD_ROLE: &str = "KR_APPLY_CASES_ROLE";
 /// The test that plays that part. It does nothing when the variable is not set.
 pub const CHILD_TEST: &str = "a_child_of_the_apply_cases_acts_by_its_role";
 
+/// How long a case waits for a child before it gives up on it. A child that has not ended by then
+/// is stuck, and the case fails instead of waiting for it.
+pub const CHILD_BOUND: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// Starts this test program again to play one part, waits for it, and returns how it ended.
 ///
-/// Nothing is signalled: the child ends itself, by finishing or with an exit code of its own. Its
-/// standard output goes nowhere, so that an unfinished line of the test program's own report is
-/// never joined to the parent's next line; its standard error is the parent's.
+/// The child ends itself, by finishing or with an exit code of its own. Its standard output goes
+/// nowhere, so that an unfinished line of the test program's own report is never joined to the
+/// parent's next line; its standard error is the parent's. The wait is bounded by
+/// [`CHILD_BOUND`]: a child that is still running then is the case's own process, which the case
+/// ends, and the case fails.
 ///
 /// # Panics
 ///
-/// Panics when the test program cannot be started again.
+/// Panics when the test program cannot be started again, and when the child has not ended within
+/// the bound.
 #[must_use]
 pub fn run_child(role: &str, variables: &[(&str, std::ffi::OsString)]) -> std::process::ExitStatus {
-    Command::new(std::env::current_exe().expect("the test program's own path"))
+    let mut child = Command::new(std::env::current_exe().expect("the test program's own path"))
         .args(["--exact", "--nocapture", "--test-threads=1", CHILD_TEST])
         .env(CHILD_ROLE, role)
         .envs(variables.iter().map(|(name, value)| (name, value)))
         .stdout(std::process::Stdio::null())
-        .status()
-        .expect("the test program runs again")
+        .spawn()
+        .expect("the test program runs again");
+    let began = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("the child's state is readable") {
+            return status;
+        }
+        if began.elapsed() >= CHILD_BOUND {
+            child.kill().expect("the case ends its own child");
+            child.wait().expect("the ended child is collected");
+            panic!(
+                "the child had not ended within {} seconds, so the case ended it",
+                CHILD_BOUND.as_secs()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// What one variable of a child holds.

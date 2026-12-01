@@ -4516,12 +4516,15 @@ fn a_removal_of_a_path_somebody_wrote_before_the_checks_is_a_conflict_that_stops
 ///
 /// The destination's mode changes and the staged file is replaced by another file, both before the
 /// checks. The permission check comes first, so the path is unresolved for its mode and not for its
-/// staged file; the recheck finds the content as the request expects, and the apply goes on to the
-/// third path.
+/// staged file. The trace of that path shows the permission check, then the recheck, and no
+/// location check and no staged-identity check: the first refusal ended the checks. The recheck
+/// finds the content as the request expects, so the kept refusal is returned, and the path reaches
+/// neither the hook before the rename nor the rename. The apply goes on to the third path.
 #[cfg(not(windows))]
 #[test]
 fn the_first_refusal_before_the_recheck_is_the_one_a_path_reports() {
     let fixture = Fixture::create();
+    let trace = kr_changeset::apply::Trace::default();
     let (destination, result) =
         support::apply_three_paths(&fixture, "two-refusals", false, |root| Fault {
             before_checks: Some(support::for_path(
@@ -4531,6 +4534,7 @@ fn the_first_refusal_before_the_recheck_is_the_one_a_path_reports() {
                     replaces_the_staged_file(root, "src/lib.rs", b"another file\n"),
                 ),
             )),
+            trace: Some(std::sync::Arc::clone(&trace)),
             ..support::quiet_fault()
         });
     assert_eq!(
@@ -4567,6 +4571,325 @@ fn the_first_refusal_before_the_recheck_is_the_one_a_path_reports() {
         "{}",
         result.progress[1].detail
     );
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        b"pub fn answer() -> u32 { 42 }\n",
+        "nothing was published over the path"
+    );
+    assert_eq!(
+        steps_of(&trace)
+            .into_iter()
+            .filter(|step| step.ends_with(" src/lib.rs"))
+            .collect::<Vec<_>>(),
+        [
+            "before-checks src/lib.rs",
+            "permissions src/lib.rs",
+            "recheck-content src/lib.rs",
+        ],
+        "the permission check refused and ended the checks, the recheck ran, and the kept refusal \
+         was returned before the hook and the rename"
+    );
+}
+
+/// Somebody else ruins the repository's index, so that no Git read of it succeeds any more.
+#[cfg(not(windows))]
+fn ruins_the_index(root: &Path) -> impl Fn() + Send + Sync + 'static {
+    let index = root.join(".git").join("index");
+    move || {
+        std::fs::write(&index, b"not an index").expect("the other writer ruins the index");
+        assert_eq!(
+            std::fs::read(&index).expect("the index file is readable"),
+            b"not an index",
+            "the index is ruined"
+        );
+    }
+}
+
+/// Somebody else replaces a file of the destination with a link, which this host's reads refuse.
+#[cfg(unix)]
+fn replaces_with_a_link(
+    root: &Path,
+    relative: &'static str,
+    target: &'static str,
+) -> impl Fn() + Send + Sync + 'static {
+    let root = root.to_owned();
+    move || {
+        std::fs::remove_file(root.join(relative)).expect("the other writer removes the file");
+        std::os::unix::fs::symlink(target, root.join(relative))
+            .expect("and puts a link at its name");
+        assert!(
+            std::fs::symlink_metadata(root.join(relative))
+                .expect("the name is there")
+                .file_type()
+                .is_symlink(),
+            "the name is a link"
+        );
+    }
+}
+
+/// The mode and the object the index holds for a file, as Git lists them.
+#[cfg(not(windows))]
+fn index_entry_of(root: &Path, relative: &str) -> (String, String) {
+    let listed = git_raw(root, ["ls-files", "--stage", "--", relative]);
+    let mut fields = listed.split_whitespace();
+    let mode = fields.next().expect("the index holds the file's mode");
+    let object = fields.next().expect("the index holds the file's object");
+    (mode.to_owned(), object.to_owned())
+}
+
+/// Somebody else makes the index hold the object of another tracked file for `relative`, with the
+/// mode it had, and leaves the file itself as it is.
+#[cfg(not(windows))]
+fn indexes_the_object_of(
+    root: &Path,
+    relative: &'static str,
+    other: &'static str,
+) -> impl Fn() + Send + Sync + 'static {
+    let root = root.to_owned();
+    move || {
+        let (mode, _) = index_entry_of(&root, relative);
+        let (_, object) = index_entry_of(&root, other);
+        let entry = format!("{mode},{object},{relative}");
+        git_raw(&root, ["update-index", "--cacheinfo", entry.as_str()]);
+        assert_eq!(
+            index_entry_of(&root, relative),
+            (mode, object),
+            "the index records the other object"
+        );
+    }
+}
+
+/// Somebody else leaves the index with the three stages of an unresolved merge for `relative`,
+/// each holding the object and the mode the file had, so that nothing else about the entry
+/// differs from what a request expects.
+#[cfg(not(windows))]
+fn leaves_the_index_unmerged(
+    root: &Path,
+    relative: &'static str,
+) -> impl Fn() + Send + Sync + 'static {
+    let root = root.to_owned();
+    move || {
+        let (mode, object) = index_entry_of(&root, relative);
+        let stages = format!(
+            "0 {zero}\t{relative}\n{mode} {object} 1\t{relative}\n{mode} {object} 2\t{relative}\n\
+             {mode} {object} 3\t{relative}\n",
+            zero = "0".repeat(object.len())
+        );
+        support::git_raw_fed(&root, ["update-index", "--index-info"], stages.as_bytes());
+        let listed = git_raw(&root, ["ls-files", "--stage", "--", relative]);
+        assert_eq!(
+            listed.lines().count(),
+            3,
+            "the index lists three stages: {listed}"
+        );
+        assert!(
+            listed.lines().all(|line| !line.contains(" 0\t")),
+            "and none of them is the merged entry: {listed}"
+        );
+    }
+}
+
+/// KR-REQ-14.28 and 14.29: a request that checks the index is never published over when the index
+/// cannot be read at the recheck. The guard fails closed.
+///
+/// The index file is ruined before the checks of the second of three paths. The destination's
+/// content is what the request expects, so the content read alone would let the path through; the
+/// index read fails, and the recheck refuses the path. Nothing is published over it, and the third
+/// path, whose recheck reads the index too, is refused the same way. The apply loop stops only for a
+/// conflict, and an index that cannot be read is no conflict, so each later path is asked and the
+/// apply is not an applied change.
+#[cfg(not(windows))]
+#[test]
+fn a_path_whose_index_cannot_be_read_at_the_recheck_is_unresolved_and_nothing_is_published() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "index-unreadable", true, |root| Fault {
+            before_checks: Some(support::for_path("src/lib.rs", ruins_the_index(root))),
+            ..support::quiet_fault()
+        });
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::UncertainOutcome)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(
+        result.unresolved_paths,
+        vec!["src/lib.rs".to_owned(), "src/main.rs".to_owned()]
+    );
+    assert!(result.conflicts.is_empty(), "{result:?}");
+    assert_eq!(
+        states_of(&result),
+        [
+            PathProgressState::Written,
+            PathProgressState::Unresolved,
+            PathProgressState::Unresolved
+        ],
+        "{result:?}"
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        b"the first change\n"
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        b"pub fn answer() -> u32 { 42 }\n",
+        "nothing was published over the path whose index could not be read"
+    );
+    support::assert_absent(&destination.join("src/main.rs"));
+}
+
+/// KR-REQ-14.28 and 14.29: a destination whose content cannot be read at the recheck is reported
+/// with the words of that read, and not with the refusal of an earlier check.
+///
+/// The second of three paths is replaced by a link before the checks. The permission check cannot
+/// open it either and refuses first, so that refusal is kept; the recheck then fails to read the
+/// content, and its answer is what the path reports. Nothing is published over the link, and the
+/// third path is written.
+#[cfg(unix)]
+#[test]
+fn a_destination_that_cannot_be_read_at_the_recheck_is_unresolved_with_the_read_s_own_words() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "content-unreadable", false, |root| Fault {
+            before_checks: Some(support::for_path(
+                "src/lib.rs",
+                replaces_with_a_link(root, "src/lib.rs", "README.md"),
+            )),
+            ..support::quiet_fault()
+        });
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::UncertainOutcome)),
+        "{result:?}"
+    );
+    assert_eq!(
+        result.changed_paths,
+        vec!["README.md".to_owned(), "src/main.rs".to_owned()]
+    );
+    assert_eq!(result.unresolved_paths, vec!["src/lib.rs".to_owned()]);
+    assert!(result.conflicts.is_empty(), "{result:?}");
+    assert_eq!(
+        states_of(&result),
+        [
+            PathProgressState::Written,
+            PathProgressState::Unresolved,
+            PathProgressState::Written
+        ],
+        "{result:?}"
+    );
+    let detail = &result.progress[1].detail;
+    assert!(
+        detail.contains("is a link"),
+        "the path reports what the read of the destination refused: {detail}"
+    );
+    assert!(
+        !detail.contains("permissions changed"),
+        "and not the refusal of the permission check that came before it: {detail}"
+    );
+    let link = destination.join("src/lib.rs");
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .expect("the name is still there")
+            .file_type()
+            .is_symlink(),
+        "nothing was published over the link"
+    );
+    assert_eq!(
+        std::fs::read_link(&link).expect("the link is readable"),
+        Path::new("README.md")
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "src/main.rs"),
+        b"fn main() {}\n"
+    );
+}
+
+/// KR-REQ-14.28 and 14.29: a request that checks the index is told when the object the index holds
+/// for a path changed before the checks, by a conflict that stops the apply.
+///
+/// Only the index entry's object changes: its mode is the one the request expects, the destination's
+/// content is as the request expects, and the entry is merged.
+#[cfg(not(windows))]
+#[test]
+fn a_path_whose_index_object_changed_before_the_checks_is_a_conflict_that_stops_the_apply() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "index-object", true, |root| Fault {
+            before_checks: Some(support::for_path(
+                "src/lib.rs",
+                indexes_the_object_of(root, "src/lib.rs", "README.md"),
+            )),
+            ..support::quiet_fault()
+        });
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::ConflictAfterPartialWrites)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(result.conflicts.len(), 1);
+    assert_eq!(result.conflicts[0].path, "src/lib.rs");
+    assert_eq!(
+        states_of(&result),
+        [
+            PathProgressState::Written,
+            PathProgressState::Conflicted,
+            PathProgressState::Skipped
+        ],
+        "{result:?}"
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        b"the first change\n"
+    );
+    support::assert_absent(&destination.join("src/main.rs"));
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        b"pub fn answer() -> u32 { 42 }\n",
+        "nothing was published over the path"
+    );
+}
+
+/// KR-REQ-14.28 and 14.29: a request that checks the index is told when the index holds a path as an
+/// unresolved merge, by a conflict that stops the apply.
+///
+/// The three stages each hold the object and the mode the request expects, so the stage is the one
+/// thing about the entry that differs.
+#[cfg(not(windows))]
+#[test]
+fn a_path_whose_index_entry_is_unmerged_before_the_checks_is_a_conflict_that_stops_the_apply() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "index-unmerged", true, |root| Fault {
+            before_checks: Some(support::for_path(
+                "src/lib.rs",
+                leaves_the_index_unmerged(root, "src/lib.rs"),
+            )),
+            ..support::quiet_fault()
+        });
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::ConflictAfterPartialWrites)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(result.conflicts.len(), 1);
+    assert_eq!(result.conflicts[0].path, "src/lib.rs");
+    assert_eq!(
+        states_of(&result),
+        [
+            PathProgressState::Written,
+            PathProgressState::Conflicted,
+            PathProgressState::Skipped
+        ],
+        "{result:?}"
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        b"the first change\n"
+    );
+    support::assert_absent(&destination.join("src/main.rs"));
     assert_eq!(
         support::read_bytes(&destination, "src/lib.rs"),
         b"pub fn answer() -> u32 { 42 }\n",
