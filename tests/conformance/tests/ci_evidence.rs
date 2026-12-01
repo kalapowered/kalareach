@@ -1567,13 +1567,43 @@ fn the_linux_tests_run_in_the_rust_job_and_in_two_legs_of_the_rust_tests_job() {
     );
 }
 
+/// Whether the keys at `indent` in `text` have a `defaults` block that sets a `shell`, in a block
+/// or on the key's own line. A default shell changes how every step below it runs its commands,
+/// and `bash {0}` leaves out the `-e` that fails a step when a command in it fails.
+fn defaults_set_a_shell(text: &str, indent: usize) -> bool {
+    let mut inside = false;
+    for line in text.lines() {
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let at = line.len() - line.trim_start().len();
+        let key = key_value(line);
+        if let Some((found, name, value)) = &key {
+            if *found == indent && name == "defaults" {
+                if value.contains("shell") {
+                    return true;
+                }
+                inside = true;
+                continue;
+            }
+        }
+        if inside && at <= indent {
+            inside = false;
+        }
+        if inside && key.is_some_and(|(_, name, _)| name == "shell") {
+            return true;
+        }
+    }
+    false
+}
+
 /// The division's check runs, put through its own cases first and then against the workspace, and
 /// then the comparison of the features each job builds with and of the test targets that need a
 /// feature, in a step that is not disabled and that stands before the Test step of each of the three
 /// jobs, so that removing a leg, or a check, cannot leave packages that run in no job, a feature a
 /// job lacks or a test target that Cargo skips there and still pass. Each command stands on a line
 /// of its own, with nothing after it that could swallow its failure, and the step names no shell and
-/// sets no shell option.
+/// sets no shell option, and neither the workflow nor either job sets a default shell.
 #[test]
 fn each_linux_test_job_checks_the_division_before_its_test_step() {
     let workflow = landing_workflow();
@@ -1581,8 +1611,16 @@ fn each_linux_test_job_checks_the_division_before_its_test_step() {
         jobs_of(&workflow).iter().any(|name| name == "rust-tests"),
         "the landing workflow has no rust-tests job"
     );
+    assert!(
+        !defaults_set_a_shell(&workflow, 0),
+        "the workflow sets a default shell, which can drop the failure of a step that runs the division's check"
+    );
     for name in ["rust", "rust-tests"] {
         let text = job(&workflow, name);
+        assert!(
+            !defaults_set_a_shell(&text, 4),
+            "the {name} job sets a default shell, which can drop the failure of a step that runs the division's check"
+        );
         let test = position_called(&text, "Test")
             .unwrap_or_else(|| panic!("the {name} job has no step called Test"));
         for tool in [
