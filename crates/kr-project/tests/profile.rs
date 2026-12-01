@@ -550,7 +550,7 @@ fn a_terminal_run_that_outlives_its_limit_ends_its_group_and_fails() {
     })
     .expect("a terminal held open after the shell ended made the run panic and not return");
     assert!(
-        said.contains("was still open 3s later"),
+        said.contains("still open 3s later"),
         "the panic names the limit that was reached: {said}"
     );
     assert!(
