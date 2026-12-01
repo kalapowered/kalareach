@@ -122,9 +122,38 @@ esac
 exit 0
 "#;
 
-/// `sudo` as the runner has it, passwordless: it records its words and runs them.
+/// `sudo` as the runner has it, passwordless: it records its words and runs them. The flag `-n`,
+/// with which a real `sudo` refuses where it would ask for a password, is read and left out of the
+/// record, and the stand-in notes in a log of its own whether each call gave it. A rig whose
+/// `sudo.mode` holds a word stands for a machine where `sudo` cannot be used as the runner's is:
+/// `password` asks for a password, which with `-n` it refuses as `sudo` does and without it only
+/// records that a person was asked and refuses, since a case cannot wait for one; `no-package-tool`
+/// ends as `env` does when `apt-get` is not installed, and `no-timeout` as `sudo` does when it finds
+/// no `timeout`.
 const SUDO: &str = r#"#!/bin/bash
+never_asks=no
+if [ "$1" = -n ]; then never_asks=yes; shift; fi
 echo "sudo $*" >> "$RIG/sudo.log"
+echo "$never_asks" >> "$RIG/sudo-n.log"
+case "$(cat "$RIG/sudo.mode" 2>/dev/null)" in
+  password)
+    if [ "$never_asks" = yes ]; then
+      echo "sudo: a password is required" >&2
+    else
+      echo asked >> "$RIG/asked.log"
+      echo "sudo: a terminal is required to read the password" >&2
+    fi
+    exit 1
+    ;;
+  no-package-tool)
+    echo "env: 'apt-get': No such file or directory" >&2
+    exit 127
+    ;;
+  no-timeout)
+    echo "sudo: timeout: command not found" >&2
+    exit 1
+    ;;
+esac
 exec "$@"
 "#;
 
@@ -260,6 +289,12 @@ impl Rig {
             actions.join("\n") + "\n",
         )
         .expect("a plan for a phase");
+    }
+
+    /// What the stand-in `sudo` does instead of running its command: `password`, `no-package-tool`
+    /// or `no-timeout`. A rig with no mode has the runner's `sudo`, which asks for nothing.
+    fn sudo_mode(&self, mode: &str) {
+        fs::write(self.path("sudo.mode"), mode).expect("a mode for sudo");
     }
 
     fn run(&self, arguments: &[&str]) -> Outcome {
@@ -1191,6 +1226,124 @@ fn a_plan_that_fails_after_a_clean_update_ends_the_script_and_after_a_warning_is
         summary(&outcome).starts_with("apt-install: packages=1 attempts=2 warnings=6 "),
         "{}",
         summary(&outcome)
+    );
+}
+
+// What the script does where `sudo` is not the runner's: it never waits for a person, and a call
+// that cannot be made ends it at once.
+
+/// The status of a script that cannot use `sudo`, or a program that its calls need.
+const UNUSABLE: i32 = 3;
+
+/// How many calls of the bounded kind (the update, the plan and the download) the script made.
+fn bounded_calls(rig: &Rig) -> usize {
+    rig.lines("sudo.log")
+        .iter()
+        .filter(|line| line.starts_with("sudo timeout "))
+        .count()
+}
+
+/// Every call of the script that `sudo` carries gets the flag that makes `sudo` refuse where it
+/// would ask for a password, so that a machine whose `sudo` asks never holds the script.
+#[test]
+fn every_call_made_through_sudo_gives_it_the_flag_that_never_asks() {
+    let rig = Rig::new();
+    let outcome = rig.run(&["--deadline", "600", "tmux"]);
+    assert_eq!(outcome.status, 0, "{}{}", outcome.stdout, outcome.stderr);
+    let flags = rig.lines("sudo-n.log");
+    assert!(flags.len() >= 4, "the calls of one attempt: {flags:?}");
+    assert!(flags.iter().all(|flag| flag == "yes"), "{flags:?}");
+}
+
+/// A `sudo` that asks for a password ends the script at once, with a status of its own and words
+/// that say why, and no person is ever asked: the first attempt is the only one.
+#[test]
+fn a_sudo_that_asks_for_a_password_ends_the_script_at_once_and_asks_no_one() {
+    let rig = Rig::new();
+    rig.sudo_mode("password");
+    let outcome = rig.run(&["--deadline", "5", "tmux"]);
+    assert_eq!(
+        outcome.status, UNUSABLE,
+        "{}{}",
+        outcome.stdout, outcome.stderr
+    );
+    assert!(outcome.stderr.contains("password"), "{}", outcome.stderr);
+    assert!(rig.lines("asked.log").is_empty(), "a person was asked");
+    assert_eq!(bounded_calls(&rig), 1, "{:?}", rig.lines("sudo.log"));
+    assert!(rig.waits().is_empty(), "{:?}", rig.waits());
+}
+
+/// A call whose program is not installed, `apt-get` for `env` or `timeout` for `sudo`, ends the
+/// script at once with the same status: another attempt would find the program missing again.
+#[test]
+fn a_call_whose_program_is_not_installed_ends_the_script_at_once() {
+    for mode in ["no-package-tool", "no-timeout"] {
+        let rig = Rig::new();
+        rig.sudo_mode(mode);
+        let outcome = rig.run(&["--deadline", "5", "tmux"]);
+        assert_eq!(
+            outcome.status, UNUSABLE,
+            "{mode}: {}{}",
+            outcome.stdout, outcome.stderr
+        );
+        assert!(
+            outcome.stderr.contains("not installed"),
+            "{mode}: {}",
+            outcome.stderr
+        );
+        assert_eq!(
+            bounded_calls(&rig),
+            1,
+            "{mode}: {:?}",
+            rig.lines("sudo.log")
+        );
+        assert!(rig.waits().is_empty(), "{mode}: {:?}", rig.waits());
+    }
+}
+
+/// On a runner, where `sudo` asks for nothing, the script makes the calls it made before: the same
+/// calls of `sudo` and of `apt-get`, in the same order, with the same words.
+#[test]
+fn a_sudo_that_asks_nothing_gets_the_same_calls_in_the_same_order() {
+    let rig = Rig::new();
+    let outcome = rig.run(&["--deadline", "600", "tmux"]);
+    assert_eq!(outcome.status, 0, "{}{}", outcome.stdout, outcome.stderr);
+    // The download is bound by the time left, which is not the same in every run: its seconds are
+    // left out of each bounded call.
+    let sudo: Vec<String> = rig
+        .lines("sudo.log")
+        .iter()
+        .map(|line| {
+            let mut words: Vec<&str> = line.split(' ').collect();
+            if words.get(1) == Some(&"timeout") {
+                words[3] = "N";
+            }
+            words.join(" ")
+        })
+        .collect();
+    assert_eq!(
+        sudo[..4],
+        [
+            "sudo timeout --kill-after=10 N env DEBIAN_FRONTEND=noninteractive apt-get update",
+            "sudo timeout --kill-after=10 N env DEBIAN_FRONTEND=noninteractive apt-get install --simulate --no-install-recommends tmux",
+            "sudo timeout --kill-after=10 N env DEBIAN_FRONTEND=noninteractive apt-get install --download-only --no-install-recommends --yes tmux",
+            "sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --no-download --yes tmux",
+        ]
+    );
+    assert_eq!(
+        sudo.len(),
+        5,
+        "the four calls and the removal at the end: {sudo:?}"
+    );
+    assert!(sudo[4].starts_with("sudo rm -rf -- "), "{sudo:?}");
+    assert_eq!(
+        rig.lines("calls.log"),
+        [
+            "apt-get update | frontend=noninteractive",
+            "apt-get install --simulate --no-install-recommends tmux | frontend=noninteractive",
+            "apt-get install --download-only --no-install-recommends --yes tmux | frontend=noninteractive",
+            "apt-get install --no-install-recommends --no-download --yes tmux | frontend=noninteractive",
+        ]
     );
 }
 
