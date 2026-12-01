@@ -109,21 +109,23 @@ fn no_planted_helper_runs_during_a_status_or_a_review_refresh() {
 }
 
 /// KR-REQ-14.23 and KR-ACC-030, the part about an external diff program and a text conversion: with
-/// both planted over changed tracked files, a patch asked of the profile runs neither, and
-/// installed Git over the same repository runs both.
+/// an external program planted as `diff.external` and as a driver's own `command`, and a text
+/// conversion planted as the driver's `textconv`, over changed tracked files, a patch asked of the
+/// profile runs none of them, and installed Git over the same repository runs all three.
 ///
-/// The profile blanks an external diff program and a driver's text conversion with an empty command.
-/// A diff that has not been told to skip them therefore stops where Git would have started the
-/// program, with "cannot run" and exit status 128, and a patch is printed only by a diff told to
-/// skip both. So two of the three diffs here are refusals, and the assertion on Git's words is what
-/// shows that each reached the point where an armed program would have started (the plain diff, the
-/// external program's; the diff told not to run an external program, the text conversion's) and did
-/// not stop for some other reason. A driver names an external program of its own for the paths it
-/// covers, and the profile blanks that with the driver, so the plain diff is run over a file that
-/// the repository's attribute file takes the driver away from: there `diff.external` is the program
-/// Git looks for. The third diff gives the real patch of the changed file, which
-/// shows that the repository is one the profile diffs; there the flags, not the blanks, keep the
-/// programs out.
+/// The profile blanks each of the three with an empty command. A diff that has not been told to
+/// skip them therefore stops where Git would have started the program, with "cannot run" and exit
+/// status 128, and a patch is printed only by a diff told to skip them all. So three of the four
+/// diffs here are refusals, and the assertions on Git's words are what show that each reached the
+/// point where an armed program would have started, and did not stop for some other reason: the
+/// first line says Git could not run the empty command, and the second names the stage that died
+/// (the external program's, for a diff that was not told to skip it; the text conversion's, for a
+/// diff that was). A driver names an external program of its own for the paths it covers, and the
+/// profile blanks that with the driver's text conversion, so a plain diff is run over two files: one
+/// that the repository's attribute file takes the driver away from, where `diff.external` is the
+/// program Git looks for, and one that the driver covers, where its own program is. The fourth diff
+/// gives the real patch of both changed files, which shows that the repository is one the profile
+/// diffs; there the flags, not the blanks, keep the programs out.
 ///
 /// Each diff is run twice. The service's own run puts Git inside a boundary that lets it execute
 /// nothing but Git's own programs, so a planted program the profile failed to blank would be
@@ -132,10 +134,10 @@ fn no_planted_helper_runs_during_a_status_or_a_review_refresh() {
 /// the run that shows the settings, and the only one whose Git words are asserted: the service
 /// gives a caller the class of what Git wrote to its standard error, not the words, so its run is
 /// held to the exit status and to the class `error`. The control is in the body: without it the
-/// sentinels' absence
-/// would hold for plants that never armed, so installed Git runs the same repository and must leave
-/// both, and a third time with `GIT_EXTERNAL_DIFF` on its own command, which the profile's
-/// environment, built from nothing, never carries.
+/// sentinels' absence would hold for plants that never armed, so installed Git runs the same
+/// repository and must leave all three. The profile's environment is built from nothing, so this
+/// case cannot hand the profile `GIT_EXTERNAL_DIFF`; installed Git is given it on its own command,
+/// which shows that Git runs the program that variable names.
 #[test]
 fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_produces() {
     let fixture = Fixture::create();
@@ -152,6 +154,17 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
         "pub fn answer() -> u32 { 43 }\n",
     );
     write(&planted.path, ".git/info/attributes", "src/lib.rs diff\n");
+    // The driver also names an external program of its own, for the paths it covers.
+    let driver_program = format!("{} driver-command", planted.marker.display());
+    git_raw(
+        &planted.path,
+        [
+            "config",
+            "--local",
+            "diff.marker.command",
+            driver_program.as_str(),
+        ],
+    );
     let profile = fixture.service().profile();
     let audit = ConfigurationAudit::take(profile, &planted.path, None, None, None)
         .expect("the configuration is read");
@@ -195,11 +208,26 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
     // conversion are for.
     let external = diff(&["--", "src/lib.rs"]);
     let converting = diff(&["--no-ext-diff", "--", "README.md"]);
+    let driver = diff(&["--", "README.md"]);
     let patch = diff(&["--no-ext-diff", "--no-textconv"]);
 
-    for (asked, runs) in [
-        ("diff -- src/lib.rs", &external),
-        ("diff --no-ext-diff -- README.md", &converting),
+    // Each refusal, and the second line of Git's words that names the stage it died at.
+    for (asked, runs, stage) in [
+        (
+            "diff -- src/lib.rs",
+            &external,
+            "external diff died, stopping at src/lib.rs",
+        ),
+        (
+            "diff --no-ext-diff -- README.md",
+            &converting,
+            "unable to read files to diff",
+        ),
+        (
+            "diff -- README.md",
+            &driver,
+            "external diff died, stopping at README.md",
+        ),
     ] {
         for ran in runs {
             assert_eq!(
@@ -219,6 +247,12 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
                 "`git {asked}` {} reached the point where the program would have started, and \
                  found only the empty command the profile blanked it with: {}",
                 ran.how, ran.stderr
+            );
+            assert!(
+                !ran.in_git_words || ran.stderr.contains(stage),
+                "`git {asked}` {} died at the stage that names `{stage}`: {}",
+                ran.how,
+                ran.stderr
             );
         }
     }
@@ -247,7 +281,8 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
     assert_eq!(
         planted.escaped(),
         Vec::<String>::new(),
-        "no planted external diff program and no planted text conversion ran for a patch"
+        "no planted external diff program, no driver's own program and no planted text conversion \
+         ran for a patch"
     );
 
     // The control: installed Git over the same repository, with the plants in the same state.
@@ -265,6 +300,12 @@ fn no_planted_external_diff_or_text_conversion_runs_for_a_patch_the_profile_prod
         left.contains(&"external-diff".to_owned()),
         "installed Git runs the planted external diff program for a patch, so its absence above \
          is the profile's doing: {left:?}"
+    );
+    let left = on_installed_git(&["--", "README.md"], &[]);
+    assert!(
+        left.contains(&"driver-command".to_owned()),
+        "installed Git runs the driver's own external program for a patch, so its absence above is \
+         the profile's doing: {left:?}"
     );
     let left = on_installed_git(&["--no-ext-diff", "--", "README.md"], &[]);
     assert!(
