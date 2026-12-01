@@ -787,6 +787,174 @@ async fn rearm_is_authorised_and_refuses_late_descendants() {
     assert_ne!(fresh.causal_root_id, root);
 }
 
+/// A workflow whose node raises no event, under grant 1: its runs add admissions of the grant and
+/// trigger nothing.
+fn filler_workflow(id: u8) -> WorkflowDefinition {
+    create_workflow_definition(
+        test_wf_id(id),
+        1,
+        "filler",
+        test_grant_id(1),
+        vec![common::node("notice", WorkflowActionKind::AttentionNotice)],
+        vec![],
+    )
+}
+
+/// Installs the recurring workflow and a filler, and runs the recurring workflow once from outside,
+/// so that its root run is done and the trigger its node produced waits for the dispatcher.
+async fn a_chain_beside_a_filler(
+    service: &AutomationService,
+) -> (WorkflowDefinition, WorkflowDefinition, CausalRootId) {
+    let def = recurring_workflow(8, "rearmed", "tests.passed", WorkflowActionKind::RunTests);
+    let filler = filler_workflow(9);
+    install_and_enable(service, &def, 1_000);
+    install_and_enable(service, &filler, 1_000);
+    let first = service
+        .submit_run(&run_params(&def, "evt-1"), 1_000)
+        .await
+        .expect("the first run is admitted");
+    (def, filler, first.causal_root_id)
+}
+
+/// Fills grant 1's minute window with runs of `filler`, from `from_ms` on, until the grant holds its
+/// whole allowance of admissions in it. The chain's root run is one of them, so one fewer is added.
+///
+/// A further external run of `filler` is then refused by the rate, which pauses `filler` and no
+/// other workflow.
+async fn fill_the_grants_window(
+    service: &AutomationService,
+    filler: &WorkflowDefinition,
+    from_ms: u64,
+) {
+    let allowance = kr_automation::admission::DEFAULT_GRANT_MAX_ADMISSIONS_PER_MINUTE;
+    for index in 0..allowance - 1 {
+        service
+            .submit_run(
+                &run_params(filler, &format!("fill-{index}")),
+                from_ms + index,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("filling run {index} is admitted: {error}"));
+    }
+    let over = service
+        .submit_run(&run_params(filler, "fill-over"), from_ms + allowance)
+        .await
+        .expect_err("a run past the grant's rate is refused");
+    assert!(
+        over.to_string().contains("rate limit"),
+        "the grant's window is full: {over}"
+    );
+}
+
+/// How many attention items name any revision of `workflow_id`.
+fn items_naming(service: &AutomationService, workflow_id: WorkflowId) -> usize {
+    service
+        .store()
+        .pending_attention()
+        .expect("the outbox")
+        .iter()
+        .filter(|record| {
+            matches!(
+                &record.subject,
+                AttentionSubject::Workflow { workflow_id: named, .. } if *named == workflow_id
+            )
+        })
+        .count()
+}
+
+/// A late descendant of a rearmed chain is refused as late before the rates are read.
+///
+/// With the grant's minute window full, a descendant from the generation a rearm left is answered
+/// with the stale-generation refusal and not with the rate's. It is a trigger no budget would have
+/// spent, so the workflow it was to start is not paused and no attention item names it.
+#[tokio::test]
+async fn a_late_descendant_of_a_rearmed_chain_is_refused_as_late_when_its_grants_rate_window_is_full()
+ {
+    let clock = Arc::new(ManualClock::new(1_000));
+    let journal = tempfile::tempdir().expect("a journal directory");
+    let service = open(journal.path(), &clock);
+    let (def, filler, root) = a_chain_beside_a_filler(&service).await;
+
+    // Exhaust the chain by hand and rearm it, so the root run's trigger is from the old generation.
+    let mut budget = service.store().get_budget(root).unwrap().unwrap();
+    budget.exhaust();
+    service.store().save_budget(&budget).unwrap();
+    service
+        .submit_rearm(root, test_grant_id(1), 0, 2_000)
+        .expect("an authorised rearm");
+
+    fill_the_grants_window(&service, &filler, 2_000).await;
+
+    let late = only(service.dispatch_triggers(3_000).await.expect("a pass"))
+        .outcome
+        .expect_err("a late descendant is refused");
+    assert!(
+        late.to_string().contains("stale causal generation"),
+        "the refusal is the generation's: {late}"
+    );
+    assert_eq!(
+        code(&late),
+        ErrorCode::CausalLimit,
+        "the refusal is a causal limit: {late}"
+    );
+    assert!(
+        !late.to_string().contains("rate limit"),
+        "the rate was not read: {late}"
+    );
+    assert!(
+        matches!(
+            service
+                .store()
+                .is_paused(def.workflow_id, def.revision.get()),
+            Ok(false)
+        ),
+        "the late trigger paused nothing"
+    );
+    assert_eq!(
+        items_naming(&service, def.workflow_id),
+        0,
+        "the late trigger raised no attention item for its workflow"
+    );
+}
+
+/// A descendant of the chain's current generation still meets the rates.
+///
+/// The same full window and the same pass as the late descendant's, with no rearm: the descendant
+/// belongs to the generation the chain stands on, so the generation check lets it through and the
+/// grant's rate refuses it, pausing its workflow and raising the one item that pause owes.
+#[tokio::test]
+async fn a_current_descendant_is_still_refused_by_the_rate_limit_when_its_grants_rate_window_is_full()
+ {
+    let clock = Arc::new(ManualClock::new(1_000));
+    let journal = tempfile::tempdir().expect("a journal directory");
+    let service = open(journal.path(), &clock);
+    let (def, filler, _root) = a_chain_beside_a_filler(&service).await;
+
+    fill_the_grants_window(&service, &filler, 2_000).await;
+
+    let refused = only(service.dispatch_triggers(3_000).await.expect("a pass"))
+        .outcome
+        .expect_err("the grant's rate refuses the descendant");
+    assert!(
+        refused.to_string().contains("rate limit"),
+        "the refusal is the rate's: {refused}"
+    );
+    assert!(
+        matches!(
+            service
+                .store()
+                .is_paused(def.workflow_id, def.revision.get()),
+            Ok(true)
+        ),
+        "the breach paused the workflow"
+    );
+    assert_eq!(
+        items_naming(&service, def.workflow_id),
+        1,
+        "the pause owes one attention item"
+    );
+}
+
 /// KR-REQ-25.16: a reservation and the exhaustion it causes are one atomic step, and an exhausted
 /// chain owes one attention item however many reservations it refused.
 ///
