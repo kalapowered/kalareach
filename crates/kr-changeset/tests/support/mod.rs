@@ -906,7 +906,9 @@ pub const CHILD_TEST: &str = "a_child_of_the_apply_cases_acts_by_its_role";
 
 /// Starts this test program again to play one part, waits for it, and returns how it ended.
 ///
-/// Nothing is signalled: the child ends itself, by finishing or with an exit code of its own.
+/// Nothing is signalled: the child ends itself, by finishing or with an exit code of its own. Its
+/// standard output goes nowhere, so that an unfinished line of the test program's own report is
+/// never joined to the parent's next line; its standard error is the parent's.
 ///
 /// # Panics
 ///
@@ -917,6 +919,7 @@ pub fn run_child(role: &str, variables: &[(&str, std::ffi::OsString)]) -> std::p
         .args(["--exact", "--nocapture", "--test-threads=1", CHILD_TEST])
         .env(CHILD_ROLE, role)
         .envs(variables.iter().map(|(name, value)| (name, value)))
+        .stdout(std::process::Stdio::null())
         .status()
         .expect("the test program runs again")
 }

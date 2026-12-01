@@ -1276,9 +1276,9 @@ and it writes nothing at all, in this store or any other. What a direct apply th
 the preflight, which compares every affected path with what the request expects and answers
 `DRAFT_CONFLICT` with **nothing written anywhere** if they differ; the claim on the action, taken
 here rather than earlier so that a refused preflight leaves nothing durable behind; an immutable
-capture of the destination as it stands; the content staged in a directory of this host's own beside
-the destination and read back against its digest; the apply's header and a `planned` row for
-**every** operation written in one transaction, before any of them is attempted; then, per
+capture of the destination as it stands; the apply's header and a `planned` row for **every**
+operation written in one transaction, before any of them is attempted; the content staged in a
+directory of this host's own under the service's root and read back against its digest; then, per
 operation, a temporary created exclusively **in the destination's own directory** and written with
 the validated bytes, the destination's permissions put on it, the destination's permissions compared
 again with what was put on it, the location asked again, the staged name confirmed to still be the

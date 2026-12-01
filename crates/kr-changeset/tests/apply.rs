@@ -3144,8 +3144,8 @@ fn an_authority_withdrawn_after_the_claim_opens_no_apply() {
 /// names it, and the recovery that follows takes it up although the apply is settled.
 ///
 /// The staged directory, with the content in it, is taken away and a regular file of somebody
-/// else's is put at its name before this host asks any question about the destination, so every
-/// later look at that name refuses rather than saying it holds nothing: this host can prove neither
+/// else's is put at its name before the checks that decide the rename, so every later look at that
+/// name refuses rather than saying it holds nothing: this host can prove neither
 /// that its own file is there nor that it is gone. A record cleared on that answer would be an
 /// obligation dropped, so it stays, and it is still there for the next daemon to take up.
 #[cfg(not(windows))]
@@ -3838,37 +3838,6 @@ fn a_staging_directory_this_host_cannot_look_inside_still_goes_once_it_is_empty(
     assert!(settled.recovery.staged_leftovers.is_empty());
 }
 
-/// What a three-path apply answers when it stopped at its second path with a conflict: the first
-/// path is written, the one conflict names the second, and the third was never attempted.
-#[cfg(not(windows))]
-fn assert_stopped_at_the_second_path_with_a_conflict(
-    destination: &Path,
-    result: &kr_protocol::changeset::DiffApplyResult,
-) {
-    assert_eq!(
-        result.outcome,
-        Nullable(Some(ApplyOutcomeClass::ConflictAfterPartialWrites)),
-        "{result:?}"
-    );
-    assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
-    assert_eq!(result.conflicts.len(), 1);
-    assert_eq!(result.conflicts[0].path, "src/lib.rs");
-    assert_eq!(
-        states_of(result),
-        [
-            PathProgressState::Written,
-            PathProgressState::Conflicted,
-            PathProgressState::Skipped
-        ],
-        "{result:?}"
-    );
-    assert_eq!(
-        support::read_bytes(destination, "README.md"),
-        b"the first change\n"
-    );
-    support::assert_absent(&destination.join("src/main.rs"));
-}
-
 /// What each path of an apply came to, by state.
 fn states_of(result: &kr_protocol::changeset::DiffApplyResult) -> Vec<PathProgressState> {
     result.progress.iter().map(|path| path.state).collect()
@@ -3889,14 +3858,27 @@ fn writes(
     bytes: &'static [u8],
 ) -> impl Fn() + Send + Sync + 'static {
     let root = root.to_owned();
-    move || std::fs::write(root.join(relative), bytes).expect("the other writer writes the file")
+    move || {
+        std::fs::write(root.join(relative), bytes).expect("the other writer writes the file");
+        assert_eq!(
+            support::read_bytes(&root, relative),
+            bytes,
+            "the other writer's bytes landed"
+        );
+    }
 }
 
 /// Somebody else makes a file of the destination executable.
 #[cfg(not(windows))]
 fn makes_executable(root: &Path, relative: &'static str) -> impl Fn() + Send + Sync + 'static {
     let root = root.to_owned();
-    move || support::make_executable(&root, relative)
+    move || {
+        support::make_executable(&root, relative);
+        assert!(
+            support::is_executable(&root, relative),
+            "the file is executable after the other writer's change"
+        );
+    }
 }
 
 /// Somebody else changes what the index records for a file: its mode, and nothing of the file.
@@ -3905,6 +3887,11 @@ fn indexes_as_executable(root: &Path, relative: &'static str) -> impl Fn() + Sen
     let root = root.to_owned();
     move || {
         git_raw(&root, ["update-index", "--chmod=+x", "--", relative]);
+        let entry = git_raw(&root, ["ls-files", "--stage", "--", relative]);
+        assert!(
+            entry.contains("100755 "),
+            "the index records the new mode: {entry}"
+        );
     }
 }
 
@@ -3923,6 +3910,25 @@ fn replaces_the_staged_file(
         let other = directory.join("other");
         std::fs::write(&other, bytes).expect("the other file is made first");
         std::fs::rename(&other, directory.join("content")).expect("and put over the staged name");
+        assert_eq!(
+            std::fs::read(directory.join("content")).expect("the staged name is readable"),
+            bytes,
+            "the other file holds the staged name"
+        );
+    }
+}
+
+/// What a case that asserts only the state its writer leaves needs: a note that the writer acted,
+/// since a hook named for a path that no apply reaches changes nothing and leaves that state too.
+#[cfg(not(windows))]
+fn noting(
+    acted: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    act: impl Fn() + Send + Sync + 'static,
+) -> impl Fn() + Send + Sync + 'static {
+    let acted = std::sync::Arc::clone(acted);
+    move || {
+        act();
+        acted.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -3939,10 +3945,11 @@ fn and_also(
 }
 
 /// KR-REQ-14.28 and 14.29: a path that somebody else removed after this host staged it and before
-/// it asked anything about the destination is found by the recheck, and the apply stops there.
+/// the checks that decide the rename is found by the recheck, and the apply stops there.
 ///
 /// The second of three paths is removed. The first is written, the one conflict names the second,
-/// and the third is not attempted.
+/// and the third is not attempted. The answer's own words say what the recheck found and how many
+/// paths were already changed.
 #[cfg(not(windows))]
 #[test]
 fn a_path_removed_before_the_checks_is_a_conflict_that_stops_the_apply() {
@@ -3975,6 +3982,20 @@ fn a_path_removed_before_the_checks_is_a_conflict_that_stops_the_apply() {
     );
     support::assert_absent(&destination.join("src/main.rs"));
     support::assert_absent(&destination.join("src/lib.rs"));
+    assert!(
+        result
+            .detail
+            .starts_with("the recheck found src/lib.rs different from what the request expected"),
+        "{}",
+        result.detail
+    );
+    assert!(
+        result
+            .detail
+            .contains("this apply stopped with 1 path(s) already changed"),
+        "{}",
+        result.detail
+    );
 }
 
 /// KR-REQ-14.28 and 14.29: a destination whose content and mode both changed before the checks is
@@ -4095,7 +4116,28 @@ fn a_path_whose_index_entry_changed_before_the_checks_is_a_conflict_that_stops_t
             )),
             ..support::quiet_fault()
         });
-    assert_stopped_at_the_second_path_with_a_conflict(&destination, &result);
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::ConflictAfterPartialWrites)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(result.conflicts.len(), 1);
+    assert_eq!(result.conflicts[0].path, "src/lib.rs");
+    assert_eq!(
+        states_of(&result),
+        [
+            PathProgressState::Written,
+            PathProgressState::Conflicted,
+            PathProgressState::Skipped
+        ],
+        "{result:?}"
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        b"the first change\n"
+    );
+    support::assert_absent(&destination.join("src/main.rs"));
     assert_eq!(
         support::read_bytes(&destination, "src/lib.rs"),
         b"pub fn answer() -> u32 { 42 }\n",
@@ -4121,7 +4163,28 @@ fn an_index_conflict_together_with_a_mode_change_is_a_conflict_and_not_an_unreso
             )),
             ..support::quiet_fault()
         });
-    assert_stopped_at_the_second_path_with_a_conflict(&destination, &result);
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::ConflictAfterPartialWrites)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(result.conflicts.len(), 1);
+    assert_eq!(result.conflicts[0].path, "src/lib.rs");
+    assert_eq!(
+        states_of(&result),
+        [
+            PathProgressState::Written,
+            PathProgressState::Conflicted,
+            PathProgressState::Skipped
+        ],
+        "{result:?}"
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        b"the first change\n"
+    );
+    support::assert_absent(&destination.join("src/main.rs"));
     assert!(result.unresolved_paths.is_empty(), "{result:?}");
 }
 
@@ -4272,14 +4335,19 @@ fn a_staged_file_replaced_together_with_a_content_change_is_a_conflict_that_stop
 #[test]
 fn a_mode_changed_after_the_last_check_is_replaced_by_the_mode_the_apply_carried() {
     let fixture = Fixture::create();
+    let acted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (destination, result) =
         support::apply_three_paths(&fixture, "late-mode", false, |root| Fault {
             before_rename: Some(support::for_path(
                 "src/lib.rs",
-                makes_executable(root, "src/lib.rs"),
+                noting(&acted, makes_executable(root, "src/lib.rs")),
             )),
             ..support::quiet_fault()
         });
+    assert!(
+        acted.load(std::sync::atomic::Ordering::SeqCst),
+        "the other writer acted at the hook"
+    );
     assert_eq!(
         result.outcome,
         Nullable(Some(ApplyOutcomeClass::Applied)),
@@ -4314,8 +4382,67 @@ fn a_file_written_after_the_last_recheck_of_a_removal_is_taken_away_with_the_pat
     let workspace = fixture.workspace("removal-destination");
     let affected = expectations(&destination, &["src/lib.rs"]);
     let limitations = apply::limitations(DestinationClass::SharedExisting);
+    let acted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     fixture.service().inject(Some(Fault {
         before_rename: Some(support::for_path(
+            "src/lib.rs",
+            noting(
+                &acted,
+                writes(&destination, "src/lib.rs", b"somebody else wrote this\n"),
+            ),
+        )),
+        ..support::quiet_fault()
+    }));
+    let order = support::apply_order(
+        reference(&record),
+        DestinationClass::SharedExisting,
+        workspace,
+        &affected,
+        &limitations,
+    );
+    let result = apply::apply(fixture.service(), &order).expect("the apply runs");
+    assert!(
+        acted.load(std::sync::atomic::Ordering::SeqCst),
+        "the other writer acted at the hook"
+    );
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::Applied)),
+        "{result:?}"
+    );
+    assert_eq!(result.changed_paths, vec!["src/lib.rs".to_owned()]);
+    support::assert_absent(&destination.join("src/lib.rs"));
+    assert_eq!(
+        support::before_version_content(fixture.service(), &result, "src/lib.rs"),
+        b"pub fn answer() -> u32 { 42 }\n",
+        "what the destination held before the apply is recoverable, and the other writer's bytes are not claimed"
+    );
+}
+
+/// KR-REQ-14.28 and 14.29: a path that somebody else wrote before the checks of its removal is a
+/// conflict, and the apply stops there: the recheck of a removal answers as the recheck of a write
+/// does.
+///
+/// The second of three paths is a removal. Another writer puts bytes at it before the checks, so
+/// the file is not taken away. The first path is written, the one conflict names the second, and
+/// the third is not attempted.
+#[cfg(not(windows))]
+#[test]
+fn a_removal_of_a_path_somebody_wrote_before_the_checks_is_a_conflict_that_stops_the_apply() {
+    let fixture = Fixture::create();
+    let source = ordinary_repository(fixture.work(), "removal-conflict-source");
+    write(&source, "README.md", "the first change\n");
+    std::fs::remove_file(source.join("src/lib.rs")).expect("the user deletes a tracked file");
+    write(&source, "src/main.rs", "fn main() {}\n");
+    let source_workspace = fixture.workspace("removal-conflict-source");
+    let record = fixture.capture(source_workspace, &include_everything());
+
+    let destination = ordinary_repository(fixture.work(), "removal-conflict-destination");
+    let workspace = fixture.workspace("removal-conflict-destination");
+    let affected = expectations(&destination, &support::THREE_PATHS);
+    let limitations = apply::limitations(DestinationClass::SharedExisting);
+    fixture.service().inject(Some(Fault {
+        before_checks: Some(support::for_path(
             "src/lib.rs",
             writes(&destination, "src/lib.rs", b"somebody else wrote this\n"),
         )),
@@ -4331,15 +4458,93 @@ fn a_file_written_after_the_last_recheck_of_a_removal_is_taken_away_with_the_pat
     let result = apply::apply(fixture.service(), &order).expect("the apply runs");
     assert_eq!(
         result.outcome,
-        Nullable(Some(ApplyOutcomeClass::Applied)),
+        Nullable(Some(ApplyOutcomeClass::ConflictAfterPartialWrites)),
         "{result:?}"
     );
-    assert_eq!(result.changed_paths, vec!["src/lib.rs".to_owned()]);
-    support::assert_absent(&destination.join("src/lib.rs"));
+    assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
+    assert_eq!(result.conflicts.len(), 1);
+    assert_eq!(result.conflicts[0].path, "src/lib.rs");
     assert_eq!(
-        support::before_version_content(fixture.service(), &result, "src/lib.rs"),
+        states_of(&result),
+        [
+            PathProgressState::Written,
+            PathProgressState::Conflicted,
+            PathProgressState::Skipped
+        ],
+        "{result:?}"
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        b"the first change\n"
+    );
+    support::assert_absent(&destination.join("src/main.rs"));
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        b"somebody else wrote this\n",
+        "the other writer's bytes are still there: the removal took nothing away"
+    );
+}
+
+/// KR-REQ-14.28 and 14.29: when two of the checks before the recheck would refuse a path, the
+/// first of them is the one the path reports, and the checks after it are not asked.
+///
+/// The destination's mode changes and the staged file is replaced by another file, both before the
+/// checks. The permission check comes first, so the path is unresolved for its mode and not for its
+/// staged file; the recheck finds the content as the request expects, and the apply goes on to the
+/// third path.
+#[cfg(not(windows))]
+#[test]
+fn the_first_refusal_before_the_recheck_is_the_one_a_path_reports() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "two-refusals", false, |root| Fault {
+            before_checks: Some(support::for_path(
+                "src/lib.rs",
+                and_also(
+                    makes_executable(root, "src/lib.rs"),
+                    replaces_the_staged_file(root, "src/lib.rs", b"another file\n"),
+                ),
+            )),
+            ..support::quiet_fault()
+        });
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::UncertainOutcome)),
+        "{result:?}"
+    );
+    assert_eq!(
+        result.changed_paths,
+        vec!["README.md".to_owned(), "src/main.rs".to_owned()]
+    );
+    assert_eq!(result.unresolved_paths, vec!["src/lib.rs".to_owned()]);
+    assert!(result.conflicts.is_empty(), "{result:?}");
+    assert_eq!(
+        states_of(&result),
+        [
+            PathProgressState::Written,
+            PathProgressState::Unresolved,
+            PathProgressState::Written
+        ],
+        "{result:?}"
+    );
+    assert!(
+        result.progress[1]
+            .detail
+            .contains("permissions changed while this host was publishing over it"),
+        "{}",
+        result.progress[1].detail
+    );
+    assert!(
+        !result.progress[1]
+            .detail
+            .contains("is not the file it wrote any more"),
+        "{}",
+        result.progress[1].detail
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
         b"pub fn answer() -> u32 { 42 }\n",
-        "what the destination held before the apply is recoverable, and the other writer's bytes are not claimed"
+        "nothing was published over the path"
     );
 }
 
@@ -4644,6 +4849,11 @@ fn a_process_writes(file: &Path, bytes: &str) {
         status.success(),
         "the writing process ended badly: {status}"
     );
+    assert_eq!(
+        std::fs::read(file).expect("the file the process wrote is readable"),
+        bytes.as_bytes(),
+        "the process's bytes landed"
+    );
 }
 
 /// Whether no staging directory of an apply is left in a directory.
@@ -4737,10 +4947,14 @@ fn a_process_writing_after_the_recheck_is_overwritten_and_the_before_version_hol
     let affected = expectations(&destination, &["README.md"]);
     let limitations = apply::limitations(DestinationClass::SharedExisting);
     let racing = destination.join("README.md");
+    let acted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     fixture.service().inject(Some(Fault {
-        before_rename: Some(support::for_path("README.md", move || {
-            a_process_writes(&racing, "a process wrote this\n");
-        })),
+        before_rename: Some(support::for_path(
+            "README.md",
+            noting(&acted, move || {
+                a_process_writes(&racing, "a process wrote this\n");
+            }),
+        )),
         ..support::quiet_fault()
     }));
     let order = support::apply_order(
@@ -4751,6 +4965,10 @@ fn a_process_writing_after_the_recheck_is_overwritten_and_the_before_version_hol
         &limitations,
     );
     let result = apply::apply(fixture.service(), &order).expect("the apply runs");
+    assert!(
+        acted.load(std::sync::atomic::Ordering::SeqCst),
+        "the other process wrote at the hook, and its bytes landed before the rename"
+    );
     assert_eq!(
         result.outcome,
         Nullable(Some(ApplyOutcomeClass::Applied)),
