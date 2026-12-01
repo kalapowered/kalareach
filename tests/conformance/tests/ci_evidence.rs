@@ -1568,8 +1568,11 @@ fn the_linux_tests_run_in_the_rust_job_and_in_two_legs_of_the_rust_tests_job() {
 }
 
 /// Whether the keys at `indent` in `text` have a `defaults` block that names a `shell`, on the key's
-/// own line or on any line of its block, in whatever form (a key, a flow mapping, a value), with the
-/// comments left out. A default shell changes how every step below it runs its commands, and
+/// own line or on any line of its block, with the comments left out. It reads the word as plain text
+/// in a line, so a plain or a quoted key, a flow mapping on one line (also on the line after `run:`)
+/// and a value all count. It does not read a key that an escape spells (`"sh\x65ll"`), an alias for a
+/// block, a `shell` after a quoted ` #` on its line (the cut at ` #` ignores quotes), or a flow
+/// mapping that goes on at or left of its key's column. A default shell changes how every step below it runs its commands, and
 /// `bash {0}` leaves out the `-e` that fails a step when a command in it fails.
 fn defaults_set_a_shell(text: &str, indent: usize) -> bool {
     let mut inside = false;
