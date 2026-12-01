@@ -40,12 +40,13 @@ enum Form {
     NoticeRecord,
     Workflow,
     Chain,
+    WorkflowNotice,
     AuthorityFeed,
 }
 
 impl Form {
     #[cfg(test)]
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Approval,
         Self::Question,
         Self::Command,
@@ -57,6 +58,7 @@ impl Form {
         Self::NoticeRecord,
         Self::Workflow,
         Self::Chain,
+        Self::WorkflowNotice,
         Self::AuthorityFeed,
     ];
 
@@ -73,6 +75,7 @@ impl Form {
             Self::NoticeRecord => "notice_record",
             Self::Workflow => "workflow",
             Self::Chain => "chain",
+            Self::WorkflowNotice => "workflow_notice",
             Self::AuthorityFeed => "authority_feed",
         }
     }
@@ -106,7 +109,15 @@ macro_rules! fixed_by_display {
 
 // A UUID is written in its one hyphenated form, a number in decimals, an origin as the
 // environment's word or its session's UUID, and a source as its wire word.
-fixed_by_display!(SessionId, QuestionId, WorkflowId, CausalRootId, u64, Origin);
+fixed_by_display!(
+    SessionId,
+    QuestionId,
+    WorkflowId,
+    WorkflowRunId,
+    CausalRootId,
+    u64,
+    Origin
+);
 
 impl sealed::Sealed for AttentionSource {}
 impl Fixed for AttentionSource {
@@ -258,10 +269,14 @@ impl Subject {
         Builder::of(Form::Chain).then(&causal_root_id).done()
     }
 
-    /// A workflow run's notice node, which settled and asked to tell the person.
+    /// A workflow run's notice node, which settled and asked to tell the person: the run is the
+    /// one fixed part and the node's identifier the one free part, so a node of any name, one that
+    /// holds the separator included, is one subject of its own.
     #[must_use]
-    pub fn workflow_notice(_run_id: WorkflowRunId, node_id: &str) -> Self {
-        Builder::of(Form::Workflow).last(&node_id)
+    pub fn workflow_notice(run_id: WorkflowRunId, node_id: &str) -> Self {
+        Builder::of(Form::WorkflowNotice)
+            .then(&run_id)
+            .last(&node_id)
     }
 }
 
