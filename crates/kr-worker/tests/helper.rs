@@ -1330,3 +1330,305 @@ async fn kr_req_11_26_a_call_behind_a_skipped_job_whose_input_is_still_dropping_
     .await;
     assert_answers(&helper).await;
 }
+
+/// A note that fails. The panic is here and not in a case's body.
+fn a_note_that_fails() {
+    panic!("a note that fails");
+}
+
+/// Makes a helper that holds `marker`, lets `act` use it, and waits until the helper's thread has
+/// ended and nothing holds the helper's state: the marker's count is then one again. A thread that
+/// does not end shows only at the bound.
+async fn thread_ends_after<Act, Done>(what: &str, act: Act)
+where
+    Act: FnOnce(Helper) -> Done,
+    Done: Future<Output = ()>,
+{
+    let marker = Arc::new(());
+    let helper = marked_helper(&Rooms::new(HELPER_ROOM), &marker);
+    act(helper).await;
+    until(|| Arc::strong_count(&marker) == 1, BOUND, what).await;
+}
+
+/// KR-REQ-11.26: the helper's thread ends once a waited call's result has been taken and the helper
+/// is gone.
+#[tokio::test]
+async fn kr_req_11_26_the_thread_ends_after_a_waited_calls_result_is_taken() {
+    thread_ends_after(
+        "the thread did not end after a call's result was taken",
+        |helper| async move { assert_answers(&helper).await },
+    )
+    .await;
+}
+
+/// KR-REQ-11.26: the helper's thread ends once a reservation that was not used has been dropped and
+/// the helper is gone.
+#[tokio::test]
+async fn kr_req_11_26_the_thread_ends_after_an_unused_reservation_is_dropped() {
+    thread_ends_after(
+        "the thread did not end after a reservation was dropped",
+        |helper| async move {
+            let reservation = helper.reserve().expect("a room");
+            drop(reservation);
+        },
+    )
+    .await;
+}
+
+/// KR-REQ-11.26: the helper's thread ends once a disposal has run and the helper is gone.
+#[tokio::test]
+async fn kr_req_11_26_the_thread_ends_after_a_disposal_has_run() {
+    thread_ends_after(
+        "the thread did not end after a disposal",
+        |helper| async move {
+            let drops = Arc::new(Drops::default());
+            helper
+                .reserve()
+                .expect("a room")
+                .dispose(Box::new(Probe(Arc::clone(&drops))));
+            until(|| drops.count() == 1, BOUND, "the payload was dropped").await;
+        },
+    )
+    .await;
+}
+
+/// KR-REQ-11.26: the helper's thread ends once a call whose caller left before its job ended has
+/// been settled and the helper is gone.
+#[tokio::test]
+async fn kr_req_11_26_the_thread_ends_after_a_call_its_caller_left_is_settled() {
+    thread_ends_after(
+        "the thread did not end after a call was cancelled",
+        |helper| async move {
+            let (gate, held) = held_thread(&helper).await;
+            drop(held);
+            gate.open();
+        },
+    )
+    .await;
+}
+
+/// KR-REQ-11.26: a job whose caller dropped its future before the deadline does nothing, though it
+/// was queued, and a job offered next is refused at once.
+///
+/// A disposal is queued behind the cancelled job, and the case reads the job's mark only after that
+/// disposal has run: the thread runs jobs in order.
+#[tokio::test]
+async fn kr_req_11_26_a_job_whose_caller_dropped_its_future_does_nothing() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+    let (gate, held) = held_thread(&helper).await;
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&ran);
+    let cancelled = offer(&helper, far(), move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    drop(cancelled);
+    let drops = Arc::new(Drops::default());
+    helper
+        .reserve()
+        .expect("a room for the disposal")
+        .dispose(Box::new(Probe(Arc::clone(&drops))));
+    gate.open();
+    assert_eq!(held.await, Reading::Known(()), "the held job answers");
+    until(
+        || drops.count() == 1,
+        BOUND,
+        "the disposal behind the cancelled job ran",
+    )
+    .await;
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        0,
+        "a job whose caller had left before the deadline ran"
+    );
+}
+
+/// KR-REQ-11.26: a call offered while the job ahead of it runs for a caller that dropped its
+/// future answers at once, and queues nothing.
+#[tokio::test]
+async fn kr_req_11_26_a_call_behind_a_job_whose_caller_dropped_its_future_answers_at_once() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+    let (gate, held) = held_thread(&helper).await;
+    drop(held);
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&ran);
+    let mut next = Box::pin(helper.call(far(), move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+    }));
+    let waker = Waker::from(Arc::new(Woken::default()));
+    let polled = next.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(
+        matches!(polled, Poll::Ready(Reading::Unknown)),
+        "a call behind a job whose caller had dropped its future did not answer at once"
+    );
+    gate.open();
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the jobs ended and the rooms went back",
+    )
+    .await;
+    assert_eq!(ran.load(Ordering::SeqCst), 0, "the refused job was run");
+}
+
+/// KR-REQ-11.26: a call offered behind a disposal that is queued and has not started answers at
+/// once, as one behind a disposal that runs does.
+#[tokio::test]
+async fn kr_req_11_26_a_call_behind_a_queued_disposal_answers_at_once() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+    let (gate, held) = held_thread(&helper).await;
+    let drops = Arc::new(Drops::default());
+    helper
+        .reserve()
+        .expect("a room for the disposal")
+        .dispose(Box::new(Probe(Arc::clone(&drops))));
+
+    let mut next = Box::pin(helper.call(far(), |_| 1_u8));
+    let waker = Waker::from(Arc::new(Woken::default()));
+    let polled = next.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(
+        matches!(polled, Poll::Ready(Reading::Unknown)),
+        "a call behind a disposal that had not started did not answer at once"
+    );
+    gate.open();
+    assert_eq!(held.await, Reading::Known(()), "the held job answers");
+    until(|| drops.count() == 1, BOUND, "the queued disposal ran").await;
+}
+
+/// KR-REQ-11.26: a note offered after an earlier batch of notes has run is run too.
+///
+/// A call is made behind each note, and the note's mark is read when the call has answered: the
+/// thread runs jobs in order, and a call waits behind a note.
+#[tokio::test]
+async fn kr_req_11_26_a_note_offered_after_a_batch_has_run_is_run() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+    let ran = Arc::new(AtomicUsize::new(0));
+    for round in 1..=2 {
+        let counted = Arc::clone(&ran);
+        helper.note(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        assert_eq!(
+            helper.call(far(), |_| ()).await,
+            Reading::Known(()),
+            "the call behind the note answers"
+        );
+        assert_eq!(
+            ran.load(Ordering::SeqCst),
+            round,
+            "the note of round {round} was not run"
+        );
+    }
+}
+
+/// KR-REQ-11.26: a note that fails does not end its batch: the notes after it run.
+#[tokio::test]
+async fn kr_req_11_26_a_note_that_fails_does_not_end_its_batch() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+    let (gate, held) = held_thread(&helper).await;
+    let ran = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&ran);
+    helper.note(a_note_that_fails);
+    helper.note(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    gate.open();
+    assert_eq!(held.await, Reading::Known(()), "the held job answers");
+    assert_eq!(
+        helper.call(far(), |_| ()).await,
+        Reading::Known(()),
+        "the call behind the notes answers"
+    );
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        1,
+        "a note after a failed one was not run"
+    );
+}
+
+/// KR-REQ-11.26: a disposal that fails does not end the helper's thread: the job queued behind it
+/// runs on the same thread, which is the thread that began the disposal.
+#[tokio::test]
+async fn kr_req_11_26_a_disposal_that_fails_does_not_end_the_thread() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let gate = Arc::new(Gate::default());
+    let seen = Arc::new(Mutex::new(Vec::<ThreadId>::new()));
+    let at_gate = Arc::clone(&gate);
+    let disposing = Arc::clone(&seen);
+    let helper = Helper::with_disposal_seam(&rooms, move |_| {
+        locked(&disposing).push(std::thread::current().id());
+        at_gate.wait();
+    });
+    assert_answers(&helper).await;
+    helper
+        .reserve()
+        .expect("a room for the disposal")
+        .dispose(Box::new(Fails));
+    until(|| gate.arrived() == 1, BOUND, "the disposal is held").await;
+    let noting = Arc::clone(&seen);
+    helper.note(move || locked(&noting).push(std::thread::current().id()));
+    gate.open();
+    // A call is refused while a disposal runs: the case offers its call once the disposal's room
+    // is back. The note is queued already, so the call is behind it.
+    until(
+        || rooms.free() >= HELPER_ROOM - 1,
+        BOUND,
+        "the failed disposal ended and gave its room back",
+    )
+    .await;
+    assert_eq!(
+        helper.call(far(), |_| ()).await,
+        Reading::Known(()),
+        "the call behind the note answers"
+    );
+    let seen = locked(&seen);
+    assert_eq!(
+        seen.len(),
+        2,
+        "the disposal and the note were not both seen"
+    );
+    assert_eq!(
+        seen[0], seen[1],
+        "the job behind a failed disposal ran on another thread"
+    );
+}
+
+/// KR-REQ-11.26: a job reads the time left to its deadline, and takes a lock with it: more than
+/// nothing, and no more than the deadline allowed when the job was queued.
+#[tokio::test]
+async fn kr_req_11_26_a_job_reads_the_time_left_to_its_deadline() {
+    let helper = Helper::new(&Rooms::new(HELPER_ROOM));
+    assert_answers(&helper).await;
+    let read = helper
+        .call(far(), |within| {
+            let left = within.left();
+            let mut offered = Duration::ZERO;
+            let taken = within.locked(|time| {
+                offered = time;
+                Some(())
+            });
+            (left, offered, taken.is_some())
+        })
+        .await;
+    assert!(matches!(read, Reading::Known(_)), "the job did not answer");
+    if let Reading::Known((left, offered, taken)) = read {
+        assert!(taken, "a lock taken in time was given up");
+        for (what, time) in [("read", left), ("offered to a lock", offered)] {
+            assert!(
+                time > Duration::ZERO && time <= GATE_LIFE,
+                "the time left, {what}, was {time:?}"
+            );
+        }
+    }
+}
