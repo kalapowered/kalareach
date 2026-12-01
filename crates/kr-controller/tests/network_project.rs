@@ -2208,6 +2208,117 @@ async fn a_device_reads_a_recorded_version_and_has_it_written_out_without_the_ho
     recorded.stop().await;
 }
 
+/// What a grant looks like when it holds the version rights but `right`.
+fn holding_the_version_rights_but(
+    right: ActionRight,
+) -> impl FnOnce(&mut kr_protocol::pairing::ProposedGrant) {
+    move |grant| {
+        grant.actions = VERSION_RIGHTS
+            .iter()
+            .copied()
+            .filter(|held| *held != right)
+            .collect();
+    }
+}
+
+/// KR-REQ-23.44: `changeset.read` needs `files.read` and `changeset.materialize` needs
+/// `workspace.manage`, each exactly.
+///
+/// Two devices each hold the version rights but one. The first lacks `workspace.manage` and holds
+/// `files.read`; the second lacks `files.read` and holds `workspace.manage`. Each is refused the
+/// method of the right it lacks, by that right, and the owner then lists no materialisation. Each
+/// is also served the other method, since it holds that method's right, so a method that asked for
+/// the other right or for none would show here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(
+    windows,
+    ignore = "this platform runs no Git, so the daemon refuses every repository operation this case needs"
+)]
+async fn changeset_read_needs_files_read_and_materialize_needs_workspace_manage() {
+    let _place = take_a_place().await;
+    let mut recorded = Recorded::start().await;
+    let env = recorded.host.environment_id;
+    let (_without_manage, reads_only) = recorded
+        .device(holding_the_version_rights_but(ActionRight::WorkspaceManage))
+        .await;
+    let (_without_read, materialises_only) = recorded
+        .device(holding_the_version_rights_but(ActionRight::FilesRead))
+        .await;
+    let read_params = kr_protocol::changeset::ChangesetReadParams {
+        change_set_id: recorded.plain.change_set_id,
+        version: Nullable::some(recorded.plain.version),
+    };
+
+    // `changeset.read` needs `files.read`.
+    let refused = materialises_only
+        .read::<_, kr_protocol::changeset::ChangesetReadResult>(Method::ChangesetRead, &read_params)
+        .await
+        .expect_err("a device without files.read is refused changeset.read");
+    assert_eq!(refused.code(), ErrorCode::PermissionDenied);
+    assert!(
+        refused
+            .to_string()
+            .contains(ActionRight::FilesRead.as_str()),
+        "the refusal names the right the grant lacks: {refused}"
+    );
+
+    // `changeset.materialize` needs `workspace.manage`, and the refused request wrote nothing.
+    let refused = remote_mutation(
+        &reads_only,
+        env,
+        Method::ChangesetMaterialize,
+        &materialise_of(recorded.plain),
+    )
+    .await
+    .expect_err("a device without workspace.manage is refused changeset.materialize");
+    assert_eq!(refused.code(), ErrorCode::PermissionDenied);
+    assert!(
+        refused
+            .to_string()
+            .contains(ActionRight::WorkspaceManage.as_str()),
+        "the refusal names the right the grant lacks: {refused}"
+    );
+    let owners: kr_protocol::changeset::ChangesetReadResult =
+        locally(&mut recorded.control, Method::ChangesetRead, &read_params).await;
+    assert!(
+        owners.materialisations.is_empty(),
+        "a refused materialisation wrote no directory"
+    );
+
+    // The controls: each device is served the method whose right it holds.
+    let served: kr_protocol::changeset::ChangesetReadResult = reads_only
+        .read(Method::ChangesetRead, &read_params)
+        .await
+        .expect("a device that holds files.read is served changeset.read");
+    assert_eq!(served.version.change_set_id, recorded.plain.change_set_id);
+    assert_eq!(served.version.version, recorded.plain.version);
+    let written: kr_protocol::changeset::ChangesetMaterializeResult = typed(
+        &remote_mutation(
+            &materialises_only,
+            env,
+            Method::ChangesetMaterialize,
+            &materialise_of(recorded.plain),
+        )
+        .await
+        .expect("a device that holds workspace.manage has the version written out"),
+    );
+    let owners: kr_protocol::changeset::ChangesetReadResult =
+        locally(&mut recorded.control, Method::ChangesetRead, &read_params).await;
+    assert_eq!(
+        owners.materialisations.len(),
+        1,
+        "the one materialisation the device that may make one asked for"
+    );
+    assert_eq!(
+        owners.materialisations[0].materialisation_id,
+        written.materialisation.materialisation_id
+    );
+
+    reads_only.close();
+    materialises_only.close();
+    recorded.stop().await;
+}
+
 /// KR-REQ-23.44: the version a device names has to be inside its grant, and a version it does not
 /// reach is refused the way one that does not exist is.
 ///
