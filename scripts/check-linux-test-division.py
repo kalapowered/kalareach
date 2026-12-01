@@ -686,14 +686,17 @@ def normal(name):
 
 
 def missing_features(required, package, built, metadata):
-    """The features in `required` that the build `built` ({view: {(name, version): {features}}})
+    """The features in `required` that the build `built` ({view: {(name, version, source): {features}}})
     gives `package` less of. A plain name is a feature of the package itself. `dependency/feature`
     (also `dependency?/feature`) is a feature of the package that the package's own dependency
     `dependency` names, by the name in its manifest (a renamed dependency by its new name), in the
     version that edge resolves to, and in the copy that edge builds: the host copy when the edge is a
-    build dependency only, the target copy otherwise."""
+    build dependency only or the dependency is a procedural macro, the target copy otherwise."""
     identity = {
         entry["id"]: (entry["name"], entry["version"], source_of(entry.get("source"))) for entry in metadata["packages"]
+    }
+    macros = {
+        entry["id"] for entry in metadata["packages"] if any("proc-macro" in target["kind"] for target in entry["targets"])
     }
     owner = next(member for member in metadata["workspace_members"] if identity[member][0] == package)
     edges = {}
@@ -713,7 +716,7 @@ def missing_features(required, package, built, metadata):
             missing.append(feature)
             continue
         for edge in found:
-            host = all(kind["kind"] == "build" for kind in edge["dep_kinds"])
+            host = edge["pkg"] in macros or all(kind["kind"] == "build" for kind in edge["dep_kinds"])
             if own not in built["host" if host else "target"].get(identity[edge["pkg"]], set()):
                 missing.append(feature)
                 break
@@ -1030,7 +1033,7 @@ def _package(name):
 # `omicron` takes both under other names, and `tau` and `taux` build the first for the host, `taux`
 # with the feature; `sigma`, `omicron` and `tau` each have a test target that needs `x` of their own
 # dependency. `psi` is a procedural macro that depends on the first `dup`, taken by `chi` without its
-# feature `y` and by `chi2` with it.
+# feature `y` and by `chi2` with it; each has a test target that needs `psi/y`.
 RESOLUTION_FIXTURE = {
     "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2", "rho", "zbuild", "aaa", "hw"]\n'
     'exclude = ["dup1", "dup2"]\nresolver = "3"\n',
@@ -1077,8 +1080,12 @@ RESOLUTION_FIXTURE = {
     # without the feature, `chi2` with it.
     "psi/Cargo.toml": _package("psi") + '[lib]\nproc-macro = true\n[features]\ny = []\n'
     '[dependencies]\ndup = { path = "../dup1" }\n',
-    "chi/Cargo.toml": _package("chi") + '[dependencies]\npsi = { path = "../psi" }\n',
-    "chi2/Cargo.toml": _package("chi2") + '[dependencies]\npsi = { path = "../psi", features = ["y"] }\n',
+    "chi/Cargo.toml": _package("chi")
+    + '[dependencies]\npsi = { path = "../psi" }\n'
+    '[[test]]\nname = "viamacro"\npath = "tests/viamacro.rs"\nrequired-features = ["psi/y"]\n',
+    "chi2/Cargo.toml": _package("chi2")
+    + '[dependencies]\npsi = { path = "../psi", features = ["y"] }\n'
+    '[[test]]\nname = "viamacro"\npath = "tests/viamacro.rs"\nrequired-features = ["psi/y"]\n',
     # `rho` depends on `gamma` and is built for the host by `zbuild` and by `aaa` (a build
     # dependency, which sorts after `rho` and before it), so it has two copies with no features each:
     # `hw` builds `gamma` for the host with `wide`, which `rho`'s host copy lacks.
@@ -1094,6 +1101,7 @@ for _member in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "io
 for _path in (
     "alpha/tests/seam.rs", "zeta/tests/never.rs", "zeta/examples/demo.rs", "eta/tests/viadep.rs",
     "omicron/tests/viaold.rs", "omicron/tests/vianew.rs", "sigma/tests/vialone.rs", "tau/tests/viabuild.rs",
+    "chi/tests/viamacro.rs", "chi2/tests/viamacro.rs",
 ):
     RESOLUTION_FIXTURE[_path] = ""
 RESOLUTION_FIXTURE["zeta/src/tool.rs"] = "fn main() {}\n"
@@ -1137,6 +1145,7 @@ def resolution_self_test():
     one_version = {RUST_JOB: ["nu"]} | rest
     host_alone = {RUST_JOB: ["kappa"]} | rest
     macro = {RUST_JOB: ["chi"]} | rest
+    macro_on = {RUST_JOB: ["chi2"]} | rest
     own_edge = {RUST_JOB: ["sigma", "pi"]} | rest
     own_edge_on = {RUST_JOB: ["sigma", "xi"]} | rest
     renamed = {RUST_JOB: ["omicron", "xi"]} | rest
@@ -1332,6 +1341,14 @@ def resolution_self_test():
             ["rust: the target viabuild of tau requires `dup/x`"],
         ),
         ("targets: a build dependency whose host copy has the feature", "targets", built_on, skipped, []),
+        (
+            "targets: a procedural macro whose host copy lacks the feature",
+            "targets",
+            macro,
+            skipped,
+            ["rust: the target viamacro of chi requires `psi/y`"],
+        ),
+        ("targets: a procedural macro whose host copy has the feature", "targets", macro_on, skipped, []),
     ]
     failed = False
     with tempfile.TemporaryDirectory(prefix="check-linux-test-division-") as root:
