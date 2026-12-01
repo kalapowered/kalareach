@@ -1752,6 +1752,11 @@ test.describe('the first-start assistant', () => {
     ring: number
     width: number
     scrollY: number
+    /**
+     * Null when the control read clean in `CLEAN_READINGS` frames in a row. Else the milliseconds
+     * that the walk read it again, frame by frame, before it gave up: the reading is the last one.
+     */
+    waited: number | null
   }
 
   /**
@@ -1796,7 +1801,8 @@ test.describe('the first-start assistant', () => {
         lineTop,
         ring,
         width: window.innerWidth,
-        scrollY: window.scrollY
+        scrollY: window.scrollY,
+        waited: null
       }
     })
   }
@@ -1808,6 +1814,62 @@ test.describe('the first-start assistant', () => {
    */
   async function moveFocus(page: Page, back: boolean, option: boolean): Promise<void> {
     await page.keyboard.press(`${option ? 'Alt+' : ''}${back ? 'Shift+Tab' : 'Tab'}`)
+  }
+
+  /** One frame of the page: what the engine applies at its next update has been applied. */
+  function nextFrame(page: Page): Promise<void> {
+    return page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => {
+            resolve()
+          })
+        })
+    )
+  }
+
+  /**
+   * An engine can bring a focused control into view after the key press that moved focus has
+   * returned: WebKit on Linux did, about 15 ms after the key and 6 ms after a reading taken at once,
+   * which then read the place that the control had before the scroll. So a stop is read until it
+   * is clean, which is the state the cases name. It counts as clean only when it reads clean in
+   * `CLEAN_READINGS` frames in a row: a control that stands right for one frame and then leaves the
+   * room is not shown whole.
+   */
+  const CLEAN_READINGS = 3
+
+  /**
+   * The longest that the walk reads one stop again, frame by frame, for it to read clean. The late
+   * scroll came within 15 ms of the key; the slowest round trip of that run's walk took 25 ms. The
+   * bound is ten times the slowest of those, so that a loaded runner is allowed for, and short
+   * enough that a page that never answers costs a quarter of a second a stop and not more than the
+   * test's own time: at the bound the last reading is the finding, with the time that was waited.
+   */
+  const ANSWER_WITHIN_MS = 250
+
+  /**
+   * Reads where the focused control lies once the page has answered the key. `answered` says of a
+   * reading whether the stop is clean (true), is not (false), or is not one that the cases check
+   * (null, which is returned at once). A reading that is not clean is taken again a frame later,
+   * until `CLEAN_READINGS` in a row are clean or `ANSWER_WITHIN_MS` has passed since the key.
+   */
+  async function focusedBoxAnswered(
+    page: Page,
+    answered: (stop: FocusedBox) => boolean | null
+  ): Promise<FocusedBox | null> {
+    const began = performance.now()
+    let clean = 0
+    for (;;) {
+      const stop = await focusedBox(page)
+      if (stop === null) return null
+      const verdict = answered(stop)
+      if (verdict === null) return stop
+      clean = verdict ? clean + 1 : 0
+      if (clean >= CLEAN_READINGS) return stop
+      const waited = performance.now() - began
+      if (waited >= ANSWER_WITHIN_MS) return { ...stop, waited }
+      await nextFrame(page)
+    }
   }
 
   /**
@@ -1844,9 +1906,15 @@ test.describe('the first-start assistant', () => {
 
   /**
    * Moves focus through the whole step with the keyboard and reads every stop: forward from the top
-   * of the page to the bar's last control, or back from the bar to the top of the page.
+   * of the page to the bar's last control, or back from the bar to the top of the page. Each stop is
+   * read once the page has answered the key (`focusedBoxAnswered`), by what `answered` says of it.
    */
-  async function walkFocus(page: Page, back: boolean, option: boolean): Promise<FocusedBox[]> {
+  async function walkFocus(
+    page: Page,
+    back: boolean,
+    option: boolean,
+    answered: (stop: FocusedBox) => boolean | null
+  ): Promise<FocusedBox[]> {
     await page.evaluate((towardsTheEnd) => {
       window.scrollTo({ top: towardsTheEnd ? document.documentElement.scrollHeight : 0, behavior: 'instant' })
       if (towardsTheEnd) {
@@ -1863,7 +1931,7 @@ test.describe('the first-start assistant', () => {
     const stops: FocusedBox[] = []
     for (let move = 0; move < 80; move += 1) {
       await moveFocus(page, back, option)
-      const stop = await focusedBox(page)
+      const stop = await focusedBoxAnswered(page, answered)
       // Going back, the first control of the page is passed and focus leaves the page.
       if (stop === null && back) return stops
       if (stop === null) throw new Error('focus was lost from the page')
@@ -1939,84 +2007,118 @@ test.describe('the first-start assistant', () => {
     // control with none of them is named by an empty string and could not be found again.
     expect(expected, 'a control of the step with no test id, no aria-label and no words').not.toContain('')
     for (const direction of ['forward', 'back'] as const) {
-      const stops = (await walkFocus(page, direction === 'back', option)).filter((each) => each.inMain && !each.inBar)
+      // A stop of the walk that the cases do not check (the sidebar, the bar) is not waited for.
+      const answered = (stop: FocusedBox): boolean | null =>
+        !stop.inMain || stop.inBar ? null : readStop(stop, direction, tallerThanTheRoom, topBarLies).found.length === 0
+      const stops = (await walkFocus(page, direction === 'back', option, answered)).filter(
+        (each) => each.inMain && !each.inBar
+      )
       expect(
         stops.map((each) => each.label).sort(),
         `the controls that focus reached going ${direction}, against the enabled controls of the step`
       ).toEqual(expected)
       for (const stop of stops) {
-        const where = `${direction}, ${stop.label}, scroll ${String(Math.round(stop.scrollY))}`
-        // The walk is measured against the top bar only where that bar lies over the page: the window
-        // says which it is, and the walk must have read it so, or it would measure against the window.
-        if ((stop.lineTop > 0) !== topBarLies) {
-          found.push(`${where}: the top bar ${topBarLies ? 'does not lie' : 'lies'} over the page (its lower edge ${stop.lineTop.toFixed(1)})`)
-        }
-        if (stop.left < -0.5 || stop.right > stop.width + 0.5) {
-          const reach = `${stop.left.toFixed(1)} to ${stop.right.toFixed(1)} of ${String(stop.width)}`
-          if (stop.inRail) {
-            // The rail of steps scrolls sideways inside itself, and a step is as wide as its
-            // text asks, so the engine's own scroll of the rail decides how much of one shows.
-            // That is the rail's and not the bar's: it is named in the run's report.
-            test.info().annotations.push({
-              type: 'a step of the rail, partly out sideways',
-              description: `${where}: ${reach}, ${(stop.right - stop.left).toFixed(1)} px wide with its ring`
-            })
+        const reading = readStop(stop, direction, tallerThanTheRoom, topBarLies)
+        if (stop.waited !== null) {
+          // The walk read this stop again until its bound and it was not clean in `CLEAN_READINGS`
+          // readings in a row: the last reading is the finding, with the time waited. A last reading
+          // that is clean was clean at the end only, and is a finding too.
+          const waited = `read again, frame by frame, for ${stop.waited.toFixed(0)} ms without ${String(CLEAN_READINGS)} clean readings in a row`
+          if (reading.found.length === 0) {
+            reading.found.push(`${direction}, ${stop.label}, scroll ${String(Math.round(stop.scrollY))}: did not stand in the room (${waited})`)
           } else {
-            found.push(`${where}: outside the window sideways (${reach})`)
+            reading.found = reading.found.map((each) => `${each} (${waited})`)
           }
         }
-        // The room is what lies between the top line (the top bar's lower edge where that bar lies
-        // over the page, else the window's top) and the bottom line (the soft edge's top, or the
-        // bar's where no edge shows). A control whose box with its ring fits the room is shown whole:
-        // the box and the ring both lie in it. One that does not fit cannot be shown whole by any
-        // scroll, and is exempt only where it is measured to be taller than the room and is on
-        // `TALLER_THAN_THE_ROOM` for this direction, with the start rule that the list gives it.
-        const room = stop.fadeTop - stop.lineTop
-        const topLine = stop.lineTop > 0 ? "the top bar's lower edge" : 'the window'
-        const withRing = stop.bottom - stop.top
-        const boxTop = stop.top + stop.ring
-        const boxBottom = stop.bottom - stop.ring
-        const sizes = `box ${(boxBottom - boxTop).toFixed(1)} px, with its ring ${withRing.toFixed(1)} px, room ${room.toFixed(1)} px from ${stop.lineTop.toFixed(1)} to ${stop.fadeTop.toFixed(1)}; box ${boxTop.toFixed(1)} to ${boxBottom.toFixed(1)}`
-        // Where the two bars meet or overlap there is no room, and `fills` would pass whatever the
-        // control does (it asks for the least of the room and the control, which is not above zero).
-        if (!(room > 0.5)) {
-          found.push(`${where}: no room is left between ${topLine} and the soft edge or the bar (${sizes})`)
-          continue
-        }
-        const named = tallerThanTheRoom[stop.label]?.[direction]
-        const rule = named ?? tallerThanTheRoom[ANY_CONTROL]?.[direction]
-        if (withRing <= room + 0.5) {
-          if (named !== undefined) found.push(`${where}: now fits the room, so it is off the list of controls that cannot (${sizes})`)
-          if (stop.top < stop.lineTop - 0.5) {
-            found.push(`${where}: its ring starts ${(stop.lineTop - stop.top).toFixed(1)} above ${topLine} (${sizes})`)
-          }
-          if (stop.bottom > stop.fadeTop + 0.5) {
-            found.push(`${where}: ends ${(stop.bottom - stop.fadeTop).toFixed(1)} under the soft edge or the bar (${sizes})`)
-          }
-        } else {
-          test.info().annotations.push({ type: 'taller than the room, with its ring', description: `${where}: ${sizes}` })
-          const topInRoom = boxTop < stop.fadeTop - 0.5
-          const ringTopInRoom = stop.top >= stop.lineTop - 0.5
-          // What of the box with its ring lies in the room, against what could: all of the room, or all of it.
-          const shown = Math.min(stop.bottom, stop.fadeTop) - Math.max(stop.top, stop.lineTop)
-          if (rule === undefined) {
-            found.push(`${where}: does not fit the room and is not on the list of controls that cannot (${sizes})`)
-          } else if (rule === 'fills') {
-            if (shown < Math.min(room, withRing) - 0.5) {
-              found.push(`${where}: only ${Math.max(0, shown).toFixed(1)} px of it with its ring lies in the room, which it should fill (${sizes})`)
-            }
-          } else if (!topInRoom) {
-            found.push(`${where}: its top edge is not in the room above the soft edge (${sizes})`)
-          } else if (!ringTopInRoom) {
-            found.push(`${where}: the top of its ring is ${(stop.lineTop - stop.top).toFixed(1)} above ${topLine}, and the list says the ring's top is below it (${sizes})`)
-          }
-        }
+        found.push(...reading.found)
+        test.info().annotations.push(...reading.notes)
       }
     }
     for (const label of Object.keys(tallerThanTheRoom).filter((each) => each !== ANY_CONTROL)) {
       expect(expected, `${label}, on the list of controls that cannot fit, is a control of the step`).toContain(label)
     }
     return found
+  }
+
+  /**
+   * What is wrong with one stop of the walk, and what the run's report keeps of it. A function of the
+   * stop alone, so that the walk can ask it again of the same control after the page has answered.
+   */
+  function readStop(
+    stop: FocusedBox,
+    direction: 'forward' | 'back',
+    tallerThanTheRoom: TallerList,
+    topBarLies: boolean
+  ): { found: string[]; notes: { type: string; description: string }[] } {
+    const found: string[] = []
+    const notes: { type: string; description: string }[] = []
+    const where = `${direction}, ${stop.label}, scroll ${String(Math.round(stop.scrollY))}`
+    // The walk is measured against the top bar only where that bar lies over the page: the window
+    // says which it is, and the walk must have read it so, or it would measure against the window.
+    if ((stop.lineTop > 0) !== topBarLies) {
+      found.push(`${where}: the top bar ${topBarLies ? 'does not lie' : 'lies'} over the page (its lower edge ${stop.lineTop.toFixed(1)})`)
+    }
+    if (stop.left < -0.5 || stop.right > stop.width + 0.5) {
+      const reach = `${stop.left.toFixed(1)} to ${stop.right.toFixed(1)} of ${String(stop.width)}`
+      if (stop.inRail) {
+        // The rail of steps scrolls sideways inside itself, and a step is as wide as its
+        // text asks, so the engine's own scroll of the rail decides how much of one shows.
+        // That is the rail's and not the bar's: it is named in the run's report.
+        notes.push({
+          type: 'a step of the rail, partly out sideways',
+          description: `${where}: ${reach}, ${(stop.right - stop.left).toFixed(1)} px wide with its ring`
+        })
+      } else {
+        found.push(`${where}: outside the window sideways (${reach})`)
+      }
+    }
+    // The room is what lies between the top line (the top bar's lower edge where that bar lies
+    // over the page, else the window's top) and the bottom line (the soft edge's top, or the
+    // bar's where no edge shows). A control whose box with its ring fits the room is shown whole:
+    // the box and the ring both lie in it. One that does not fit cannot be shown whole by any
+    // scroll, and is exempt only where it is measured to be taller than the room and is on
+    // `TALLER_THAN_THE_ROOM` for this direction, with the start rule that the list gives it.
+    const room = stop.fadeTop - stop.lineTop
+    const topLine = stop.lineTop > 0 ? "the top bar's lower edge" : 'the window'
+    const withRing = stop.bottom - stop.top
+    const boxTop = stop.top + stop.ring
+    const boxBottom = stop.bottom - stop.ring
+    const sizes = `box ${(boxBottom - boxTop).toFixed(1)} px, with its ring ${withRing.toFixed(1)} px, room ${room.toFixed(1)} px from ${stop.lineTop.toFixed(1)} to ${stop.fadeTop.toFixed(1)}; box ${boxTop.toFixed(1)} to ${boxBottom.toFixed(1)}`
+    // Where the two bars meet or overlap there is no room, and `fills` would pass whatever the
+    // control does (it asks for the least of the room and the control, which is not above zero).
+    if (!(room > 0.5)) {
+      found.push(`${where}: no room is left between ${topLine} and the soft edge or the bar (${sizes})`)
+      return { found, notes }
+    }
+    const named = tallerThanTheRoom[stop.label]?.[direction]
+    const rule = named ?? tallerThanTheRoom[ANY_CONTROL]?.[direction]
+    if (withRing <= room + 0.5) {
+      if (named !== undefined) found.push(`${where}: now fits the room, so it is off the list of controls that cannot (${sizes})`)
+      if (stop.top < stop.lineTop - 0.5) {
+        found.push(`${where}: its ring starts ${(stop.lineTop - stop.top).toFixed(1)} above ${topLine} (${sizes})`)
+      }
+      if (stop.bottom > stop.fadeTop + 0.5) {
+        found.push(`${where}: ends ${(stop.bottom - stop.fadeTop).toFixed(1)} under the soft edge or the bar (${sizes})`)
+      }
+    } else {
+      notes.push({ type: 'taller than the room, with its ring', description: `${where}: ${sizes}` })
+      const topInRoom = boxTop < stop.fadeTop - 0.5
+      const ringTopInRoom = stop.top >= stop.lineTop - 0.5
+      // What of the box with its ring lies in the room, against what could: all of the room, or all of it.
+      const shown = Math.min(stop.bottom, stop.fadeTop) - Math.max(stop.top, stop.lineTop)
+      if (rule === undefined) {
+        found.push(`${where}: does not fit the room and is not on the list of controls that cannot (${sizes})`)
+      } else if (rule === 'fills') {
+        if (shown < Math.min(room, withRing) - 0.5) {
+          found.push(`${where}: only ${Math.max(0, shown).toFixed(1)} px of it with its ring lies in the room, which it should fill (${sizes})`)
+        }
+      } else if (!topInRoom) {
+        found.push(`${where}: its top edge is not in the room above the soft edge (${sizes})`)
+      } else if (!ringTopInRoom) {
+        found.push(`${where}: the top of its ring is ${(stop.lineTop - stop.top).toFixed(1)} above ${topLine}, and the list says the ring's top is below it (${sizes})`)
+      }
+    }
+    return { found, notes }
   }
 
   async function expectFocusWhole(
