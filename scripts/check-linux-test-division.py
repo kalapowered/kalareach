@@ -860,50 +860,80 @@ FEATURE_ROWS = [
 
 
 # What a reason above rests on beyond `cargo tree`, held here so that a change of it fails `features`
-# instead of leaving the reason false: (job, dependency, the one package of the job's list that
-# depends on it, the one module of the dependency that package uses). The command line's test seams
+# instead of leaving the reason false: (job, dependency, the one package that the job builds that
+# depends on it, the one module of the dependency that package uses). A package that the job builds
+# is a member of its list or anything they depend on, and a use is read in the package's own sources
+# under the name its manifest gives the dependency. The command line's test seams
 # (`CLI_SEAMS`) reach a case of the `rust` job only through a package that depends on the command
 # line, and the one that does reads only its `render` module.
 SEAM_PREMISES = (("rust", "kr-cli", "kr-faults", "render"),)
 
 
 def foreign_uses(text, crate):
-    """The modules of `crate` (its name with underscores) that `text` names, as a set; the crate
-    named alone counts as the module ``."""
+    """The modules of `crate` (its name with underscores) that `text` names, as a set. The crate named
+    alone counts as the module ``, and so does a use that goes no further than the crate (a group
+    `crate::{a, b}`, an alias, `extern crate`): such a use is refused unless it names the module. A
+    path that begins with `::` is the crate's, one that has `name::` before it is a module of another
+    crate, and the `::` may have spaces around it."""
     found = set()
-    for matched in re.finditer(rf"(?<![\w:]){re.escape(crate)}(?![\w])(?:::(\w+))?", text):
+    for matched in re.finditer(rf"(?<!\w)(?<!\w::){re.escape(crate)}(?!\w)(?:\s*::\s*(\w+))?", text):
         found.add(matched.group(1) or "")
     return found
 
 
+def built_edges(metadata, names):
+    """The dependency edges that a job builds with the list `names`, as {package id: [edge]}: the
+    members it names with every edge (development dependencies too), and each package they reach with
+    its normal and build edges."""
+    packages = {entry["id"]: entry for entry in metadata["packages"]}
+    nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
+    members = {member for member in metadata["workspace_members"] if packages[member]["name"] in names}
+    built = {}
+    todo = list(members)
+    while todo:
+        node = todo.pop()
+        if node in built:
+            continue
+        built[node] = [
+            edge
+            for edge in nodes[node]["deps"]
+            if node in members or {kind["kind"] for kind in edge["dep_kinds"]} & {None, "normal", "build"}
+        ]
+        todo.extend(edge["pkg"] for edge in built[node])
+    return built
+
+
 def seam_faults(lists, metadata, premises=SEAM_PREMISES):
-    """The premises that do not hold, as sentences: more or other packages of the job's list depend on
-    the dependency than the one named, or the one named uses a module of it beyond the one named."""
+    """The premises that do not hold, as sentences: more or other packages that the job builds depend
+    on the dependency than the one named, or the one named uses a module of it beyond the one named,
+    under any name that its manifest gives the dependency."""
     faults = []
     packages = {entry["id"]: entry for entry in metadata["packages"]}
+    nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
     for job, dependency, reader, module in premises:
         dependents = sorted(
-            packages[node["id"]]["name"]
-            for node in metadata["resolve"]["nodes"]
-            if packages[node["id"]]["name"] in lists[job]
-            and any(packages[edge["pkg"]]["name"] == dependency for edge in node["deps"])
+            packages[built]["name"]
+            for built, edges in built_edges(metadata, lists[job]).items()
+            if packages[built]["name"] != dependency and any(packages[edge["pkg"]]["name"] == dependency for edge in edges)
         )
         if dependents != [reader]:
             who = ", ".join(dependents) + (" depend" if len(dependents) > 1 else " depends") if dependents else "no package depends"
             faults.append(f"{job}: {who} on {dependency}, and SEAM_PREMISES holds that only {reader} does")
-        for entry in packages.values():
-            if entry["name"] != reader:
+        for member in metadata["workspace_members"]:
+            if packages[member]["name"] != reader:
                 continue
-            for folder, _, files in os.walk(os.path.dirname(entry["manifest_path"])):
+            names = {normal(edge["name"]) for edge in nodes[member]["deps"] if packages[edge["pkg"]]["name"] == dependency}
+            for folder, _, files in os.walk(os.path.dirname(packages[member]["manifest_path"])):
                 for name in sorted(files):
                     if name.endswith(".rs"):
                         with open(os.path.join(folder, name), encoding="utf-8") as file:
-                            used = foreign_uses(file.read(), dependency.replace("-", "_"))
-                        for other in sorted(used - {module}):
-                            faults.append(
-                                f"{job}: {reader} uses {dependency}{'::' + other if other else ''} in "
-                                f"{os.path.join(folder, name)}, and SEAM_PREMISES holds that it reads only `{module}`"
-                            )
+                            text = file.read()
+                        for crate in sorted(names or {normal(dependency)}):
+                            for other in sorted(foreign_uses(text, crate) - {module}):
+                                faults.append(
+                                    f"{job}: {reader} uses {dependency}{'::' + other if other else ''} in "
+                                    f"{os.path.join(folder, name)}, and SEAM_PREMISES holds that it reads only `{module}`"
+                                )
     return faults
 
 
@@ -1035,7 +1065,7 @@ def _package(name):
 # dependency. `psi` is a procedural macro that depends on the first `dup`, taken by `chi` without its
 # feature `y` and by `chi2` with it; each has a test target that needs `psi/y`.
 RESOLUTION_FIXTURE = {
-    "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2", "rho", "zbuild", "aaa", "hw"]\n'
+    "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2", "rho", "zbuild", "aaa", "hw", "theta", "lambda", "mu", "mur"]\n'
     'exclude = ["dup1", "dup2"]\nresolver = "3"\n',
     "alpha/Cargo.toml": '[package]\nname = "alpha"\nversion = "0.1.0"\nedition = "2021"\n[features]\ntesting = []\n'
     '[[test]]\nname = "seam"\npath = "tests/seam.rs"\nrequired-features = ["testing"]\n',
@@ -1093,10 +1123,18 @@ RESOLUTION_FIXTURE = {
     "zbuild/Cargo.toml": _package("zbuild") + '[build-dependencies]\nrho = { path = "../rho" }\n',
     "aaa/Cargo.toml": _package("aaa") + '[build-dependencies]\nrho = { path = "../rho" }\n',
     "hw/Cargo.toml": _package("hw") + '[build-dependencies]\ngamma = { path = "../gamma", features = ["wide"] }\n',
+    # `theta` depends on `eta`, which depends on `alpha`: a list with `theta` builds `eta` too.
+    # `lambda` depends on `alpha` under the name `aleph`.
+    "theta/Cargo.toml": _package("theta") + '[dependencies]\neta = { path = "../eta" }\n',
+    "lambda/Cargo.toml": _package("lambda") + '[dependencies]\naleph = { path = "../alpha", package = "alpha" }\n',
+    # `mu` has a development dependency on itself, as the command line crate does to turn on its own
+    # `testing` feature, and `mur` depends on it.
+    "mu/Cargo.toml": _package("mu") + '[features]\nf = []\n[dev-dependencies]\nmu = { path = ".", features = ["f"] }\n',
+    "mur/Cargo.toml": _package("mur") + '[dependencies]\nmu = { path = "../mu" }\n',
     "dup1/src/lib.rs": "",
     "dup2/src/lib.rs": "",
 }
-for _member in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2", "rho", "zbuild", "aaa", "hw"):
+for _member in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2", "rho", "zbuild", "aaa", "hw", "theta", "lambda", "mu", "mur"):
     RESOLUTION_FIXTURE[f"{_member}/src/lib.rs"] = ""
 for _path in (
     "alpha/tests/seam.rs", "zeta/tests/never.rs", "zeta/examples/demo.rs", "eta/tests/viadep.rs",
@@ -1107,6 +1145,8 @@ for _path in (
 RESOLUTION_FIXTURE["zeta/src/tool.rs"] = "fn main() {}\n"
 # `beta` names a module of `alpha`, which the seam premises read.
 RESOLUTION_FIXTURE["beta/src/lib.rs"] = "use alpha::seam::Item;\n"
+# `lambda` names the module `seam` and another one under its own name for `alpha`.
+RESOLUTION_FIXTURE["lambda/src/lib.rs"] = "use aleph::seam::Item;\npub fn run() {\n    aleph::other::run();\n}\n"
 
 
 def write_resolution_fixture(root):
@@ -1500,22 +1540,41 @@ def seam_self_test():
     lists = {RUST_JOB: ["alpha", "beta"]}
     more = {RUST_JOB: ["alpha", "beta", "kappa"]}
     other = {RUST_JOB: ["alpha", "kappa"]}
-    # (what, the list, the module that the premise allows, what must be refused): `beta` names
-    # `alpha::seam` in its source.
+    deep = {RUST_JOB: ["alpha", "beta", "theta"]}
+    renamed = {RUST_JOB: ["alpha", "lambda"]}
+    own = {RUST_JOB: ["mu", "mur"]}
+    # (what, the list, the package that the premise names, the module that it allows, what must be
+    # refused): `beta` names `alpha::seam` in its source, `lambda` names `aleph::seam` and
+    # `aleph::other`, `aleph` being its name for `alpha`.
     cases = [
-        ("the one package that depends on the dependency", lists, "seam", []),
-        ("a use of a module beyond the one named", lists, "other", ["rust: beta uses alpha::seam in"]),
-        ("a second package that depends on it", more, "seam", ["rust: beta, kappa depend on alpha"]),
-        ("the named package left out of the list", other, "seam", ["rust: kappa depends on alpha"]),
+        ("the one package that depends on the dependency", lists, "beta", "seam", []),
+        ("a use of a module beyond the one named", lists, "beta", "other", ["rust: beta uses alpha::seam in"]),
+        ("a second package that depends on it", more, "beta", "seam", ["rust: beta, kappa depend on alpha"]),
+        ("the named package left out of the list", other, "beta", "seam", ["rust: kappa depends on alpha"]),
+        (
+            "a package that the list builds only as a dependency, and that depends on it",
+            deep,
+            "beta",
+            "seam",
+            ["rust: beta, eta depend on alpha"],
+        ),
+        (
+            "a use under the name that the manifest gives the dependency",
+            renamed,
+            "lambda",
+            "seam",
+            ["rust: lambda uses alpha::other in"],
+        ),
     ]
+    own_case = ("a package with a development dependency on itself is no dependent", own, "mur", "m", [])
     failed = False
     with tempfile.TemporaryDirectory(prefix="check-linux-test-division-") as root:
         write_resolution_fixture(root)
         metadata = json.loads(
             cargo(["metadata", "--format-version", "1", "--locked", "--filter-platform", TRIPLE], root)
         )
-        for what, found, module, wanted in cases:
-            faults = seam_faults(found, metadata, (("rust", "alpha", "beta", module),))
+        for what, found, reader, module, wanted in [*cases, own_case]:
+            faults = seam_faults(found, metadata, (("rust", "mu" if reader == "mur" else "alpha", reader, module),))
             ok = all(any(want in fault for fault in faults) for want in wanted) and bool(faults) == bool(wanted)
             failed = failed or not ok
             print(f"self-test: seams: {what}: {'ok' if ok else 'WRONG'}")
@@ -1524,6 +1583,11 @@ def seam_self_test():
         ("a use of another module", foreign_uses("alpha::other::run();", "alpha") == {"other"}),
         ("a use of the crate itself", foreign_uses("use alpha;", "alpha") == {""}),
         ("a longer name is no use", foreign_uses("use alpha_two::x; // alphabet", "alpha") == set()),
+        ("an absolute path", foreign_uses("let _ = ::alpha::other::run();", "alpha") == {"other"}),
+        ("a separator with spaces around it", foreign_uses("use alpha ::other::X;", "alpha") == {"other"}),
+        ("a module of another crate that has the name is no use", foreign_uses("use beta::alpha::Item;", "alpha") == set()),
+        ("a group is a use of the crate", foreign_uses("use alpha::{seam, other};", "alpha") == {""}),
+        ("an alias is a use of the crate", foreign_uses("extern crate alpha as other;", "alpha") == {""}),
     ]
     for what, ok in reads:
         failed = failed or not ok
