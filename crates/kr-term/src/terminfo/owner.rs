@@ -7,9 +7,11 @@
 //! and an entry is supported only when it equals what its owner produces:
 //!
 //! - an input entry is a key, owned by the client's key encoder. The entry's name says which key
-//!   (the rule is by name, not a list of entries) and the encoder spells it under the ordinary
-//!   encoding with the cursor key mode that the description's own `smkx` selects, read from the
-//!   string by feeding it to a fresh engine. The encoder has no application keypad spelling for any
+//!   (the rule is by name, not a list of entries) and the encoder spells it under the keyboard
+//!   protocol and the cursor key mode that the description's own `smkx` selects, read from the
+//!   string by feeding it to a fresh engine: the ordinary encoding when it negotiates no protocol,
+//!   so that a string that changes the `modifyOtherKeys` level or the Kitty flags changes the bytes
+//!   an entry has to equal. The encoder has no application keypad spelling for any
 //!   key, so a keypad entry, the centre key's included, is examined only while that string selects no
 //!   keypad (the centre key follows the cursor key mode: `kr_keys::key` spells it with the
 //!   encoding's `application_cursor_keys`);
@@ -42,7 +44,7 @@ use kr_keys::{
 use super::{Coverage, Direction, StringCapability, expand};
 use crate::engine::{Engine, EngineConfig};
 use crate::lane::LaneGate;
-use crate::modes::ModeKind;
+use crate::modes::{KeyboardEncoding as Negotiated, ModeKind};
 
 /// What the owner of an input, report or data entry produced, and so which kind the entry is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,12 +81,17 @@ pub(super) struct SelectedModes {
     pub application_cursor_keys: bool,
     /// DECKPAM or DEC mode 66: the keypad sends its application forms.
     pub application_keypad: bool,
+    /// The keyboard protocol the key encoder is told to speak afterwards: the `modifyOtherKeys`
+    /// level or the Kitty flags that the string negotiates, or the ordinary encoding when it
+    /// negotiates none.
+    pub keyboard: Negotiated,
     /// Every other mode the string changes, as the engine tracks it.
     pub others: Vec<(ModeKind, u16)>,
 }
 
 /// The modes that `smkx` selects in `description`, read by feeding the string to a fresh engine and
-/// comparing the modes it tracks with a fresh engine's, or `None` when it holds no `smkx`.
+/// comparing the modes it tracks with a fresh engine's, beside the keypad and the keyboard protocol
+/// the engine ends in, or `None` when it holds no `smkx`.
 pub(super) fn selected_modes(description: &[StringCapability]) -> Option<SelectedModes> {
     let smkx = named(description, "smkx")?;
     let before = engine_after(&[])?;
@@ -103,6 +110,7 @@ pub(super) fn selected_modes(description: &[StringCapability]) -> Option<Selecte
     Some(SelectedModes {
         application_cursor_keys: after.modes().is_set(ModeKind::Dec, CURSOR_KEYS_MODE),
         application_keypad: after.modes().keypad_application(),
+        keyboard: after.modes().keyboard_encoding(),
         others,
     })
 }
@@ -117,6 +125,7 @@ pub(super) fn mode_string_supported(description: &[StringCapability], name: &str
                 == Some(SelectedModes {
                     application_cursor_keys: true,
                     application_keypad: false,
+                    keyboard: Negotiated::Legacy,
                     others: Vec::new(),
                 })
         }
@@ -228,8 +237,16 @@ fn key_bytes(description: &[StringCapability], name: &str) -> Option<Vec<u8>> {
             if modes.application_keypad && is_keypad_key(name) {
                 return None;
             }
-            let encoding = KeyboardEncoding::Legacy {
-                application_cursor_keys: modes.application_cursor_keys,
+            let application_cursor_keys = modes.application_cursor_keys;
+            let encoding = match modes.keyboard {
+                Negotiated::Legacy => KeyboardEncoding::Legacy {
+                    application_cursor_keys,
+                },
+                Negotiated::ModifyOtherKeys(level) => KeyboardEncoding::ModifyOtherKeys {
+                    level,
+                    application_cursor_keys,
+                },
+                Negotiated::Kitty(flags) => KeyboardEncoding::Kitty { flags },
             };
             kr_keys::key(event, encoding).ok()
         }
@@ -506,7 +523,9 @@ fn drawn(designation: &[u8], sent: char) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Owner, SelectedModes, answer, examine_in, is_one_drawn_glyph, selected_modes};
+    use super::{
+        Negotiated, Owner, SelectedModes, answer, examine_in, is_one_drawn_glyph, selected_modes,
+    };
     use crate::modes::ModeKind;
     use crate::terminfo::{Coverage, Direction, StringCapability, coverage_of, strings};
 
@@ -776,6 +795,7 @@ mod tests {
             Some(SelectedModes {
                 application_cursor_keys: true,
                 application_keypad: false,
+                keyboard: Negotiated::Legacy,
                 others: Vec::new(),
             })
         );
@@ -798,6 +818,7 @@ mod tests {
                 Some(SelectedModes {
                     application_cursor_keys: true,
                     application_keypad: true,
+                    keyboard: Negotiated::Legacy,
                     others: Vec::new(),
                 }),
                 "{smkx:?} selects the cursor keys and the keypad"
@@ -905,6 +926,7 @@ mod tests {
                 Some(SelectedModes {
                     application_cursor_keys: true,
                     application_keypad: false,
+                    keyboard: Negotiated::Legacy,
                     others: vec![other],
                 }),
                 "{smkx:?} changes a mode besides the cursor keys"
@@ -925,11 +947,23 @@ mod tests {
                 "\x1b[?1h\x1b[>4;2m",
                 "\x1b[?1l\x1b[>4m",
                 "the modifyOtherKeys level",
+                Negotiated::ModifyOtherKeys(2),
             ),
-            ("\x1b[?1h\x1b[>1u", "\x1b[?1l\x1b[<u", "the Kitty flags"),
+            (
+                "\x1b[?1h\x1b[>1u",
+                "\x1b[?1l\x1b[<u",
+                "the Kitty flags",
+                Negotiated::Kitty(1),
+            ),
         ];
-        for (smkx, rmkx, what) in cases {
-            let coverage = coverage_of(&planted(smkx, rmkx, &[]));
+        for (smkx, rmkx, what, negotiated) in cases {
+            let description = planted(smkx, rmkx, &[]);
+            assert_eq!(
+                selected_modes(&description).map(|modes| modes.keyboard),
+                Some(negotiated),
+                "{smkx:?} negotiates {what}"
+            );
+            let coverage = coverage_of(&description);
             assert!(
                 !entry(&coverage, "smkx").supported,
                 "{smkx:?} changes {what}"
