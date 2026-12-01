@@ -524,7 +524,8 @@ fn drawn(designation: &[u8], sent: char) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Negotiated, Owner, SelectedModes, answer, examine_in, is_one_drawn_glyph, selected_modes,
+        Negotiated, Owner, SelectedModes, answer, engine_after, examine_in, is_one_drawn_glyph,
+        selected_modes,
     };
     use crate::modes::ModeKind;
     use crate::terminfo::{Coverage, Direction, StringCapability, coverage_of, strings};
@@ -974,6 +975,149 @@ mod tests {
         assert!(backtab.checked, "the entry was examined");
         assert!(!backtab.supported, "CSI Z is not what level two sends");
         assert_eq!(backtab.owner, Some(Owner::Key(b"\x1b[27;2;9~".to_vec())));
+    }
+
+    /// `CSI Ps h` or `CSI Ps l` for an ANSI mode, and `CSI ? Ps h` or `CSI ? Ps l` for a DEC mode.
+    fn switch(kind: ModeKind, mode: u16, on: bool) -> Vec<u8> {
+        let private = if kind == ModeKind::Dec { "?" } else { "" };
+        let final_byte = if on { 'h' } else { 'l' };
+        format!("\x1b[{private}{mode}{final_byte}").into_bytes()
+    }
+
+    /// The bytes that bring a fresh engine to the state of an application that has chosen every
+    /// mode away from its default: each tracked mode has the opposite value, the `modifyOtherKeys`
+    /// level is one and a Kitty flag is pushed. The mouse tracking modes are one state and so are the
+    /// mouse encodings, so the switches leave 1003 and 1006 in force; `last`, a mouse mode, is set
+    /// after them and is the one in force.
+    fn away_from_defaults(last: Option<u16>) -> Vec<u8> {
+        let fresh = engine_after(&[]).expect("an engine starts");
+        let mut bytes = Vec::new();
+        for (kind, mode, default) in fresh.modes().tracked() {
+            bytes.extend(switch(kind, mode, !default));
+        }
+        bytes.extend_from_slice(b"\x1b[>4;1m\x1b[>1u");
+        if let Some(mode) = last {
+            bytes.extend(switch(ModeKind::Dec, mode, true));
+        }
+        bytes
+    }
+
+    /// Whether feeding `strings` to an engine that `start` brought to a state changes the cursor key
+    /// mode to `on` and no other mode, keypad or keyboard state.
+    fn changes_only_the_cursor_keys(start: &[u8], strings: &[&str], on: bool) -> bool {
+        let before = engine_after(&[start]).expect("an engine starts");
+        let mut inputs: Vec<&[u8]> = vec![start];
+        inputs.extend(strings.iter().map(|string| string.as_bytes()));
+        let after = engine_after(&inputs).expect("an engine starts");
+        let mut expected = before.modes().clone();
+        expected.set(ModeKind::Dec, 1, on);
+        *after.modes() == expected
+    }
+
+    /// KR-REQ-08.11: the resetting string resets the cursor keys and no other mode, whatever value
+    /// the other modes have. Each string below resets or sets a mode that stands at its default in a
+    /// fresh engine, so from the defaults it changes the cursor keys alone, as the old comparison saw;
+    /// from the state of an application that has chosen every mode away from its default it changes
+    /// another mode too. A string that resets only the cursor keys is supported from both.
+    #[test]
+    fn a_resetting_string_that_resets_another_mode_is_not_supported_from_any_start() {
+        let cases = [
+            ("\x1b[?1l\x1b[?2004l", "bracketed paste"),
+            ("\x1b[?1l\x1b[?25h", "the cursor's visibility"),
+            ("\x1b[?1l\x1b>", "the keypad"),
+            ("\x1b[?1l\x1b[>4m", "the modifyOtherKeys level"),
+            ("\x1b[?1l\x1b[<u", "the Kitty flags"),
+        ];
+        let away = away_from_defaults(None);
+        for (rmkx, what) in cases {
+            assert!(
+                changes_only_the_cursor_keys(b"", &[PINNED_SMKX, rmkx], false),
+                "{rmkx:?}: from the defaults it resets only the cursor keys"
+            );
+            assert!(
+                !changes_only_the_cursor_keys(&away, &[PINNED_SMKX, rmkx], false),
+                "{rmkx:?}: from the chosen values it changes {what} too"
+            );
+            let coverage = coverage_of(&planted(PINNED_SMKX, rmkx, &[]));
+            assert!(
+                !entry(&coverage, "rmkx").supported,
+                "{rmkx:?} changes {what}"
+            );
+        }
+        for rmkx in [PINNED_RMKX, "\x1b[?1l\x1b[?1l"] {
+            for start in [&b""[..], &away] {
+                assert!(changes_only_the_cursor_keys(
+                    start,
+                    &[PINNED_SMKX, rmkx],
+                    false
+                ));
+            }
+            let coverage = coverage_of(&planted(PINNED_SMKX, rmkx, &[]));
+            assert!(
+                entry(&coverage, "rmkx").supported,
+                "{rmkx:?} resets only the cursor keys"
+            );
+        }
+    }
+
+    /// KR-REQ-08.11: the same for the setting string: one that also changes a mode that stands at its
+    /// default, or the keypad or the keyboard state, is not supported even when it changes nothing
+    /// else in a fresh engine.
+    #[test]
+    fn a_setting_string_that_changes_another_mode_is_not_supported_from_any_start() {
+        let cases = [
+            ("\x1b[?1h\x1b[?2004l", "bracketed paste"),
+            ("\x1b[?1h\x1b[?25h", "the cursor's visibility"),
+            ("\x1b[?1h\x1b>", "the keypad"),
+            ("\x1b[?1h\x1b[>4m", "the modifyOtherKeys level"),
+            ("\x1b[?1h\x1b[<u", "the Kitty flags"),
+        ];
+        let away = away_from_defaults(None);
+        for (smkx, what) in cases {
+            assert!(
+                changes_only_the_cursor_keys(b"", &[smkx], true),
+                "{smkx:?}: from the defaults it sets only the cursor keys"
+            );
+            assert!(
+                !changes_only_the_cursor_keys(&away, &[smkx], true),
+                "{smkx:?}: from the chosen values it changes {what} too"
+            );
+            let coverage = coverage_of(&planted(smkx, PINNED_RMKX, &[]));
+            assert!(
+                !entry(&coverage, "smkx").supported,
+                "{smkx:?} changes {what}"
+            );
+        }
+        let coverage = coverage_of(&planted("\x1b[?1h\x1b[?1h", PINNED_RMKX, &[]));
+        assert!(
+            entry(&coverage, "smkx").supported,
+            "a string that sets only the cursor keys"
+        );
+    }
+
+    /// KR-REQ-08.11: a reset of the mouse encoding that is not in force changes nothing, so it is
+    /// seen only from the state in which that encoding is the one in force: the start where an
+    /// application chose 1006 does not show it, the start where it chose 1005 does.
+    #[test]
+    fn a_resetting_string_that_resets_a_mouse_mode_is_seen_from_the_state_that_names_it() {
+        let rmkx = "\x1b[?1l\x1b[?1005l";
+        assert!(
+            changes_only_the_cursor_keys(&away_from_defaults(None), &[PINNED_SMKX, rmkx], false),
+            "1006 is in force, so resetting 1005 changes nothing"
+        );
+        assert!(
+            !changes_only_the_cursor_keys(
+                &away_from_defaults(Some(1005)),
+                &[PINNED_SMKX, rmkx],
+                false
+            ),
+            "1005 is in force, so resetting it changes the encoding"
+        );
+        let coverage = coverage_of(&planted(PINNED_SMKX, rmkx, &[]));
+        assert!(
+            !entry(&coverage, "rmkx").supported,
+            "{rmkx:?} resets the mouse encoding"
+        );
     }
 
     /// KR-REQ-08.11: the resetting string undoes the setting string, so a description with no setting
