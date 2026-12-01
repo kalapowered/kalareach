@@ -516,9 +516,12 @@ fn kr_req_12_27_a_datagram_socket_is_refused_for_its_kind_and_closed() {
     });
 }
 
-/// KR-REQ-12.27: the right two descriptors in a control buffer that holds one are refused as cut
-/// short, and both are closed: the kernel closes the one it did not install, and the receipt the
-/// one it did.
+/// KR-REQ-12.27: three descriptors in a control buffer sized for one are refused as cut short, and
+/// every one is closed: the kernel closes the one it did not install, and the receipt the ones it
+/// did.
+///
+/// The space of a control message is rounded up to eight bytes, so on Linux a buffer sized for one
+/// descriptor holds two, and a third is what does not fit.
 ///
 /// Linux only: its kernel closes what it did not install, so a short buffer is safe there.
 #[cfg(target_os = "linux")]
@@ -540,16 +543,18 @@ fn kr_req_12_27_a_control_buffer_too_small_for_the_message_is_refused_and_both_a
             "the accepted descriptors are closed with the receipt's answer",
         );
 
-        let mut witnesses = hand_over(&launcher, good_set());
+        let mut cut = good_set();
+        cut.push(stream_socket());
+        let mut witnesses = hand_over(&launcher, cut);
         let refused = receive_descriptors(&worker, &helper, deadline, 1).await;
         assert_eq!(
             refused.err(),
             Some(Refusal::Truncated),
-            "a control buffer of one descriptor cuts a message of two short"
+            "a control buffer sized for one descriptor cuts a message of three short"
         );
         every_end_is_seen(
             &mut witnesses,
-            "both descriptors of the cut message are closed",
+            "every descriptor of the cut message is closed",
         );
     });
 }
