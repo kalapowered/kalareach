@@ -29,9 +29,10 @@
 //!    recoverable "before" a person or a revert works from.
 //! 4. The content is **staged and validated**: written into a private directory of this host's
 //!    own and read back against its digest, so nothing half-written reaches the destination.
-//! 5. Per path: `planned` is recorded, the destination is **rechecked as late as the platform
-//!    permits** — immediately before the rename — and the staged file is renamed over the
-//!    destination through the directory's own handle. Then the outcome replaces the `planned` row.
+//! 5. Per path: `planned` is recorded, the destination's permissions, its location and the staged
+//!    file are checked, the destination is **rechecked as late as the platform permits** — the
+//!    last question asked before the rename — and the staged file is renamed over the destination
+//!    through the directory's own handle. Then the outcome replaces the `planned` row.
 //! 6. An **after version**, and only then the outcome class.
 //!
 //! [`ApplyOutcomeClass::Applied`] is recorded once every planned path has been confirmed in the
@@ -121,7 +122,8 @@ pub struct ApplyOrder<'a> {
     pub caller: crate::service::Caller,
 }
 
-/// What a test runs immediately before one path's rename, named by that path.
+/// What a test runs for one path after its recheck and immediately before its rename or removal,
+/// named by that path.
 ///
 /// Answering `false` abandons the apply right there, with the temporary still beside the
 /// destination and nothing settled: that is what a daemon that died between staging a path and
@@ -154,8 +156,9 @@ pub struct Fault {
     pub act: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// Stop the apply there **without settling it**, exactly as a daemon that died would.
     pub stop: bool,
-    /// Run this immediately before one path's rename, which is the one window this host states it
-    /// cannot close.
+    /// Run this for one path after the recheck, which is the last question this host asks of the
+    /// destination, and immediately before the rename or the removal: the one window this host
+    /// states it cannot close.
     pub before_rename: Option<BeforeRename>,
     /// Run this for one path once its staged copy exists and before any question about the
     /// destination is asked, which is where a test makes the destination or the staged copy
@@ -1795,9 +1798,10 @@ fn run_operations(
         }
         // A destination reached through a location is reached only while that location still
         // admits the caller. Git asks it before each invocation, and an install has no Git of its
-        // own, so `install` asks it before the first change it makes for a path and again
-        // immediately before it publishes or removes the path. A path it found withdrawn is
-        // untouched, and the apply stops there and leaves the rest unattempted.
+        // own, so `install` asks it before the first change it makes for a path and again before
+        // the recheck that is the last question asked before it publishes or removes the path. A
+        // path it found withdrawn is untouched, and the apply stops there and leaves the rest
+        // unattempted.
         if matches!(installed, Installed::Withdrawn) {
             run.stopped = Some((
                 ApplyOutcomeClass::InterruptedApply,
@@ -1853,8 +1857,9 @@ fn run_operations(
                 run.stopped = Some((
                     ApplyOutcomeClass::ConflictAfterPartialWrites,
                     format!(
-                        "an external write reached {} between the recheck and the rename, so this \
-                         apply stopped with {} path(s) already changed",
+                        "the recheck found {} different from what the request expected, so nothing \
+                         was written at that path and this apply stopped with {} path(s) already \
+                         changed",
                         kr_project::git::redact(path),
                         run.changed.len()
                     ),
@@ -2062,14 +2067,19 @@ enum Installed {
 /// 2. the validated bytes are written into a temporary **created exclusively in that same
 ///    directory**, so the publication is a rename inside one directory and can cross no filesystem;
 /// 3. the destination's own permissions are read and put on the temporary;
-/// 4. the destination is **rechecked here**, against that same parent handle, which is as late as
-///    this platform permits;
-/// 5. the rename;
-/// 6. the destination is opened again and its content compared with what was meant to land.
+/// 4. the destination's permissions are compared again with what was put on the temporary, the
+///    location is asked again, and the staged name is confirmed to still be the file this host
+///    created; the first of these to refuse is kept and nothing after it is asked;
+/// 5. the destination is **rechecked here**, against that same parent handle, which is as late as
+///    this platform permits and is the last question asked before the rename: what it finds is
+///    what the path comes to, and only when it finds the content as the request expects is a
+///    refusal of step 4 returned;
+/// 6. the rename;
+/// 7. the destination is opened again and its content compared with what was meant to land.
 ///
-/// Step 6 is why `Written` means what it says. Between steps 4 and 5 another writer is not
-/// excluded — that is the limitation this class states — but a rename that installed something
-/// other than the validated content is caught rather than recorded as a success.
+/// Step 7 is why `Written` means what it says. After step 5 another writer is not excluded — that
+/// is the limitation this class states — but a rename that installed something other than the
+/// validated content is caught rather than recorded as a success.
 ///
 /// The journal is told about the temporary **before the name is created** and again the moment
 /// the file exists, and the record is cleared only once the temporary has been published or taken
@@ -2110,7 +2120,9 @@ fn install(
     let (bytes, executable) = match operation {
         Operation::Refuse(detail) => return Ok(Installed::Unresolved(detail.clone())),
         Operation::Remove => {
-            // A removal has nothing to stage. The recheck is the last thing before it.
+            // A removal has nothing to stage and no permissions to carry, so its one check before
+            // the recheck is the location, and a refusal is only kept. The recheck is the last
+            // question asked before the removal, and what it finds is what the path comes to.
             #[cfg(feature = "fault-injection")]
             if !traced!(
                 fault,
@@ -2120,6 +2132,13 @@ fn install(
             ) {
                 return Ok(Installed::Abandoned);
             }
+            let refusal = traced!(
+                fault,
+                "location",
+                path,
+                location_stopped_admitting(repository)
+            )
+            .then(withdrawn_before_publishing);
             if let Some(conflict) = recheck(
                 profile,
                 repository,
@@ -2132,6 +2151,9 @@ fn install(
             )? {
                 return Ok(conflict);
             }
+            if let Some(refusal) = refusal {
+                return Ok(refusal);
+            }
             #[cfg(feature = "fault-injection")]
             if !traced!(
                 fault,
@@ -2140,14 +2162,6 @@ fn install(
                 hook_lets_it_go_on(fault.and_then(|fault| fault.before_rename.as_ref()), path)
             ) {
                 return Ok(Installed::Abandoned);
-            }
-            if traced!(
-                fault,
-                "location",
-                path,
-                location_stopped_admitting(repository)
-            ) {
-                return Ok(withdrawn_before_publishing());
             }
             if let Err(error) = traced!(fault, "remove", path, here.remove(&leaf_name)) {
                 return Ok(Installed::Unresolved(error.to_string()));
@@ -2350,11 +2364,18 @@ fn install(
                 ));
             }
         };
-        // What the rename stands on, checked as late as this platform permits: the last thing
-        // before each attempt at the rename, on the object the parent handle names rather than on
-        // a path resolved earlier. On Windows the rename is tried again while another program
-        // holds either file, and the destination can be edited while it waits, so the check is
-        // made again before every attempt.
+        // What the rename stands on, asked in this order before each attempt at it. Three checks
+        // come first, and each can refuse the path: the destination's permissions are still the
+        // ones the copy carries, the location still admits the caller, and the staged name is
+        // still the file this host created. The first refusal ends those checks and is only kept.
+        // The destination is rechecked next, on the object the parent handle names rather than on
+        // a path resolved earlier, and that recheck is the last question asked before the rename:
+        // when it finds the content other than the request expects, that is the answer, and
+        // otherwise the kept refusal is returned. A write that lands during those checks is
+        // therefore found; one that lands after the recheck is not, and is the limitation this
+        // class states. On Windows the rename is tried again while another program holds either
+        // file, and the destination can be edited while it waits, so all of it is asked again
+        // before every attempt.
         #[cfg(feature = "fault-injection")]
         let mut hooks_pending = true;
         let unchanged = || -> ControlFlow<Result<Installed>> {
@@ -2372,6 +2393,56 @@ fn install(
             {
                 return ControlFlow::Break(Ok(Installed::Abandoned));
             }
+            // The first of three checks that refuses is kept, and the checks after it do not run.
+            let refusal = 'checks: {
+                // The protection the copy carries is still the destination's: a list, an account
+                // or a mode given to the destination while the rename waits would otherwise go
+                // with the file the copy replaces, and the read-back after it would find what was
+                // carried.
+                if carried.from_destination
+                    && !traced!(
+                        fault,
+                        "permissions",
+                        path,
+                        published_with(&here, &leaf_name, &carried)
+                    )
+                {
+                    break 'checks Some(Installed::Unresolved(
+                        "the destination's permissions changed while this host was publishing \
+                         over it, so it published nothing"
+                            .to_owned(),
+                    ));
+                }
+                // The location this destination is reached through still admits the caller.
+                if traced!(
+                    fault,
+                    "location",
+                    path,
+                    location_stopped_admitting(repository)
+                ) {
+                    break 'checks Some(withdrawn_before_publishing());
+                }
+                // The content this host is about to publish has to still be the file it wrote. A
+                // name replaced between the creation and here is a file this host neither wrote
+                // nor checked, and publishing it would put content in the destination that this
+                // apply never validated.
+                match traced!(
+                    fault,
+                    "staged-identity",
+                    path,
+                    staged_directory.open_read(&content, ObjectPolicy::ReadableFile)
+                ) {
+                    Ok(found) if found.identity() == content_identity => None,
+                    _ => Some(Installed::Unresolved(
+                        "the content this host staged is not the file it wrote any more, so it \
+                         published nothing"
+                            .to_owned(),
+                    )),
+                }
+            };
+            // The last question asked of the destination before the rename. What it finds is what
+            // the path comes to, whatever a check above refused: a destination that changed is the
+            // conflict it is.
             match recheck(
                 profile,
                 repository,
@@ -2386,22 +2457,8 @@ fn install(
                 Ok(Some(conflict)) => return ControlFlow::Break(Ok(conflict)),
                 Err(error) => return ControlFlow::Break(Err(error)),
             }
-            // The protection the copy carries is still the destination's: a list, an account or a
-            // mode given to the destination while the rename waits would otherwise go with the
-            // file the copy replaces, and the read-back after it would find what was carried.
-            if carried.from_destination
-                && !traced!(
-                    fault,
-                    "permissions",
-                    path,
-                    published_with(&here, &leaf_name, &carried)
-                )
-            {
-                return ControlFlow::Break(Ok(Installed::Unresolved(
-                    "the destination's permissions changed while this host was publishing over \
-                     it, so it published nothing"
-                        .to_owned(),
-                )));
+            if let Some(refusal) = refusal {
+                return ControlFlow::Break(Ok(refusal));
             }
             #[cfg(feature = "fault-injection")]
             if first_attempt
@@ -2414,35 +2471,7 @@ fn install(
             {
                 return ControlFlow::Break(Ok(Installed::Abandoned));
             }
-            // The location this destination is reached through still admits the caller: the
-            // last thing before the content becomes the destination's.
-            if traced!(
-                fault,
-                "location",
-                path,
-                location_stopped_admitting(repository)
-            ) {
-                return ControlFlow::Break(Ok(withdrawn_before_publishing()));
-            }
-            // The content this host is about to publish has to still be the file it wrote. A name
-            // replaced between the creation and here is a file this host neither wrote nor
-            // checked, and publishing it would put content in the destination that this apply
-            // never validated.
-            match traced!(
-                fault,
-                "staged-identity",
-                path,
-                staged_directory.open_read(&content, ObjectPolicy::ReadableFile)
-            ) {
-                Ok(found) if found.identity() == content_identity => {
-                    traced!(fault, "rename", path, ControlFlow::Continue(()))
-                }
-                _ => ControlFlow::Break(Ok(Installed::Unresolved(
-                    "the content this host staged is not the file it wrote any more, so it \
-                     published nothing"
-                        .to_owned(),
-                ))),
-            }
+            traced!(fault, "rename", path, ControlFlow::Continue(()))
         };
         if let ControlFlow::Break(stopped) =
             staged_directory.rename_into(&content, &here, &leaf_name, unchanged)?
@@ -2756,6 +2785,12 @@ fn read_destination(
 }
 
 /// Compares the destination with what the request expects, as late as the platform permits.
+///
+/// The index is read first and the content last, so that no Git run stands between the read of the
+/// content and the rename that follows it. The answer is decided as it was when the content was
+/// read first: a content that cannot be read is unresolved, a content that differs is a conflict,
+/// and only then is what the index held looked at, an index that cannot be read being unresolved
+/// and one that differs a conflict.
 fn recheck(
     profile: &RestrictedProfile,
     repository: &OpenedRepository,
@@ -2768,6 +2803,17 @@ fn recheck(
     let Some(expected) = expected else {
         return Ok(None);
     };
+    // Read now, for this path: an index read at the start of the run describes what was there
+    // before every earlier operation, and a request that says what the index holds is asking
+    // about the index at the moment its own path is written.
+    let index = expected.check_index.then(|| {
+        traced!(
+            fault,
+            "recheck-index",
+            path,
+            read_index(profile, repository)
+        )
+    });
     let here = match traced!(
         fault,
         "recheck-content",
@@ -2780,16 +2826,8 @@ fn recheck(
     if expected.expected_worktree_digest.0 != here {
         return Ok(Some(Installed::Conflicted(here)));
     }
-    if expected.check_index {
-        // Read now, for this path: an index read at the start of the run describes what was there
-        // before every earlier operation, and a request that says what the index holds is asking
-        // about the index at the moment its own path is written.
-        let index = match traced!(
-            fault,
-            "recheck-index",
-            path,
-            read_index(profile, repository)
-        ) {
+    if let Some(index) = index {
+        let index = match index {
             Ok(index) => index,
             Err(error) => return Ok(Some(Installed::Unresolved(error.to_string()))),
         };
