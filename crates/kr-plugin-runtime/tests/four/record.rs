@@ -406,20 +406,6 @@ impl Session {
     }
 }
 
-/// The descriptor a worker verifies a host of `served` against over the fourth protocol.
-fn descriptor4(served: &Served) -> HostDescriptor4 {
-    HostDescriptor4 {
-        protocol: HostProtocol::V4.name.to_owned(),
-        environment_id: served.descriptor.environment_id,
-        reservation_id: served.descriptor.reservation_id,
-        endpoint: served.endpoint4().to_owned(),
-        boot_identity: served.descriptor.boot_identity.clone(),
-        process_start_identity: served.descriptor.process_start_identity.clone(),
-        host_public_key: served.descriptor.host_public_key,
-        build: Served::build(),
-    }
-}
-
 async fn bind(
     client: &PluginClient,
     served: &Served,
@@ -456,7 +442,7 @@ async fn session(served: &Served, open: bool) -> Option<Session> {
     let preparing = components::component("preparing")?;
     let recorded = recording(served)?;
     let (connection, kept, tee_task) = tee(served).await;
-    let mut client = PluginClient::over_four(connection, descriptor4(served))
+    let mut client = PluginClient::over_four(connection, served.descriptor4())
         .await
         .expect("the handshake and the challenge")
         .registering_within(REGISTRATION_PATIENCE + core::time::Duration::from_secs(5));

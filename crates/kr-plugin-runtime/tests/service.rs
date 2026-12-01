@@ -93,6 +93,21 @@ impl Served {
         &self.four.as_ref().expect("a host serving both").0
     }
 
+    /// The descriptor a worker verifies a host started by [`Served::start_dual`] against over the
+    /// fourth protocol.
+    fn descriptor4(&self) -> kr_plugin_service::protocol4::HostDescriptor4 {
+        kr_plugin_service::protocol4::HostDescriptor4 {
+            protocol: HostProtocol::V4.name.to_owned(),
+            environment_id: self.descriptor.environment_id,
+            reservation_id: self.descriptor.reservation_id,
+            endpoint: self.endpoint4().to_owned(),
+            boot_identity: self.descriptor.boot_identity.clone(),
+            process_start_identity: self.descriptor.process_start_identity.clone(),
+            host_public_key: self.descriptor.host_public_key,
+            build: Self::build(),
+        }
+    }
+
     /// A host whose epoch no time advances: a call into a component is stopped by its deadline only
     /// when the case advances the epoch ([`Served::with_the_epoch_moving`]), so a machine that is
     /// slow to run a call cannot make a component fault. For the cases that read what a call
@@ -6785,5 +6800,627 @@ mod recorded_session {
                 "these {what}s were written more times (positive) or fewer (negative) than they were recorded: {differing:?}"
             );
         }
+    }
+}
+
+/// What a client writes after the registration it acted under has ended, read from the host's side
+/// of the connection.
+///
+/// Each case puts a tee between a client and a real host. The tee keeps every request the client
+/// wrote, in order, and can hold back the host's answer to an unbind, so that a case reads what
+/// reached the host, which is what a refused request has to keep from it, and can stand between a
+/// removal being written and its answer being read.
+mod admission {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use kr_ipc::endpoint::{Connection, Listener};
+    use kr_ipc::framed::split;
+    use kr_plugin_runtime::runtime::binding::BindingRequest;
+    use kr_plugin_service::client::{Handoff, PluginClient, RegistrationNo};
+    use kr_plugin_service::error::ServiceError;
+    use kr_plugin_service::protocol::{ComponentSource, Frame, Request};
+    use kr_plugin_service::protocol4::{Frame4, Request4};
+    use kr_protocol::frame::StreamKind;
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+    use tokio::sync::Notify;
+
+    use super::{Checked, HANG_GUARD, REGISTRATION_PATIENCE, Served, components};
+
+    /// How long a case waits for something only the code under test can bring about: a refused
+    /// event's charge being let go, a request reaching the host. A loaded machine is slow and none
+    /// of these waits is timed by the client, so the wait is generous; it ends only a wait for what a
+    /// client that keeps a charge, or never writes the request, does not bring about, so that such a
+    /// client fails the case instead of hanging it.
+    const PATIENCE: core::time::Duration = core::time::Duration::from_secs(120);
+
+    /// How long a snapshot is given. A refused snapshot never waits, so this is the deadline of a
+    /// call the case expects to be written and answered.
+    const DEADLINE: core::time::Duration = core::time::Duration::from_secs(20);
+
+    /// One request the client wrote.
+    #[derive(Clone, Copy, Debug)]
+    struct Sent {
+        kind: &'static str,
+        request_id: u64,
+    }
+
+    /// The request and frame of one protocol, as far as a tee reads them.
+    trait Wire: 'static {
+        type Request: Serialize + DeserializeOwned + Send + Sync + 'static;
+        type Frame: Serialize + DeserializeOwned + Send + Sync + 'static;
+
+        /// The host's endpoint for this protocol.
+        fn endpoint(served: &Served) -> String;
+        /// What a request is: its kind and its number.
+        fn sent(request: &Self::Request) -> Sent;
+        /// The request an answer is to, where the frame is an answer.
+        fn reply_to(frame: &Self::Frame) -> Option<u64>;
+    }
+
+    struct Three;
+    struct Four;
+
+    impl Wire for Three {
+        type Request = Request;
+        type Frame = Frame;
+
+        fn endpoint(served: &Served) -> String {
+            served.descriptor.endpoint.clone()
+        }
+
+        fn sent(request: &Request) -> Sent {
+            Sent {
+                kind: request.body.name(),
+                request_id: request.request_id,
+            }
+        }
+
+        fn reply_to(frame: &Frame) -> Option<u64> {
+            match frame {
+                Frame::Response { reply_to, .. } => Some(*reply_to),
+                Frame::Notice(_) => None,
+            }
+        }
+    }
+
+    impl Wire for Four {
+        type Request = Request4;
+        type Frame = Frame4;
+
+        fn endpoint(served: &Served) -> String {
+            served.endpoint4().to_owned()
+        }
+
+        fn sent(request: &Request4) -> Sent {
+            Sent {
+                kind: request.body.name(),
+                request_id: request.request_id,
+            }
+        }
+
+        fn reply_to(frame: &Frame4) -> Option<u64> {
+            match frame {
+                Frame4::Response { reply_to, .. } => Some(*reply_to),
+                Frame4::Notice(_) => None,
+            }
+        }
+    }
+
+    /// What a tee has seen, and the answer it holds back.
+    #[derive(Default)]
+    struct Seen {
+        /// Each request the client wrote, in the order it wrote them.
+        written: Mutex<Vec<Sent>>,
+        /// Whether the answer to the next unbind is to be held back.
+        holding: AtomicBool,
+        /// The unbind whose answer is held back.
+        held: Mutex<Option<u64>>,
+        released: Notify,
+    }
+
+    impl Seen {
+        /// Keeps a request the client wrote. It is kept before the host reads it, so that the answer
+        /// of an unbind that is held back is known as the one to hold when it arrives.
+        fn note(&self, sent: Sent) {
+            if sent.kind == "unbind" && self.holding.swap(false, Ordering::AcqRel) {
+                *self.held.lock().expect("the tee") = Some(sent.request_id);
+            }
+            self.written.lock().expect("the tee").push(sent);
+        }
+
+        fn holds(&self, reply_to: Option<u64>) -> bool {
+            reply_to.is_some() && *self.held.lock().expect("the tee") == reply_to
+        }
+
+        /// Holds back the host's answer to the next unbind the client writes, until
+        /// [`Seen::let_the_answer_go`].
+        fn hold_the_next_unbind_answer(&self) {
+            self.holding.store(true, Ordering::Release);
+        }
+
+        fn let_the_answer_go(&self) {
+            self.released.notify_one();
+        }
+
+        fn has_written(&self, kind: &str) -> bool {
+            self.written
+                .lock()
+                .expect("the tee")
+                .iter()
+                .any(|sent| sent.kind == kind)
+        }
+
+        /// The kinds of request written after the first unbind, in order.
+        fn after_the_unbind(&self) -> Vec<&'static str> {
+            self.written
+                .lock()
+                .expect("the tee")
+                .iter()
+                .skip_while(|sent| sent.kind != "unbind")
+                .skip(1)
+                .map(|sent| sent.kind)
+                .collect()
+        }
+    }
+
+    /// Puts a tee between a client and the host's endpoint of protocol `W`: every request is kept as
+    /// it passed and written on as the same message, and an answer is written back as the same
+    /// message unless it is the one held back.
+    async fn tee<W: Wire>(served: &Served) -> (Connection, Arc<Seen>, tokio::task::JoinHandle<()>) {
+        let environment = served._temp.environment();
+        let endpoint = kr_plugin_service::launcher::rendezvous_endpoint(
+            &environment,
+            kr_protocol::worker::ReservationId::new(kr_ipc::new_uuid()),
+        )
+        .expect("an endpoint");
+        let listener = Listener::bind(&endpoint).expect("the tee's endpoint");
+        let host = kr_ipc::paths::Endpoint::from_path(W::endpoint(served)).expect("an endpoint");
+        let seen = Arc::new(Seen::default());
+        let task = tokio::spawn({
+            let seen = Arc::clone(&seen);
+            async move {
+                let (inbound, _peer) = listener.accept().await.expect("the client connects");
+                let outbound = Connection::connect(&host).await.expect("the host answers");
+                let limits = StreamKind::Control.cbor_limits();
+                let (mut from_client, to_client) = split(inbound, StreamKind::Control);
+                let (mut from_host, mut to_host) = split(outbound, StreamKind::Control);
+                let to_client = Arc::new(tokio::sync::Mutex::new(to_client));
+                let up = {
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        while let Ok(payload) = from_client.read_payload().await {
+                            let request: W::Request =
+                                kr_cbor::from_canonical_slice(&payload, &limits)
+                                    .expect("a request of the protocol");
+                            seen.note(W::sent(&request));
+                            if to_host.write_message(&request).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                };
+                let down = {
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        while let Ok(payload) = from_host.read_payload().await {
+                            let frame: W::Frame = kr_cbor::from_canonical_slice(&payload, &limits)
+                                .expect("a frame of the protocol");
+                            if seen.holds(W::reply_to(&frame)) {
+                                // Written once the case lets it go, beside the frames that follow
+                                // it, which do not wait for it.
+                                let to_client = Arc::clone(&to_client);
+                                let seen = Arc::clone(&seen);
+                                tokio::spawn(async move {
+                                    seen.released.notified().await;
+                                    let _ = to_client.lock().await.write_message(&frame).await;
+                                });
+                            } else if to_client.lock().await.write_message(&frame).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                };
+                // The client's end is the session's end: a half of the tee that stays open would
+                // keep the host's connection open, so the tee leaves with the client.
+                tokio::select! {
+                    () = up => {}
+                    () = down => {}
+                }
+            }
+        });
+        let connection = Connection::connect(&endpoint)
+            .await
+            .expect("connects to the tee");
+        (connection, seen, task)
+    }
+
+    /// Waits for `condition` and says whether it came.
+    async fn until(mut condition: impl FnMut() -> bool) -> bool {
+        tokio::time::timeout(PATIENCE, async {
+            while !condition() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    /// A client through a tee, with what the tee kept.
+    struct Session {
+        client: Arc<PluginClient>,
+        seen: Arc<Seen>,
+        tee: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for Session {
+        fn drop(&mut self) {
+            self.tee.abort();
+        }
+    }
+
+    impl Session {
+        /// A client over the third protocol.
+        async fn three(served: &Served) -> Self {
+            let (connection, seen, tee) = tee::<Three>(served).await;
+            let client = PluginClient::over(connection, served.descriptor.clone())
+                .await
+                .expect("the handshake and the challenge");
+            Self::new(client, seen, tee)
+        }
+
+        /// A client over the fourth protocol.
+        async fn four(served: &Served) -> Self {
+            let (connection, seen, tee) = tee::<Four>(served).await;
+            let client = PluginClient::over_four(connection, served.descriptor4())
+                .await
+                .expect("the handshake and the challenge");
+            Self::new(client, seen, tee)
+        }
+
+        fn new(client: PluginClient, seen: Arc<Seen>, tee: tokio::task::JoinHandle<()>) -> Self {
+            // The unbind of a case that holds its answer back is given as long as a case may wait.
+            let client = client
+                .registering_within(REGISTRATION_PATIENCE + core::time::Duration::from_secs(5))
+                .unbinding_within(HANG_GUARD);
+            Self {
+                client: Arc::new(client),
+                seen,
+                tee,
+            }
+        }
+
+        /// Registers the component for `request` and returns the number of the registration.
+        async fn register(
+            &self,
+            served: &Served,
+            component: &[u8],
+            request: &BindingRequest,
+        ) -> RegistrationNo {
+            let (path, digest, bytes) = served.install("well-behaved", component);
+            self.client
+                .register(
+                    request.binding_id,
+                    &request.identity,
+                    &request.facts,
+                    &request.executable,
+                    &ComponentSource {
+                        path,
+                        digest,
+                        bytes,
+                    },
+                )
+                .await
+                .expect("the binding registers")
+                .number
+        }
+
+        /// Writes the removal of the binding and reads its answer.
+        async fn unbind(&self, request: &BindingRequest) {
+            assert!(
+                self.client
+                    .unbind(request.binding_id)
+                    .await
+                    .expect("the unbind is answered"),
+                "the binding was not bound"
+            );
+        }
+    }
+
+    // KR-REQ-24.24: a request that a registration's removal has ended is refused at the write and
+    // reaches nothing, and it is refused as that registration's end. The host here writes with its
+    // writer closed: none of the calls of these cases reads that setting.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn kr_req_24_24_a_request_for_a_binding_unbound_since_is_refused_and_writes_nothing() {
+        let Some(component) = components::well_behaved() else {
+            return;
+        };
+        let served = Served::start_dual(false).await;
+        let session = Session::four(&served).await;
+        let request = components::request("well-behaved", 1);
+        let number = session.register(&served, &component, &request).await;
+        session.unbind(&request).await;
+
+        let asked = session
+            .client
+            .snapshot(request.binding_id, number, DEADLINE)
+            .await
+            .under(number);
+
+        assert_eq!(
+            session.seen.after_the_unbind(),
+            Vec::<&str>::new(),
+            "a request for an unbound binding reached the host"
+        );
+        assert!(
+            matches!(asked, Err(ServiceError::RegistrationEnded)),
+            "the request was {asked:?}"
+        );
+    }
+
+    // KR-REQ-24.24: a request under an earlier registration is refused once a later one of the same
+    // binding is written, and one under the later is written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn kr_req_24_24_a_request_under_an_older_registration_is_refused_once_a_newer_one_is_written()
+     {
+        let Some(component) = components::well_behaved() else {
+            return;
+        };
+        let served = Served::start_dual(false).await;
+        let session = Session::four(&served).await;
+        let request = components::request("well-behaved", 1);
+        let older = session.register(&served, &component, &request).await;
+        session.unbind(&request).await;
+        let newer = session.register(&served, &component, &request).await;
+        assert!(newer > older, "the numbers of a client rise");
+
+        let refused = session
+            .client
+            .deliver(
+                request.binding_id,
+                older,
+                &components::scrape("se-older", "x"),
+            )
+            .await
+            .under(older);
+        assert_eq!(
+            session.seen.after_the_unbind(),
+            ["register_binding"],
+            "a request under the earlier registration reached the host"
+        );
+        assert!(
+            matches!(refused, Err(ServiceError::RegistrationEnded)),
+            "the request was {refused:?}"
+        );
+
+        let written = session
+            .client
+            .deliver(
+                request.binding_id,
+                newer,
+                &components::scrape("se-newer", "x"),
+            )
+            .await
+            .under(newer);
+        assert_eq!(
+            session.seen.after_the_unbind(),
+            ["register_binding", "event"],
+            "a request under the later registration did not reach the host"
+        );
+        assert!(written.is_ok(), "the request was {written:?}");
+    }
+
+    // KR-REQ-24.24: a removal ends the registration when it is written, not when its answer is read.
+    // The host's answer to the unbind is held back until the case has made its request.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn kr_req_24_24_a_removal_written_ends_the_registration_before_its_answer_is_read() {
+        let Some(component) = components::well_behaved() else {
+            return;
+        };
+        let served = Served::start_dual(false).await;
+        let session = Session::four(&served).await;
+        let request = components::request("well-behaved", 1);
+        let number = session.register(&served, &component, &request).await;
+
+        session.seen.hold_the_next_unbind_answer();
+        let removing = tokio::spawn({
+            let client = Arc::clone(&session.client);
+            let binding = request.binding_id;
+            async move { client.unbind(binding).await }
+        });
+        assert!(
+            until(|| session.seen.has_written("unbind")).await,
+            "the unbind was never written"
+        );
+
+        let asked = session
+            .client
+            .snapshot(request.binding_id, number, DEADLINE)
+            .await
+            .under(number);
+        assert_eq!(
+            session.seen.after_the_unbind(),
+            Vec::<&str>::new(),
+            "a request reached the host after the unbind was written and before it was answered"
+        );
+        assert!(
+            matches!(asked, Err(ServiceError::RegistrationEnded)),
+            "the request was {asked:?}"
+        );
+
+        session.seen.let_the_answer_go();
+        assert!(
+            removing
+                .await
+                .expect("the unbind finished")
+                .expect("the unbind is answered"),
+            "the binding was not bound"
+        );
+    }
+
+    // KR-REQ-24.24: the third protocol is held to the same admission. Its answer to a registration
+    // carries no number, so the later registration is the one the answer's request names.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn kr_req_24_24_admission_holds_on_protocol_three() {
+        let Some(component) = components::well_behaved() else {
+            return;
+        };
+        let served = Served::start().await;
+        let session = Session::three(&served).await;
+        let request = components::request("well-behaved", 1);
+        let older = session.register(&served, &component, &request).await;
+        session.unbind(&request).await;
+
+        let asked = session
+            .client
+            .snapshot(request.binding_id, older, DEADLINE)
+            .await
+            .under(older);
+        assert_eq!(
+            session.seen.after_the_unbind(),
+            Vec::<&str>::new(),
+            "a request for an unbound binding reached the host"
+        );
+        assert!(
+            matches!(asked, Err(ServiceError::RegistrationEnded)),
+            "the request was {asked:?}"
+        );
+
+        let newer = session.register(&served, &component, &request).await;
+        assert!(newer > older, "the numbers of a client rise");
+        let refused = session
+            .client
+            .deliver(
+                request.binding_id,
+                older,
+                &components::scrape("se-older", "x"),
+            )
+            .await
+            .under(older);
+        assert_eq!(
+            session.seen.after_the_unbind(),
+            ["register_binding"],
+            "a request under the earlier registration reached the host"
+        );
+        assert!(
+            matches!(refused, Err(ServiceError::RegistrationEnded)),
+            "the request was {refused:?}"
+        );
+
+        let written = session
+            .client
+            .deliver(
+                request.binding_id,
+                newer,
+                &components::scrape("se-newer", "x"),
+            )
+            .await
+            .under(newer);
+        assert_eq!(
+            session.seen.after_the_unbind(),
+            ["register_binding", "event"],
+            "a request under the later registration did not reach the host"
+        );
+        assert!(written.is_ok(), "the request was {written:?}");
+    }
+
+    // KR-REQ-24.24: an event handed over under a registration that has ended writes nothing, lets go
+    // of its charge, and leaves the connection open: a registration written after it works.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn kr_req_24_24_a_refused_offered_event_writes_nothing_and_leaves_the_connection_open() {
+        let Some(component) = components::well_behaved() else {
+            return;
+        };
+        let served = Served::start_dual(false).await;
+        let session = Session::four(&served).await;
+        let request = components::request("well-behaved", 1);
+        let older = session.register(&served, &component, &request).await;
+        session.unbind(&request).await;
+
+        let handoff = session.client.offer(
+            request.binding_id,
+            older,
+            &components::scrape("se-older", "x"),
+        );
+        assert_eq!(handoff, Handoff::Accepted, "the event was not handed over");
+        let newer = session.register(&served, &component, &request).await;
+        let written = session
+            .client
+            .deliver(
+                request.binding_id,
+                newer,
+                &components::scrape("se-newer", "x"),
+            )
+            .await
+            .under(newer);
+
+        assert!(
+            until(|| session.client.offered_bytes() == 0).await,
+            "the charge of the refused event was never let go: {} bytes",
+            session.client.offered_bytes()
+        );
+        assert_eq!(
+            session.seen.after_the_unbind(),
+            ["register_binding", "event"],
+            "the event of the ended registration reached the host, or the later one did not"
+        );
+        assert!(
+            written.is_ok(),
+            "the connection did not stay open for a request under the later registration: \
+             {written:?}"
+        );
+    }
+
+    // KR-REQ-24.24: an event queued under a registration is refused when its turn comes if that
+    // registration has ended by then, and the event queued after it under the next one is written.
+    // The task that writes events is held between taking an event and writing it, so that the
+    // removal and the next registration both come before the first event's turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn kr_req_24_24_a_queued_event_of_an_ended_registration_writes_nothing_and_the_next_registration_works()
+     {
+        let Some(component) = components::well_behaved() else {
+            return;
+        };
+        let served = Served::start_dual(false).await;
+        let session = Session::four(&served).await;
+        let request = components::request("well-behaved", 1);
+        let older = session.register(&served, &component, &request).await;
+
+        let writes = session.client.hold_offered_writes();
+        let first = session.client.offer(
+            request.binding_id,
+            older,
+            &components::scrape("se-older", "x"),
+        );
+        assert_eq!(
+            first,
+            Handoff::Accepted,
+            "the first event was not handed over"
+        );
+        session.unbind(&request).await;
+        let newer = session.register(&served, &component, &request).await;
+        let second = session.client.offer(
+            request.binding_id,
+            newer,
+            &components::scrape("se-newer", "x"),
+        );
+        assert_eq!(
+            second,
+            Handoff::Accepted,
+            "the second event was not handed over"
+        );
+        writes.release();
+
+        assert!(
+            until(|| session.client.offered_bytes() == 0).await,
+            "the charge of the queued events was never let go: {} bytes",
+            session.client.offered_bytes()
+        );
+        assert_eq!(
+            session.seen.after_the_unbind(),
+            ["register_binding", "event"],
+            "the event of the ended registration reached the host, or the later one did not"
+        );
     }
 }
