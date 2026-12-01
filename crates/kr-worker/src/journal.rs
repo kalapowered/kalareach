@@ -7177,7 +7177,12 @@ mod tests {
                 }
                 Some('u') if chars.peek() == Some(&'{') => {
                     chars.next();
-                    let digits: String = chars.by_ref().take_while(|&c| c != '}').collect();
+                    // Underscores may stand among the digits.
+                    let digits: String = chars
+                        .by_ref()
+                        .take_while(|&c| c != '}')
+                        .filter(|&c| c != '_')
+                        .collect();
                     text.push(
                         u32::from_str_radix(&digits, 16)
                             .ok()
@@ -7377,17 +7382,19 @@ mod tests {
     }
 
     /// Where the quoted text that begins at the start of `rest` ends, just after its closing quote:
-    /// text in single or double quotes or backticks, in which a doubled quote stays inside. None
-    /// when `rest` does not begin with a quote or no closing quote follows.
+    /// text in single or double quotes or backticks, in which a doubled quote stays inside, and a
+    /// name in brackets, which ends at the first closing bracket. None when `rest` does not begin
+    /// with a quote or no closing quote follows.
     fn quoted_end(rest: &str) -> Option<usize> {
         let quote = rest
             .chars()
             .next()
-            .filter(|c| matches!(c, '\'' | '"' | '`'))?;
+            .filter(|c| matches!(c, '\'' | '"' | '`' | '['))?;
+        let closer = if quote == '[' { ']' } else { quote };
         let mut at = quote.len_utf8();
-        while let Some(next) = rest[at..].find(quote) {
-            at += next + quote.len_utf8();
-            if rest[at..].starts_with(quote) {
+        while let Some(next) = rest[at..].find(closer) {
+            at += next + closer.len_utf8();
+            if quote != '[' && rest[at..].starts_with(closer) {
                 at += quote.len_utf8();
             } else {
                 return Some(at);
@@ -7398,7 +7405,7 @@ mod tests {
 
     /// `text`, the text of one statement, with its SQL comments replaced by a space: `/* ... */`,
     /// and `--` up to the end of the line. An opener with no closer after it is plain text, and
-    /// text in quotes holds no comment.
+    /// text in quotes or a name in brackets holds no comment.
     fn without_comments(text: &str) -> String {
         let mut kept = String::with_capacity(text.len());
         let mut rest = text;
@@ -7663,6 +7670,16 @@ mod tests {
         if between != "]{transaction.execute(&format!(\"" {
             return Vec::new();
         }
+        // And the call that holds the text ends right after it: an argument that stands after the
+        // text could name the table in another way.
+        let after: String = production[site + RUN_TIME_SITE.1.len()..]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .take(3)
+            .collect();
+        if after != "\")," {
+            return Vec::new();
+        }
         // Every element of the list is a string literal: nothing but literals, commas and white
         // space stands between its brackets.
         let list = &production[list_at..=list_at + close];
@@ -7673,11 +7690,16 @@ mod tests {
         if code != "[]" {
             return Vec::new();
         }
+        // Each name is a bare one: a schema, a quote or a bracket in a literal names a table that
+        // SQLite reads under another name.
+        let names = string_literals(list);
+        if !names.iter().all(|name| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }) {
+            return Vec::new();
+        }
         // SQLite compares the names of tables without regard to case.
-        string_literals(list)
-            .into_iter()
-            .map(|name| name.to_lowercase())
-            .collect()
+        names.into_iter().map(|name| name.to_lowercase()).collect()
     }
 
     /// What the scan refuses in the production text of the source at `path`, each as a sentence: a
