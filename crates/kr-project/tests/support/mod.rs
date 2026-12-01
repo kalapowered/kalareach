@@ -378,7 +378,8 @@ pub struct TerminalRun {
 ///
 /// Panics when the terminal cannot be made, or when its end is not close-on-exec afterwards.
 #[cfg(unix)]
-fn open_terminal_master() -> rustix::fd::OwnedFd {
+#[must_use]
+pub fn open_terminal_master() -> rustix::fd::OwnedFd {
     use rustix::io::{FdFlags, fcntl_getfd};
     use rustix::pty::{OpenptFlags, grantpt, openpt, unlockpt};
 
@@ -459,6 +460,25 @@ fn has_ended_unreaped(leader: rustix::process::Pid) -> bool {
     )
 }
 
+/// How long a run on a terminal may take.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+pub struct TerminalLimits {
+    /// How long the program may run.
+    pub run: std::time::Duration,
+    /// How long its terminal and its standard error may stay open after it has ended.
+    pub hand_back: std::time::Duration,
+}
+
+#[cfg(unix)]
+impl TerminalLimits {
+    /// The limits of every run that is not testing the helper itself.
+    pub const STANDARD: Self = Self {
+        run: std::time::Duration::from_secs(60),
+        hand_back: std::time::Duration::from_secs(10),
+    };
+}
+
 /// Runs a program with a pseudo-terminal as its standard output and nothing on its standard input,
 /// in exactly the environment it is given, and waits for it.
 ///
@@ -486,6 +506,32 @@ pub fn run_on_a_terminal(
     arguments: &[std::ffi::OsString],
     environment: &[(std::ffi::OsString, std::ffi::OsString)],
 ) -> TerminalRun {
+    run_on_a_terminal_within(
+        open_terminal_master(),
+        TerminalLimits::STANDARD,
+        program,
+        directory,
+        arguments,
+        environment,
+    )
+}
+
+/// Runs a program as [`run_on_a_terminal`] does, on the terminal whose master end it is given and
+/// within the limits it is given.
+///
+/// # Panics
+///
+/// Panics as [`run_on_a_terminal`] does.
+#[cfg(unix)]
+#[must_use]
+pub fn run_on_a_terminal_within(
+    master: rustix::fd::OwnedFd,
+    limits: TerminalLimits,
+    program: &Path,
+    directory: &Path,
+    arguments: &[std::ffi::OsString],
+    environment: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> TerminalRun {
     use std::os::unix::ffi::OsStringExt as _;
     use std::os::unix::process::CommandExt as _;
     use std::process::Stdio;
@@ -496,7 +542,6 @@ pub fn run_on_a_terminal(
     use rustix::process::{Pid, Signal, kill_process_group};
     use rustix::pty::ptsname;
 
-    let master = open_terminal_master();
     let name = PathBuf::from(std::ffi::OsString::from_vec(
         ptsname(&master, Vec::new())
             .expect("the terminal has a name")
@@ -550,7 +595,7 @@ pub fn run_on_a_terminal(
     let complained = drain(child.stderr.take().expect("standard error is a pipe"));
     let started = Instant::now();
     while !has_ended_unreaped(leader) {
-        if started.elapsed() > Duration::from_secs(60) {
+        if started.elapsed() > limits.run {
             end_the_group();
             let _ = child.wait();
             panic!("{} did not end within a minute", program.display());
@@ -560,7 +605,7 @@ pub fn run_on_a_terminal(
     // Each reader hands its bytes back once nothing holds its end open. Something the program
     // started that stayed in its group may hold one open, and then the reader would never end, so
     // the readers get ten seconds, the group is ended once, and they get ten seconds more.
-    let mut deadline = Instant::now() + Duration::from_secs(10);
+    let mut deadline = Instant::now() + limits.hand_back;
     let mut group_ended = false;
     let mut hand_back = |reader: &str, receiver: &Receiver<Vec<u8>>| -> Vec<u8> {
         loop {
@@ -569,7 +614,7 @@ pub fn run_on_a_terminal(
                 Err(RecvTimeoutError::Timeout) if !group_ended => {
                     end_the_group();
                     group_ended = true;
-                    deadline = Instant::now() + Duration::from_secs(10);
+                    deadline = Instant::now() + limits.hand_back;
                 }
                 Err(_) => {
                     if !group_ended {
@@ -620,6 +665,130 @@ pub fn plain_git_on_a_terminal(
     );
     let arguments: Vec<std::ffi::OsString> = arguments.iter().map(Into::into).collect();
     run_on_a_terminal(Path::new("git"), directory, &arguments, &variables)
+}
+
+/// The words of the panic that `run` ended with, or nothing when `run` returned.
+///
+/// A case that expects a panic asks for it here instead of catching it in its own body, so that
+/// what the case asserts about it stays in the case.
+#[must_use]
+pub fn the_panic_of<R>(run: impl FnOnce() -> R) -> Option<String> {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).err()?;
+    Some(
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|words| (*words).to_owned())
+            })
+            .unwrap_or_else(|| "a panic that carried no words".to_owned()),
+    )
+}
+
+/// Makes a FIFO at `path` and opens it for reading without waiting for a writer.
+///
+/// The reader of a FIFO reads its end once no process holds the write end open, a program that has
+/// been ended but not yet reaped included, since a program holds nothing once it has ended. A case
+/// uses that to see that every program that inherited the write end is gone.
+///
+/// # Panics
+///
+/// Panics when the FIFO cannot be made or opened.
+#[cfg(unix)]
+#[must_use]
+pub fn fifo_for_reading(path: &Path) -> rustix::fd::OwnedFd {
+    use rustix::fs::{Mode, OFlags};
+
+    let made = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "a FIFO is made at {}", path.display());
+    rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .expect("the FIFO opens for reading")
+}
+
+/// Whether no process holds the write end of `reader` open any more, waiting up to `patience` for
+/// the last one to let go.
+///
+/// # Panics
+///
+/// Panics when the FIFO cannot be read for a reason other than having nothing to read yet.
+#[cfg(unix)]
+#[must_use]
+pub fn fifo_has_no_writer(reader: &rustix::fd::OwnedFd, patience: std::time::Duration) -> bool {
+    use rustix::io::Errno;
+
+    let until = std::time::Instant::now() + patience;
+    let mut chunk = [0_u8; 64];
+    while std::time::Instant::now() < until {
+        match rustix::io::read(reader, &mut chunk) {
+            Ok(0) => return true,
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(Errno::AGAIN) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(other) => panic!("the FIFO could not be read: {other}"),
+        }
+    }
+    false
+}
+
+/// Opens the other end of the terminal whose master end is `master`, without waiting for anything
+/// and without making it anyone's controlling terminal.
+///
+/// A case that holds this end sees what became of the master: a read of it finds nothing to read
+/// for as long as some process holds the master open, and finds the terminal's end once nobody does.
+///
+/// # Panics
+///
+/// Panics when the terminal has no name or its other end does not open.
+#[cfg(unix)]
+#[must_use]
+pub fn open_slave_end(master: &rustix::fd::OwnedFd) -> rustix::fd::OwnedFd {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    use rustix::fs::{Mode, OFlags};
+
+    let name = PathBuf::from(std::ffi::OsString::from_vec(
+        rustix::pty::ptsname(master, Vec::new())
+            .expect("the terminal has a name")
+            .into_bytes(),
+    ));
+    rustix::fs::open(
+        &name,
+        OFlags::RDWR | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .expect("the terminal's other end opens")
+}
+
+/// Whether nobody holds the master end open any more, as the held other end `slave` shows.
+///
+/// # Panics
+///
+/// Panics when the terminal has bytes for the slave end, which nobody here writes.
+#[cfg(unix)]
+#[must_use]
+pub fn master_is_closed(slave: &rustix::fd::OwnedFd) -> bool {
+    use rustix::io::Errno;
+
+    let mut chunk = [0_u8; 64];
+    loop {
+        match rustix::io::read(slave, &mut chunk) {
+            // Nothing to read, and the end is not there: the master end is held open by someone.
+            Err(Errno::AGAIN) => return false,
+            Err(Errno::INTR) => {}
+            // Linux reports the end of a terminal whose master is closed as an error, and macOS as
+            // a read of nothing.
+            Ok(0) | Err(_) => return true,
+            Ok(count) => panic!("the terminal has {count} bytes that nobody wrote"),
+        }
+    }
 }
 
 /// What the restricted profile hands to Git for one request: the program, the argument vector and
