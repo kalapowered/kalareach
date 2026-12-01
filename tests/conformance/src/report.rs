@@ -650,7 +650,15 @@ pub fn run(options: &Options, progress: &mut dyn FnMut(&str)) -> Result<Document
     )
     .map_err(Stopped::PrivateCopy)?;
     // Held until the result is made: the directory is removed when the run ends.
-    let _scratch = Scratch::make(scratch_path, &options.evidence).map_err(Stopped::Scratch)?;
+    let scratch_dir = Scratch::make(scratch_path, &options.evidence).map_err(Stopped::Scratch)?;
+    // The reporter module that a step which reads Node names with `{node_reporter}`.
+    let module = scratch_dir.path().join(node::REPORTER_FILE);
+    std::fs::write(&module, node::REPORTER_MODULE).map_err(|error| {
+        Stopped::Scratch(format!(
+            "{} could not be written: {error}",
+            module.display()
+        ))
+    })?;
     let runner_records = runner
         .parent()
         .map_or_else(PathBuf::new, |directory| directory.join(run::REFUSALS));

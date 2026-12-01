@@ -42,6 +42,10 @@ const CANCELLED: &str = "its parent ended before it did, and Node cancelled it";
 pub(crate) const PLACEHOLDER: &str = "node_reporter";
 pub(crate) const REPORTER_FILE: &str = "node-reporter.mjs";
 
+/// The reporter module, which the report writes to the run's scratch directory before its first
+/// step starts.
+pub(crate) const REPORTER_MODULE: &str = include_str!("../node-reporter.mjs");
+
 /// The refusal of a step that reads Node whose command does not name the tool's reporter and the
 /// file it writes, each once and in the `=` form. The tracked-script rule takes a word of a
 /// `node --test` command that does not start with a dash for a test file, so the value of an
