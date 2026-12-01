@@ -4941,3 +4941,62 @@ async fn a_cycle_that_took_its_list_earlier_removes_no_delay_of_a_pairing_made_s
         "the scripted host did not stop within {AWAITED:?}"
     );
 }
+
+/// KR-REQ-20.12: the person may forget a host while the ceremony of a review waits for them, and
+/// the review then makes no closing visit to it. The watcher makes one cycle only, the review is
+/// held at its ceremony, the host is forgotten, and the ceremony is let through: the host is asked
+/// for what it holds open no more often than before the ceremony ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_review_visits_no_host_that_was_forgotten_while_the_person_confirmed() {
+    let owner_keys = DeviceKeys::generate().expect("keys");
+    let host = started(&owner_keys, "a scripted host").await;
+    assert!(
+        host.is_some(),
+        "the scripted host did not start within {AWAITED:?}"
+    );
+    let host = host.expect("the scripted host started");
+    host.ask_owner();
+    let data = tempfile::tempdir().expect("a directory");
+    let device = support::scripted::owner_device(&host, &owner_keys, data.path());
+    let ceremony = GatedCeremony::new();
+    // One cycle: the next one is an hour away.
+    let rates = Rates {
+        visit_every: Duration::from_secs(3600),
+        ..WATCH_RATES
+    };
+    let watcher = Owner::with_rates(Arc::clone(&device), ceremony.clone(), rates, || {});
+    watcher.start();
+    let request = listed_within(&watcher, "a scripted host").await;
+    assert!(request.is_some(), "the request is listed");
+    let reference = request.expect("the request is listed").reference;
+    let review = tokio::spawn({
+        let watcher = Arc::clone(&watcher);
+        async move { watcher.review(&reference).await }
+    });
+    let asked_person = tokio::time::timeout(AWAITED, ceremony.started.notified()).await;
+    assert!(
+        asked_person.is_ok(),
+        "the person is asked to confirm the request within {AWAITED:?}"
+    );
+    device
+        .pairing()
+        .hosts
+        .forget(host.record.host_device_id)
+        .expect("the host is forgotten");
+    let before = host.asked(Method::OwnerConfirmationPending).len();
+    ceremony.gate.add_permits(1);
+    let ended = tokio::time::timeout(AWAITED, review).await;
+    assert!(
+        ended.is_ok(),
+        "the review ends within {AWAITED:?} of the person's answer"
+    );
+    let after = host.asked(Method::OwnerConfirmationPending).len();
+    assert_eq!(
+        after, before,
+        "the review visited the host that was forgotten while the person confirmed"
+    );
+    assert!(
+        host_stopped(host).await,
+        "the scripted host did not stop within {AWAITED:?}"
+    );
+}
