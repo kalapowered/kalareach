@@ -2026,9 +2026,13 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
         ("apt-install.sh --deadline 300 tmux", [0, 0, 1]),
         ("apt-install.sh --deadline 300 zsh", [1, 0, 0]),
         ("apt-install.sh --deadline 300 fuse3", [1, 1, 0]),
-        ("gcc-mingw-w64-x86-64", [0, 0, 1]),
-        ("path: ~/.cache/kalareach/apt/mingw", [0, 0, 2]),
+        ("gcc-mingw-w64-x86-64", [1, 0, 1]),
+        ("path: ~/.cache/kalareach/apt/mingw", [2, 0, 2]),
         ("rustup target add wasm32-wasip2", [1, 1, 1]),
+        (
+            "rustup target add wasm32-wasip2 x86_64-pc-windows-gnu",
+            [1, 0, 0],
+        ),
         ("rustup target add x86_64-pc-windows-gnu", [0, 0, 1]),
         ("bash scripts/build-plugin-fixtures.sh", [1, 1, 1]),
         ("cargo fetch --locked", [1, 1, 1]),
@@ -2042,6 +2046,77 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
             counts,
             "the jobs that hold `{needle}` are not the rust job, the tests-2 leg and the tests-3 leg as {counts:?}"
         );
+    }
+}
+
+/// A level is one surface: the step of that name runs the cut's own check
+/// (`scripts/check-retained-release.sh`) on a commit that moves the level, and the narrower-entries
+/// check otherwise, and both run `kr-cli`'s retained_surface suite, which reads the tree for the
+/// Windows target too. The cut's check refuses to start where a target it names is not installed,
+/// so each job that holds the step installs, in a step before it, every target the script names
+/// (read from the script's own text) and the cross compiler that the suite's Windows build needs:
+/// its package, the archives' restore and save, and the two tools it checks.
+#[test]
+fn the_job_that_runs_the_levels_check_installs_each_target_and_tool_it_needs_before_that_step() {
+    let script = fs::read_to_string(repository().join("scripts/check-retained-release.sh"))
+        .expect("the cut's check");
+    let targets: Vec<String> = script
+        .lines()
+        .filter(|line| line.contains("grep -qx '") && line.contains("installed_targets"))
+        .filter_map(|line| {
+            let rest = line.split("grep -qx '").nth(1)?;
+            Some(rest.split('\'').next()?.to_owned())
+        })
+        .collect();
+    assert!(
+        !targets.is_empty(),
+        "the cut's check names no target that it needs installed"
+    );
+    for target in &targets {
+        assert!(
+            script.contains(&format!("rustup target add {target}")),
+            "the cut's check does not say how to install {target}"
+        );
+    }
+    let workflow = landing_workflow();
+    let holders: Vec<String> = jobs_of(&workflow)
+        .into_iter()
+        .filter(|name| position_called(&job(&workflow, name), "A level is one surface").is_some())
+        .collect();
+    assert!(
+        holders.iter().any(|name| name == "rust"),
+        "the rust job of the landing workflow does not hold the step `A level is one surface`"
+    );
+    for name in holders {
+        let text = job(&workflow, &name);
+        let at = position_called(&text, "A level is one surface").expect("the step");
+        let before: Vec<String> = steps_of(&text).into_iter().take(at).collect();
+        for target in &targets {
+            let installed = before.iter().any(|step| {
+                step.lines().any(|line| {
+                    let words: Vec<&str> = line.split_whitespace().collect();
+                    words
+                        .windows(3)
+                        .any(|three| three == ["rustup", "target", "add"])
+                        && words.contains(&target.as_str())
+                })
+            });
+            assert!(
+                installed,
+                "the {name} job does not install the {target} target before `A level is one surface`"
+            );
+        }
+        for needle in [
+            "gcc-mingw-w64-x86-64",
+            "path: ~/.cache/kalareach/apt/mingw",
+            "x86_64-w64-mingw32-gcc --version",
+            "x86_64-w64-mingw32-windres --version",
+        ] {
+            assert!(
+                before.iter().any(|step| step.contains(needle)),
+                "the {name} job does not set up the Windows cross compiler (`{needle}`) before `A level is one surface`"
+            );
+        }
     }
 }
 
@@ -2986,8 +3061,9 @@ type SuiteJob<'a> = (String, String, Option<&'a str>, &'a str, Option<&'a str>);
 /// the release's source and builds nothing for Windows.
 #[test]
 fn the_jobs_that_run_the_retained_surface_suite_install_the_windows_cross_compiler_first() {
-    // The suite is `kr-cli`'s, so in the landing workflow the job that runs it is the leg of the
-    // `rust-tests` job that holds `kr-cli`; the `rust` job runs no suite of the command line.
+    // The suite is `kr-cli`'s, so in the landing workflow the job that runs it among the workspace's
+    // tests is the leg of the `rust-tests` job that holds `kr-cli`; the `rust` job runs it in the
+    // step `A level is one surface`, which another case holds to its set-up.
     assert!(
         jobs_of(&landing_workflow())
             .iter()
