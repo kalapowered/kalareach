@@ -72,6 +72,11 @@ platform = 'windows'
 reason = 'the TypeScript suites are qualified on Linux and macOS'
 
 [[group_absent]]
+group = 'typescript'
+platform = 'macos'
+reason = '''the companion's end-to-end tests run in the Linux report; the landing workflow's companion job runs them on Linux and on macOS'''
+
+[[group_absent]]
 group = 'applications'
 platform = 'windows'
 reason = 'a console application on Windows is driven through the pseudo-console, which the Windows test machine qualifies'
@@ -108,10 +113,6 @@ step = 'phones-the-ios-session-package-s-unit-tests'
 group = 'phones'
 files = 'apps/companion/native/android/android/src/androidTest/kotlin/to/kala/reach/companion/push/PushReceiverInstrumentedTest.kt'
 reason = '''no gate builds or runs the Android push receiver's instrumented cases: `scripts/e2e-push-android-receiver.sh` runs them on the emulator'''
-
-[[lane]]
-files = 'apps/companion/e2e/**'
-reason = '''Playwright over the built interface: `pnpm --dir apps/companion run e2e` runs it, in the landing workflow's companion job'''
 
 [[case_table]]
 files = 'tests/shells/*/*/case.json'
@@ -2390,6 +2391,7 @@ weight = { macos = 343 }
 weighed = '''the conformance run 45081811835 of 2026-11-22, macOS part 3 of 3'''
 reading = 'vitest'
 package = 'apps/companion'
+covers = ['apps/companion/test/**']
 output = '{evidence}/conformance/vitest/apps-companion.json'
 command = [
     'pnpm',
@@ -2401,6 +2403,63 @@ command = [
     '--reporter=json',
     '--outputFile.json={output}',
     '--includeTaskLocation',
+]
+
+[[step]]
+id = 'typescript-the-system-packages-of-the-browsers'
+group = 'typescript'
+what = '''the system packages that the browsers of the end-to-end tests need, installed under a deadline'''
+platforms = ['linux']
+reading = 'exit'
+setup = true
+command = [
+    'bash',
+    'scripts/apt-install.sh',
+    '--deadline',
+    '1800',
+    '--names-from',
+    'scripts/playwright-system-packages.sh',
+]
+
+[[step]]
+id = 'typescript-the-browsers-of-the-end-to-end-tests'
+group = 'typescript'
+what = '''the browsers that the end-to-end tests drive'''
+platforms = ['linux']
+reading = 'exit'
+setup = true
+command = [
+    'pnpm',
+    '--dir',
+    'apps/companion',
+    'exec',
+    'playwright',
+    'install',
+    'chromium',
+    'webkit',
+]
+
+[[step]]
+id = 'typescript-apps-companion-s-end-to-end-tests'
+group = 'typescript'
+what = '''apps/companion's end-to-end tests, run through the package's wrapper that builds and serves both bundles'''
+platforms = ['linux']
+reading = 'playwright'
+package = 'apps/companion'
+covers = ['apps/companion/e2e/**']
+after = [
+    'typescript-the-system-packages-of-the-browsers',
+    'typescript-the-browsers-of-the-end-to-end-tests',
+]
+output = '{evidence}/conformance/playwright/apps-companion.json'
+env = { PLAYWRIGHT_JSON_OUTPUT_FILE = '{output}' }
+command = [
+    'pnpm',
+    '--dir',
+    'apps/companion',
+    'run',
+    'e2e',
+    '--reporter=list,json',
 ]
 
 [[step]]
