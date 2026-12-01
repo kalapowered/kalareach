@@ -1,0 +1,179 @@
+# Runs the profile cases of the project crate on a hosted Linux runner and a hosted macOS runner, and
+# nothing else. A push to a `proof/**` branch starts only the two jobs below. Their set-up steps are
+# the steps of the same names in core-ci.yml, copied line for line, so that each job runs on the
+# same image, with the same toolchain, the same Git and the same cache entry as the job it stands for.
+name: proof-profile-cases
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-profile-cases-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The plugin runtime's tests run real components. A run that has not built them would skip those
+  # cases with a printed reason, which is right on a developer's machine and wrong here: the build
+  # step below is part of this job, so an absent component is a failure.
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  # Section 27 puts every test artefact in one platform-resolved directory and asks for a release
+  # run's evidence to be retained. Each performance measurement writes its host, its figure and its
+  # verdict here before it asserts anything, so a run the target failed on keeps the number.
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  # The deployment the checkpoint step reports on. It is an address and not a credential, so it is
+  # named here in the open rather than kept as a secret: the legs sign with keys they make for the
+  # run and spend nothing, so an address is the whole of what that step needs. They take back what
+  # they published, but not what each key's principal made in the service's directory: mailboxes,
+  # ledgers, sync collections and authority feeds stay, with their billing rows, and nothing
+  # removes them. So the legs run only at a push to main and at a manual run that sets
+  # `deployment_legs`. It is deliberately not KR_DEPLOYED_ORIGIN, which would turn the offline
+  # legs in every other job's test run into calls on this deployment as well.
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  # This workspace's test build is large: a debug build of every crate's test targets, and for the
+  # timed measurements an optimised one, in one directory. Debug information is the greater part of
+  # that and nothing a job here reads - a panic still names its file and its line - so the
+  # profiles the jobs build in carry none. It is set for every job rather than for some, because
+  # the settings are part of what a built crate is: jobs that differ in them cannot use one
+  # another's build output, and the caches below are made of it.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # No job has a reason to keep incremental artefacts between steps, and the cache would hold them.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  linux:
+    name: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+    steps:
+      # Every release tag, and the history they are in: the in-level check and the public-contract
+      # report below compare this commit with the releases of its level, which a shallow checkout
+      # does not have.
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      # rust-toolchain.toml pins the exact toolchain; rustup installs it on first use.
+      # libsodium-sys-stable builds libsodium from the source archive it ships, so the native
+      # library is compiled and its length constants are checked against this wrapper on every run.
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: linux
+
+      - name: Run the profile cases
+        timeout-minutes: 90
+        run: |
+          git --version
+          cargo test --locked -p kr-project --test profile
+
+  macos:
+    name: macos
+    runs-on: macos-15
+    timeout-minutes: 150
+    strategy:
+      matrix:
+        include:
+          - name: macos-tests-1
+            part: tests-1
+            cache: macos-tests-1
+    steps:
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # What this runner is, printed before anything asserts on it, so a pass or a failure below
+      # names the system, the login session, the keychain and the disk it happened on. The two
+      # scripts start four build jobs unless told otherwise, and this runner has fewer processors
+      # and less memory than that assumes, so every build here is given one job per processor.
+      - name: What this runner is
+        timeout-minutes: 2
+        run: |
+          sw_vers
+          uname -srm
+          echo "processors: $(sysctl -n hw.logicalcpu) logical, $(sysctl -n machdep.cpu.brand_string)"
+          echo "memory: $(( $(sysctl -n hw.memsize) / 1073741824 )) GiB"
+          echo "account: $(id -un), uid $(id -u); launchd session: $(launchctl managername)"
+          security show-keychain-info "$HOME/Library/Keychains/login.keychain-db" 2>&1 || true
+          df -h /System/Volumes/Data
+          echo "CARGO_BUILD_JOBS=$(sysctl -n hw.logicalcpu)" >> "$GITHUB_ENV"
+
+      # The host runs the first Git on PATH, and on this runner that is Homebrew's. These steps run
+      # Apple's own Git instead, the newest of those in the Xcodes this runner has: the Git of a Mac
+      # with Xcode. It goes first on PATH as a two-line script that runs it by its own path, so the
+      # Git that runs finds its helper directory and templates where Xcode put them, and the host,
+      # which asks the copy of Git in that helper directory whether it is the same program, runs
+      # that copy itself.
+      - name: Put Apple's Git first
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          newest=""
+          newest_version=""
+          for developer in /Applications/Xcode_*.app/Contents/Developer; do
+            application="${developer%/Contents/Developer}"
+            # The image gives each Xcode more than one name; the others are links to the same one.
+            if [ -L "$application" ] || [ ! -x "$developer/usr/bin/git" ]; then
+              continue
+            fi
+            version="$("$developer/usr/bin/git" --version | awk '{ print $3 }')"
+            later="$(printf '%s\n%s\n' "${newest_version:-0}" "$version" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+            if [ -z "$newest" ] || { [ "$later" = "$version" ] && [ "$version" != "$newest_version" ]; }; then
+              newest="$developer/usr/bin/git"
+              newest_version="$version"
+            fi
+          done
+          if [ -z "$newest" ]; then
+            echo "no Xcode on this runner has a Git in it" >&2
+            exit 1
+          fi
+          directory="$RUNNER_TEMP/apple-git"
+          mkdir -p "$directory"
+          printf '%s\n' '#!/bin/sh' "exec \"$newest\" \"\$@\"" > "$directory/git"
+          chmod +x "$directory/git"
+          echo "$directory" >> "$GITHUB_PATH"
+          cat "$directory/git"
+          "$directory/git" --version
+          "$directory/git" --exec-path
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        timeout-minutes: 10
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: ${{ matrix.cache }}
+          # Only a run on main saves a cache, so until main's first run after the split saves
+          # `macos-tests-1` and `macos-tests-2`, a run on any other ref finds neither and would build
+          # every program from nothing. The one job these legs replaced saved its debug build output
+          # as `macos`, of the same settings, so a run that finds no entry of its own starts from that
+          # one. Remove this line, and the input in the action, once that run has saved both entries.
+          fallback-name: macos
+
+      - name: Run the profile cases
+        timeout-minutes: 90
+        run: |
+          git --version
+          cargo test --locked -p kr-project --test profile
