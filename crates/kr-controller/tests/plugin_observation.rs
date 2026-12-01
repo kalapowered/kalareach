@@ -30,15 +30,16 @@
 
 mod plugin_world;
 
+use kr_plugin_service::vocabulary::MAX_NODE_BYTES;
 use kr_protocol::gateway::{PendingKind, PendingState};
 use kr_protocol::local::ControllerConnectionRole;
 use kr_worker::broker::decoding::{NotDecoded, Verdict};
 use kr_worker::broker::observation::{Audience, Pause, Source};
 use plugin_world::observing::{
-    Observing, Options, Spec, answered, binding, credential, digest, highest_line, instance,
-    lose_the_runtime, notification, request, request_noting, unlisted,
+    Account, Observing, Options, Spec, answered, binding, credential, digest, highest_line,
+    instance, lose_the_runtime, notification, request, request_noting, unlisted,
 };
-use plugin_world::{Epoch, Runtime, until};
+use plugin_world::{Epoch, PATIENCE, Runtime, until, until_the_work_stops};
 
 /// A shell that asks the terminal a question every time round and stops until it is answered.
 ///
@@ -1202,6 +1203,77 @@ async fn kr_req_24_24_a_frame_not_offered_because_the_runtime_was_lost_during_an
         !first.contains("passed over"),
         "the first binding was handed the frame: {first}"
     );
+}
+
+/// KR-REQ-24.24: a component that started again is not asked for a snapshot by a list that the pump
+/// made before it started.
+///
+/// Two bindings are each owed a snapshot, for one frame that is over what the runtime takes in one
+/// event. The pump is stopped once it has handled the first binding's snapshot, the runtime is lost
+/// and replaced, and the second binding is registered again. The pump goes on with the list it made
+/// before the replacement started: the second binding's component is a new one, which holds nothing
+/// that was lost and is owed no snapshot, so it is asked for none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_24_24_a_restarted_component_is_not_asked_for_a_snapshot_by_a_list_made_before_it_started()
+ {
+    let Some(world) = Observing::start(Options::with(vec![
+        Spec::semantic_only(1),
+        Spec::semantic_only(2),
+    ]))
+    .await
+    else {
+        return;
+    };
+    world.until_ready(1).await;
+    world.until_ready(2).await;
+    let lane = world.broker().observation();
+    let pause = lane.pause_at(Pause::SnapshotGiven(binding(1)));
+    world.send(&notification(&"x".repeat(MAX_NODE_BYTES as usize)));
+    let parked = until_the_work_stops(|| (pause.parked().then_some(()), 0)).await;
+
+    lose_the_runtime(&world).await;
+    world.let_the_compiles_go();
+    let ready = until_the_work_stops(|| (lane.is_ready(binding(2)).then_some(()), 0)).await;
+    pause.release();
+    world.send(&notification("probe"));
+    let observed = account_when(&world, 2, |account| account.observes >= 1).await;
+
+    assert!(
+        parked.is_some(),
+        "the pump never stopped after the first binding's snapshot"
+    );
+    assert!(
+        ready.is_some(),
+        "the second binding was not registered again"
+    );
+    let account = observed.expect("the second binding's component never observed the probe");
+    assert_eq!(
+        account.snapshots, 0,
+        "the new component was asked for a snapshot: {account:?}"
+    );
+}
+
+/// Asks the component of binding `number` for its account until `wanted` holds of it, and returns
+/// that account, or nothing once [`PATIENCE`] has passed without it.
+async fn account_when(
+    world: &Observing,
+    number: u8,
+    wanted: impl Fn(&Account) -> bool,
+) -> Option<Account> {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        if let Some(account) = world
+            .account(number)
+            .await
+            .filter(|account| wanted(account))
+        {
+            return Some(account);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 /// Starts a world whose binding 1 reads requests into approvals and whose binding 2 observes, and
