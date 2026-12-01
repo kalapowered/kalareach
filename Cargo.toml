@@ -47,6 +47,7 @@ members = [
     "tests/integration/privacy",
     "tests/integration/sync",
     "tests/perf",
+    "tests/perf-descriptions",
     "tests/support/artifacts",
     "tests/support/codex-stand-in",
     "tests/support/manager-stand-in",

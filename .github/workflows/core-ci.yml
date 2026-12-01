@@ -4414,8 +4414,8 @@ jobs:
             minutes: 190
             packages: >-
               -p kr-cli -p kr-codex-stand-in -p kr-e2e-agents -p kr-e2e-m1b -p kr-faults
-              -p kr-manager-stand-in -p kr-perf -p kr-service-stand-in -p kr-term-probe
-              -p kr-test-artifacts -p kr-worker
+              -p kr-manager-stand-in -p kr-perf -p kr-perf-descriptions -p kr-service-stand-in
+              -p kr-term-probe -p kr-test-artifacts -p kr-worker
           - name: macos-tests-3
             part: tests-3
             cache: macos-tests-3

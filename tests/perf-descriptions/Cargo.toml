@@ -1,0 +1,28 @@
+[package]
+name = "kr-perf-descriptions"
+description = "Shows that a managed zsh session with a command typed into it queues one description job in the host, and that an echoing session with no integration queues none, with no model on the machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+# The daemon in the test's own process, read through the accessors only tests build: the description
+# host's counts. The host tree's teardown is the daemon's own suites' module, which reads the
+# daemon's registry and a worker's closing periods.
+kr-controller = { workspace = true, features = ["testing"] }
+# The daemon's secret store and identity.
+kr-crypto.workspace = true
+# The conditions of the machine, read as the daemon reads them.
+kr-describe.workspace = true
+kr-ipc = { workspace = true, features = ["testing"] }
+kr-protocol.workspace = true
+kr-worker.workspace = true
+rusqlite = { workspace = true, features = ["bundled"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true

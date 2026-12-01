@@ -5002,6 +5002,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kr-perf-descriptions"
+version = "0.1.0"
+dependencies = [
+ "kr-controller",
+ "kr-crypto",
+ "kr-describe",
+ "kr-ipc",
+ "kr-protocol",
+ "kr-worker",
+ "rusqlite",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "kr-plugin-catalogue"
 version = "0.1.0"
 dependencies = [
