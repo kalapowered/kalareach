@@ -4,11 +4,10 @@
 //! invitation, adding a device, and the others section 10 lists. No event announces a challenge,
 //! so the watcher keeps an authorised session to each owned host, through the host's own network
 //! configuration, and reads `owner.confirmation.pending` at each visit, [`Rates::visit_every`]
-//! apart. The page is sent
-//! descriptions ([`OwnerView`]) with an opaque reference each; it never receives a challenge, a
-//! proof or a key. A review runs in native code: kr-client checks what the challenge shows against
-//! what it would authorise, the platform's ceremony asks the person, and only then does native code
-//! sign and complete it.
+//! apart. The page is sent descriptions ([`OwnerView`]) with an opaque reference each; it never
+//! receives a challenge, a proof or a key. A review runs in native code: kr-client checks what the
+//! challenge shows against what it would authorise, the platform's ceremony asks the person, and
+//! only then does native code sign and complete it.
 //!
 //! No host holds up another. Each visit, from connecting to the answer, ends within
 //! [`VISIT_WITHIN`], so a host that takes the connection and answers nothing is out of contact for
