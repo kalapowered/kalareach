@@ -124,21 +124,27 @@ exit 0
 
 /// `sudo` as the runner has it, passwordless: it records its words and runs them. The flag `-n`,
 /// with which a real `sudo` refuses where it would ask for a password, is read and left out of the
-/// record, and the stand-in notes in a log of its own whether each call gave it. A rig whose
-/// `sudo.mode` holds a word stands for a machine where `sudo` cannot be used as the runner's is:
-/// `password` asks for a password, which with `-n` it refuses as `sudo` does and without it only
-/// records that a person was asked and refuses, since a case cannot wait for one; `no-package-tool`
-/// ends as `env` does when `apt-get` is not installed, and `no-timeout` as `sudo` does when it finds
-/// no `timeout`.
+/// record, and the stand-in notes in logs of its own whether each call gave it and the locale it was
+/// made in. A rig whose `sudo.mode` holds a word stands for a machine where `sudo` cannot be used as
+/// the runner's is: `password` asks for a password, which with `-n` it refuses as `sudo` does and
+/// without it only records that a person was asked and refuses, since a case cannot wait for one;
+/// `no-package-tool` ends as `env` does when `apt-get` is not installed, and `no-timeout` as `sudo`
+/// does when it finds no `timeout`. Both refusals that `sudo` words are in English only when the
+/// call is made with `LC_ALL=C`, and in German otherwise, as they are on a machine in that language.
 const SUDO: &str = r#"#!/bin/bash
 never_asks=no
 if [ "$1" = -n ]; then never_asks=yes; shift; fi
 echo "sudo $*" >> "$RIG/sudo.log"
 echo "$never_asks" >> "$RIG/sudo-n.log"
+echo "${LC_ALL:-unset}" >> "$RIG/sudo-locale.log"
 case "$(cat "$RIG/sudo.mode" 2>/dev/null)" in
   password)
     if [ "$never_asks" = yes ]; then
-      echo "sudo: a password is required" >&2
+      if [ "${LC_ALL:-}" = C ]; then
+        echo "sudo: a password is required" >&2
+      else
+        echo "sudo: ein Passwort ist notwendig" >&2
+      fi
     else
       echo asked >> "$RIG/asked.log"
       echo "sudo: a terminal is required to read the password" >&2
@@ -150,7 +156,11 @@ case "$(cat "$RIG/sudo.mode" 2>/dev/null)" in
     exit 127
     ;;
   no-timeout)
-    echo "sudo: timeout: command not found" >&2
+    if [ "${LC_ALL:-}" = C ]; then
+      echo "sudo: timeout: command not found" >&2
+    else
+      echo "sudo: timeout: Befehl nicht gefunden" >&2
+    fi
     exit 1
     ;;
 esac
@@ -301,7 +311,21 @@ impl Rig {
         self.run_script("scripts/apt-install.sh", arguments)
     }
 
+    /// The script, run by a caller whose environment also holds `variables`.
+    fn run_with(&self, arguments: &[&str], variables: &[(&str, &str)]) -> Outcome {
+        self.run_script_with("scripts/apt-install.sh", arguments, variables)
+    }
+
     fn run_script(&self, script: &str, arguments: &[&str]) -> Outcome {
+        self.run_script_with(script, arguments, &[])
+    }
+
+    fn run_script_with(
+        &self,
+        script: &str,
+        arguments: &[&str],
+        variables: &[(&str, &str)],
+    ) -> Outcome {
         let began = Instant::now();
         let mut command = Command::new("/bin/bash");
         command
@@ -309,6 +333,7 @@ impl Rig {
             .args(arguments)
             .current_dir(repository())
             .env_clear()
+            .envs(variables.iter().copied())
             .env(
                 "PATH",
                 format!(
@@ -1244,7 +1269,8 @@ fn bounded_calls(rig: &Rig) -> usize {
 }
 
 /// Every call of the script that `sudo` carries gets the flag that makes `sudo` refuse where it
-/// would ask for a password, so that a machine whose `sudo` asks never holds the script.
+/// would ask for a password, so that a machine whose `sudo` asks never holds the script, and is made
+/// in the C locale, in which `sudo` refuses in the words the script reads.
 #[test]
 fn every_call_made_through_sudo_gives_it_the_flag_that_never_asks() {
     let rig = Rig::new();
@@ -1253,10 +1279,15 @@ fn every_call_made_through_sudo_gives_it_the_flag_that_never_asks() {
     let flags = rig.lines("sudo-n.log");
     assert!(flags.len() >= 4, "the calls of one attempt: {flags:?}");
     assert!(flags.iter().all(|flag| flag == "yes"), "{flags:?}");
+    let locales = rig.lines("sudo-locale.log");
+    assert_eq!(locales.len(), flags.len(), "{locales:?}");
+    assert!(locales.iter().all(|locale| locale == "C"), "{locales:?}");
 }
 
 /// A `sudo` that asks for a password ends the script at once, with a status of its own and words
-/// that say why, and no person is ever asked: the first attempt is the only one.
+/// that say why, and no person is ever asked: the first attempt is the only one. The script's
+/// own words are the ones that say why, and the folder it made is gone, though `sudo` refused the
+/// removal too.
 #[test]
 fn a_sudo_that_asks_for_a_password_ends_the_script_at_once_and_asks_no_one() {
     let rig = Rig::new();
@@ -1267,10 +1298,55 @@ fn a_sudo_that_asks_for_a_password_ends_the_script_at_once_and_asks_no_one() {
         "{}{}",
         outcome.stdout, outcome.stderr
     );
-    assert!(outcome.stderr.contains("password"), "{}", outcome.stderr);
+    assert!(
+        outcome
+            .stderr
+            .contains("apt-install: sudo asks for a password"),
+        "{}",
+        outcome.stderr
+    );
     assert!(rig.lines("asked.log").is_empty(), "a person was asked");
     assert_eq!(bounded_calls(&rig), 1, "{:?}", rig.lines("sudo.log"));
     assert!(rig.waits().is_empty(), "{:?}", rig.waits());
+    let left: Vec<_> = fs::read_dir(rig.path("tmp"))
+        .expect("the rig's temporary folder")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert!(left.is_empty(), "the script left {left:?}");
+}
+
+/// On a machine in another language `sudo` refuses in that language's words, which the script does
+/// not read: it calls each `sudo` in the C locale, whatever the caller's, so that the refusal is
+/// read, the status is the script's own and there is no second attempt.
+#[test]
+fn a_refusal_of_sudo_is_read_in_the_c_locale_whatever_the_language_of_the_caller() {
+    for (mode, words) in [
+        ("password", "apt-install: sudo asks for a password"),
+        (
+            "no-timeout",
+            "apt-install: a program of the call is not installed",
+        ),
+    ] {
+        let rig = Rig::new();
+        rig.sudo_mode(mode);
+        let outcome = rig.run_with(
+            &["--deadline", "5", "tmux"],
+            &[("LC_ALL", "de_DE.UTF-8"), ("LANGUAGE", "de")],
+        );
+        assert_eq!(
+            outcome.status, UNUSABLE,
+            "{mode}: {}{}",
+            outcome.stdout, outcome.stderr
+        );
+        assert!(outcome.stderr.contains(words), "{mode}: {}", outcome.stderr);
+        assert_eq!(
+            bounded_calls(&rig),
+            1,
+            "{mode}: {:?}",
+            rig.lines("sudo.log")
+        );
+        assert!(rig.waits().is_empty(), "{mode}: {:?}", rig.waits());
+    }
 }
 
 /// A call whose program is not installed, `apt-get` for `env` or `timeout` for `sudo`, ends the
@@ -1970,6 +2046,20 @@ fn an_archive_copied_in_one_attempt_is_checked_against_the_list_of_the_next() {
         b"tmux BYTES"
     );
     assert_eq!(output_of(&rig, "save"), Some("true".to_owned()));
+    // The copy of an archive and the removal of a stale one are calls of `sudo` like the others: the
+    // case made both, and each asks for no password and is made in the C locale.
+    let calls = rig.lines("sudo.log");
+    for words in ["sudo cp -- ", "sudo rm -f -- "] {
+        assert!(
+            calls.iter().any(|call| call.starts_with(words)),
+            "no call `{words}`: {calls:?}"
+        );
+    }
+    let flags = rig.lines("sudo-n.log");
+    assert!(flags.iter().all(|flag| flag == "yes"), "{flags:?}");
+    let locales = rig.lines("sudo-locale.log");
+    assert_eq!(locales.len(), flags.len(), "{locales:?}");
+    assert!(locales.iter().all(|locale| locale == "C"), "{locales:?}");
 }
 
 /// The new directory is made of the list and not of the old directory: a file that is no longer

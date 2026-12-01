@@ -52,11 +52,13 @@
 # for a bound of 10 s or less, the bound less 1 s. A call is never given less than 2 s and never
 # given 0, which `timeout` reads as no limit. The last line of the output is the summary.
 #
-# The script never waits for a person. Every `sudo` is given `-n`, with which it refuses where it
-# would ask for a password, as it does on a runner, where it asks for none. A call that shows that
-# `sudo` wants a password, or that a program of the call is not installed (`sudo`, `timeout`, `env`
-# or `apt-get`: status 127, or `sudo`'s own words), ends the script at once with status 3 and words
-# that say why, since another attempt would meet the same refusal.
+# No `sudo` of the script asks for a password. Each is given `-n`, with which it refuses where it
+# would ask, as it does on a runner, where it asks for none, and `LC_ALL=C`, so that the words it
+# refuses with are the English ones read below. The calls of the update, the plan and the download
+# stay bounded as above, and when one of them shows that `sudo` wants a password, or that a program
+# of the call is not installed (`sudo`, `timeout`, `env` or `apt-get`: status 127, or `sudo`'s own
+# words), the script ends at once with status 3 and words that say why, since another attempt would
+# meet the same refusal.
 set -euo pipefail
 
 usage() {
@@ -107,7 +109,7 @@ case "$archive" in '' | /?*) ;; *) usage ;; esac
 start=$SECONDS
 work=$(mktemp -d)
 # A removal that fails must not change the status the script ends with.
-trap 'sudo -n rm -rf -- "$work" || rm -rf -- "$work" || true' EXIT
+trap 'LC_ALL=C sudo -n rm -rf -- "$work" || rm -rf -- "$work" || true' EXIT
 
 # The seconds left before the deadline.
 remaining() {
@@ -129,7 +131,8 @@ pause() {
 # unusable_call STATUS LOG: ends the script when the call that STATUS and LOG belong to could not be
 # made: `sudo -n` refused because it wants a password, or a program of the call is not installed.
 # The status of a program that the shell, `env` or `timeout` could not find is 127; `sudo` says
-# "command not found" itself and exits 1 when it cannot find the program it is to run.
+# "command not found" itself and exits 1 when it cannot find the program it is to run. The words are
+# read as `sudo` says them in the C locale, in which every call of `sudo` is made.
 unusable_call() {
   local status=$1 log=$2
   if grep -q 'sudo: .*a password is required' "$log"; then
@@ -150,7 +153,7 @@ run_apt() {
   shift 2
   [ "$grace" -lt "$bound" ] || grace=$((bound - 1))
   echo "apt-install: sudo -n timeout --kill-after=$grace $((bound - grace)) env DEBIAN_FRONTEND=noninteractive apt-get $*"
-  sudo -n timeout --kill-after="$grace" "$((bound - grace))" env DEBIAN_FRONTEND=noninteractive apt-get "$@" 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
+  LC_ALL=C sudo -n timeout --kill-after="$grace" "$((bound - grace))" env DEBIAN_FRONTEND=noninteractive apt-get "$@" 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
   if [ "$status" -ne 0 ]; then
     unusable_call "$status" "$log"
   fi
@@ -286,7 +289,7 @@ seed_archives() {
         continue
       fi
       echo "apt-install: removed $file, the list names other bytes"
-      sudo -n rm -f -- "$cache_dir/$file"
+      LC_ALL=C sudo -n rm -f -- "$cache_dir/$file"
       grep -vxF -- "$file" "$work/seeded.txt" > "$work/seeded.next" || true
       mv -- "$work/seeded.next" "$work/seeded.txt"
     fi
@@ -295,7 +298,7 @@ seed_archives() {
     fi
     [ -e "$archive/$file" ] || [ -L "$archive/$file" ] || continue
     if valid_file "$size" "$hash" "$archive/$file"; then
-      sudo -n cp -- "$archive/$file" "$cache_dir/$file"
+      LC_ALL=C sudo -n cp -- "$archive/$file" "$cache_dir/$file"
       echo "$file" >> "$work/seeded.txt"
       echo "apt-install: seeded $file"
     else
@@ -443,7 +446,7 @@ fi
 install_status=0
 if [ "${#all[@]}" -gt 0 ]; then
   echo "apt-install: sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --no-download --yes ${all[*]}"
-  sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --no-download --yes "${all[@]}" || install_status=$?
+  LC_ALL=C sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --no-download --yes "${all[@]}" || install_status=$?
 fi
 if [ -n "$archive" ]; then
   if [ "$install_status" -eq 0 ]; then
