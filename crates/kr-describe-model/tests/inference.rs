@@ -294,11 +294,9 @@ fn the_description_process_runs_the_real_model() {
 fn real_model_driver(placed: &Placed) -> Driver {
     let service = DescriptionService::new(
         HostPlacement {
-            environment: ExecutionEnvironment::new(
-                EnvironmentId::new(Uuid::from_bytes([0x81; 16])),
-                EnvironmentKind::Native,
-            ),
-            data_access: None,
+            environment: ExecutionEnvironment::new(EnvironmentId::new(Uuid::from_bytes(
+                [0x81; 16],
+            ))),
             target: build_target().to_owned(),
             processor: kr_describe::processor::Features::running(),
         },
