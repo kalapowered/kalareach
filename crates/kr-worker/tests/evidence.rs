@@ -227,8 +227,10 @@ fn a_stamp_is_built_only_in_its_own_module_and_the_question_site_takes_one() {
     );
     assert_eq!(stamp_calls(planted), 0, "nor does a call in one");
     // Shipped items may stand after a test module, and the scan reads them.
-    let planted = "fn made() {}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        c.stamp();\n    }\n}\n\
-                   fn shipped() { c.stamp(); }\n#[cfg(test)]\nmod more;\nfn last() { c.stamp(); }\n";
+    let planted = "fn made() {}\n#[cfg(test)]\nmod tests {\n\
+        fn t() {\n        c.stamp();\n    }\n}\n\
+        fn shipped() { c.stamp(); }\n\
+        #[cfg(test)]\nmod more;\nfn last() { c.stamp(); }\n";
     assert_eq!(
         stamp_calls(planted),
         2,
@@ -238,6 +240,10 @@ fn a_stamp_is_built_only_in_its_own_module_and_the_question_site_takes_one() {
     for planted in [
         "impl OrderStamp {\n    fn made() -> Self {\n        Self { boot_ms: 0 }\n    }\n}\n",
         "#[derive(Clone, Default)]\npub struct OrderStamp {\n    boot_ms: u64,\n}\n",
+        // A trait implementation for the stamp makes one as well.
+        "impl From<(BootEpoch, u64)> for OrderStamp {\n    fn from((boot_epoch, boot_ms): \
+         (BootEpoch, u64)) -> Self {\n        Self { boot_epoch, boot_ms }\n    }\n}\n",
+        "impl Default for OrderStamp {\n    fn default() -> Self {\n        make()\n    }\n}\n",
     ] {
         assert_eq!(
             second_constructors(planted),
