@@ -332,7 +332,6 @@ describe('the desktop port and the published methods', () => {
     const selection: RoleSelection = {
       role: 'viewer',
       history_from_cursor_ms: null,
-      history_back_ms: null,
       include_live_screen: false,
       include_question_respond: true,
       named_questions: [],

@@ -168,9 +168,12 @@ pub struct RoleSelection {
     /// follows it.
     pub history_from_cursor_ms: Nullable<TimestampMs>,
     /// How far back from the moment the invitation is issued the recipient's earlier history
-    /// reaches, in milliseconds of the host's order counter. Null asks for no such span, and this
-    /// host refuses any other value.
-    pub history_back_ms: Nullable<DurationMs>,
+    /// reaches, in milliseconds of the host's order counter. A selection that asks for no such span
+    /// leaves the member out, as every selection did before it existed. A present null is
+    /// refused, and so is any span: this host does not take one with an invitation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "DurationMs")]
+    pub history_back_ms: Option<DurationMs>,
     /// Whether the currently visible screen is included, previewed to the issuer.
     ///
     /// The exception never reaches inactive screen buffers, scrollback or the backing transcript.
@@ -192,7 +195,7 @@ impl RoleSelection {
         Self {
             role,
             history_from_cursor_ms: Nullable::null(),
-            history_back_ms: Nullable::null(),
+            history_back_ms: None,
             include_live_screen: false,
             include_question_respond: false,
             named_questions: CanonicalSet::from_iter([]),

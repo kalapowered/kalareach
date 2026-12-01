@@ -58,7 +58,7 @@ pub fn compile(
     lifetime_ms: Option<u64>,
     now_ms: u64,
 ) -> Result<ProposedGrant> {
-    if selection.history_back_ms.is_present() {
+    if selection.history_back_ms.is_some() {
         return Err(ControllerError::InvalidArgument(
             "this host does not take an earlier-history span with an invitation".to_owned(),
         ));

@@ -1645,7 +1645,7 @@ fn a_share_that_carries_an_earlier_history_span_is_refused_and_writes_nothing() 
 
     let service = SharingService::in_memory(device_id(0xf0)).expect("a sharing service");
     let spanned = RoleSelection {
-        history_back_ms: Some(DurationMs::new(3_600_000)).into(),
+        history_back_ms: Some(DurationMs::new(3_600_000)),
         ..RoleSelection::plain(SessionRole::Viewer)
     };
     let asking = ShareRequest {

@@ -37432,15 +37432,8 @@
       "description": "What the issuer chose, on top of the role, before the grant was written.\n\nEvery field here is an explicit choice. A default-constructed selection adds nothing to the\nrole, which is what section 25 requires: earlier history, the live screen, `question.respond`\nbelow controller, and named pre-cutoff resources are each opted into or absent.",
       "properties": {
         "history_back_ms": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DurationMs"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "How far back from the moment the invitation is issued the recipient's earlier history\nreaches, in milliseconds of the host's order counter. Null asks for no such span, and this\nhost refuses any other value."
+          "$ref": "#/$defs/DurationMs",
+          "description": "How far back from the moment the invitation is issued the recipient's earlier history\nreaches, in milliseconds of the host's order counter. A selection that asks for no such span\nleaves the member out, as every selection did before it existed. A present null is\nrefused, and so is any span: this host does not take one with an invitation."
         },
         "history_from_cursor_ms": {
           "anyOf": [
@@ -37485,7 +37478,6 @@
       "required": [
         "role",
         "history_from_cursor_ms",
-        "history_back_ms",
         "include_live_screen",
         "include_question_respond",
         "named_questions",

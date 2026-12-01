@@ -2236,7 +2236,7 @@ fn an_invitation_refuses_an_earlier_history_span_and_compiles_without_one() {
     use kr_protocol::sharing::{RoleSelection, SessionRole};
 
     let asking = |span_ms: Option<u64>| RoleSelection {
-        history_back_ms: span_ms.map(DurationMs::new).into(),
+        history_back_ms: span_ms.map(DurationMs::new),
         ..RoleSelection::plain(SessionRole::Viewer)
     };
     let compile =

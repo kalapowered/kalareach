@@ -382,8 +382,7 @@ export class ScriptedSharing implements FakeSharing {
       role: spec.role ?? 'viewer',
       include_live_screen: spec.live ?? false,
       include_question_respond: false,
-      history_from_cursor_ms: null,
-      history_back_ms: null
+      history_from_cursor_ms: null
     } as unknown as RoleSelection
     const actions = spec.actions === undefined ? actionsOf(selection) : [...spec.actions]
     const offer: ShareOffer = {
@@ -485,6 +484,13 @@ export class ScriptedSharing implements FakeSharing {
 
   grantCreate(params: unknown): Attempted<GrantCreateResult> {
     const read = decodeParams<GrantCreateParams>(params, GRANT_CREATE_PARAMS)
+    // The host compiles the selection before it reads anything else of the request.
+    if (read.selection.history_back_ms !== undefined) {
+      refuse(
+        'INVALID_ARGUMENT',
+        'this host does not take an earlier-history span with an invitation'
+      )
+    }
     this.#gate(
       (entry) =>
         entry.view.kind === 'invite' &&
