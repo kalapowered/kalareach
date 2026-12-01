@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use kr_describe::budget::GIB;
+use kr_describe::budget::{Budgets, GIB};
 use kr_describe::context::{ContextBinding, ContextBuilder, ContextRevision, ContextSignal};
 use kr_describe::environment::{EnvironmentKind, ExecutionEnvironment, build_target};
 use kr_describe::metadata::RepositoryFacts;
@@ -18,10 +18,12 @@ use kr_describe::output::DESCRIPTION_GRAMMAR;
 use kr_describe::profile::ModelProfile;
 use kr_describe::profile::catalogue::{Catalogue, MetGates};
 use kr_describe::queue::Priority;
-use kr_describe::resource::{HostConditions, PowerSource, ResourceSettings, ThermalState};
+use kr_describe::resource::{
+    HostConditions, PauseReason, PowerSource, ResourceSettings, ResourceState, ThermalState,
+};
 use kr_describe::service::{DescriptionService, HostPlacement, Outcome, ProcessEnd};
 use kr_describe::store::DescriptionStore;
-use kr_describe::supervise::{Driver, Launch, Report};
+use kr_describe::supervise::{Driver, Launch, Report, SAMPLE_MS};
 use kr_describe::time::Reading;
 use kr_describe::wire::{
     Answer, AssetFile, JobEnd, JobLimits, LoadEnd, Request, VerifyResult, WIRE_VERSION, frame_of,
@@ -280,6 +282,233 @@ fn the_description_process_runs_the_real_model() {
         })),
         "{reports:?}"
     );
+}
+
+/// The daemon's description service and driver over the real description process, built as the
+/// daemon builds them for a native host: the shipped profile, the default settings and the process
+/// placed beside the weights.
+fn real_model_driver(placed: &Placed) -> Driver {
+    let service = DescriptionService::new(
+        HostPlacement {
+            environment: ExecutionEnvironment::new(
+                EnvironmentId::new(Uuid::from_bytes([0x81; 16])),
+                EnvironmentKind::Native,
+            ),
+            data_access: None,
+            target: build_target().to_owned(),
+            processor: kr_describe::processor::Features::running(),
+        },
+        Catalogue::builtin().expect("this build's profiles"),
+        MetGates::default(),
+        ResourceSettings::default(),
+        DescriptionStore::in_memory().expect("a store"),
+    );
+    Driver::new(
+        service,
+        Launch {
+            program: placed.program.clone(),
+            arguments: vec!["--runtime-dir".into(), placed.runtime.clone().into()],
+            working_directory: placed.runtime.clone(),
+            environment: Vec::new(),
+            models: placed.models.clone(),
+            system_memory_limit: false,
+        },
+        "kr-describe-tests/0".to_owned(),
+    )
+}
+
+/// One reading period of the daemon's sampler. A process that passes the ceiling is ended by the
+/// first reading after it did, and a reading is due a period after the last one.
+const SAMPLER_PERIOD: Duration = Duration::from_millis(SAMPLE_MS);
+
+/// How long the sampler case waits between two turns of the driver. A reading that falls due just
+/// after a turn is taken at the next one, so the end can come this much later than the period.
+const BETWEEN_TURNS: Duration = Duration::from_millis(100);
+
+/// What is added to the period for the turn that takes the reading, and for a host that is busy:
+/// the case's thread shares the processors with the model's four threads and with whatever else
+/// runs there. It is a margin and not a figure of the product, whose documented bound is the
+/// period and the turn.
+const BUSY_HOST_MARGIN: Duration = Duration::from_secs(3);
+
+/// How long the sampler case reads the process's resident set for a figure above the profile's
+/// itemised total. The job holds the process no longer than its deadline and the grace after it,
+/// and the wait ends sooner when the job leaves the process.
+const RESIDENT_WAIT: Duration = Duration::from_secs(60);
+
+/// KR-REQ-22.10: a real description process, running the real weights, that passes an owner's
+/// ceiling is ended by the daemon's sampler within its bound, and the service reports memory
+/// pressure: the job is not published and not queued again, and the process is gone.
+///
+/// The job is sent under section 22's ceiling of 4 GiB. While it is in the process, and the
+/// process's resident set, read from outside as the sampler reads it, is above the profile's
+/// itemised total, the owner's ceiling is set to that total: a ceiling that still admits the
+/// profile, and that the process is over. The order is the case's point. The process checks its own
+/// resident set every eight tokens against the ceiling its job carries, so a ceiling lowered before
+/// the job is sent ends the job in the process, which is not the daemon's reading; and a job that
+/// finishes while the lowered ceiling stands is published and pauses inference with no process
+/// ended. The job must therefore still be in the process at the change and outlast one reading
+/// period, and a case that sees it published, or ended by the process, shows nothing and fails.
+///
+/// The case shows the sampler ending the real process past an owner's ceiling that admits the job.
+/// It does not show the shipped estimate to be right, and no figure of it is a reference figure.
+#[test]
+fn the_real_model_process_past_an_owners_ceiling_is_ended_by_the_daemons_sampler() {
+    let Some(placed) = Placed::real_weights(
+        "the_real_model_process_past_an_owners_ceiling_is_ended_by_the_daemons_sampler",
+    ) else {
+        return;
+    };
+    let total = placed.profile.execution().resident_estimate.total();
+    assert!(
+        total < Budgets::DEFAULTS.process_memory_ceiling_bytes,
+        "section 22's ceiling admits the profile"
+    );
+    let mut driver = real_model_driver(&placed);
+    assert_eq!(
+        driver.service().ceiling_bytes(),
+        4 * GIB,
+        "the job is sent under section 22's ceiling"
+    );
+    let started = Instant::now();
+    let now = || {
+        let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let wall = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
+        Reading::new(2_000 + elapsed, wall)
+    };
+    // The resident set of a process, read from outside it with the call the daemon's sampler makes.
+    let resident_set = |pid: u32| {
+        let pid = sysinfo::Pid::from_u32(pid);
+        let mut system = sysinfo::System::new();
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+        system.process(pid).map(sysinfo::Process::memory)
+    };
+
+    // The model loads and the job is sent to the process, under the ceiling that admits it.
+    queue(driver.service_mut(), session(1), "check the pairing flow");
+    let mut reports = run_until(
+        &mut driver,
+        &now,
+        "the job is in the process",
+        Duration::from_secs(400),
+        |reports, driver| {
+            reports
+                .iter()
+                .any(|report| matches!(report, Report::Outcome(Outcome::Loaded { .. })))
+                && driver.service().in_flight() == 1
+        },
+    );
+    assert!(
+        !a_job_ended(&reports),
+        "the job is in the process: {reports:?}"
+    );
+
+    // While the job is in the process, its resident set is read until it is above the total.
+    let give_up = Instant::now() + RESIDENT_WAIT;
+    let mut resident = 0;
+    loop {
+        let Some(pid) = driver.pid() else {
+            panic!("the process is gone before its resident set passed the total: {reports:?}");
+        };
+        resident = resident.max(resident_set(pid).unwrap_or(0));
+        if resident > total || driver.service().in_flight() != 1 || Instant::now() >= give_up {
+            break;
+        }
+        reports.extend(driver.turn(&roomy(), now()).expect("a turn"));
+        driver.wait(BETWEEN_TURNS);
+    }
+    println!(
+        "resident set read from outside the process: {resident} bytes; the profile's itemised total: {total} bytes"
+    );
+    assert!(
+        resident > total,
+        "the process's resident set, {resident} bytes, is not above the profile's itemised total, \
+         {total} bytes, so no ceiling both admits the job and is exceeded: {reports:?}"
+    );
+    assert_eq!(
+        driver.service().in_flight(),
+        1,
+        "the job is still in the process when the ceiling changes: {reports:?}"
+    );
+    assert!(
+        !a_job_ended(&reports),
+        "the job is still in the process when the ceiling changes: {reports:?}"
+    );
+
+    // The owner's ceiling is lowered to the total, and the driver is turned until the process is
+    // ended or the bound has passed.
+    let lowered = Instant::now();
+    driver.service_mut().set_owner_budgets(Some(total), None);
+    assert_eq!(
+        driver.service().ceiling_bytes(),
+        total,
+        "the owner's ceiling is in force"
+    );
+    let bound = SAMPLER_PERIOD + BETWEEN_TURNS + BUSY_HOST_MARGIN;
+    let ended_after = loop {
+        reports.extend(driver.turn(&roomy(), now()).expect("a turn"));
+        let after = lowered.elapsed();
+        if the_process_ended(&reports) || driver.service().in_flight() != 1 || after > bound {
+            break after;
+        }
+        driver.wait(BETWEEN_TURNS);
+    };
+    println!(
+        "owner's ceiling set to {total} bytes; the process was ended {ended_after:?} after the change (bound {bound:?})"
+    );
+
+    assert!(
+        reports.contains(&Report::Outcome(Outcome::ProcessEnded {
+            why: ProcessEnd::MemoryCeiling
+        })),
+        "the daemon's sampler did not end the process for the ceiling within {bound:?} of the \
+         change: {reports:?}"
+    );
+    assert!(
+        ended_after <= bound,
+        "the process was ended {ended_after:?} after the change, past the bound of {bound:?}"
+    );
+    assert!(
+        reports.iter().any(|report| matches!(
+            report,
+            Report::Outcome(Outcome::Failed { session_id, .. }) if *session_id == session(1)
+        )),
+        "the job ends failed: {reports:?}"
+    );
+    assert!(
+        !reports.iter().any(|report| matches!(
+            report,
+            Report::Outcome(
+                Outcome::Published { .. }
+                    | Outcome::Cancelled { .. }
+                    | Outcome::DeadlineExceeded { .. }
+                    | Outcome::Requeued { .. }
+            )
+        )),
+        "the job is not published, not cancelled, not ended at its deadline and not queued again: \
+         {reports:?}"
+    );
+    assert_eq!(driver.pid(), None, "the process is gone");
+    assert_eq!(
+        driver.service().resource_state(),
+        ResourceState::ResourcePaused {
+            reason: PauseReason::MemoryPressure,
+            unloaded: true
+        },
+        "the service reports memory pressure, and not a pause at admission"
+    );
+    assert!(
+        driver
+            .service()
+            .store()
+            .generated(&session(1))
+            .expect("a read")
+            .is_none(),
+        "nothing was published"
+    );
+    assert_eq!(driver.started(), 1, "no second process was started");
 }
 
 /// Opens a session whose every field and every recent event is at the bound the product admits,
