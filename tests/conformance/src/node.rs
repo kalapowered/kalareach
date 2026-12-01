@@ -1,8 +1,76 @@
-//! Reads the report that the reporter module `node-reporter.mjs` writes for a `node --test` step.
+//! Reads the report that the reporter module `node-reporter.mjs` writes for a `node --test` step:
+//! each test's file, the line its call starts on, its titles as its suites nest and what it came to.
+//!
+//! The report is JSON lines. The first names the version of Node that ran, and each after it is a
+//! `test:start`, `test:pass` or `test:fail` event with the names that Node gives its fields. A
+//! passed or failed event follows the events of the tests under it, so the titles of a test come
+//! from the events that started before it, by nesting. The reader refuses a report whose events do
+//! not nest, since a report of tests that ran side by side would give each a guessed title.
+//!
+//! A suite is no test. A suite whose set-up or tear-down hook failed is an error of the report,
+//! and the tests that Node cancelled under it read not run, since no test of theirs ran. A suite that
+//! failed only because a test in it failed adds nothing. Node reports a file as a test named by its
+//! path: when the file declares no test, or none that a name pattern selected, that test passes and
+//! the reader drops it; when the file failed to load, the test fails and is an error of the report.
+//!
+//! The report gives no token for a test of its own, so a case has no `identity`, and Node does not
+//! retry a test, so no case is flaky.
 
+use std::collections::HashMap;
 use std::path::Path;
 
-use crate::js::Report;
+use serde_json::Value;
+
+use crate::js::{Case, Outcome, Report};
+
+/// The minor lines of Node whose reports the reader reads, every patch release of each: the events
+/// and the failure words it reads are those of the reports captured with these versions. A line is
+/// added by capturing reports with that version, with their provenance, and checking the failure
+/// words against the new line.
+const VERSIONS: [&str; 1] = ["22.23"];
+
+/// Why a test that Node cancelled under a suite whose hook failed is not run.
+const SET_UP_FAILED: &str = "its suite's set-up hook failed, so the test did not run";
+
+/// Why a test that Node cancelled, with no hook of its suite failed, is failed: its parent ended
+/// first.
+const CANCELLED: &str = "its parent ended before it did, and Node cancelled it";
+
+/// A test or a suite that has started and has not ended.
+struct Open {
+    name: String,
+    line: usize,
+    /// How many cases the report held when it started.
+    first: usize,
+}
+
+/// A text field of an event's data, or why the event is refused.
+fn words<'v>(data: &'v Value, key: &str, at: usize) -> Result<&'v str, String> {
+    data[key]
+        .as_str()
+        .ok_or_else(|| format!("line {at}: an event whose `{key}` is missing or is no text"))
+}
+
+/// A number field of an event's data, or why the event is refused.
+fn number(data: &Value, key: &str, at: usize) -> Result<usize, String> {
+    data[key]
+        .as_u64()
+        .and_then(|number| usize::try_from(number).ok())
+        .ok_or_else(|| format!("line {at}: an event whose `{key}` is missing or is no number"))
+}
+
+/// What a `skip` or a `todo` directive says: its text, or `word` when the author wrote none.
+fn directive(data: &Value, key: &str, at: usize) -> Result<Option<String>, String> {
+    match &data[key] {
+        Value::Null => Ok(None),
+        Value::Bool(true) => Ok(Some(key.to_owned())),
+        Value::String(said) if said.is_empty() => Ok(Some(key.to_owned())),
+        Value::String(said) => Ok(Some(said.clone())),
+        _ => Err(format!(
+            "line {at}: an event whose `{key}` is neither true nor text"
+        )),
+    }
+}
 
 /// Reads the report at `path`, whose test files are named relative to the repository at `root`.
 ///
@@ -15,11 +83,203 @@ pub fn read(path: &Path, root: &Path) -> Result<Report, String> {
     parse(&text, root)
 }
 
-/// Reads the text of a report.
+/// Whether the version is of a line the reader reads: the line, a dot and a patch number, and
+/// nothing after it.
+fn check_version(first: Option<&str>) -> Result<(), String> {
+    let value: Value = match first {
+        Some(line) => serde_json::from_str(line)
+            .map_err(|error| format!("line 1 of the report is not JSON: {error}"))?,
+        None => Value::Null,
+    };
+    let Some(version) = (value["type"] == "node:version")
+        .then(|| value["version"].as_str())
+        .flatten()
+    else {
+        return Err(format!(
+            "the report names no version of Node on its first line (it holds {})",
+            first.unwrap_or("nothing")
+        ));
+    };
+    let reads = VERSIONS.iter().any(|line| {
+        version
+            .strip_prefix(line)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|patch| {
+                !patch.is_empty() && patch.bytes().all(|digit| digit.is_ascii_digit())
+            })
+    });
+    if reads {
+        Ok(())
+    } else {
+        Err(format!(
+            "the report was written by Node {version:?}, and the reader reads the lines {}",
+            VERSIONS.join(", ")
+        ))
+    }
+}
+
+/// Reads the text of a report: its version line and its events.
 ///
 /// # Errors
 ///
-/// Returns why the text is not a report.
-pub fn parse(_text: &str, _root: &Path) -> Result<Report, String> {
-    Ok(Report::default())
+/// Returns the line that is not JSON, the event that has no field the reader needs or that the
+/// reporter does not write, the events that do not nest, the version of a report that is not of a
+/// line the reader reads, or [`crate::js::HOLDS_NO_TEST`] for a report that holds no test and no
+/// error.
+pub fn parse(text: &str, root: &Path) -> Result<Report, String> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    let mut lines = text.lines();
+    check_version(lines.next())?;
+    let mut report = Report::default();
+    // What each file has started and not ended, outermost first, and the cases a hook's failure
+    // cancelled.
+    let mut open: HashMap<String, Vec<Open>> = HashMap::new();
+    let mut cancelled: Vec<usize> = Vec::new();
+    for (index, line) in lines.enumerate() {
+        let at = index + 2;
+        let event: Value = serde_json::from_str(line)
+            .map_err(|error| format!("line {at} of the report is not JSON: {error}"))?;
+        let kind = event["type"]
+            .as_str()
+            .ok_or_else(|| format!("line {at}: an event with no `type`"))?;
+        if !["test:start", "test:pass", "test:fail"].contains(&kind) {
+            return Err(format!(
+                "line {at}: the event type {kind:?} is not one the reporter writes (test:start, \
+                 test:pass, test:fail)"
+            ));
+        }
+        let data = &event["data"];
+        if !data.is_object() {
+            return Err(format!("line {at}: an event with no `data`"));
+        }
+        let name = words(data, "name", at)?;
+        let nesting = number(data, "nesting", at)?;
+        let line = number(data, "line", at)?;
+        let column = number(data, "column", at)?;
+        let file = words(data, "file", at)?;
+        let path = Path::new(file);
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let relative = path
+            .strip_prefix(&root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let stack = open.entry(file.to_owned()).or_default();
+        // Node reports each file as a test named by the path it was given, at its first line.
+        let own_file = nesting == 0
+            && line == 1
+            && column == 1
+            && relative.ends_with(&name.replace('\\', "/"));
+        if kind == "test:start" {
+            if own_file {
+                continue;
+            }
+            if stack.len() < nesting {
+                return Err(format!(
+                    "line {at}: the events do not nest: {name:?} starts at depth {nesting} in \
+                     {relative}, and only {} suites have started",
+                    stack.len()
+                ));
+            }
+            stack.truncate(nesting);
+            stack.push(Open {
+                name: name.to_owned(),
+                line,
+                first: report.cases.len(),
+            });
+            continue;
+        }
+        let details = &data["details"];
+        let suite = match details["type"].as_str() {
+            Some("test") => false,
+            Some("suite") => true,
+            _ => {
+                return Err(format!(
+                    "line {at}: an event whose `details.type` is neither test nor suite"
+                ));
+            }
+        };
+        let skip = directive(data, "skip", at)?;
+        let todo = directive(data, "todo", at)?;
+        let failure = if kind == "test:fail" {
+            let error = &details["error"];
+            let word = error["failureType"].as_str().ok_or_else(|| {
+                format!("line {at}: a failed event whose `details.error.failureType` is missing or is no text")
+            })?;
+            let message = error["message"].as_str().unwrap_or_default();
+            Some((word, message, error))
+        } else {
+            None
+        };
+        if own_file {
+            if let Some((_, message, error)) = failure {
+                let how = match (error["exitCode"].as_u64(), error["signal"].as_str()) {
+                    (Some(code), _) => format!(" (exit code {code})"),
+                    (None, Some(signal)) => format!(" (signal {signal})"),
+                    (None, None) => String::new(),
+                };
+                report
+                    .errors
+                    .push(format!("{relative}: the test file failed: {message}{how}"));
+            }
+            continue;
+        }
+        if stack
+            .get(nesting)
+            .is_none_or(|open| open.name != name || open.line != line)
+        {
+            return Err(format!(
+                "line {at}: the events do not nest: {name:?} ends at depth {nesting} in {relative}, \
+                 and the test that started there is not it"
+            ));
+        }
+        let mut titles: Vec<String> = stack[..=nesting]
+            .iter()
+            .map(|open| open.name.clone())
+            .collect();
+        if suite {
+            let Some((word, message, _)) = failure else {
+                continue;
+            };
+            let first = stack[nesting].first;
+            let hook = word == "hookFailed";
+            if !hook && (word == "subtestsFailed" || word == "cancelledByParent") {
+                continue;
+            }
+            if hook {
+                for &case in cancelled.iter().filter(|&&case| case >= first) {
+                    if report.cases[case].file == relative {
+                        report.cases[case].outcome = Outcome::NotRun;
+                        report.cases[case].reason = Some(SET_UP_FAILED.to_owned());
+                    }
+                }
+            }
+            let what = if hook { "failed in a hook" } else { "failed" };
+            report.errors.push(format!(
+                "{relative}: the suite {} {what}: {message}",
+                titles.join(" > ")
+            ));
+            continue;
+        }
+        let (outcome, reason) = match (skip.or(todo), failure) {
+            (Some(said), _) => (Outcome::Ignored, Some(said)),
+            (None, None) => (Outcome::Passed, None),
+            (None, Some(("cancelledByParent", _, _))) => {
+                cancelled.push(report.cases.len());
+                (Outcome::Failed, Some(CANCELLED.to_owned()))
+            }
+            (None, Some(_)) => (Outcome::Failed, None),
+        };
+        report.cases.push(Case {
+            file: relative,
+            line,
+            titles: std::mem::take(&mut titles),
+            project: None,
+            identity: None,
+            outcome,
+            reason,
+            flaky: false,
+        });
+    }
+    report.non_empty()
 }
