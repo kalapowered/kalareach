@@ -379,25 +379,91 @@ impl Journal {
         self.file.sync_all()
     }
 
-    /// Writes rows one at a time, each flushed before the next.
+    /// Writes a group of rows through to the disk in one write and one flush. The step the rows
+    /// protect comes after this returns. A group the caller cuts is as long as the caller makes it:
+    /// the file's bound holds, and nothing else limits it.
+    ///
+    /// Each row meets the checks of [`Journal::append`] in order, the file's bound counting the
+    /// bytes of the rows before it in the group. A row that may not come ends the group there: the
+    /// rows before it are written and flushed, and the error says how many they are. An empty group
+    /// writes nothing and returns the rows the file already holds.
     ///
     /// # Errors
     ///
-    /// Returns [`GroupError::Refused`] with the number of rows written when a row may not come, and
-    /// [`GroupError::Failed`] when the journal is closed or a write or flush fails.
+    /// Returns [`GroupError::Refused`], with the journal open, when a row may not come, is over a
+    /// cap, would pass the file's bound or would pass the file's budget (the caller then records a
+    /// leftover), or is already recorded; the rows before it are durable and it and those after it
+    /// are not. Returns [`GroupError::Failed`] when the journal is closed, when the file's length
+    /// cannot be read (the journal stays open and nothing is written), and, with the journal closed,
+    /// when the write or the flush fails: then nothing of the group is known to be durable, and the
+    /// journal is taken up again from its file.
     pub fn append_group(&mut self, rows: &[Row]) -> Result<DurableRow, GroupError> {
         if self.closed {
             return Err(GroupError::Failed(JournalError::Closed));
         }
-        let mut last = DurableRow { rows: self.rows };
-        for (taken, row) in rows.iter().enumerate() {
-            match self.append(row) {
-                Ok(durable) => last = durable,
-                Err(error) if self.closed => return Err(GroupError::Failed(error)),
-                Err(error) => return Err(GroupError::Refused { taken, error }),
+        if rows.is_empty() {
+            return Ok(DurableRow { rows: self.rows });
+        }
+        let length = self
+            .file
+            .metadata()
+            .map_err(|error| GroupError::Failed(error.into()))?
+            .len();
+        let mut buffer = Vec::new();
+        let mut taken = 0;
+        let mut refusal = None;
+        for row in rows {
+            match self.admit(row, length + buffer.len() as u64) {
+                Ok(framed) => {
+                    buffer.extend_from_slice(&framed);
+                    taken += 1;
+                }
+                Err(error) => {
+                    refusal = Some(error);
+                    break;
+                }
             }
         }
-        Ok(last)
+        if !buffer.is_empty() {
+            if let Err(error) = self.flush(&buffer) {
+                self.closed = true;
+                return Err(GroupError::Failed(error.into()));
+            }
+            self.rows += taken;
+        }
+        match refusal {
+            Some(error) => Err(GroupError::Refused { taken, error }),
+            None => Ok(DurableRow { rows: self.rows }),
+        }
+    }
+
+    /// Lets a row into the journal and has the tracker take it, and returns the row's framed bytes.
+    /// `length` is the file's length with the framed bytes of the rows already taken in the group.
+    fn admit(&mut self, row: &Row, length: u64) -> Result<Vec<u8>, JournalError> {
+        if let Row::Begin { invocation, .. } = row
+            && *invocation != hex::encode(self.invocation.0)
+        {
+            return Err(OrderError::Order("the row begins another invocation".to_owned()).into());
+        }
+        let framed = framing::encode(&row.to_bytes())?;
+        // The bound the reader reads up to is held here too, on the file itself and whatever the
+        // tracker believes it holds: a row that would take the file past it is not written.
+        if length.saturating_add(framed.len() as u64) > MAX_FILE as u64 {
+            return Err(OrderError::NoRoom(
+                "the journal's file would be longer than the journal reads, so no more rows are written"
+                    .to_owned(),
+            )
+            .into());
+        }
+        // The tracker is not copied for each row: a refused row changes nothing, and rows that were
+        // applied and then not written close the journal, which is taken up again from the file
+        // before any row is written (the tracker of a closed journal may be ahead of the file by
+        // the rows of one group).
+        match self.tracker.apply(row)? {
+            Applied::Written => Ok(framed),
+            Applied::AlreadyRecorded => Err(JournalError::AlreadyRecorded),
+            Applied::Differs => Err(JournalError::DiffersFromRecorded),
+        }
     }
 
     /// Writes the primary child's row and, once it is durable, makes the leave to resume that child.
