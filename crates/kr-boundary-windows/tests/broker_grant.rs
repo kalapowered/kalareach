@@ -1492,6 +1492,35 @@ fn broker_grant_stopped_after_the_roots_row_and_write_leaves_every_existing_chil
     let given = given_by(&stopped.rows);
     let first_below = order[1].as_str();
 
+    // What the grant wrote is judged first, so that a grant that wrote too much is judged on what
+    // it wrote and not on how the child ended. The root carries the group's one entry, inheritable
+    // by what is made later.
+    let (old, new) = (
+        before[""].list.as_ref().expect("the root had a list"),
+        after[""].list.as_ref().expect("the root has a list"),
+    );
+    let added = one_entry_added(old, new, &group_bytes, MODIFY, INHERITED_BY_NEW);
+    assert!(
+        added.is_ok(),
+        "the root's list is not the old list with one entry added: {added:?}"
+    );
+    assert_eq!(
+        group_entry(new, &group),
+        Some((MODIFY, INHERITED_BY_NEW)),
+        "the group's entry on the root"
+    );
+    // Every object that was below the root is byte-equal: owner, control flags and list.
+    for below in &order[1..] {
+        assert_eq!(
+            before[below], after[below],
+            "{below:?} was changed by the root's write, or by its own step before its write"
+        );
+    }
+    assert_eq!(
+        changed(&before, &after),
+        BTreeSet::from([String::new()]),
+        "only the root was changed"
+    );
     assert_eq!(
         stopped.code,
         Some(CRASHED),
@@ -1526,33 +1555,6 @@ fn broker_grant_stopped_after_the_roots_row_and_write_leaves_every_existing_chil
             "{below:?}: the row's protected bit"
         );
     }
-    // The root carries the group's one entry, inheritable by what is made later.
-    let (old, new) = (
-        before[""].list.as_ref().expect("the root had a list"),
-        after[""].list.as_ref().expect("the root has a list"),
-    );
-    let added = one_entry_added(old, new, &group_bytes, MODIFY, INHERITED_BY_NEW);
-    assert!(
-        added.is_ok(),
-        "the root's list is not the old list with one entry added: {added:?}"
-    );
-    assert_eq!(
-        group_entry(new, &group),
-        Some((MODIFY, INHERITED_BY_NEW)),
-        "the group's entry on the root"
-    );
-    // Every object that was below the root is byte-equal: owner, control flags and list.
-    for below in &order[1..] {
-        assert_eq!(
-            before[below], after[below],
-            "{below:?} was changed by the root's write, or by its own step before its write"
-        );
-    }
-    assert_eq!(
-        changed(&before, &after),
-        BTreeSet::from([String::new()]),
-        "only the root was changed"
-    );
 }
 
 /// A stop of the process halfway through the grant, in a tree whose last object in the walk's order
@@ -1694,7 +1696,8 @@ fn broker_grant_stopped_halfway_leaves_a_protected_file_in_the_unvisited_half_by
 /// `open_beneath_shared`), so a rename, which asks for the right to delete, is refused for as long
 /// as the grant's handle is open. The object is then still at its place, the grant is complete, and
 /// the journal holds every row. A rename that succeeds fails this case: the grant's handles would
-/// not hold what the code says.
+/// not hold what the code says. Once the grant has ended, the same rename succeeds and the case
+/// moves the object back: the refusal came from the grant's own handle.
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_holds_an_object_against_a_rename_out_between_its_row_and_its_write() {
@@ -1773,6 +1776,20 @@ fn broker_grant_holds_an_object_against_a_rename_out_between_its_row_and_its_wri
     assert!(
         scan(&outside) == outside_before,
         "an object outside the tree was changed"
+    );
+    // The control: with the grant over and its handles closed, the same rename succeeds, so the
+    // sharing violation above came from the grant's own handle and from no other holder. The case
+    // moves the object back.
+    fs::rename(&target, &moved_to)
+        .expect("the same rename succeeds once the grant's handles are closed");
+    assert!(
+        !target.exists() && moved_to.exists(),
+        "the control rename did not move the object out"
+    );
+    fs::rename(&moved_to, &target).expect("the object moves back to its place");
+    assert!(
+        target.exists() && !moved_to.exists(),
+        "the object is not back at its place"
     );
 }
 
