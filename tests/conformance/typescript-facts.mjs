@@ -9,10 +9,10 @@
 // The first directory that holds it is used, and a package that does not load stops the read. A test
 // call is a call of `it`, `test`, `describe` or `suite`, including their modifiers (`it.skip`,
 // `test.describe`, `describe.each(table)`), that names a test: its first argument is a string or a
-// template, or an arrow function or a function
-// expression follows its first argument. The conformance report decides which test each comment
-// keys; this script only says where things are. It uses the compiler's parser rather than a pattern
-// so that a comment marker inside a string, a template or JSX text is never read as a comment.
+// template, or an arrow function or a function expression follows its first argument. A call on
+// `test.info()` is not a test. The conformance report decides which test each comment keys; this
+// script only says where things are. It uses the compiler's parser rather than a pattern so that a
+// comment marker inside a string, a template or JSX text is never read as a comment.
 
 import { createRequire } from 'node:module'
 import { existsSync, readFileSync } from 'node:fs'
@@ -55,7 +55,7 @@ if (!ts) {
 
 const SUITES = new Set(['describe', 'suite'])
 const TESTS = new Set(['it', 'test'])
-const NOT_TESTS = new Set(['step', 'use', 'extend', 'beforeAll', 'beforeEach', 'afterAll', 'afterEach'])
+const NOT_TESTS = new Set(['step', 'use', 'extend', 'info', 'beforeAll', 'beforeEach', 'afterAll', 'afterEach'])
 
 // The names along a callee: `test.describe.serial` is test, describe, serial; `describe.each(t)`
 // is describe, each.

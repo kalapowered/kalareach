@@ -696,7 +696,7 @@ out when the run read no TypeScript.
 A call is a test when its callee starts with `it`, `test`, `describe` or `suite` (with modifiers such as
 `.skip`, `.only` and `.each(table)`; a call of `controls.describe` is not one) and its first argument is a string or a template, or an arrow
 function or a function expression follows its first argument. A function passed by its name does
-not make a call a test: `it('title', callback)` is one because of its title, and `test.skip(condition, callback)` is not one. A `test.skip(condition, reason)`, a `test.step`, a `test.use`, a `test.extend` and the
+not make a call a test: `it('title', callback)` is one because of its title, and `test.skip(condition, callback)` is not one. A `test.skip(condition, reason)`, a `test.step`, a `test.use`, a `test.extend`, a call on `test.info()` and the
 four hooks (`beforeAll`, `beforeEach`, `afterAll` and `afterEach`), with a title or without one, are
 not tests.
 
