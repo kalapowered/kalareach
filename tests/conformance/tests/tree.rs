@@ -430,14 +430,14 @@ fn the_trial_of_the_host_passes_under_a_parent_that_does_not_ignore_sigchld() {
 }
 
 /// The case that asks for the wait's error, run the way it asks: this test program is started
-/// through the shell, which ignores `SIGCHLD` and gives the program its own signal table, and runs
-/// that one case by its name. The shell's one stream holds both of the program's, so a failure shows
-/// what the program said.
+/// through `bash`, which ignores `SIGCHLD` and leaves it ignored for the program it starts (dash and
+/// zsh do not), and runs that one case by its name. The shell's one stream holds both of the
+/// program's, so a failure shows what the program said.
 #[test]
 #[cfg(target_os = "linux")]
 fn a_run_of_the_trial_under_a_parent_that_ignores_sigchld_gives_the_wait_error() {
     let program = std::env::current_exe().expect("this test program's path");
-    let output = Command::new("/bin/sh")
+    let output = Command::new("bash")
         .args(["-c", "trap '' CHLD; exec \"$0\" \"$@\" 2>&1"])
         .arg(&program)
         .args([
