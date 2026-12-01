@@ -2041,6 +2041,163 @@ fn a_windows_list_separates_what_an_object_carries_from_what_it_inherits() {
     );
 }
 
+/// KR-REQ-14.29: an entry marked not to propagate reaches a file made in its directory and not a
+/// copy staged inside a directory made there, and exactly those entries are the ones the classifier
+/// refuses.
+///
+/// This is the platform's own answer to what an apply meets, driven by the authority's own
+/// operations with no repository and no checkout. For each combination of inheritance flags that
+/// carries object-inherit or container-inherit, one entry is put on a fresh directory: the owner's
+/// account, a right no other entry of these objects holds, and the combination's flags. A file is
+/// made directly in the directory, and so is a child directory with a file inside it, made as an
+/// apply makes its staging directory and its copy: the child by the plain creation, which gives it
+/// the directory's list by inheritance, and opened as an authority, and the copy created in it. The
+/// case reads both files' whole lists and says whether the entry reached each. The row of each
+/// combination is printed before anything is asserted, so a run that fails still records the table.
+#[cfg(windows)]
+#[test]
+fn an_entry_marked_not_to_propagate_reaches_a_file_in_its_directory_and_not_a_copy_staged_inside_it()
+ {
+    /// Reading a file's content, its attributes and its list.
+    const FILE_GENERIC_READ: u32 = 0x0012_0089;
+    /// Writing an object's list, which a handle has to ask for before a write is allowed.
+    const WRITE_DAC: u32 = 0x0004_0000;
+    /// Opening a directory rather than a file.
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    /// Reading and writing extended attributes: a right that no other entry of these objects holds,
+    /// and that means the same on a file as on a directory, so no mapping changes it on the way down.
+    const PLANTED_MASK: u32 = 0x0000_0018;
+    /// An entry that allows.
+    const ALLOW: u8 = 0;
+
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsHandle as _;
+
+    /// Whether a whole list holds the entry this case planted, wherever the object got it from.
+    fn holds(list: &kr_transfer::WindowsAcl, account: &kr_transfer::Sid) -> bool {
+        list.explicit().iter().chain(list.inherited()).any(|entry| {
+            entry.kind() == ALLOW && entry.mask() == PLANTED_MASK && entry.account() == account
+        })
+    }
+
+    let root = kr_ipc::testing::PrivateTempDir::create();
+    let account = {
+        let authority = AuthorisedDirectory::open_root(environment(), root.path())
+            .expect("the authority opens");
+        let probe_name = RelativeName::parse("probe.txt").expect("a name");
+        let probe = authority.create_new(&probe_name).expect("a probe file");
+        let account = probe.owner().expect("this account").account().clone();
+        drop(probe);
+        authority.remove(&probe_name).expect("the probe goes away");
+        account
+    };
+
+    // Each row: the flags, whether the directory held the entry before it was planted, whether the
+    // file made in the directory has it, whether the copy staged inside a child has it.
+    let mut table: Vec<(u8, bool, bool, bool)> = Vec::new();
+    for flags in [
+        0x01_u8, 0x02, 0x03, 0x05, 0x06, 0x07, 0x09, 0x0a, 0x0b, 0x0d, 0x0e, 0x0f,
+    ] {
+        let directory = root.path().join(format!("flags-{flags:02x}"));
+        std::fs::create_dir(&directory).expect("a fresh directory");
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .access_mode(FILE_GENERIC_READ | WRITE_DAC)
+            .custom_flags(BACKUP_SEMANTICS)
+            .open(&directory)
+            .expect("the directory opens with the right to write its list");
+        let clean = !holds(
+            &kr_transfer::read_access_control(handle.as_handle()).expect("its list is read"),
+            &account,
+        );
+        // Not protected, so what the directory above gives still reaches it and the account keeps
+        // its way into the directory beside the one entry planted.
+        kr_transfer::set_access_control(
+            handle.as_handle(),
+            Some(&kr_transfer::WindowsAcl::new(
+                false,
+                vec![kr_transfer::AclEntry::new(
+                    ALLOW,
+                    flags,
+                    PLANTED_MASK,
+                    account.clone(),
+                )],
+                Vec::new(),
+            )),
+        )
+        .expect("the directory takes the entry");
+        drop(handle);
+
+        let authority =
+            AuthorisedDirectory::open_root(environment(), &directory).expect("the authority opens");
+        let beside = authority
+            .create_new(&RelativeName::parse("beside.txt").expect("a name"))
+            .expect("a file made directly in the directory");
+        let in_file = holds(
+            &kr_transfer::read_access_control(beside.handle().as_handle())
+                .expect("the file's whole list is read"),
+            &account,
+        );
+        // The staging directory as an apply makes it: created plainly against the directory's own
+        // handle, then opened as an authority, then the copy created inside it.
+        let staging_name = RelativeName::parse(".kr-staging").expect("a name");
+        authority
+            .handle()
+            .create_dir(staging_name.as_str())
+            .expect("the child directory is made");
+        let staging = authority
+            .subdirectory(&staging_name)
+            .expect("the child directory opens");
+        let copy = staging
+            .create_new(&RelativeName::parse("copy.txt").expect("a name"))
+            .expect("the copy is made inside the child directory");
+        let in_copy = holds(
+            &kr_transfer::read_access_control(copy.handle().as_handle())
+                .expect("the copy's whole list is read"),
+            &account,
+        );
+        println!(
+            "flags {flags:#04x}: the file made in the directory has the entry: {in_file}; the \
+             copy staged inside a directory made there has it: {in_copy}"
+        );
+        table.push((flags, clean, in_file, in_copy));
+    }
+
+    for (flags, clean, _, _) in &table {
+        assert!(
+            *clean,
+            "flags {flags:#04x}: the directory held no entry with the planted right before it was planted"
+        );
+    }
+    for (flags, _, in_file, in_copy) in &table {
+        let lost = *in_file && !*in_copy;
+        let refused = !kr_transfer::non_propagating_entries(&[*flags]).is_empty();
+        assert_eq!(
+            lost, refused,
+            "flags {flags:#04x}: an entry that reaches the file and not the copy is the entry the \
+             classifier refuses"
+        );
+    }
+    let row = |flags: u8| {
+        table
+            .iter()
+            .find(|row| row.0 == flags)
+            .map(|row| (row.2, row.3))
+            .expect("the combination ran")
+    };
+    assert_eq!(
+        row(0x05),
+        (true, false),
+        "an entry for the objects in a directory that is marked not to propagate reaches the file \
+         and not the copy"
+    );
+    assert_eq!(
+        row(0x01),
+        (true, true),
+        "an entry for the objects in a directory that propagates reaches both"
+    );
+}
+
 /// A tree goes through the handle that was checked, whatever names it holds, and nothing it links
 /// to goes with it.
 ///
