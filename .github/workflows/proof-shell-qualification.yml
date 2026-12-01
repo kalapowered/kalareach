@@ -1,0 +1,422 @@
+name: proof-shell-qualification
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-shell-qualification-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The plugin runtime's tests run real components. A run that has not built them would skip those
+  # cases with a printed reason, which is right on a developer's machine and wrong here: the build
+  # step below is part of this job, so an absent component is a failure.
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  # Section 27 puts every test artefact in one platform-resolved directory and asks for a release
+  # run's evidence to be retained. Each performance measurement writes its host, its figure and its
+  # verdict here before it asserts anything, so a run the target failed on keeps the number.
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  # The deployment the checkpoint step reports on. It is an address and not a credential, so it is
+  # named here in the open rather than kept as a secret: the legs sign with keys they make for the
+  # run and spend nothing, so an address is the whole of what that step needs. They take back what
+  # they published, but not what each key's principal made in the service's directory: mailboxes,
+  # ledgers, sync collections and authority feeds stay, with their billing rows, and nothing
+  # removes them. So the legs run only at a push to main and at a manual run that sets
+  # `deployment_legs`. It is deliberately not KR_DEPLOYED_ORIGIN, which would turn the offline
+  # legs in every other job's test run into calls on this deployment as well.
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  # This workspace's test build is large: a debug build of every crate's test targets, and for the
+  # timed measurements an optimised one, in one directory. Debug information is the greater part of
+  # that and nothing a job here reads - a panic still names its file and its line - so the
+  # profiles the jobs build in carry none. It is set for every job rather than for some, because
+  # the settings are part of what a built crate is: jobs that differ in them cannot use one
+  # another's build output, and the caches below are made of it.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # No job has a reason to keep incremental artefacts between steps, and the cache would hold them.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  shell-packages:
+    name: shell-packages
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - name: Use the Ubuntu archive hosts
+        timeout-minutes: 2
+        run: bash scripts/ubuntu-archive-hosts.sh
+
+      # What the shells need to configure and build from their own release tarballs. Upstream is
+      # fetched, never vendored. The fish package is a Rust shell built through
+      # CMake, and its own build turns the message catalogues with gettext. The install goes
+      # through scripts/apt-install.sh, with a deadline of 15 minutes.
+      - name: Restore the shells packages' archives
+        id: shells-archives
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/shells
+          key: apt-v1-shells-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-shells-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the shells' build dependencies
+        id: shells-install
+        run: |
+          bash scripts/apt-install.sh --deadline 900 --archive ~/.cache/kalareach/apt/shells libncurses-dev cmake gettext
+
+      - name: Save the shells packages' archives
+        if: github.ref == 'refs/heads/main' && steps.shells-install.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/shells
+          key: apt-v1-shells-ubuntu-24.04-${{ runner.arch }}-${{ steps.shells-install.outputs.entry }}
+
+      # The PSReadLine package refuses a PowerShell that a published advisory affects, so this job
+      # runs it under a release at or above that bound, whichever one the runner image carries.
+      # The release is pinned by version and checked against the digest its release notes publish.
+      # The macos-powershell job pins the same release for macOS, and the two change together.
+      - name: Install the pinned PowerShell
+        env:
+          POWERSHELL_VERSION: "7.6.7"
+          POWERSHELL_SHA256: "6896f9e3a6b0a354bf470835a96da76d2f801cd50dcf047ad7c4563bf93bf431"
+        run: |
+          set -euo pipefail
+          archive="powershell-$POWERSHELL_VERSION-linux-x64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/PowerShell/PowerShell/releases/download/v$POWERSHELL_VERSION/$archive"
+          echo "$POWERSHELL_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/powershell"
+          tar --extract --gzip --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP/powershell"
+          chmod +x "$RUNNER_TEMP/powershell/pwsh"
+          echo "$RUNNER_TEMP/powershell" >> "$GITHUB_PATH"
+          # The single-quoted text is a PowerShell command, and the `$` is PowerShell's own variable sigil:
+          # the shell must not expand it.
+          # shellcheck disable=SC2016
+          "$RUNNER_TEMP/powershell/pwsh" -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+
+      # The check that reads the shell upstreams' advisories is put through what it must refuse, over
+      # recorded answers of the real sources, and the register has to cover every change they hold.
+      - name: Test the shell advisories check
+        run: python3 scripts/check-shell-advisories.py self-test
+
+      - name: Restore the cargo cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: linux
+
+      # What the shells are built from is pinned, so a build needs no server of its own. Each
+      # manifest pins its upstream archive by digest. The fish manifest also pins the three git
+      # repositories its Cargo.lock takes from a forge (github.com, and codeberg.org with a copy on
+      # github.com), and the lock itself, inside the pinned archive, pins the crates it takes from
+      # crates.io by checksum. The cache that holds all of these is named by those pins, so a run
+      # that restores it fetches nothing. A run that does not restore it exactly takes the newest
+      # older cache (restore-keys) and fetches only the files the pins now name that it lacks:
+      # every file is checked against its pin before it is used, so a stale or partial restore
+      # costs a fetch and never a wrong build. Anything still missing is placed from the URL its
+      # manifest names or lock names, or from a listed copy: the archives from their URL or a
+      # mirror, the repositories as a bundle of the locked revision from their forge, the crates
+      # from static.crates.io. The build script checks every placed file against its pin and fails
+      # the job there on any other bytes. The cache is restored by every run and saved by a green
+      # run on the default branch only, as the last step: a cache saved from another branch is used
+      # by that branch alone and takes the room of one every branch uses.
+      - name: Name the pinned upstream sources
+        id: shell-sources
+        run: |
+          echo "key=shell-sources-$(bash scripts/place-shell-sources.sh --all --key)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the upstream sources
+        id: shell-archives
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/shells/sources
+          key: ${{ steps.shell-sources.outputs.key }}
+          restore-keys: shell-sources-
+
+      - name: Place the upstream sources the cache lacks
+        env:
+          RESTORED_KEY: ${{ steps.shell-archives.outputs.cache-matched-key }}
+        run: |
+          echo "restored cache: ${RESTORED_KEY:-none}"
+          bash scripts/place-shell-sources.sh --all
+
+      # Section 26 asks packaging to verify clean patch application. The patches apply to the
+      # pinned release with no fuzz at all, so a patch that has drifted from the release it names
+      # fails here rather than being reconciled by hand.
+      - name: Patches apply cleanly to the pinned releases
+        run: bash scripts/build-shells.sh --all --check-patches
+
+      # Fetches the pinned tarballs by digest, applies the patch sets, builds both packages and
+      # runs each shell's own test suite. The identity written beside each binary is what the
+      # package declares in its handshake.
+      - name: Build the packages
+        run: bash scripts/build-shells.sh --zsh --bash --require-upstream-tests
+
+      # fish's own suite drives a terminal through Python and takes longer than this job has to
+      # give it; the manifest still names it, so a person rebuilding the package runs it. What this
+      # job proves about fish is that the patches apply, the shell builds, and the package answers
+      # the contract in the step below.
+      #
+      # Everything fish compiles from was placed above, and cargo compiles offline against it. The
+      # proxy variables here point at a port nothing listens on, so that a client which obeys them
+      # and still tries a server fails this step at once instead of reaching one.
+      - name: Build the fish package
+        env:
+          HTTPS_PROXY: http://127.0.0.1:9
+          HTTP_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+        run: |
+          # Some clients read only the lower-case names, and a workflow's names are not case-sensitive.
+          export https_proxy="$HTTPS_PROXY" http_proxy="$HTTP_PROXY" all_proxy="$ALL_PROXY"
+          bash scripts/build-shells.sh --fish --no-upstream-tests
+
+      # This package builds no shell: it is qualified against the editor the runner already has,
+      # and the module records what it found where the tests look for it.
+      - name: Qualify the PSReadLine package
+        run: |
+          pwsh -NoProfile -Command '
+            Import-Module ./shells/psreadline/module/KalaReach.ShellBridge.psd1
+            Publish-KalaReachQualification | Format-List'
+
+      # The identity is a digest of the inputs, so the same inputs land in the same place and a
+      # second run has nothing to do.
+      - name: A second build reports nothing changed
+        run: |
+          bash scripts/build-shells.sh --all | tee /tmp/kr-shell-rebuild.log
+          grep -q 'zsh .* is current, nothing changed' /tmp/kr-shell-rebuild.log
+          grep -q 'bash .* is current, nothing changed' /tmp/kr-shell-rebuild.log
+          grep -q 'fish .* is current, nothing changed' /tmp/kr-shell-rebuild.log
+
+      # Everything a person needs to rebuild the same package from the same upstream release: the
+      # patch set, the sources the patches bring with them, the startup entry, the manifest that
+      # pins and describes them, the scripts that place the archives and build the packages, the
+      # licence, and the identity the run produced.
+      - name: Collect the published patch sets and identities
+        run: |
+          # The same layout the scripts and the document expect, so the archive can be unpacked and
+          # built without moving anything.
+          mkdir -p /tmp/kr-shell-packages/scripts /tmp/kr-shell-packages/docs/shell-integration
+          cp scripts/place-shell-sources.sh scripts/build-shells.sh /tmp/kr-shell-packages/scripts/
+          cp docs/shell-integration/packages.md /tmp/kr-shell-packages/docs/shell-integration/
+          cp LICENSE /tmp/kr-shell-packages/
+          for shell in zsh bash fish; do
+            mkdir -p "/tmp/kr-shell-packages/shells/$shell"
+            cp -r "shells/$shell/patches" "shells/$shell/src" "shells/$shell/startup" \
+                  "/tmp/kr-shell-packages/shells/$shell/"
+            cp "shells/$shell/manifest.json" "shells/$shell/LICENSE" \
+               "/tmp/kr-shell-packages/shells/$shell/"
+            identity="$(cat "${XDG_CACHE_HOME:-$HOME/.cache}/kalareach/shells/$shell/current")"
+            cp "${XDG_CACHE_HOME:-$HOME/.cache}/kalareach/shells/$shell/$identity/kr-shell-identity.json" \
+               "/tmp/kr-shell-packages/shells/$shell/"
+          done
+          # The package that patches nothing publishes its module and what it qualified against.
+          mkdir -p /tmp/kr-shell-packages/shells/psreadline
+          cp -r shells/psreadline/module shells/psreadline/startup \
+                /tmp/kr-shell-packages/shells/psreadline/
+          cp shells/psreadline/manifest.json shells/psreadline/LICENSE \
+             /tmp/kr-shell-packages/shells/psreadline/
+          identity="$(cat "${XDG_CACHE_HOME:-$HOME/.cache}/kalareach/shells/powershell/current")"
+          cp "${XDG_CACHE_HOME:-$HOME/.cache}/kalareach/shells/powershell/$identity/kr-shell-identity.json" \
+             /tmp/kr-shell-packages/shells/psreadline/
+
+      - name: Publish the patch sets and identity records
+        id: publish-the-patch-sets-and-identity-records
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shell-packages
+          path: /tmp/kr-shell-packages
+          if-no-files-found: error
+
+      # The first try failed: wait, then try once more. A second failure fails the job.
+      - name: Publish the patch sets and identity records, pause before the second try
+        if: ${{ steps.publish-the-patch-sets-and-identity-records.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo "::warning title=Evidence not kept::The first try failed. Trying once more in 60 seconds."
+          sleep 60
+
+      - name: Publish the patch sets and identity records, second try
+        if: ${{ steps.publish-the-patch-sets-and-identity-records.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shell-packages
+          path: /tmp/kr-shell-packages
+          if-no-files-found: error
+
+      # The startup customisations people run, pinned by URL and digest and fetched once here. The
+      # relocation cases start a shell over a package from the corpus of them, and the qualification
+      # and install steps below read the same corpus; a case that finds no index fails rather than
+      # returns. The fetch checks what it fetched against its pin and what the cache holds against
+      # the digest recorded beside it, so the cache is named by the lock that pins them and costs a
+      # fetch at worst. It is saved by a green run on the default branch only, as the last step does
+      # for the sources.
+      - name: Restore the startup customisations
+        id: shell-stacks
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/shell-stacks
+          key: shell-stacks-${{ hashFiles('fixtures/shells/stacks.lock', 'scripts/fetch-shell-stacks.sh') }}
+          restore-keys: shell-stacks-
+
+      - name: Fetch the startup customisations
+        run: bash scripts/fetch-shell-stacks.sh
+
+      # The cases that drive a package are left out of a run that has built none, such as the rust
+      # job's. This job built them above, so it runs those cases with --include-ignored, and a
+      # package that is missing, or is not the one this tree gives, fails the case that needed it.
+      # The module and relocation suites load a native module into the built Zsh package and start
+      # a copy of its tree from another path. The cases that depend on how the editor draws run
+      # under a byte locale and a UTF-8 locale, and a runner that lists no UTF-8 locale fails them
+      # instead of running the first alone.
+      - name: Drive the built packages through the contract
+        env:
+          KR_REQUIRE_UTF8_LOCALE: "1"
+        run: |
+          cargo test --locked -p kr-shell-integration \
+            --test zsh --test bash --test fish --test pwsh --test module_abi --test relocation \
+            --test fish_sources \
+            -- --test-threads=1 --include-ignored
+
+      # The startup entries' own tests that need a PowerShell: where each entry goes in a profile,
+      # what PowerShell says of the result, and what a removal gives back. A `--test` target above
+      # leaves a library's unit tests out, and an ordinary run leaves these out for want of a
+      # PowerShell, so this step runs them with --include-ignored where this job has one.
+      - name: Place and remove the PowerShell startup entries
+        run: |
+          cargo test --locked -p kr-shell-integration --lib host::startup:: -- --include-ignored
+
+      # Section 7 qualifies the packages against the startup customisations people run, which the
+      # step above fetched. The checks that need a package or a customisation are left out of an
+      # ordinary run, and this job has both, so it runs them with --include-ignored, where a package
+      # or a customisation that is missing fails. Each case runs under a byte locale and under a
+      # UTF-8 locale, and a runner that lists no UTF-8 locale fails it instead of running the first
+      # alone.
+      - name: Qualify the packages against the startup customisations
+        env:
+          KR_TEST_ARTIFACTS_DIR: /tmp/kr-shell-qualification
+          KR_REQUIRE_UTF8_LOCALE: "1"
+        run: |
+          # An installation a person updates holds two builds. The identity is a digest of the
+          # build's inputs, so a flag that reaches the compiler makes a second package rather than
+          # a second copy of the first; the pinned build is put back afterwards.
+          CPPFLAGS="-DKR_QUALIFICATION_BUILD=1" bash scripts/build-shells.sh --zsh --no-upstream-tests
+          bash scripts/build-shells.sh --zsh --no-upstream-tests
+          cargo test --locked -p kr-shell-integration --test qualification -- \
+            --test-threads=1 --include-ignored
+          cat /tmp/kr-shell-qualification/qualification-cases.tsv
+
+      # The same qualification, four more times, so that this run holds five of it. Each run has its own
+      # artefacts directory. A run that fails does not stop the ones after it.
+      - name: Qualify the packages four more times
+        env:
+          KR_REQUIRE_UTF8_LOCALE: "1"
+        run: |
+          status=0
+          for run in 2 3 4 5; do
+            KR_TEST_ARTIFACTS_DIR="/tmp/kr-shell-qualification-$run" \
+              cargo test --locked -p kr-shell-integration --test qualification -- \
+              --test-threads=1 --include-ignored || status=1
+          done
+          exit "$status"
+
+      # The installer is run over a home for each customisation the qualification pins and over
+      # the homes the corpus does not have. This job holds what that needs: the fetched
+      # customisations, the built packages and the qualified PowerShell package. The suite runs the
+      # installer's own `kr`, which this job builds first, since no test of the package crate
+      # builds it.
+      - name: Install onto a home that holds each customisation
+        run: |
+          cargo build --locked -p kr-cli --bin kr
+          cargo test --locked -p kr-shell-integration --test install_homes -- \
+            --test-threads=1 --include-ignored
+
+      - name: Save the upstream sources
+        if: github.ref == 'refs/heads/main' && steps.shell-archives.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/shells/sources
+          key: ${{ steps.shell-sources.outputs.key }}
+
+      - name: Save the startup customisations
+        if: github.ref == 'refs/heads/main' && steps.shell-stacks.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/shell-stacks
+          key: shell-stacks-${{ hashFiles('fixtures/shells/stacks.lock', 'scripts/fetch-shell-stacks.sh') }}
+
+      # The package is also run under the first stable release of the 7.7 series, which carries
+      # .NET 11. These steps come after every step above, which ran under the first pin, so a cache
+      # that main saves does not wait on them. The release is pinned by version and checked against
+      # the digest its release notes publish; the macos-powershell job pins the same release for
+      # macOS, and the two change together. Its qualification is published into the same cache
+      # under an identity of its own, and from then on it is the package that the cases find. The
+      # package that the steps above qualified stays in the cache beside it.
+      - name: Install the second pinned PowerShell
+        env:
+          POWERSHELL_VERSION: "7.7.0"
+          POWERSHELL_SHA256: "c89d9c682d2c403dfe726f3df948e359675235a5bd6fab535776de69729ca0cb"
+        run: |
+          set -euo pipefail
+          archive="powershell-$POWERSHELL_VERSION-linux-x64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/PowerShell/PowerShell/releases/download/v$POWERSHELL_VERSION/$archive"
+          echo "$POWERSHELL_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/powershell-$POWERSHELL_VERSION"
+          tar --extract --gzip --file "$RUNNER_TEMP/$archive" \
+            --directory "$RUNNER_TEMP/powershell-$POWERSHELL_VERSION"
+          chmod +x "$RUNNER_TEMP/powershell-$POWERSHELL_VERSION/pwsh"
+          echo "KR_SECOND_POWERSHELL=$RUNNER_TEMP/powershell-$POWERSHELL_VERSION" >> "$GITHUB_ENV"
+          # The single-quoted text is a PowerShell command, and the `$` is PowerShell's own variable sigil:
+          # the shell must not expand it.
+          # shellcheck disable=SC2016
+          "$RUNNER_TEMP/powershell-$POWERSHELL_VERSION/pwsh" -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+
+      # The cases that drive the PowerShell package, under the second release: the contract, the
+      # startup entries' own tests, the qualification cases that name the PowerShell package, each
+      # PowerShell case of the corpus, and the installer over the homes of the plugin stacks. The
+      # release goes first on the path. The corpus's PowerShell cases are read from the corpus, so
+      # a case added to it runs here without a change to this step.
+      - name: Drive the PowerShell package on the second release
+        env:
+          KR_REQUIRE_UTF8_LOCALE: "1"
+        run: |
+          export PATH="$KR_SECOND_POWERSHELL:$PATH"
+          test "$(command -v pwsh)" = "$KR_SECOND_POWERSHELL/pwsh"
+          export KR_TEST_ARTIFACTS_DIR="$RUNNER_TEMP/kr-shell-qualification-second"
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          mkdir -p "$kr_artifacts"
+          pwsh -NoProfile -Command '
+            Import-Module ./shells/psreadline/module/KalaReach.ShellBridge.psd1
+            Publish-KalaReachQualification | Format-List'
+          cargo test --locked -p kr-shell-integration --test pwsh -- --test-threads=1 --include-ignored
+          cargo test --locked -p kr-shell-integration --lib host::startup:: -- --include-ignored
+          cargo test --locked -p kr-shell-integration --test qualification -- \
+            --test-threads=1 --include-ignored --exact \
+            the_package_binds_into_the_editor_it_was_qualified_against \
+            a_powershell_release_an_advisory_affects_is_named_and_refused
+          cases=0
+          for file in tests/shells/powershell/*/case.json; do
+            id="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["id"])' "$file")"
+            KR_QUALIFICATION_CASE="$id" cargo test --locked -p kr-shell-integration --test qualification -- \
+              --test-threads=1 --include-ignored --exact every_case_holds_against_the_package_it_names
+            cases=$((cases + 1))
+          done
+          test "$cases" -gt 0
+          cargo test --locked -p kr-shell-integration --test install_homes -- \
+            --test-threads=1 --include-ignored
