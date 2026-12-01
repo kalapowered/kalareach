@@ -26,7 +26,7 @@ use companion_tauri::owner::{Owner, RequestView};
 use companion_tauri::pairing::Source;
 use kr_client::pairing::BoxFuture;
 use kr_client::pairing::candidate::{AttemptState, CandidateRoom};
-use kr_client::pairing::checkpoint::{Acquisition, ReadCause, read_checkpoint};
+use kr_client::pairing::checkpoint::{Acquisition, ReadCause, Unsettled, read_checkpoint};
 use kr_client::pairing::clock::DeviceClock;
 use kr_client::pairing::failure::FailureKind;
 use kr_client::pairing::owner::{Ceremony, CeremonyKind, CeremonyOutcome, ReviewOutcome};
@@ -34,6 +34,7 @@ use kr_client::pairing::paired::{PairedHost, PairedHosts, PendingAttempt, Resuma
 use kr_client::pairing::room::{RoomError, RoomSocket};
 use kr_crypto::keys::DeviceKeys;
 use kr_crypto::store::{MemoryStore, SecretStore};
+use kr_protocol::backup_checkpoint::HostCheckpoint;
 use kr_protocol::confirmation::ConfirmationSubject;
 use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::{DeviceId, DeviceKeyRevision, EnvironmentId, GrantId, InvitationId};
@@ -47,7 +48,7 @@ use kr_protocol::pairing::{
     CodeQrPayload, KeyPurpose, Locator, ProposedGrant, QrPayload, RendezvousOrigin, ShortCode,
 };
 use kr_protocol::rights::ActionRight;
-use kr_protocol::scalars::{Nullable, Uuid, to_base64url};
+use kr_protocol::scalars::{Digest256, Nullable, Uuid, to_base64url};
 use net_support::pairing::{self as calls, Signer};
 use net_support::{Host, proposal};
 use support::scripted::{Event, Form, Pending, ScriptedHost, Seen, Step, a_checkpoint};
@@ -4997,6 +4998,357 @@ async fn a_review_visits_no_host_that_was_forgotten_while_the_person_confirmed()
     );
     assert!(
         host_stopped(host).await,
+        "the scripted host did not stop within {AWAITED:?}"
+    );
+}
+
+/// The most checkpoints that the file holds for the endpoint of one host: the file's own bound,
+/// which a host cannot fill by naming more archives.
+const MOST_PER_HOST: u8 = 16;
+
+/// The time that the settles of a seed write for `taken_at`.
+const SEEDED_AT_MS: u64 = 1_790_000_000_000;
+
+/// How many visits the case with a checkpoints file that cannot be looked at waits for: enough for
+/// two failed attempts at `WATCH_RATES`.
+const UNLOOKABLE_VISITS: usize = 10;
+
+/// How long the list of hosts cannot be read in the case that breaks it: several visits long.
+const HOSTS_UNREADABLE: Duration = Duration::from_millis(400);
+
+/// How long a visit that began before the list of hosts broke may still take to reach the host.
+const IN_FLIGHT: Duration = Duration::from_millis(100);
+
+/// This computer as the owner of one scripted host, with the files in place that a case sets up
+/// before the watcher runs. [`Unwatched::watch`] starts the watcher at the rates the case names.
+struct Unwatched {
+    host: ScriptedHost,
+    device: Arc<Device>,
+    owner_keys: DeviceKeys,
+    _data: tempfile::TempDir,
+}
+
+impl Unwatched {
+    /// The owner of a host that started within `AWAITED`, answering `script`, or none.
+    async fn start(script: Step) -> Option<Self> {
+        let owner_keys = DeviceKeys::generate().expect("keys");
+        let host = started(&owner_keys, "a scripted host").await?;
+        host.script(script);
+        let data = tempfile::tempdir().expect("a directory");
+        let device = support::scripted::owner_device(&host, &owner_keys, data.path());
+        Some(Self {
+            host,
+            device,
+            owner_keys,
+            _data: data,
+        })
+    }
+
+    /// The file that the settles write.
+    fn file(&self) -> std::path::PathBuf {
+        self.device
+            .pairing()
+            .hosts
+            .directory()
+            .join("checkpoints.json")
+    }
+
+    /// Forgets the record that the host was recorded with, settles each of `checkpoints` under it,
+    /// and records a pairing of the same host that replaces it. The file then holds the checkpoints
+    /// for the host's endpoint and producer, the replacing pairing has no entry of its own, and the
+    /// settles wrote no `told` entry: a record that `hosts.json` does not list is superseded, after
+    /// the checkpoint it named was taken.
+    fn seeded_under_an_earlier_pairing(&self, checkpoints: &[HostCheckpoint]) -> PairedHost {
+        let earlier = self.host.record.clone();
+        assert!(
+            self.device.forget_host(earlier.host_device_id).is_ok(),
+            "the earlier pairing is forgotten"
+        );
+        let settles = self.device.pairing().hosts.checkpoints();
+        for checkpoint in checkpoints {
+            let settled = settles.settle_checkpoint(
+                &earlier,
+                &kr_client::pairing::checkpoint::Answer::Checkpoint(checkpoint.clone()),
+                SEEDED_AT_MS,
+            );
+            assert!(
+                matches!(settled, Err(Unsettled::Superseded)),
+                "a record that is no current pairing takes its checkpoint and is superseded"
+            );
+        }
+        let later = self
+            .host
+            .pair(&self.owner_keys, DeviceId::new(kr_ipc::new_uuid()));
+        self.device
+            .pairing()
+            .hosts
+            .record(later.clone())
+            .expect("the host is recorded under the pairing that replaces the earlier one");
+        later
+    }
+
+    /// Starts the watcher at `rates`.
+    fn watch(self, rates: Rates) -> Watched {
+        let watcher = Owner::with_rates(
+            Arc::clone(&self.device),
+            StubCeremony::answering(CeremonyOutcome::Confirmed),
+            rates,
+            || {},
+        );
+        watcher.start();
+        Watched {
+            host: self.host,
+            device: self.device,
+            owner_keys: self.owner_keys,
+            _watcher: watcher,
+            _data: self._data,
+        }
+    }
+}
+
+/// KR-REQ-20.12: a settle that fails because the file holds no room for a new checkpoint of the
+/// host's endpoint leaves the pairing owed, and the host is asked again at growing gaps. The file
+/// holds sixteen archives of the host, which is all one endpoint may hold, under an earlier pairing
+/// of the same host; the host then names a seventeenth. Each of at least four asks reaches the host
+/// and fails at the settle, and the three gaps are no shorter than their delays, so that a settle
+/// that failed for want of room is not read as one that settled and waits for a recheck. Once the
+/// host names an archive that the file holds, at a higher generation, the next ask settles.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w2_a_settle_that_finds_the_file_full_is_asked_again_at_growing_gaps() {
+    let unwatched = Unwatched::start(Step::NothingPublished).await;
+    assert!(
+        unwatched.is_some(),
+        "the scripted host did not start within {AWAITED:?}"
+    );
+    let unwatched = unwatched.expect("the scripted host started");
+    let held: Vec<HostCheckpoint> = (1..=MOST_PER_HOST)
+        .map(|archive| a_checkpoint(archive, 1))
+        .collect();
+    let later = unwatched.seeded_under_an_earlier_pairing(&held);
+    assert_eq!(
+        state_of(&unwatched.device, &later),
+        Acquisition::Owed,
+        "the pairing owes a checkpoint before the watcher starts"
+    );
+    let seeded = std::fs::read(unwatched.file()).expect("the seeded file");
+    unwatched
+        .host
+        .script(Step::Checkpoint(a_checkpoint(MOST_PER_HOST + 1, 1)));
+    let watched = unwatched.watch(WATCH_RATES);
+    let (host, device) = (&watched.host, &watched.device);
+    let asked = asks(host, Method::BackupCheckpoint, 4).await;
+    assert!(
+        asked.len() >= 4,
+        "the host is asked again after each settle that fails: {} asks",
+        asked.len()
+    );
+    let spaced = gaps(&asked);
+    assert!(
+        spaced
+            .iter()
+            .zip(BACK_OFF)
+            .all(|(gap, delay)| *gap >= delay),
+        "a gap is shorter than its delay {BACK_OFF:?}: {spaced:?}"
+    );
+    assert!(
+        spaced
+            .iter()
+            .zip(BACK_OFF)
+            .all(|(gap, delay)| *gap <= delay + WATCH_RATES.visit_every + SLACK),
+        "a gap is longer than its delay and a visit {BACK_OFF:?}: {spaced:?}"
+    );
+    assert_eq!(
+        state_of(device, &later),
+        Acquisition::Owed,
+        "a settle that fails leaves the pairing owed"
+    );
+    assert_eq!(
+        std::fs::read(watched.file()).expect("the file"),
+        seeded,
+        "a settle that fails writes nothing"
+    );
+    host.script(Step::Checkpoint(a_checkpoint(1, 2)));
+    assert!(
+        says(device, &later, Acquisition::Told).await,
+        "a checkpoint of an archive that the file holds, at a higher generation, is settled"
+    );
+    assert!(
+        watched.stopped().await,
+        "the scripted host did not stop within {AWAITED:?}"
+    );
+}
+
+/// KR-REQ-20.12: a checkpoints file that cannot be looked at, here a directory where the file is,
+/// sends no request to the host while it stands, and the host is asked within the longest delay and
+/// a visit once the directory is gone. The first request comes no sooner than one delay after the
+/// watcher started, since the failed look came first and the delay after it held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w12_a_checkpoints_file_that_cannot_be_looked_at_sends_no_request_until_it_can() {
+    let unwatched = Unwatched::start(Step::Checkpoint(a_checkpoint(1, 1))).await;
+    assert!(
+        unwatched.is_some(),
+        "the scripted host did not start within {AWAITED:?}"
+    );
+    let unwatched = unwatched.expect("the scripted host started");
+    let blocked = unwatched.file();
+    std::fs::create_dir(&blocked).expect("a directory stands where the file is");
+    let started = Instant::now();
+    let watched = unwatched.watch(WATCH_RATES);
+    let (host, device) = (&watched.host, &watched.device);
+    let visits = asks(host, Method::OwnerConfirmationPending, UNLOOKABLE_VISITS).await;
+    assert!(
+        visits.len() >= UNLOOKABLE_VISITS,
+        "the host is visited while the file cannot be looked at: {} visits",
+        visits.len()
+    );
+    assert!(
+        host.asked(Method::BackupCheckpoint).is_empty(),
+        "the host was asked for its checkpoint while the file could not be looked at"
+    );
+    std::fs::remove_dir(&blocked).expect("the directory is removed");
+    let removed = Instant::now();
+    let first = asks(host, Method::BackupCheckpoint, 1).await;
+    assert!(
+        !first.is_empty(),
+        "the host is asked for its checkpoint once the file can be looked at"
+    );
+    let waited = first[0].at.duration_since(removed);
+    let longest = WATCH_RATES.owed_backoff_max + WATCH_RATES.visit_every + SLACK;
+    assert!(
+        waited <= longest,
+        "the host was asked {waited:?} after the directory was removed, later than {longest:?}"
+    );
+    let since_start = first[0].at.duration_since(started);
+    assert!(
+        since_start >= WATCH_RATES.owed_every,
+        "the host was asked {since_start:?} after the watcher started, sooner than {:?}",
+        WATCH_RATES.owed_every
+    );
+    assert!(
+        says(device, &host.record, Acquisition::Told).await,
+        "the checkpoint is kept"
+    );
+    assert!(
+        watched.stopped().await,
+        "the scripted host did not stop within {AWAITED:?}"
+    );
+}
+
+/// KR-REQ-20.12: a list of hosts that cannot be read for a while makes a cycle that visits no host
+/// and removes no schedule. An owed host that was asked three times is asked a fourth time no
+/// sooner than its delay after the third, whether or not the list was unreadable meanwhile: a cycle
+/// that took the failed read for an empty list would have forgotten the host, which is then due at
+/// once. The list is overwritten with text that is no list, and written back, so that the file is
+/// never absent, which reads as no host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w12_a_list_of_hosts_that_cannot_be_read_visits_nothing_and_removes_no_delay() {
+    let watched = Watched::start(Step::PermissionDenied).await;
+    assert!(
+        watched.is_some(),
+        "the scripted host did not start within {AWAITED:?}"
+    );
+    let watched = watched.expect("the scripted host started");
+    let (host, device) = (&watched.host, &watched.device);
+    let asked = asks(host, Method::BackupCheckpoint, 3).await;
+    assert!(
+        asked.len() >= 3,
+        "an owed host that refuses is asked again: {} asks",
+        asked.len()
+    );
+    let hosts_file = device.pairing().hosts.directory().join("hosts.json");
+    let records = std::fs::read(&hosts_file).expect("the list of hosts");
+    std::fs::write(&hosts_file, b"{").expect("the list of hosts is broken");
+    let broken = Instant::now();
+    tokio::time::sleep(HOSTS_UNREADABLE).await;
+    let mended = Instant::now();
+    std::fs::write(&hosts_file, &records).expect("the list of hosts is written back");
+    let visits = host
+        .asked(Method::OwnerConfirmationPending)
+        .into_iter()
+        .filter(|seen| seen.at > broken + IN_FLIGHT && seen.at < mended)
+        .count();
+    assert_eq!(
+        visits, 0,
+        "the host was visited while the list of hosts could not be read"
+    );
+    let asked = asks(host, Method::BackupCheckpoint, 4).await;
+    assert!(
+        asked.len() >= 4,
+        "the host is asked again once the list of hosts can be read"
+    );
+    let gap = asked[3].at.duration_since(asked[2].at);
+    assert!(
+        gap >= BACK_OFF[2],
+        "the host was asked again {gap:?} after the third ask, sooner than {:?}",
+        BACK_OFF[2]
+    );
+    let longest = BACK_OFF[2] + WATCH_RATES.visit_every + SLACK;
+    assert!(
+        gap <= longest,
+        "the host was asked again {gap:?} after the third ask, later than {longest:?}"
+    );
+    assert!(
+        watched.stopped().await,
+        "the scripted host did not stop within {AWAITED:?}"
+    );
+}
+
+/// The checkpoints that the file at `path` holds.
+fn checkpoints_held(path: &std::path::Path) -> serde_json::Value {
+    let bytes = std::fs::read(path).expect("the file");
+    let file: serde_json::Value = serde_json::from_slice(&bytes).expect("the file is a record");
+    file["checkpoints"].clone()
+}
+
+/// KR-REQ-20.12: a host that names another manifest than the one held for the same generation is
+/// settled, and is not asked again. The file holds the checkpoint of an archive at a generation,
+/// under an earlier pairing of the same host, so that the later pairing owes one; the host names
+/// the same archive and generation with another manifest. The answer settles the later pairing and
+/// leaves the held checkpoint as it was, and across three rechecks the host is asked no more: the
+/// look finds the pairing settled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w14_a_host_that_names_another_manifest_for_a_held_generation_is_asked_no_more() {
+    let unwatched = Unwatched::start(Step::NothingPublished).await;
+    assert!(
+        unwatched.is_some(),
+        "the scripted host did not start within {AWAITED:?}"
+    );
+    let unwatched = unwatched.expect("the scripted host started");
+    let held = a_checkpoint(1, 5);
+    let later = unwatched.seeded_under_an_earlier_pairing(std::slice::from_ref(&held));
+    assert_eq!(
+        state_of(&unwatched.device, &later),
+        Acquisition::Owed,
+        "the pairing owes a checkpoint before the watcher starts"
+    );
+    let mut other = held.clone();
+    other.encrypted_manifest_hash = Digest256::from_bytes([0xee; 32]);
+    let before = checkpoints_held(&unwatched.file());
+    unwatched.host.script(Step::Checkpoint(other));
+    let watched = unwatched.watch(WATCH_RATES);
+    let (host, device) = (&watched.host, &watched.device);
+    let first = asks(host, Method::BackupCheckpoint, 1).await;
+    assert!(
+        !first.is_empty(),
+        "the host is asked for its checkpoint once a visit found it in contact"
+    );
+    assert!(
+        says(device, &later, Acquisition::Told).await,
+        "an answer that names another manifest settles the pairing"
+    );
+    assert_eq!(
+        checkpoints_held(&watched.file()),
+        before,
+        "the checkpoint held is unchanged by an answer that names another manifest"
+    );
+    tokio::time::sleep((WATCH_RATES.recheck_every * 3).saturating_sub(first[0].at.elapsed())).await;
+    assert_eq!(
+        host.asked(Method::BackupCheckpoint).len(),
+        1,
+        "a pairing whose host named another manifest asked the host again"
+    );
+    assert!(
+        watched.stopped().await,
         "the scripted host did not stop within {AWAITED:?}"
     );
 }
