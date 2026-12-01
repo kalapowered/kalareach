@@ -478,7 +478,7 @@ def read_node(text):
     """The ((name, version, source), features, procedural macro) of a package's line, or None."""
     text = text.strip()
     while text.endswith(" (*)"):
-        text = text[: -len(" (*)")]
+        text = text[: -len(" (*)")].rstrip()
     matched = NODE.match(text)
     if not matched:
         return None
@@ -504,12 +504,20 @@ def host_features(tree, target):
     """The features of each package's host copy in a listing made with the indented prefix, as
     {(name, version, source): {features}}, with a package that has no host copy left out. A package's
     line is a host copy when it stands below a `[build-dependencies]` line, is a procedural macro, or
-    stands below a host copy; a selected package is listed once for each copy it has, and the line that
-    has the target copy's features (`target`) is that copy, any other is the host copy."""
+    stands below a host copy. A selected package has a line at the top for each copy it has: the one
+    that has other features than the target copy's (`target`) is the host copy, and when both have
+    the target copy's features the first is the host copy, since Cargo lists the copies of a package
+    by features and then by kind, the host first."""
+    tops = {}
+    for line in tree.splitlines():
+        indent, branch, text = INDENT.match(line.rstrip()).groups()
+        node = read_node(text)
+        if node and not indent and not branch and node[1] == target.get(node[0]):
+            tops[node[0]] = tops.get(node[0], 0) + 1
     host = {}
     host_at = {}
     edge = {}
-    taken = set()
+    seen = {}
     for line in tree.splitlines():
         indent, branch, text = INDENT.match(line.rstrip()).groups()
         if text.startswith("["):
@@ -526,10 +534,10 @@ def host_features(tree, target):
         for deeper in [known for known in edge if known > level]:
             del edge[deeper]
         if level == 0:
-            # The first line with the target copy's features is that copy; any other line is the host copy.
-            is_host = key in taken or found != target.get(key)
+            is_host = found != target.get(key)
             if not is_host:
-                taken.add(key)
+                seen[key] = seen.get(key, 0) + 1
+                is_host = tops[key] > 1 and seen[key] == 1
         else:
             is_host = host_at.get(level - 1, False) or macro or edge.get(level) == "[build-dependencies]"
         host_at[level] = is_host
@@ -1024,7 +1032,7 @@ def _package(name):
 # dependency. `psi` is a procedural macro that depends on the first `dup`, taken by `chi` without its
 # feature `y` and by `chi2` with it.
 RESOLUTION_FIXTURE = {
-    "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2"]\n'
+    "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2", "rho", "zbuild", "aaa", "hw"]\n'
     'exclude = ["dup1", "dup2"]\nresolver = "3"\n',
     "alpha/Cargo.toml": '[package]\nname = "alpha"\nversion = "0.1.0"\nedition = "2021"\n[features]\ntesting = []\n'
     '[[test]]\nname = "seam"\npath = "tests/seam.rs"\nrequired-features = ["testing"]\n',
@@ -1071,10 +1079,17 @@ RESOLUTION_FIXTURE = {
     '[dependencies]\ndup = { path = "../dup1" }\n',
     "chi/Cargo.toml": _package("chi") + '[dependencies]\npsi = { path = "../psi" }\n',
     "chi2/Cargo.toml": _package("chi2") + '[dependencies]\npsi = { path = "../psi", features = ["y"] }\n',
+    # `rho` depends on `gamma` and is built for the host by `zbuild` and by `aaa` (a build
+    # dependency, which sorts after `rho` and before it), so it has two copies with no features each:
+    # `hw` builds `gamma` for the host with `wide`, which `rho`'s host copy lacks.
+    "rho/Cargo.toml": _package("rho") + '[dependencies]\ngamma = { path = "../gamma" }\n',
+    "zbuild/Cargo.toml": _package("zbuild") + '[build-dependencies]\nrho = { path = "../rho" }\n',
+    "aaa/Cargo.toml": _package("aaa") + '[build-dependencies]\nrho = { path = "../rho" }\n',
+    "hw/Cargo.toml": _package("hw") + '[build-dependencies]\ngamma = { path = "../gamma", features = ["wide"] }\n',
     "dup1/src/lib.rs": "",
     "dup2/src/lib.rs": "",
 }
-for _member in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2"):
+for _member in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2", "rho", "zbuild", "aaa", "hw"):
     RESOLUTION_FIXTURE[f"{_member}/src/lib.rs"] = ""
 for _path in (
     "alpha/tests/seam.rs", "zeta/tests/never.rs", "zeta/examples/demo.rs", "eta/tests/viadep.rs",
@@ -1127,6 +1142,12 @@ def resolution_self_test():
     renamed = {RUST_JOB: ["omicron", "xi"]} | rest
     built = {RUST_JOB: ["tau", "xi"]} | rest
     built_on = {RUST_JOB: ["tau", "taux"]} | rest
+    # `rho` has a host copy and a target copy that each have no features, and `gamma` below the host
+    # copy has none of `wide` while `epsilon` gives it to the target copy; the whole workspace has `wide`
+    # in the host copy through `hw`.
+    after = {RUST_JOB: ["rho", "epsilon", "zbuild"]} | rest
+    before = {RUST_JOB: ["rho", "epsilon", "aaa"]} | rest
+    with_hw = {RUST_JOB: ["rho", "epsilon", "zbuild", "hw"]} | rest
     cases = [
         ("features: the division that holds", "features", holds, {}, []),
         (
@@ -1223,6 +1244,21 @@ def resolution_self_test():
             {("dup@2.0.0", RUST_JOB, "target", "less", "x"): "named"},
             ["rust builds dup@1.0.0 with x less"],
         ),
+        (
+            "features: a selected package with two copies of the same features, built for the host after it",
+            "features",
+            after,
+            {},
+            ["rust builds gamma with wide less than the whole workspace's one step in the host copy"],
+        ),
+        (
+            "features: the same, built for the host by a package that sorts before it",
+            "features",
+            before,
+            {},
+            ["rust builds gamma with wide less than the whole workspace's one step in the host copy"],
+        ),
+        ("features: the same, with the package that gives the host copy the feature", "features", with_hw, {}, []),
         (
             "targets: the division that holds, a skipped target with its entry, and an example that needs a feature",
             "targets",
@@ -1327,6 +1363,7 @@ def resolution_self_test():
         ("a package's features are read", read.get(("kr-cli", "0.1.0", "path")) == {"testing", "default"}),
         ("a repeated package is read once, with its features", read.get(("serde", "1.0.0", "crates.io")) == {"derive", "std"}),
         ("a procedural macro's features are read", read.get(("syn", "2.0.0", "crates.io")) == {"full", "visit"}),
+        ("a repeated package with no features is read", read_node("rho v0.1.0 (/w/rho)  (*)") is not None),
     ]
     for what, ok in reads:
         if not ok:
