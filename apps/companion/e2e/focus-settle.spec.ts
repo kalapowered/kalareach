@@ -8,7 +8,9 @@
  * that answers late. No case counts readings against time, so a runner that is slow cannot fail one
  * where the helper is right: a case that does not need the end of the time given to a stop gives it
  * none (`NEVER`); a case that does reads on for `BOUND`, and two of them let the page's own function
- * hold its thread past it, as a stalled runner does, and ask only what is true at any frame rate. A
+ * hold its thread past it, as a stalled runner does, and ask only what is true at any frame rate. The
+ * two cases whose verdict needs the second reading to come inside the bound take the first reading
+ * before the helper's clock starts, so that a slow first round trip does not decide them. A
  * case that frames are taken in turn releases the page's frames itself, one at a time, so that no
  * timing decides it. A case of a lost answer gives the one call it hangs on purpose the short bound
  * (`LOST_WITHIN`) and every call that the page answers the helper's own, which the page keeps
@@ -166,6 +168,21 @@ function findingsOf(reading: Reading): string[] {
 
 const SITE = 'the case'
 
+/**
+ * Takes the first reading now, before the helper's clock starts, and gives the read that hands the
+ * helper that reading at its first call and reads the page at every call after: the plan counts the
+ * readings as it does for any read, and a first round trip, however slow, is not part of the time the
+ * helper is given.
+ */
+async function readFirstBefore(page: Page): Promise<() => Promise<Reading | null>> {
+  const first = await measure(page)
+  let taken = 0
+  return () => {
+    taken += 1
+    return taken === 1 ? Promise.resolve(first) : measure(page)
+  }
+}
+
 /** Settles the stop that the key reached, with the bounds the case gives (the helper's own where it gives none). */
 async function settled(
   page: Page,
@@ -284,7 +301,7 @@ test.describe('settling a stop', () => {
     page
   }) => {
     await pressedOn(page, 'cut')
-    const answered = await settled(page, { answerWithin: BOUND })
+    const answered = await settled(page, { answerWithin: BOUND }, await readFirstBefore(page))
     expect(answered.found, 'one finding: the control stands below the window').toHaveLength(1)
     const [found] = answered.found
     expect(found, 'what is wrong with the last reading').toMatch(/^its ring ends .* below the window's foot \(/)
@@ -331,7 +348,7 @@ test.describe('settling a stop', () => {
 
   test('fails no stop that was cut before a stall and stands in its room after it', async ({ page }) => {
     await pressedOn(page, 'stalledAfterCut')
-    const answered = await settled(page, { answerWithin: BOUND })
+    const answered = await settled(page, { answerWithin: BOUND }, await readFirstBefore(page))
     expect(answered.found, 'a stop that was cut, then stood in its room after the page was held past the bound').toEqual([])
     expect(answered.readings, 'the cut reading and the readings that settle it').toBe(1 + CLEAN_READINGS)
     expect(answered.late).not.toBeNull()
