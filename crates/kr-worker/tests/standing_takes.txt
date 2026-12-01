@@ -348,6 +348,7 @@ allow crates/kr-worker/src/questions/store.rs check_request clone
 allow crates/kr-worker/src/questions/store.rs event_of clone
 allow crates/kr-worker/src/questions/store.rs expire_due as_str drop get new prepare push
 allow crates/kr-worker/src/questions/store.rs hydrate_row as_str new read text
+allow crates/kr-worker/src/questions/store.rs hydrate_row number
 allow crates/kr-worker/src/questions/store.rs payload_digest as_str collect get iter text
 allow crates/kr-worker/src/questions/store.rs read_revision get new
 allow crates/kr-worker/src/questions/store.rs read_row_in get
