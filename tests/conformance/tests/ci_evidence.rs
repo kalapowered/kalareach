@@ -1570,7 +1570,8 @@ fn the_linux_tests_run_in_the_rust_job_and_in_two_legs_of_the_rust_tests_job() {
 /// feature, in a step that is not disabled and that stands before the Test step of each of the three
 /// jobs, so that removing a leg, or a check, cannot leave packages that run in no job, a feature a
 /// job lacks or a test target that Cargo skips there and still pass. Each command stands on a line
-/// of its own, with nothing after it that could swallow its failure.
+/// of its own, with nothing after it that could swallow its failure, and the step names no shell and
+/// sets no shell option.
 #[test]
 fn each_linux_test_job_checks_the_division_before_its_test_step() {
     let workflow = landing_workflow();
@@ -1600,6 +1601,15 @@ fn each_linux_test_job_checks_the_division_before_its_test_step() {
             assert!(
                 !is_disabled(&held[0]),
                 "the {name} job's step that runs {tool} is disabled"
+            );
+            assert_eq!(
+                value_at(&held[0], 8, "shell"),
+                None,
+                "the {name} job's step that runs {tool} names a shell, which can drop its failure"
+            );
+            assert!(
+                !held[0].lines().any(|line| line.trim().starts_with("set ")),
+                "the {name} job's step that runs {tool} sets a shell option, which can drop its failure"
             );
             assert_eq!(
                 step_condition(&held[0]),
@@ -2532,15 +2542,29 @@ fn the_linux_test_division_holds_every_package_once() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        // A table entry that no longer differs, or a test target that its job builds now, is a
+        // note that the script prints and passes; here it fails, so that an entry that stands for
+        // nothing, or a run that reads fewer jobs or targets than the table names, cannot pass.
+        let printed = String::from_utf8_lossy(&output.stdout);
+        let notes: Vec<&str> = printed
+            .lines()
+            .filter(|line| line.starts_with("note:"))
+            .collect();
+        assert!(
+            notes.is_empty(),
+            "scripts/check-linux-test-division.py {arguments:?} prints notes:\n{}",
+            notes.join("\n")
+        );
     }
 }
 
 /// The command line's `upgrade` suite and its Windows suite are test targets that every Linux test
 /// job's build skips and the one workspace step skipped too, because their feature is on in no
 /// `cargo test` of the workspace; `scripts/check-linux-test-division.py` names them with the job
-/// that runs them instead. The contract script's `upgrade` function runs the first and its `windows`
-/// function the second, each with the feature, so that renaming or dropping either leaves no run of
-/// a suite that the check lists as run elsewhere.
+/// that runs them instead. The contract script's `upgrade` function runs the whole of the first and
+/// its `windows` function the whole of the second, each with the feature and a count of cases that
+/// the run must reach, so that renaming or dropping either, or running one case of it in its place,
+/// leaves no run of a suite that the check lists as run elsewhere.
 #[test]
 fn the_upgrade_suites_that_no_linux_test_job_builds_run_in_the_contract_script_with_their_feature()
 {
@@ -2548,13 +2572,23 @@ fn the_upgrade_suites_that_no_linux_test_job_builds_run_in_the_contract_script_w
         .expect("the script that runs the contract cases");
     let commands = contract_commands(&script);
     for (function, target) in [("upgrade", "upgrade"), ("windows", "upgrade_windows")] {
+        // The whole suite: a count of its cases that the run must reach, the feature, and nothing
+        // after `--` but `--nocapture`, so that the run of one ignored case that `upgrade` also holds
+        // cannot stand in for it.
         assert!(
             commands.iter().any(|(at, words)| at == function
+                && words.first().map(String::as_str) == Some("--at-least")
                 && runs_target(words, "kr-cli", target)
                 && words
                     .windows(2)
-                    .any(|pair| pair == ["--features", "upgrade-suite"])),
-            "`{function}` does not run kr-cli's `{target}` suite with `--features upgrade-suite`"
+                    .any(|pair| pair == ["--features", "upgrade-suite"])
+                && words
+                    .iter()
+                    .map(String::as_str)
+                    .skip_while(|word| *word != "--")
+                    .skip(1)
+                    .eq(["--nocapture"])),
+            "`{function}` does not run the whole of kr-cli's `{target}` suite with `--features upgrade-suite` and a count its cases must reach"
         );
     }
 }
