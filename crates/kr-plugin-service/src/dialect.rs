@@ -275,6 +275,24 @@ impl Registrations {
             .and_then(|held| held.live.get(&binding_id).copied())
     }
 
+    /// Whether a request made under registration `number` may be written for the binding: the
+    /// registration is the one the host answered as the binding's, and no removal of the binding
+    /// has been written that covers it, whether or not the answer to that removal has been read.
+    ///
+    /// A removal written ends every registration written before it, so a request under one of them
+    /// is refused from the moment the removal is written. A refusal is final: the number is never
+    /// the binding's again, since each registration is given a number nothing else has had.
+    pub(crate) fn admit(&self, binding_id: Uuid, number: RegistrationNo) -> bool {
+        let Ok(held) = self.0.lock() else {
+            return false;
+        };
+        held.live.get(&binding_id) == Some(&number.get())
+            && !held
+                .removing
+                .values()
+                .any(|removal| removal.binding_id == binding_id && removal.through >= number.get())
+    }
+
     /// The number of the registration the binding runs under, where the host answered one as
     /// registered.
     #[cfg(feature = "testing")]

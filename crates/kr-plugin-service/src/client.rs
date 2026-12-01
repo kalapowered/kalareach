@@ -591,6 +591,16 @@ impl Drop for Waiting<'_> {
     }
 }
 
+/// What writing one request came to. A write that fails is an error of the connection and ends it;
+/// a request that is refused is neither, and leaves the connection as it was.
+enum Written {
+    /// The frame was written. The number is the one the client gave the registration the request
+    /// is, where it is one.
+    Sent(Option<RegistrationNo>),
+    /// The request acts under a registration that has ended. Nothing was written.
+    Refused,
+}
+
 /// Which protocol a connection speaks.
 ///
 /// Everything above the connection is written in the words of `/3`. Over `/4` each request is
@@ -612,7 +622,6 @@ impl Dialect {
     }
 
     /// The registrations of this connection, which both protocols keep in the same book.
-    #[cfg(feature = "testing")]
     fn registrations(&self) -> &Registrations {
         match self {
             Self::Three(registrations) | Self::Four(registrations) => registrations,
@@ -622,23 +631,41 @@ impl Dialect {
     /// Writes one request as a frame of this protocol, and returns the number the client gave the
     /// registration that the request is, where it is one.
     ///
+    /// The caller holds the writer, so the admission below, the book's notes of the request and the
+    /// write itself are one step with respect to every other request of the connection: a request
+    /// written after a removal is admitted against a book that holds the removal.
+    ///
     /// `through` is the position a restore's state covers, which only the fourth protocol carries.
-    /// `_under` is the registration number a recovery decision was made under.
+    /// `under` is the registration number a recovery decision was made under, for a request that is
+    /// one. Such a request is written only while that registration is the binding's live one and no
+    /// removal written covers it; otherwise nothing is written, the connection is as it was, and the
+    /// result is [`Written::Refused`].
     async fn write(
         &self,
         writer: &mut FrameWriter,
         request: Request,
         through: Option<Through>,
-        _under: Option<RegistrationNo>,
-    ) -> Result<Option<RegistrationNo>, kr_ipc::IpcError> {
+        under: Option<RegistrationNo>,
+    ) -> Result<Written, kr_ipc::IpcError> {
+        if let (Some(number), Some(binding_id)) = (under, request.body.binding_id())
+            && !self.registrations().admit(binding_id, number)
+        {
+            return Ok(Written::Refused);
+        }
         match self {
             Self::Three(registrations) => {
                 let minted = dialect::noted(&request, registrations);
-                writer.write_message(&request).await.map(|()| minted)
+                writer
+                    .write_message(&request)
+                    .await
+                    .map(|()| Written::Sent(minted))
             }
             Self::Four(registrations) => {
                 let (frame, minted) = dialect::request_of(request, registrations, true, through);
-                writer.write_message(&frame).await.map(|()| minted)
+                writer
+                    .write_message(&frame)
+                    .await
+                    .map(|()| Written::Sent(minted))
             }
         }
     }
@@ -687,7 +714,7 @@ pub struct PluginClient {
     notices: tokio::sync::Mutex<NoticeStream>,
     /// The other end of the notice queue, so a binding that goes takes its records with it.
     sink: NoticeSink,
-    offered: tokio::sync::mpsc::Sender<Request>,
+    offered: tokio::sync::mpsc::Sender<Queued>,
     offered_bytes: Arc<AtomicU64>,
     #[cfg(feature = "testing")]
     offer_hold: Arc<Hold>,
@@ -848,7 +875,7 @@ impl PluginClient {
 
         // The handoff the terminal path uses: bounded, written by a task of its own, never waited
         // on by whoever offered the event.
-        let (offered, waiting_events) = tokio::sync::mpsc::channel::<Request>(MAX_OFFERED_EVENTS);
+        let (offered, waiting_events) = tokio::sync::mpsc::channel::<Queued>(MAX_OFFERED_EVENTS);
         let offered_bytes = Arc::new(AtomicU64::new(0));
         #[cfg(feature = "testing")]
         let offer_hold = Arc::new(Hold::default());
@@ -981,11 +1008,13 @@ impl PluginClient {
     /// writes it. A full queue is an immediate refusal the caller records as a gap, which is the
     /// same answer the host's own queue gives when it overflows and for the same reason.
     ///
-    /// The event is a recovery decision made under `number`.
+    /// The event is a recovery decision made under `number`. The task that writes it admits it as
+    /// every other write is admitted, when its turn comes: if the registration has ended by then,
+    /// nothing is written, the event's charge is let go and the next event is written.
     pub fn offer(
         &self,
         binding_id: BindingId,
-        _number: RegistrationNo,
+        number: RegistrationNo,
         event: &ScopedSourceEvent,
     ) -> Handoff {
         if self.pending.is_closed() {
@@ -1023,7 +1052,7 @@ impl PluginClient {
                 event: wire,
             },
         };
-        match self.offered.try_send(request) {
+        match self.offered.try_send(Queued { request, number }) {
             Ok(()) => {
                 // The connection can end between the check above and this point, and closing sets
                 // the total to zero rather than subtracting: a charge made after that would be a
@@ -1755,8 +1784,10 @@ impl PluginClient {
                     .dialect
                     .write(&mut writer, Request { request_id, body }, through, under)
                     .await;
+                // A refusal wrote no byte, so the frame is as finished as one that was written and
+                // the writer goes back; it is not a failure, and the connection stays open.
                 frame.finished(written.is_ok());
-                if written.is_ok() {
+                if matches!(written, Ok(Written::Sent(_))) {
                     self.pending.written(request_id);
                 }
                 if written.is_ok() && !self.pending.is_closed() {
@@ -1775,9 +1806,14 @@ impl PluginClient {
                 {
                     let _closed = slot.take();
                 }
-                written.map_err(|error| ServiceError::Unavailable {
+                match written.map_err(|error| ServiceError::Unavailable {
                     detail: error.to_string(),
-                })?
+                })? {
+                    Written::Sent(minted) => minted,
+                    // Nothing was written, so no answer is coming: the request leaves the waiting set
+                    // as this call returns, and the caller is told why.
+                    Written::Refused => return Err(ServiceError::RegistrationEnded),
+                }
             };
             match reply.await {
                 Ok((body, added)) => Ok(Answered {
@@ -1978,16 +2014,22 @@ async fn read_frames(
     notices.close();
 }
 
+/// An event handed over without waiting, with the registration number it was made under.
+struct Queued {
+    request: Request,
+    number: RegistrationNo,
+}
+
 /// Writes the events a caller handed over without waiting.
 async fn write_offered(
-    mut offered: tokio::sync::mpsc::Receiver<Request>,
+    mut offered: tokio::sync::mpsc::Receiver<Queued>,
     writer: Writer,
     held: Arc<AtomicU64>,
     pending: Arc<Pending>,
     dialect: Dialect,
     #[cfg(feature = "testing")] hold: Arc<Hold>,
 ) {
-    while let Some(request) = offered.recv().await {
+    while let Some(Queued { request, number }) = offered.recv().await {
         let cost = offered_bytes_of(&request);
         #[cfg(feature = "testing")]
         hold.pause().await;
@@ -2014,10 +2056,7 @@ async fn write_offered(
                 drop(owned);
                 return Err(kr_ipc::IpcError::PeerClosed);
             }
-            let written = dialect
-                .write(&mut owned, request, None, None)
-                .await
-                .map(|_minted| ());
+            let written = dialect.write(&mut owned, request, None, Some(number)).await;
             if written.is_ok() && !pending.is_closed() {
                 *held = Some(owned);
             }
@@ -2032,7 +2071,10 @@ async fn write_offered(
             written
         })
         .await;
-        if !matches!(written, Ok(Ok(()))) {
+        // An event refused for its registration wrote no byte and ended nothing: the writer is back
+        // in its slot and the connection is open, so it is released below like one that was
+        // written, and the next event is taken.
+        if !matches!(written, Ok(Ok(Written::Sent(_) | Written::Refused))) {
             // A frame that failed or was never taken leaves the writer with a part-written frame,
             // and nothing after it could be delivered. The connection is over, and everything
             // waiting on it is told rather than left to time out one by one. Closing sets the
@@ -2042,7 +2084,7 @@ async fn write_offered(
             pending.close();
             offered.close();
             while let Some(abandoned) = offered.recv().await {
-                release(&held, offered_bytes_of(&abandoned));
+                release(&held, offered_bytes_of(&abandoned.request));
             }
             return;
         }
