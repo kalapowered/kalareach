@@ -190,6 +190,15 @@ memory a process adds in that period. What keeps the growth small is the process
 own check between tokens, which looks at its resident set every eight tokens, and the admission of
 a profile only when its itemised cost fits under the ceiling.
 
+A case in `kr-describe-model` shows the sampler on the real process, with the real weights, on a
+host that holds them. It sends one job to the description process under the 4 GiB ceiling and reads
+the process's resident set from outside until it is above the profile's itemised total. Then it sets
+the owner's ceiling to that total, which still admits the profile. The sampler ends the process at
+its next reading, within the bound above plus a margin for a busy host. The job fails and is not
+published or queued again, the process is gone, and the service reports `memory_pressure` and not a
+pause at admission. The case does not show the shipped estimate to be right, and no reference figure
+comes from it.
+
 The service takes an owner's ceiling below 4 GiB and never one above it, and admits a profile only
 when its itemised cost fits under whichever ceiling is in force. No configuration setting carries
 an owner's ceiling in this build. The process reports `sampler` as the mechanism when it starts,
@@ -738,6 +747,14 @@ where it does not. On macOS it also starts the benchmark and reads from outside 
 priority of every thread of the benchmark's process, where the terminal workload runs, and of the
 description process it started. Neither can answer whether the text is any good, and
 that is what the benchmark is for.
+
+One real-weights case covers the memory ceiling on the real process. It sends a job to the
+description process under the 4 GiB ceiling, reads the process's resident set from outside until it
+is above the profile's itemised total, and then sets the owner's ceiling to that total. The sampler
+ends the process within its bound, the job fails with nothing published, and the service reports
+memory pressure. The case shows the sampler's decision on the real process and does not show the
+shipped estimate to be right. The figures it prints belong to the host it ran on, and no reference
+figure comes from it.
 
 ## The qualification matrix
 
