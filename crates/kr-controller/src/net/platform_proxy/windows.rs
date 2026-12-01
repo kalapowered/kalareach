@@ -774,21 +774,54 @@ mod tests {
             CURRENT_USER.open(format!(r"{left}\stale")).is_err(),
             "the key that an earlier run left was not removed"
         );
+        // The value that the set-up wrote on the key itself, read at that key: it is not found.
+        let stale = CURRENT_USER.open(&left).expect("the scratch key");
         assert!(
-            scratch.key("user").get_u32("ProxyEnable").is_err(),
+            matches!(found(stale.get_u32("ProxyEnable")), Ok(None)),
             "the value that an earlier run left was not removed"
         );
+        drop(stale);
         drop(scratch);
         assert!(CURRENT_USER.open(&left).is_err());
     }
 
-    /// KR-REQ-10.02: the reader's own places on this machine. A read of them gives the Windows
-    /// form, not an unreadable store, and the user's Internet settings key opens. It reads only,
-    /// and asserts nothing about what the places hold: a machine with a proxy set, or none, gives
-    /// the same.
+    /// KR-REQ-10.02: the reader's own places on this machine. Each is the hive and the path that
+    /// the settings are kept at (the user's Internet settings, the policy that makes them the
+    /// machine's, and the machine's settings), written out here and not by the constants that the
+    /// reader uses; the user's key and the machine's key open; a path that only the machine's hive
+    /// holds is found there and is absent under the user's, so that the hive is the one asked for;
+    /// and the reader's whole read of them, by the platform's own reader, gives the Windows form
+    /// and not an unreadable store. It reads only, and asserts nothing about what the places hold:
+    /// a machine with a proxy set, or none, gives the same. The policy's key stays without a case
+    /// of its own: a machine has it only where a policy was set, and its absence is a valid state.
     #[test]
     fn this_machines_own_places_are_read_in_the_windows_form() {
         let locations = Locations::of_this_machine();
+        let place = |hive, path: &str| Place {
+            hive,
+            path: path.to_owned(),
+        };
+        assert_eq!(
+            locations.user,
+            place(
+                Hive::CurrentUser,
+                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+            )
+        );
+        assert_eq!(
+            locations.policy,
+            place(
+                Hive::LocalMachine,
+                r"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings"
+            )
+        );
+        assert_eq!(
+            locations.machine,
+            place(
+                Hive::LocalMachine,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings"
+            )
+        );
         assert!(
             matches!(read(&locations), Raw::Windows(_)),
             "the machine's own places were not read as Windows settings"
@@ -797,9 +830,90 @@ mod tests {
             matches!(open(&locations.user), Ok(Some(_))),
             "the user's Internet settings key does not open"
         );
+        assert!(
+            matches!(open(&locations.machine), Ok(Some(_))),
+            "the machine's Internet settings key does not open"
+        );
+        // The hardware description is a key of the machine's hive that every Windows has and the
+        // user's hive does not.
+        let hardware = r"HARDWARE\DESCRIPTION\System";
+        assert!(
+            matches!(open(&place(Hive::LocalMachine, hardware)), Ok(Some(_))),
+            "a key of the machine's hive is not found there"
+        );
+        assert!(
+            matches!(open(&place(Hive::CurrentUser, hardware)), Ok(None)),
+            "a key of the machine's hive is found under the user's"
+        );
         assert!(matches!(
             Registry::at(locations).read(),
             Reading::Read(Raw::Windows(_))
         ));
+        assert!(
+            matches!(super::super::System.read(), Reading::Read(Raw::Windows(_))),
+            "the platform's own reader did not read the Windows settings"
+        );
+    }
+
+    /// KR-REQ-10.02: a key that this account may not read is an error, never an absence. The
+    /// machine's `SECURITY` key lets the system account query it and no other, an administrator
+    /// included, so the open is refused; the user's source given as that place is unreadable, and
+    /// the route closes from the user's source. On a runner that runs as the system account the key
+    /// opens and the case fails: it does not skip.
+    #[test]
+    fn a_key_the_account_may_not_read_is_an_error_and_not_an_absence() {
+        let refused = Place {
+            hive: Hive::LocalMachine,
+            path: "SECURITY".to_owned(),
+        };
+        assert!(
+            matches!(open(&refused), Err(())),
+            "the key SECURITY opened or was absent for this account: a runner that runs as the \
+             system account fails this case"
+        );
+        let scratch = Scratch::new();
+        let mut locations = scratch.locations();
+        locations.user = refused;
+        assert!(
+            matches!(read(&locations), Raw::Unreadable(Source::WindowsUser)),
+            "a key the account may not read was not an unreadable user source"
+        );
+        let followed = route(&locations);
+        assert!(
+            matches!(
+                &followed,
+                Followed::Closed(closed)
+                    if closed.reason == Reason::Unreadable && closed.from == Source::WindowsUser
+            ),
+            "{followed:?}"
+        );
+    }
+
+    /// KR-REQ-10.02: a handle opened with the right to write and not to query is refused by the
+    /// registry when the value is queried: the one query answers refused, and the value read is an
+    /// error, not an absence. The same value through a handle opened for reading is held.
+    #[test]
+    fn a_handle_without_the_right_to_query_is_refused_and_its_value_is_an_error() {
+        let scratch = Scratch::new();
+        let readable = scratch.key("user");
+        readable.set_u32("ProxyEnable", 1).expect("sets");
+        let writer = CURRENT_USER
+            .options()
+            .write()
+            .open(format!(r"{}\user", scratch.path))
+            .expect("opens the key with the right to write only");
+        let mut buffer = [0; VALUE_LIMIT];
+        assert_eq!(
+            query::query(&writer, "ProxyEnable", &mut buffer),
+            query::Queried::Refused
+        );
+        assert!(
+            value(Some(&writer), "ProxyEnable", &mut buffer).is_err(),
+            "a value that the handle may not query was not an error"
+        );
+        assert_eq!(
+            query::query(&readable, "ProxyEnable", &mut buffer),
+            query::Queried::Held(Type::U32, &[1, 0, 0, 0])
+        );
     }
 }
