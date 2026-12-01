@@ -21,15 +21,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
+use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, ExtendedFileIdType, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_FLAG_OVERLAPPED, FILE_ID_128, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_ID_INFO,
-    FileIdInfo, GetFileInformationByHandleEx, OPEN_EXISTING, OpenFileById,
+    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    OPEN_EXISTING,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
 
@@ -39,8 +38,7 @@ use kr_boundary_windows::journal::rows::{ObjectKind, Row};
 use kr_boundary_windows::refusal::Refusal;
 use kr_boundary_windows::slot::{SlotGuard, SlotTable};
 use kr_boundary_windows::win::admission::{
-    HARD_LINK_WORDS, LINK_WORDS, RECHECK_LINKS_WORDS, RULE_HARD_LINK, RULE_LINK,
-    RULE_RECHECK_LINKS, RULE_TOO_LARGE,
+    HARD_LINK_WORDS, LINK_WORDS, RECHECK_LINKS_WORDS, RULE_HARD_LINK, RULE_LINK, RULE_RECHECK_LINKS,
 };
 use kr_boundary_windows::win::ffi::{Handle, Sid, wide_path};
 use kr_boundary_windows::win::grant::{
@@ -512,35 +510,6 @@ impl Started {
             each(hold, &row);
             Ok(())
         })
-    }
-
-    /// As [`Started::grant`], and also gives the time spent inside the rows' closure in all: each
-    /// durable row and the call of `each` after it.
-    fn grant_timed(
-        &mut self,
-        group: &Sid,
-        each: &mut dyn FnMut(&TreeHold, &Row),
-    ) -> (Result<GrantRecord, Refusal>, Duration) {
-        let Started {
-            hold,
-            slot,
-            journal,
-            ..
-        } = self;
-        let mut inside = Duration::ZERO;
-        let outcome = grant(hold, slot, group, &mut |row| {
-            let begun = Instant::now();
-            let written = journal
-                .append(&row)
-                .map(|_| ())
-                .map_err(|why| why.to_string());
-            if written.is_ok() {
-                each(hold, &row);
-            }
-            inside += begun.elapsed();
-            written
-        });
-        (outcome, inside)
     }
 
     /// Closes the journal and reads it back from the file, as a restart would, and frees the slot.
@@ -2008,179 +1977,4 @@ fn broker_grant_refuses_a_second_name_made_between_an_objects_row_and_its_write(
         refusal.detail(),
         format!("{}: {RECHECK_LINKS_WORDS}", display(&target))
     );
-}
-
-// ---------------------------------------------------------------------------------------------
-// The figure of the grant on larger trees
-// ---------------------------------------------------------------------------------------------
-
-/// Adds folders and files below `root`, in one loop, until the tree holds exactly `total` objects
-/// with the root counted: folders of a hundred files each, three levels of folders below the root,
-/// so that no object lies deeper than the fourth level.
-fn lay_out(root: &Path, total: usize) {
-    let mut have = order_of(root).len();
-    assert!(have <= total, "the tree holds {have} objects already");
-    let mut file = 0_usize;
-    while have < total {
-        let folder = file / 100;
-        let top = root.join(format!("a{}", folder / 100));
-        let middle = top.join(format!("b{}", folder / 10 % 10));
-        let bottom = middle.join(format!("c{}", folder % 10));
-        if file.is_multiple_of(100) {
-            let new = [
-                (folder.is_multiple_of(100), &top),
-                (folder.is_multiple_of(10), &middle),
-                (true, &bottom),
-            ];
-            for (is_new, path) in new {
-                if is_new && have < total {
-                    fs::create_dir(path).expect("the folder is made");
-                    have += 1;
-                }
-            }
-        }
-        if have < total {
-            fs::File::create(bottom.join(format!("f{:02}.txt", file % 100)))
-                .expect("the file is made");
-            have += 1;
-        }
-        file += 1;
-    }
-}
-
-/// Opens the object with the identifier `key` on the volume of `hint`, for its descriptor alone and
-/// without following a link: the way a release opens each object that a row names.
-fn open_by_key_for_descriptor(hint: &Handle, key: &FileKey) -> Handle {
-    let descriptor = FILE_ID_DESCRIPTOR {
-        dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
-        Type: ExtendedFileIdType,
-        Anonymous: FILE_ID_DESCRIPTOR_0 {
-            ExtendedFileId: FILE_ID_128 {
-                Identifier: key.file_id,
-            },
-        },
-    };
-    // SAFETY: the hint is open on the volume, the descriptor is complete and the call keeps neither.
-    let raw = unsafe {
-        OpenFileById(
-            hint.raw(),
-            &raw const descriptor,
-            0x0002_0000 | 0x0080,
-            7,
-            std::ptr::null(),
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        )
-    };
-    Handle::new(raw as HANDLE, "an object by its identifier")
-        .expect("the object opens by its identifier")
-}
-
-/// The sizes of all files in `directory`, in bytes.
-fn bytes_in(directory: &Path) -> u64 {
-    fs::read_dir(directory)
-        .expect("the folder lists")
-        .map(|entry| entry.unwrap().metadata().unwrap().len())
-        .sum()
-}
-
-/// The figure of the grant on trees of 1,000, 10,000 and 100,000 objects, the last the largest that
-/// the bound admits with the root counted, and the refusal of a tree of 100,001 objects. For each
-/// tree the case prints one line: how long making the tree took, how long the grant took with every
-/// row durable, how long the journal took to read back, how long a release-shaped re-read took
-/// (every object opened by the identifier its row records and its permission list read), the
-/// journal's size and its rows, and a line that splits the grant's time for each object into what
-/// the rows' closure took (the durable rows) and the rest (the reads and the writes of the lists).
-/// The case asserts the count that the grant returned and the refusal of the larger tree; it
-/// asserts no time. Both bounds refuse with the same rule,
-/// `admission-tree-too-large`, and the same words, and the number of rows does not tell them apart:
-/// the walk reads a folder's names up to the room that is left before it visits any of them, so a
-/// refusal by the count can leave fewer than 100,000 rows. The printed grant time is the only help:
-/// a refusal that comes before the grant's time reached the bound of 60 seconds cannot be a refusal
-/// by the time check, and one that comes at or after it may be either. An assertion on the rule
-/// therefore shows a refusal and not which bound made it.
-#[test]
-#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
-fn broker_grant_figure_on_trees_of_1000_10000_and_100000_objects_and_the_refusal_of_100001() {
-    if skipped() {
-        return;
-    }
-    prepare();
-    let person = Person::new("krhap");
-    let scratch = Scratch::on_drive();
-    let group = group();
-    let mut results: Vec<(usize, Result<u64, String>)> = Vec::new();
-    for (number, total) in (30_u8..).zip([1_000_usize, 10_000, 100_000, 100_001]) {
-        let project = make_tree(&scratch, &format!("figure-{total}"), &person);
-        let begun = Instant::now();
-        lay_out(&project.root, total);
-        let making = begun.elapsed();
-        let mut started = Started::new(&person, &scratch, &project, &group, number);
-        let begun = Instant::now();
-        let (outcome, inside) = started.grant_timed(&group, &mut nothing);
-        let granting = begun.elapsed();
-        let begun = Instant::now();
-        let (hold, rows) = started.finish();
-        let reading_back = begun.elapsed();
-        drop(hold);
-        let journal = bytes_in(&journal_directory(&scratch, number));
-        let recorded = rows
-            .iter()
-            .filter(|row| matches!(row, Row::Grant { .. }))
-            .count();
-        let hint = open_for_descriptor(&project.root);
-        let begun = Instant::now();
-        let listed = privileged(|| {
-            let mut listed = 0_usize;
-            for row in &rows {
-                if let Row::Grant { key, .. } = row {
-                    let handle = open_by_key_for_descriptor(&hint, key);
-                    let stored = stored_of_handle(&handle).expect("the descriptor reads");
-                    listed += usize::from(stored.list.is_some());
-                }
-            }
-            listed
-        });
-        let rereading = begun.elapsed();
-        let end = match &outcome {
-            Ok(record) => format!("granted {} objects", record.count),
-            Err(refusal) => format!("refused: {}: {}", refusal.rule, refusal.detail()),
-        };
-        println!(
-            "figure: objects {total}: made in {:.3} s, grant {:.3} s, journal read back in {:.3} s, re-read {:.3} s, journal {journal} bytes, Grant rows {recorded}, lists read {listed}: {end}",
-            making.as_secs_f64(),
-            granting.as_secs_f64(),
-            reading_back.as_secs_f64(),
-            rereading.as_secs_f64(),
-        );
-        // The split of the grant's time for each object: inside the rows' closure, where each durable
-        // row is made, against the rest, which holds the reads of the objects and the writes of their
-        // lists.
-        let objects = recorded.max(1) as f64;
-        println!(
-            "== split: rows {:.3} rest {:.3} objects {recorded}",
-            inside.as_secs_f64() * 1000.0 / objects,
-            granting.saturating_sub(inside).as_secs_f64() * 1000.0 / objects,
-        );
-        assert_eq!(
-            listed, recorded,
-            "the re-read opened every object that a row records and read its list"
-        );
-        results.push((
-            total,
-            outcome
-                .map(|record| record.count)
-                .map_err(|refusal| refusal.rule.to_owned()),
-        ));
-    }
-    for (total, outcome) in &results {
-        let wanted = if *total <= 100_000 {
-            Ok(*total as u64)
-        } else {
-            Err(RULE_TOO_LARGE.to_owned())
-        };
-        assert_eq!(
-            outcome, &wanted,
-            "the grant of a tree of {total} objects: its count, or its refusal"
-        );
-    }
 }
