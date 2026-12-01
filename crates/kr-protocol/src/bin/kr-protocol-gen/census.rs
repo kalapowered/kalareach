@@ -62,12 +62,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kr_protocol::retained::{Difference, DifferenceKind};
+use kr_protocol::update::CompatibilityLevel;
 use serde_json::{Map, Value, json};
 
 use crate::in_level::{SCHEMA_PATH, SDK_CONTRACT_PATH, SDK_SCHEMA_PATH};
 use crate::public_contract::all_differences;
-use crate::releases::{Release, agree_with_origin, file_at, git_in, inventory, release_of};
-use crate::retained;
+use crate::releases::{
+    Release, agree_with_origin, file_at, git_in, inventory, kept, package_version_at, release_of,
+};
+use crate::{predecessor, retained};
 
 const WORKER_PATH: &str = "crates/kr-protocol/worker-surface.json";
 const AUTHORITY_PATH: &str = "packages/protocol/schema/method-authority.json";
@@ -919,6 +922,142 @@ impl Commits<'_> {
 }
 
 /* -------------------------------------------------------------------------------------------- */
+/* The base                                                                                     */
+/* -------------------------------------------------------------------------------------------- */
+
+/// What the head's record of the release below its level says.
+struct ReleaseRecord {
+    release: String,
+    commit: String,
+}
+
+/// The `release` and `commit` lines of a record, which has `key=value` lines.
+fn parse_record(text: &str, path: &str) -> Result<ReleaseRecord, String> {
+    let mut found: BTreeMap<&str, &str> = BTreeMap::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| format!("{path} has a line that is no key=value: {line}"))?;
+        if found.insert(key, value).is_some() {
+            return Err(format!("{path} holds {key} twice"));
+        }
+    }
+    let take = |key: &str| {
+        found
+            .get(key)
+            .map(|value| (*value).to_owned())
+            .ok_or_else(|| format!("{path} has no {key}"))
+    };
+    Ok(ReleaseRecord {
+        release: take("release")?,
+        commit: take("commit")?,
+    })
+}
+
+/// What the census says of its base.
+struct BaseCheck {
+    /// The `== base` line and a `== base-check` line for each disagreement.
+    lines: Vec<String>,
+    agree: bool,
+}
+
+fn agree_word(agree: bool) -> &'static str {
+    if agree { "yes" } else { "no" }
+}
+
+/// Compares the base with the release the head's history and its record name for the level below,
+/// or, for a base at the head's own level, with the releases kept for that level.
+fn base_check(
+    repository: &Path,
+    release: &Release,
+    head: &str,
+    head_level: CompatibilityLevel,
+    releases: &[Release],
+) -> Result<BaseCheck, String> {
+    let mut notes: Vec<String> = Vec::new();
+    let (before, record_text) = if release.level() == head_level {
+        let listed = kept(releases, head_level, head)
+            .iter()
+            .any(|kept| kept.tag == release.tag);
+        if !listed {
+            notes.push(format!(
+                "{} is not a release kept for the head's level",
+                release.tag
+            ));
+        }
+        ("not-applied".to_owned(), "not-applied".to_owned())
+    } else {
+        let before = predecessor::before(repository, head)
+            .ok()
+            .and_then(|releases| releases.last().cloned());
+        let Some(before) = before else {
+            notes.push("no release below the head's level is tagged in its history".to_owned());
+            return Ok(BaseCheck {
+                lines: base_lines(release, "none", "none", notes),
+                agree: false,
+            });
+        };
+        if before.tag != release.tag {
+            notes.push(format!(
+                "the release before the head is {}, not the base",
+                before.tag
+            ));
+        }
+        let path = format!("crates/kr-protocol/retained/{}/RELEASE", before.level());
+        let record_text = match file_at(repository, head, &path)
+            .map_err(|error| format!("{path} at {head} cannot be read: {error}"))?
+        {
+            Some(text) => {
+                let record = parse_record(&text, &path)?;
+                if record.commit != release.commit {
+                    notes.push(format!(
+                        "the head's release record names commit {}, not the base's {}",
+                        record.commit, release.commit
+                    ));
+                }
+                let named = release
+                    .tag
+                    .strip_prefix("packages/v")
+                    .unwrap_or(&release.tag);
+                if record.release != named {
+                    notes.push(format!(
+                        "the head's release record names release {}, not {named}",
+                        record.release
+                    ));
+                }
+                record.release
+            }
+            None => {
+                notes.push(format!("the head has no release record at {path}"));
+                "none".to_owned()
+            }
+        };
+        (before.tag, record_text)
+    };
+    let agree = notes.is_empty();
+    Ok(BaseCheck {
+        lines: base_lines(release, &before, &record_text, notes),
+        agree,
+    })
+}
+
+fn base_lines(release: &Release, before: &str, record: &str, notes: Vec<String>) -> Vec<String> {
+    let agree = notes.is_empty();
+    let mut lines = vec![format!(
+        "== base {} {} predecessor {before} retained-release {record} agree {}",
+        release.tag,
+        release.commit,
+        agree_word(agree)
+    )];
+    lines.extend(
+        notes
+            .into_iter()
+            .map(|note| format!("== base-check {note}")),
+    );
+    lines
+}
+
+/* -------------------------------------------------------------------------------------------- */
 /* The census                                                                                   */
 /* -------------------------------------------------------------------------------------------- */
 
@@ -928,6 +1067,7 @@ struct Gathered {
     head: String,
     tags_of_the_level: usize,
     origin: Result<(), String>,
+    base: BaseCheck,
     inputs: Vec<InputReport>,
 }
 
@@ -947,11 +1087,20 @@ fn gather(repository: &Path, options: &CensusOptions) -> Result<Gathered, String
     let release = release_of(repository, &options.base)?;
     let head = resolve(repository, &options.head)?;
     let releases = inventory(repository)?;
+    let head_level = CompatibilityLevel::of(package_version_at(repository, &head)?);
+    if release.level() > head_level {
+        return Err(format!(
+            "the base {} is at level {}, above the head's level {head_level}",
+            release.tag,
+            release.level()
+        ));
+    }
     let origin = agree_with_origin(repository, &releases, &head);
     let tags_of_the_level = releases
         .iter()
         .filter(|other| other.level() == release.level())
         .count();
+    let base = base_check(repository, &release, &head, head_level, &releases)?;
     let inputs = Commits {
         repository,
         base: &release.commit,
@@ -963,15 +1112,21 @@ fn gather(repository: &Path, options: &CensusOptions) -> Result<Gathered, String
         head,
         tags_of_the_level,
         origin,
+        base,
         inputs,
     })
 }
 
 /// A census that could not start: the error, and the end.
-fn refused(error: String) -> CensusReport {
+fn refused(options: &CensusOptions, error: String) -> CensusReport {
+    let text = if options.content {
+        String::new()
+    } else {
+        format!("== error {}\n== census end exit 2\n", first_line(&error))
+    };
     CensusReport {
         exit: 2,
-        text: format!("== error {}\n== census end exit 2\n", first_line(&error)),
+        text,
         errors: vec![error],
     }
 }
@@ -984,7 +1139,7 @@ fn first_line(text: &str) -> &str {
 pub fn census(repository: &Path, options: &CensusOptions) -> CensusReport {
     match gather(repository, options) {
         Ok(gathered) => finish(options, gathered),
-        Err(error) => refused(error),
+        Err(error) => refused(options, error),
     }
 }
 
@@ -994,9 +1149,9 @@ fn finish(options: &CensusOptions, gathered: Gathered) -> CensusReport {
         head,
         tags_of_the_level,
         origin,
+        base,
         inputs,
     } = gathered;
-    let _ = (options.complete, options.content, options.strict_base);
     let mut errors: Vec<String> = Vec::new();
     if let Err(error) = &origin {
         errors.push(error.clone());
@@ -1005,6 +1160,10 @@ fn finish(options: &CensusOptions, gathered: Gathered) -> CensusReport {
     for input in &inputs {
         match &input.state {
             InputState::Failed(error) => errors.push(error.clone()),
+            InputState::NotImplemented if options.complete => errors.push(format!(
+                "{}: the census does not read this input",
+                input.name
+            )),
             InputState::NotImplemented => {}
             InputState::Read(read) => records.extend(read.lines.iter().map(CensusLine::render)),
         }
@@ -1012,9 +1171,19 @@ fn finish(options: &CensusOptions, gathered: Gathered) -> CensusReport {
     if let Err(error) = check_identities(&records) {
         errors.push(error);
     }
+    if options.strict_base && !base.agree {
+        errors.push(format!(
+            "the base {} is not the release the head names",
+            release.tag
+        ));
+    }
     let exit = if errors.is_empty() { 0 } else { 2 };
     let mut out: Vec<String> = Vec::new();
-    {
+    if options.content {
+        if exit == 0 {
+            out.extend(records);
+        }
+    } else {
         out.push(format!(
             "== census base {} {} head {head} tags-of-base-level {tags_of_the_level} origin-agrees {}",
             release.tag,
@@ -1025,6 +1194,7 @@ fn finish(options: &CensusOptions, gathered: Gathered) -> CensusReport {
             "== kinds {}",
             CensusKind::ALL.map(CensusKind::word).join(", ")
         ));
+        out.extend(base.lines);
         for input in &inputs {
             match &input.state {
                 InputState::NotImplemented => {
