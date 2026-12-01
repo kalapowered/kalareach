@@ -181,12 +181,12 @@ fn leaf_paths(value: &Value) -> BTreeSet<String> {
     found
 }
 
-fn reason_of(value: &Value) -> String {
+/// What the command makes of `value`: its answer, and whether it left a file at `--out`.
+fn attempt(value: &Value) -> (Result<(), public_summary::Refusal>, bool) {
     let (directory, result) = write_result(value);
     let out = directory.path().join("summary.json");
-    let refusal = public_summary::summarize(&result, &out).expect_err("the result is refused");
-    assert!(!out.exists(), "no file is written for a refused result");
-    refusal.to_string()
+    let outcome = public_summary::summarize(&result, &out);
+    (outcome, out.exists())
 }
 
 /// KR-REQ-29.01, the public summary: it holds none of the free text of a result. Every string of the
@@ -395,13 +395,12 @@ fn the_readmes_example_summary_has_the_keys_of_the_summary_the_tool_writes() {
     assert_eq!(example["schema"], json!(SCHEMA));
 }
 
-/// KR-REQ-29.01, the public summary: `passed` is `Document::passed()` over the whole document, and
-/// each case asserts both sides and the expected answer, never `passed` alone.
-fn passed_and_the_document_agree(value: &Value, expected: bool) {
-    let document = document_of(value);
+/// KR-REQ-29.01, the public summary: `passed` is `Document::passed()` over the whole document. This
+/// gives the answer of the document and the answer of the summary of `value`, so that each case
+/// asserts both sides and the expected answer, never `passed` alone.
+fn both_answers(value: &Value) -> (bool, Value) {
     let (_, summary) = summarized(value);
-    assert_eq!(document.passed(), expected, "the document's own answer");
-    assert_eq!(summary["passed"], json!(expected), "the summary's answer");
+    (document_of(value).passed(), summary["passed"].clone())
 }
 
 /// A control: a result in which nothing failed has `passed` true on both sides.
@@ -411,13 +410,17 @@ fn an_all_passed_result_is_passed_on_both_sides() {
     value["identifiers"]["KR-ACC-004"]["verdict"] = json!("passed");
     value["summary"]["failed"] = json!(0);
     value["summary"]["passed"] = json!(2);
-    passed_and_the_document_agree(&value, true);
+    let (document, summary) = both_answers(&value);
+    assert!(document, "the document's own answer");
+    assert_eq!(summary, json!(true), "the summary's answer");
 }
 
 /// KR-REQ-29.01: a failed identifier makes the run not passed, on both sides.
 #[test]
 fn a_failed_identifier_is_not_passed_on_both_sides() {
-    passed_and_the_document_agree(&fixture(), false);
+    let (document, summary) = both_answers(&fixture());
+    assert!(!document, "the document's own answer");
+    assert_eq!(summary, json!(false), "the summary's answer");
 }
 
 /// KR-REQ-29.01: a problem makes the run not passed, on both sides.
@@ -427,7 +430,9 @@ fn a_problem_is_not_passed_on_both_sides() {
         value["summary"]["failed"] = json!(0);
         value["problems"] = json!(["a record could not be read"]);
     });
-    passed_and_the_document_agree(&value, false);
+    let (document, summary) = both_answers(&value);
+    assert!(!document, "the document's own answer");
+    assert_eq!(summary, json!(false), "the summary's answer");
 }
 
 /// KR-REQ-29.01: a failed step makes the run not passed, on both sides.
@@ -438,7 +443,9 @@ fn a_failed_step_is_not_passed_on_both_sides() {
         value["summary"]["failed_steps"] = json!([1]);
         value["summary"]["failed_otherwise"] = json!([1]);
     });
-    passed_and_the_document_agree(&value, false);
+    let (document, summary) = both_answers(&value);
+    assert!(!document, "the document's own answer");
+    assert_eq!(summary, json!(false), "the summary's answer");
 }
 
 /// KR-REQ-29.01: a failure outside any identifier makes the run not passed, on both sides.
@@ -448,7 +455,9 @@ fn a_failure_outside_an_identifier_is_not_passed_on_both_sides() {
         value["summary"]["failed"] = json!(0);
         value["failures_outside_identifiers"] = json!(["kr-x --test t a_test"]);
     });
-    passed_and_the_document_agree(&value, false);
+    let (document, summary) = both_answers(&value);
+    assert!(!document, "the document's own answer");
+    assert_eq!(summary, json!(false), "the summary's answer");
 }
 
 /// KR-REQ-29.01: a terminal that did not pass makes the run not passed, on both sides, and a matrix
@@ -462,9 +471,27 @@ fn a_terminal_that_did_not_pass_is_not_passed_on_both_sides() {
             { "terminal": "kitty", "outcome": "not_run", "reason": "no such program" }
         ]);
     });
-    passed_and_the_document_agree(&value, false);
+    let (document, summary) = both_answers(&value);
+    assert!(
+        !document,
+        "the document's own answer with a terminal not run"
+    );
+    assert_eq!(
+        summary,
+        json!(false),
+        "the summary's answer with a terminal not run"
+    );
     value["terminals"][1]["outcome"] = json!("passed");
-    passed_and_the_document_agree(&value, true);
+    let (document, summary) = both_answers(&value);
+    assert!(
+        document,
+        "the document's own answer with every terminal passed"
+    );
+    assert_eq!(
+        summary,
+        json!(true),
+        "the summary's answer with every terminal passed"
+    );
 }
 
 /// KR-REQ-29.01: each identifier's verdict and seven counts are the result's, for a result with a
@@ -672,7 +699,9 @@ fn a_result_that_is_missing_unreadable_or_not_json_is_refused_and_nothing_is_wri
 fn a_result_of_another_schema_is_refused() {
     let mut value = fixture();
     value["schema"] = json!("kalareach.conformance/2");
-    let reason = reason_of(&value);
+    let (outcome, written) = attempt(&value);
+    let reason = outcome.expect_err("another schema is refused").to_string();
+    assert!(!written, "no file is written for a refused result");
     assert!(
         reason.contains("schema") && reason.contains("kalareach.conformance/2"),
         "{reason}"
@@ -686,12 +715,19 @@ fn a_result_with_no_tool_or_no_plan_is_refused_by_the_member_it_lacks() {
     for member in ["tool", "plan"] {
         let mut value = fixture();
         value["run"].as_object_mut().expect("run").remove(member);
-        let reason = reason_of(&value);
+        let (outcome, written) = attempt(&value);
+        let reason = outcome.expect_err("a result with no member").to_string();
+        assert!(
+            !written,
+            "{member}: no file is written for a refused result"
+        );
         assert!(reason.contains(member), "{member}: {reason}");
     }
     let mut value = fixture();
     value.as_object_mut().expect("document").remove("summary");
-    let reason = reason_of(&value);
+    let (outcome, written) = attempt(&value);
+    let reason = outcome.expect_err("a result with no totals").to_string();
+    assert!(!written, "no file is written for a refused result");
     assert!(reason.contains("summary"), "{reason}");
 }
 
@@ -702,7 +738,9 @@ fn a_part_that_is_not_a_number_of_parts_is_refused() {
     for part in ["a secret", "0/3", "4/3", "2/", "-1/3"] {
         let mut value = fixture();
         value["run"]["part"] = json!(part);
-        let reason = reason_of(&value);
+        let (outcome, written) = attempt(&value);
+        let reason = outcome.expect_err(part).to_string();
+        assert!(!written, "{part}: no file is written for a refused result");
         assert!(reason.contains("part"), "{part}: {reason}");
     }
 }

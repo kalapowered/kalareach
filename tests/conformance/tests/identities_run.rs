@@ -347,43 +347,51 @@ fn a_declared_tree_is_in_the_result() {
     assert!(!keys(tool).contains("release"), "{tool}");
 }
 
-/// A start of `run` with `options` that the program refuses: it ends with status 2, prints its usage
-/// line and every word of `reasons`, and runs nothing, so it writes no result.
-fn refuses(options: &[&str], reasons: &[&str]) {
-    let ran = run_over(&rust_tree(), options);
+/// KR-REQ-29.01: a release and a tree together are two answers to where the program came from, and
+/// the program refuses them with its usage line, runs nothing and writes no result.
+#[test]
+fn a_release_and_a_tree_together_are_refused_with_the_usage_line() {
+    let ran = run_over(
+        &rust_tree(),
+        &["--tool-release", "1.2.3", "--tool-source", "tree"],
+    );
     let stderr = ran.stderr();
     assert_eq!(ran.output.status.code(), Some(2), "{}", ran.texts());
     assert!(stderr.contains("usage: kr-conformance run"), "{stderr}");
-    for reason in reasons {
-        assert!(stderr.contains(reason), "{reason:?} in {stderr}");
-    }
     assert!(
-        !ran.result_file().exists(),
-        "a refused start writes no result"
+        stderr.contains("--tool-release") && stderr.contains("--tool-source"),
+        "{stderr}"
     );
-}
-
-/// KR-REQ-29.01: a release and a tree together are two answers to where the program came from, and
-/// the program refuses them with its usage line.
-#[test]
-fn a_release_and_a_tree_together_are_refused_with_the_usage_line() {
-    refuses(
-        &["--tool-release", "1.2.3", "--tool-source", "tree"],
-        &["--tool-release", "--tool-source"],
-    );
+    assert!(!ran.result_file().exists(), "a refused start runs nothing");
 }
 
 /// KR-REQ-29.01: a source other than `tree` is refused with the usage line, and the reason names
 /// the word that is accepted.
 #[test]
 fn a_source_other_than_tree_is_refused_with_the_usage_line() {
-    refuses(&["--tool-source", "release"], &["--tool-source", "tree"]);
+    let ran = run_over(&rust_tree(), &["--tool-source", "release"]);
+    let stderr = ran.stderr();
+    assert_eq!(ran.output.status.code(), Some(2), "{}", ran.texts());
+    assert!(stderr.contains("usage: kr-conformance run"), "{stderr}");
+    assert!(
+        stderr.contains("--tool-source") && stderr.contains("tree"),
+        "{stderr}"
+    );
+    assert!(!ran.result_file().exists(), "a refused start runs nothing");
 }
 
 /// KR-REQ-29.01: an empty release is refused with the usage line.
 #[test]
 fn an_empty_release_is_refused_with_the_usage_line() {
-    refuses(&["--tool-release", ""], &["--tool-release", "empty"]);
+    let ran = run_over(&rust_tree(), &["--tool-release", ""]);
+    let stderr = ran.stderr();
+    assert_eq!(ran.output.status.code(), Some(2), "{}", ran.texts());
+    assert!(stderr.contains("usage: kr-conformance run"), "{stderr}");
+    assert!(
+        stderr.contains("--tool-release") && stderr.contains("empty"),
+        "{stderr}"
+    );
+    assert!(!ran.result_file().exists(), "a refused start runs nothing");
 }
 
 /// KR-REQ-29.01, the toolchain: a tree with no Rust and no `cargo` step leaves `rustc` and `cargo`
