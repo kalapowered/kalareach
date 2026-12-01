@@ -7702,6 +7702,16 @@ mod tests {
         names.into_iter().map(|name| name.to_lowercase()).collect()
     }
 
+    /// Whether `path` ends in the site's file, by its path components and whichever separator the
+    /// path holds, so that a path of a Windows checkout reads as one of a Unix checkout does.
+    fn is_the_site_file(path: &str) -> bool {
+        let parts: Vec<&str> = path
+            .split(['/', '\\'])
+            .filter(|part| !part.is_empty())
+            .collect();
+        parts.ends_with(&RUN_TIME_SITE.0.split('/').collect::<Vec<_>>())
+    }
+
     /// What the scan refuses in the production text of the source at `path`, each as a sentence: a
     /// statement in one of its string literals that changes a row of one of the two event tables
     /// or drops one, and a statement of that kind that names its table at run time, but at the one
@@ -7709,7 +7719,7 @@ mod tests {
     /// the two. A comment is stripped only inside the text of one literal.
     fn refused_in(path: &str, production: &str) -> Vec<String> {
         let site = run_time_site_tables(production);
-        let site_stands = path.ends_with(RUN_TIME_SITE.0)
+        let site_stands = is_the_site_file(path)
             && production.matches(RUN_TIME_SITE.1).count() == 1
             && !site.is_empty()
             && site
