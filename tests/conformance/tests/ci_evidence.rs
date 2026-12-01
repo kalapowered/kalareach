@@ -1578,14 +1578,15 @@ fn defaults_set_a_shell(text: &str, indent: usize) -> bool {
         }
         let at = line.len() - line.trim_start().len();
         let key = key_value(line);
-        if let Some((found, name, value)) = &key {
-            if *found == indent && name == "defaults" {
-                if value.contains("shell") {
-                    return true;
-                }
-                inside = true;
-                continue;
+        if let Some((found, name, value)) = &key
+            && *found == indent
+            && name == "defaults"
+        {
+            if value.contains("shell") {
+                return true;
             }
+            inside = true;
+            continue;
         }
         if inside && at <= indent {
             inside = false;
