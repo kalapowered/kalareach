@@ -8012,8 +8012,9 @@ pub fn a_line_after_the_recovery_keys_keeps_its_first_byte_when_the_shell_is_slo
 /// # Panics
 ///
 /// Panics when the shell does not take the line that sets the hook, when the recovery comes back
-/// with a fence from a shell that was to end, and when the failure does not begin with the shell
-/// having ended and name the signal that ended it.
+/// with a fence from a shell that was to end, when the failure does not begin with the shell
+/// having ended and name the signal that ended it, and when the session's clean-up would signal
+/// the shell it has already collected.
 #[cfg(unix)]
 pub fn a_shell_that_ends_on_the_line_for_a_kept_interrupt_is_named_as_ended(kind: ShellKind) {
     assert!(
@@ -8050,6 +8051,15 @@ pub fn a_shell_that_ends_on_the_line_for_a_kept_interrupt_is_named_as_ended(kind
             .next()
             .is_some_and(|first| first.contains("Killed")),
         "the failure does not name the signal that ended the shell:\n{failure}"
+    );
+    // The check that named the shell has collected its status, so its process number is free for
+    // any other process to take. The clean-up must not signal that number. The hang-up given here
+    // sends nothing, so the answer needs no signal to any process: it says only whether the
+    // clean-up would have used one.
+    let signalled = session.clean_up_with(|_| {});
+    assert!(
+        !signalled,
+        "the clean-up of a session whose shell had ended signalled the shell's process number"
     );
 }
 

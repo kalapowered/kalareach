@@ -1241,6 +1241,7 @@ impl Session {
             stopped_reading,
             terminal,
             child,
+            cleaned_up: false,
             _master: pty.master,
             _directory: scratch,
         };
