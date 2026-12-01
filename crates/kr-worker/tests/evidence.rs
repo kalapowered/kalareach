@@ -103,10 +103,27 @@ fn null_cells(path: &Path, sequence: u64) -> (bool, bool) {
 
 // Case 7: one function makes a stamp, and the question's site calls it once.
 
-/// The part of a source file that ships: what stands before its first test module.
-fn production_part(text: &str) -> &str {
-    text.find("\n#[cfg(test)]\nmod ")
-        .map_or(text, |at| &text[..at])
+/// The part of a source file that ships: all of it but the bodies of its test modules, which may
+/// stand anywhere in a file with shipped items after them. A module that is declared and kept in a
+/// file of its own has no body here, and a body ends at the next closing brace in the first
+/// column, where the formatter puts the end of a module.
+fn production_part(text: &str) -> String {
+    const OPEN: &str = "\n#[cfg(test)]\nmod ";
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(OPEN) {
+        kept.push_str(&rest[..at]);
+        let module = &rest[at + OPEN.len()..];
+        rest = match module.find(['{', ';']) {
+            Some(head) if module[head..].starts_with('{') => module[head..]
+                .find("\n}\n")
+                .map_or("", |end| &module[head + end + "\n}".len()..]),
+            Some(head) => &module[head + 1..],
+            None => "",
+        };
+    }
+    kept.push_str(rest);
+    kept
 }
 
 /// How many times `text` builds a stamp with a struct literal outside of a definition or an
@@ -143,8 +160,32 @@ fn stamp_calls(text: &str) -> usize {
 /// How many ways besides `OrderClock::stamp` the shipped part of `text` has to make a stamp from
 /// nothing: a struct literal through `Self` in an implementation of the stamp, and a derive of
 /// `Default` on it.
-fn second_constructors(_text: &str) -> usize {
-    0
+fn second_constructors(text: &str) -> usize {
+    let production = production_part(text);
+    let literals: usize = production
+        .split("impl OrderStamp {")
+        .skip(1)
+        .map(|part| {
+            let body = part.split("\n}\n").next().unwrap_or(part);
+            // A literal, and not the return type that a function's brace follows.
+            body.match_indices("Self {")
+                .filter(|&(at, _)| !body[..at].trim_end().ends_with("->"))
+                .count()
+        })
+        .sum();
+    // The attributes that stand just above the type's definition.
+    let derives_default = production
+        .split("pub struct OrderStamp")
+        .next()
+        .filter(|before| before.len() < production.len())
+        .is_some_and(|before| {
+            before
+                .lines()
+                .rev()
+                .take_while(|line| line.trim_start().starts_with("#["))
+                .any(|line| line.contains("Default"))
+        });
+    literals + usize::from(derives_default)
 }
 
 fn sources_under(directory: &Path, found: &mut Vec<(PathBuf, String)>) {
