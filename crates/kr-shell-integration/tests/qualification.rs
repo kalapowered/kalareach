@@ -455,8 +455,8 @@ fn jobs() -> usize {
 ///
 /// # Panics
 ///
-/// Panics, naming the locale, when the case does not hold under one of them, or when the two runs
-/// report different exclusions.
+/// Panics when the case does not hold under one of them (a line of the log names the locale), or
+/// when the two runs report different exclusions.
 fn run_case_in_each_locale(case: &QualificationCase, package: &Package) -> Vec<DetachExclusion> {
     let mut narrowed: Option<Vec<DetachExclusion>> = None;
     in_each_locale(case.shell, &case.id, || {

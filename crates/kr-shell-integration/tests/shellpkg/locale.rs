@@ -15,7 +15,7 @@
 
 use std::env::VarError;
 use std::io::Write;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
@@ -213,7 +213,8 @@ fn say(line: &str) {
 /// A platform without a UTF-8 locale gets no run under it, and the log says so by the platform's
 /// name, unless `KR_REQUIRE_UTF8_LOCALE=1` is set, which makes it a failure; a case that stays
 /// quiet about a run it did not make would pass as if it had made it. A failure in the body is
-/// reported again with the case, the shell and the locale it happened under in front of it.
+/// raised again as it was, so that the log shows one panic, at the failed check, and a line of its
+/// own names the case, the shell and the locale it happened under.
 ///
 /// # Panics
 ///
@@ -257,7 +258,10 @@ pub fn in_each_locale(kind: ShellKind, case: &str, mut body: impl FnMut()) {
                         .map(|text| (*text).to_owned())
                 })
                 .unwrap_or_else(|| "a panic that carries no message".to_owned());
-            panic!("{case} ({kind:?}) failed under the {label} locale {name}: {reason}");
+            say(&format!(
+                "{case} ({kind:?}) failed under the {label} locale {name}: {reason}"
+            ));
+            resume_unwind(payload);
         }
     }
 }
