@@ -11,11 +11,12 @@ fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
-/// Writes the keys, references, refused mentions, problems and warnings of the map, with every
-/// target's tests, once without TypeScript and once with it, to the file named by
-/// `KR_KEY_MAP_OUT`. The file lies outside the repository; two files, one from each tree of the code,
-/// are equal when the code builds the same map. Source lines are part of each key, so a change
-/// to a file between the two trees shows as a difference to read by name.
+/// KR-REQ-29.01, the part about mapping tests to acceptance identifiers: writes the keys,
+/// references, refused mentions, problems and warnings of the map, with every target's tests, once
+/// without TypeScript and once with it, to the file named by `KR_KEY_MAP_OUT`. The file lies outside
+/// the repository; two files, one from each tree of the code, are equal when the code builds the
+/// same map. Source lines are part of each key, so a change to a file between the two trees shows as
+/// a difference to read by name.
 #[test]
 #[ignore = "writes the key map to the file named by KR_KEY_MAP_OUT; run by hand"]
 fn the_key_map_is_written_whole_to_the_file_named_by_the_variable() {
@@ -58,10 +59,11 @@ fn the_key_map_is_written_whole_to_the_file_named_by_the_variable() {
     std::fs::write(&out, text).expect("the file is written");
 }
 
-/// Writes the steps of every platform's plan for every selection of groups, to the file named by
-/// `KR_COMMAND_LINES_OUT`: each platform with all the plan's groups and with each group alone, with
-/// no applications and with every application run. The file lies outside the repository; two
-/// files, one from each tree of the code, are equal when the code selects the same command lines.
+/// KR-REQ-29.01, the part about reproducible commands: writes the steps of every platform's plan for
+/// every selection of groups, to the file named by `KR_COMMAND_LINES_OUT`: each platform with all
+/// the plan's groups and with each group alone, with no applications and with every application run.
+/// The file lies outside the repository; two files, one from each tree of the code, are equal when
+/// the code selects the same command lines.
 #[test]
 #[ignore = "writes every selection's command lines to the file named by KR_COMMAND_LINES_OUT; run by hand"]
 fn the_command_lines_of_every_selection_are_written_whole_to_the_file_named_by_the_variable() {
