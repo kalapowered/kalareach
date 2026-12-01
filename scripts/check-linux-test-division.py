@@ -1484,7 +1484,9 @@ def resolution_self_test():
         if not ok:
             failed = True
         print(f"self-test: features: {what}: {'ok' if ok else 'WRONG'}")
-    return not failed and seam_self_test() and source_self_test()
+    seams = seam_self_test()
+    sources = source_self_test()
+    return not failed and seams and sources
 
 
 def source_self_test():
