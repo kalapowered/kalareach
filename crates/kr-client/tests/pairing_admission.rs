@@ -3112,7 +3112,7 @@ async fn a_closed_gate_makes_no_ask_and_a_lost_dial_is_told_as_a_release_skew_wi
     let admissions = gated_admissions(&service, &clock, &matrix);
     let (host, relays) = (key(0x11), network(&[MANAGED]));
 
-    // Three dials, as many as the asks a window allows: had a closed gate counted any of them, the
+    // Three dials, as many as the asks a window allows: had a closed gate counted each of them, the
     // first dial after it opens would be held back.
     for _ in 0..3 {
         admissions.before_dial(&relays, &host, key(0x22)).await;
@@ -3296,17 +3296,103 @@ async fn a_standing_admission_is_the_services_own_word_and_is_not_reported_as_a_
 struct GateChecked {
     gate: Arc<ReleaseGate>,
     inner: Arc<Scripted>,
+    /// The requests made of it, and how many of them it withheld.
+    made: AtomicUsize,
+    withheld: AtomicUsize,
+    /// When set, a request that it withheld waits for this before its outcome is returned.
+    hold: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl GateChecked {
+    fn new(gate: Arc<ReleaseGate>, inner: Arc<Scripted>) -> Arc<Self> {
+        Arc::new(Self {
+            gate,
+            inner,
+            made: AtomicUsize::new(0),
+            withheld: AtomicUsize::new(0),
+            hold: None,
+        })
+    }
+
+    /// As [`GateChecked::new`], and a request that is withheld waits until
+    /// [`GateChecked::let_withheld_through`].
+    fn holding_what_it_withholds(gate: Arc<ReleaseGate>, inner: Arc<Scripted>) -> Arc<Self> {
+        Arc::new(Self {
+            gate,
+            inner,
+            made: AtomicUsize::new(0),
+            withheld: AtomicUsize::new(0),
+            hold: Some(Arc::new(tokio::sync::Notify::new())),
+        })
+    }
+
+    fn made(&self) -> usize {
+        self.made.load(Ordering::SeqCst)
+    }
+
+    fn withheld(&self) -> usize {
+        self.withheld.load(Ordering::SeqCst)
+    }
+
+    /// Lets the request that waits return its outcome, and gives the cache the turn it needs to keep
+    /// it: it keeps an outcome in the same turn of the task that read it.
+    async fn let_withheld_through(&self) {
+        self.hold.as_ref().expect("a hold").notify_one();
+        tokio::task::yield_now().await;
+    }
 }
 
 impl PairingAdmissionService for GateChecked {
     fn admit<'a>(&'a self, request: &'a AdmissionRequest) -> ServiceFuture<'a, Asked> {
+        self.made.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             if self.gate.closed().is_some() {
+                self.withheld.fetch_add(1, Ordering::SeqCst);
+                if let Some(hold) = &self.hold {
+                    hold.notified().await;
+                }
                 return Ok(Asked::Withheld);
             }
             self.inner.admit(request).await
         })
     }
+}
+
+/// Admissions over `checked`, whose hook closes the gate at the dials named by `closing`: the dial
+/// counted from 0, and the revision the gate closes at. The hook runs after the cache has decided to
+/// ask and before the request's task runs, which is when the dial waits for it.
+fn raced(
+    checked: &Arc<GateChecked>,
+    clock: &AdmissionClock,
+    matrix: &Arc<Matrix>,
+    closing: &'static [(usize, &'static str)],
+) -> PairingAdmissions {
+    let origin = GatewayOrigin::new("https://reach.kala.to").expect("an origin");
+    let looks = Arc::new(AtomicUsize::new(0));
+    PairingAdmissions::new(Arc::clone(checked) as _, &origin)
+        .expect("admissions")
+        .on_clock(clock.clone())
+        .waiting(Duration::from_millis(200))
+        .gated_by(matrix.gate())
+        .after_the_locked_step({
+            let matrix = Arc::clone(matrix);
+            move |_| {
+                let look = looks.fetch_add(1, Ordering::SeqCst);
+                let matrix = Arc::clone(&matrix);
+                Box::pin(async move {
+                    if let Some((_, revision)) = closing.iter().find(|(at, _)| *at == look) {
+                        matrix.closes(revision);
+                    }
+                })
+            }
+        })
+}
+
+fn admitted_for_ten_minutes() -> Result<AdmissionAnswer> {
+    Ok(AdmissionAnswer::Admitted {
+        expires_in_seconds: 600,
+        byte_ceiling: 1,
+    })
 }
 
 /// KR-REQ-17.46: an admission that has not ended stays the service's word through a skew that is
@@ -3315,37 +3401,13 @@ impl PairingAdmissionService for GateChecked {
 #[tokio::test]
 async fn an_admission_that_has_not_ended_survives_a_skew_found_between_the_look_and_the_request() {
     let clock = AdmissionClock::standing();
-    let service = Scripted::new(vec![Ok(AdmissionAnswer::Admitted {
-        expires_in_seconds: 600,
-        byte_ceiling: 1,
-    })]);
+    let service = Scripted::new(vec![admitted_for_ten_minutes()]);
     let matrix = Arc::new(Matrix::new());
     matrix.opens("4");
-    let gate = matrix.gate();
-    let checked = Arc::new(GateChecked {
-        gate: Arc::clone(&gate),
-        inner: Arc::clone(&service),
-    });
+    let checked = GateChecked::new(matrix.gate(), Arc::clone(&service));
     // The gate closes at the second look, after the cache has decided to ask and before the request
     // runs: the task of the request starts in the locked step and runs when the dial waits for it.
-    let looks = Arc::new(AtomicUsize::new(0));
-    let origin = GatewayOrigin::new("https://reach.kala.to").expect("an origin");
-    let admissions = PairingAdmissions::new(checked, &origin)
-        .expect("admissions")
-        .on_clock(clock.clone())
-        .waiting(Duration::from_millis(200))
-        .gated_by(gate)
-        .after_the_locked_step({
-            let (matrix, looks) = (Arc::clone(&matrix), Arc::clone(&looks));
-            move |_| {
-                let (matrix, looks) = (Arc::clone(&matrix), Arc::clone(&looks));
-                Box::pin(async move {
-                    if looks.fetch_add(1, Ordering::SeqCst) == 1 {
-                        matrix.closes("5");
-                    }
-                })
-            }
-        });
+    let admissions = raced(&checked, &clock, &matrix, &[(1, "5")]);
     let (host, relays) = (key(0x11), network(&[MANAGED]));
 
     // The first dial is admitted for ten minutes and does not connect, so the second asks again
@@ -3355,9 +3417,9 @@ async fn an_admission_that_has_not_ended_survives_a_skew_found_between_the_look_
     clock.advance(Duration::from_secs(21));
     admissions.before_dial(&relays, &host, key(0x22)).await;
     assert_eq!(
-        service.asks(),
-        1,
-        "the second request was refused by the client's own gate, before the service"
+        (checked.made(), checked.withheld(), service.asks()),
+        (2, 1, 1),
+        "the second request was made and the client's own gate withheld it, before the service"
     );
 
     assert_eq!(
@@ -3376,6 +3438,163 @@ async fn an_admission_that_has_not_ended_survives_a_skew_found_between_the_look_
         skew_paths(&admissions.refusal(&relays, &host)),
         Some(signed_paths()),
         "the closed gate is reported when the admission has ended"
+    );
+}
+
+/// KR-REQ-17.46: a request that the client's own gate withheld is a request that failed, and an
+/// admission that is held stays through it with the failure's delay: a dial asks again twenty
+/// seconds after it, in the admission's last thirty seconds too, and each withheld request stays
+/// counted, so that a third one holds the next ask back for the window.
+#[tokio::test]
+async fn a_withheld_renewal_keeps_the_admission_and_the_failures_delay_through_its_last_seconds() {
+    let clock = AdmissionClock::standing();
+    let service = Scripted::new(vec![admitted_for_ten_minutes()]);
+    let matrix = Arc::new(Matrix::new());
+    matrix.opens("4");
+    let checked = GateChecked::new(matrix.gate(), Arc::clone(&service));
+    // The gate closes at the second dial and at the fifth, each time after the cache has decided to
+    // ask and before the request runs.
+    let admissions = raced(&checked, &clock, &matrix, &[(1, "5"), (4, "7")]);
+    let (host, relays) = (key(0x11), network(&[MANAGED]));
+
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(checked.made(), 1);
+
+    // In its last thirty seconds the admission is renewed at the next dial, and the gate closes
+    // before that request runs.
+    clock.advance(Duration::from_secs(570));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(
+        (checked.made(), checked.withheld()),
+        (2, 1),
+        "the renewal was made and withheld"
+    );
+    matrix.opens("6");
+    assert_eq!(
+        admissions.refusal(&relays, &host),
+        None,
+        "the admission stands, and the gate is open"
+    );
+
+    clock.advance(Duration::from_secs(1));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(
+        checked.made(),
+        2,
+        "a second after the failure no dial asks again, though the admission ends in thirty seconds"
+    );
+    clock.advance(Duration::from_secs(18));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(checked.made(), 2, "nineteen seconds after the failure");
+    clock.advance(Duration::from_secs(1));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(
+        checked.made(),
+        3,
+        "twenty seconds after the failure a dial asks again; the gate withholds this one too"
+    );
+    assert_eq!(checked.withheld(), 2);
+
+    // That was the third ask with no connection between: the next waits for the window.
+    matrix.opens("8");
+    clock.advance(Duration::from_secs(21));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(
+        checked.made(),
+        3,
+        "the window of the third ask holds the next ask back"
+    );
+    clock.advance(Duration::from_secs(10 * 60));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(
+        checked.made(),
+        4,
+        "ten minutes after the third ask a dial asks again"
+    );
+}
+
+/// KR-REQ-17.46: a refusal of the service that lands while the gate is closed is the service's own
+/// failure, not the gate's: it replaces the admission and keeps the delay it names, as with the gate
+/// open. The gate's state when the answer is applied identifies nothing.
+#[tokio::test]
+async fn a_refusal_of_the_service_that_lands_while_the_gate_is_closed_keeps_its_delay_and_replaces_the_admission()
+ {
+    let clock = AdmissionClock::standing();
+    let (service, release) = Scripted::gated_script(vec![
+        admitted_for_ten_minutes(),
+        no_answer_for(900),
+        unable(None),
+    ]);
+    let matrix = Arc::new(Matrix::new());
+    matrix.opens("4");
+    let checked = GateChecked::new(matrix.gate(), Arc::clone(&service));
+    let admissions = raced(&checked, &clock, &matrix, &[]);
+    let (host, relays) = (key(0x11), network(&[MANAGED]));
+
+    release.notify_one();
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    service.answered_to(1).await;
+
+    // The admission is renewed in its last thirty seconds. The request is on its way to the service,
+    // past the client's own check, when the gate closes, and the service refuses it for 900 seconds.
+    clock.advance(Duration::from_secs(570));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    service.asked_to(2).await;
+    matrix.closes("5");
+    release.notify_one();
+    service.answered_to(2).await;
+
+    assert_eq!(
+        checked.withheld(),
+        0,
+        "the client's own check let the request through"
+    );
+    assert_eq!(
+        skew_paths(&admissions.refusal(&relays, &host)),
+        Some(signed_paths()),
+        "the service's refusal replaced the admission, so the closed gate is reported"
+    );
+    matrix.opens("6");
+    for (passed, asks) in [(1, 2), (898, 2), (1, 3)] {
+        clock.advance(Duration::from_secs(passed));
+        admissions.before_dial(&relays, &host, key(0x22)).await;
+        assert_eq!(
+            checked.made(),
+            asks,
+            "the service's delay of 900 seconds holds ({passed} s further)"
+        );
+    }
+}
+
+/// KR-REQ-17.46: a request that the client's own gate withheld is the gate's when the gate has
+/// opened again by the time the cache applies it: the admission stays.
+#[tokio::test]
+async fn a_request_the_gate_withheld_is_the_gates_though_the_gate_has_opened_when_it_is_applied() {
+    let clock = AdmissionClock::standing();
+    let service = Scripted::new(vec![admitted_for_ten_minutes()]);
+    let matrix = Arc::new(Matrix::new());
+    matrix.opens("4");
+    let checked = GateChecked::holding_what_it_withholds(matrix.gate(), Arc::clone(&service));
+    let admissions = raced(&checked, &clock, &matrix, &[(1, "5")]);
+    let (host, relays) = (key(0x11), network(&[MANAGED]));
+
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    clock.advance(Duration::from_secs(21));
+    admissions.before_dial(&relays, &host, key(0x22)).await;
+    assert_eq!(
+        checked.withheld(),
+        1,
+        "the gate withheld the second request"
+    );
+
+    // The gate opens before the cache has the outcome, and closes again after it.
+    matrix.opens("6");
+    checked.let_withheld_through().await;
+    matrix.closes("7");
+    assert_eq!(
+        admissions.refusal(&relays, &host),
+        None,
+        "the admission has not ended: it is the service's word, not a skew"
     );
 }
 
