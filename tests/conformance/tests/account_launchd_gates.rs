@@ -401,7 +401,7 @@ fn names_plain_daemon(value: &str) -> bool {
 /// why none of them starts the plain daemon: the held build is placed under the installed name, and
 /// a fixture or a message holds the name without running anything. A string in any other function,
 /// or beyond a listed count, is refused.
-const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 19] = [
+const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 20] = [
     (
         "crates/kr-cli/tests/bridged_session.rs",
         &[
@@ -652,6 +652,14 @@ const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 19] = [
             "a_host_that_cannot_bind_beside_the_daemon_of_the_release_before_leaves_it_serving",
             1,
             "the daemon of the release before, placed from the programs `Previous::built` builds plain behind its guard; the case starts that release's own daemon by design, on Linux",
+        )],
+    ),
+    (
+        "crates/kr-describe/tests/companion_links.rs",
+        &[(
+            "",
+            1,
+            "the name of a crate that no phone build of the companion may link, in the list the case compares with the crates the companion's manifests reach; nothing starts it",
         )],
     ),
     (
