@@ -66,6 +66,7 @@ pub mod clock;
 pub mod download;
 pub mod error;
 pub mod filesystem;
+mod inheritance;
 pub mod preview;
 pub mod prompt_markers;
 pub mod revisions;
@@ -116,6 +117,7 @@ pub use crate::clock::{Clock, ManualClock, SystemClock};
 pub use crate::download::{DownloadWriter, publish_transfer};
 pub use crate::error::{Result, TransferError};
 pub use crate::filesystem::{FilesystemId, RecordedIdentity, Settled};
+pub use crate::inheritance::non_propagating_entries;
 pub use crate::service::{
     Recovery, RetainEverything, RetainedOutcome, SessionRetention, Sweep, TransferService,
 };

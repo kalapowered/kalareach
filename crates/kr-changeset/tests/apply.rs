@@ -11,13 +11,15 @@
 //! the five outcome classes, and a crash after one file that never yields an atomic-success
 //! receipt; and review completion never triggers a commit, a push or a destructive revert.
 //!
-//! Every case here needs a checkout, and this host does not run a repository tool on Windows at
-//! all: its application container cannot keep a repository from being executed from, so the
-//! boundary refuses rather than claiming one it does not have. The file compiles there, so the
-//! cases below that are not gated to another platform are type-checked for Windows and state the
-//! refusal at run time instead of passing in silence; a case gated to another platform is not
-//! compiled here at all. What an apply carries across on Windows is proved without a checkout in
-//! `kr-transfer`'s own authority suite.
+//! Every case here but one needs a checkout, and this host does not run a repository tool on
+//! Windows at all: its application container cannot keep a repository from being executed from, so
+//! the boundary refuses rather than claiming one it does not have. The one that needs none is
+//! `non_propagating_entries_are_told_apart_by_their_flags`, which classifies flag bytes and so runs
+//! on every host, Windows included. The file compiles there, so the cases below that are not gated
+//! to another platform are type-checked for Windows and, that one apart, state the refusal at run
+//! time instead of passing in silence (that one asserts the classifier there and refuses nothing);
+//! a case gated to another platform is not compiled here at all. What an apply carries across on
+//! Windows is proved without a checkout in `kr-transfer`'s own authority suite.
 
 #![cfg_attr(windows, allow(dead_code, unused_imports))]
 
@@ -1000,6 +1002,10 @@ const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 /// The flag on an entry that makes every file created beneath a directory carry it.
 #[cfg(windows)]
 const OBJECT_INHERIT: u8 = 0x01;
+/// The flag on an entry that keeps a child from handing it on: the entry reaches the objects
+/// directly inside a directory and goes no further.
+#[cfg(windows)]
+const NO_PROPAGATE_INHERIT: u8 = 0x04;
 
 /// Puts a protected access-control list on one file through a handle on that file.
 ///
@@ -2613,6 +2619,200 @@ fn an_apply_to_a_read_only_windows_destination_leaves_it_exactly_as_it_was() {
             .permissions()
             .readonly(),
         "still read-only"
+    );
+}
+
+/// KR-REQ-14.29: the entries of a Windows directory's list that a copy staged inside a directory
+/// made there never receives are told apart by their inheritance flags alone.
+///
+/// An entry marked for the objects directly inside a directory (object-inherit, 0x01) and not to
+/// propagate (no-propagate, 0x04) reaches a file made in that directory and not a file made inside
+/// a directory made there, which is where an apply stages its copy. Container-inherit (0x02),
+/// inherit-only (0x08), the inherited bit (0x10) and the audit bits change nothing. The vectors are
+/// golden: each byte below is a flag byte an entry can hold, and the answer is the one the
+/// platform's own inheritance rules give. This case needs no checkout and runs on every host.
+#[test]
+fn non_propagating_entries_are_told_apart_by_their_flags() {
+    // Every byte from 0x00 to 0x0f: an entry is refused when it holds both object-inherit and
+    // no-propagate, whatever else it holds. 0x09 is the byte the authority suite plants for an
+    // entry that only the objects inside a directory receive.
+    for flags in 0x00_u8..=0x0f {
+        let refused = matches!(flags, 0x05 | 0x07 | 0x0d | 0x0f);
+        let expected: Vec<usize> = if refused { vec![0] } else { Vec::new() };
+        assert_eq!(
+            kr_transfer::non_propagating_entries(&[flags]),
+            expected,
+            "an entry with flags {flags:#04x}"
+        );
+    }
+    // The inherited bit is ignored: an entry read off an object that inherited it answers as the
+    // entry it came from does.
+    assert!(
+        kr_transfer::non_propagating_entries(&[0x11]).is_empty(),
+        "0x11 is 0x01 with the inherited bit"
+    );
+    assert_eq!(
+        kr_transfer::non_propagating_entries(&[0x15]),
+        vec![0],
+        "0x15 is 0x05 with the inherited bit"
+    );
+    // The audit bits are ignored.
+    assert_eq!(
+        kr_transfer::non_propagating_entries(&[0xc5]),
+        vec![0],
+        "0xc5 is 0x05 with both audit bits"
+    );
+    // A list answers the positions of its refused entries, in the order they were read.
+    assert!(
+        kr_transfer::non_propagating_entries(&[]).is_empty(),
+        "an empty list has none"
+    );
+    assert_eq!(
+        kr_transfer::non_propagating_entries(&[0x01, 0x05, 0x02, 0x07]),
+        vec![1, 3],
+        "the second and the fourth entry are the ones that do not propagate"
+    );
+}
+
+/// KR-REQ-14.29: an apply to a directory that holds an entry marked not to propagate is refused by
+/// name before any write, and the same destination with an entry that propagates is applied.
+///
+/// The copy an apply stages is made inside a directory this host makes in the destination's
+/// directory. An entry that reaches the objects directly inside the directory and is not handed on
+/// reaches the destination and never the copy, so a rename would publish the file without it, and
+/// neither comparison would see the difference. The apply is refused instead: its error is the
+/// unsupported-capability one, it names the path and the class of the entry and not the account or
+/// the rights, and it asks for no claim, makes no record and leaves no staging directory.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a repository tool, which the repository boundary on Windows refuses to run, so no host runs it yet; run it with --ignored on a Windows host whose boundary runs one"]
+fn an_apply_to_a_directory_with_non_propagating_entries_is_refused_before_any_write() {
+    let fixture = Fixture::create();
+    if let Some(refusal) = fixture.repository_tool_refusal() {
+        no_repository_tool_here(&refusal);
+    }
+    let source = ordinary_repository(fixture.work(), "no-propagate-source");
+    write_bytes(&source, "README.md", b"content that is not published yet\n");
+    let source_project = fixture
+        .try_adopt("no-propagate-source")
+        .unwrap_or_else(|refusal| no_repository_tool_here(&refusal));
+    let source_workspace = fixture.shared_workspace(source_project, "no-propagate-source");
+    let record = fixture.capture(source_workspace, &include_everything());
+
+    let destination = ordinary_repository(fixture.work(), "no-propagate-destination");
+    let environment = fixture.service().environment_id();
+    let account = account_of(environment, &destination.join("README.md"))
+        .expect("the destination belongs to an account");
+    // One entry on the destination's directory that the files directly in it receive and that goes
+    // no further, which is the entry the copy staged inside a directory made there would miss.
+    let entry_with = |flags: u8| {
+        kr_transfer::WindowsAcl::new(
+            false,
+            vec![kr_transfer::AclEntry::new(
+                0,
+                flags,
+                FILE_ALL_ACCESS,
+                account.clone(),
+            )],
+            Vec::new(),
+        )
+    };
+    write_a_list(
+        &destination,
+        Some(&entry_with(OBJECT_INHERIT | NO_PROPAGATE_INHERIT)),
+    )
+    .expect("the directory takes an entry that does not propagate");
+    let destination_project = fixture
+        .try_adopt("no-propagate-destination")
+        .expect("the destination is adopted where the source was");
+    let workspace = fixture.shared_workspace(destination_project, "no-propagate-destination");
+    let held = support::read_bytes(&destination, "README.md");
+    let affected = expectations(&destination, &["README.md"]);
+    let limitations = apply::limitations(DestinationClass::SharedExisting);
+    let order = support::apply_order(
+        reference(&record),
+        DestinationClass::SharedExisting,
+        workspace,
+        &affected,
+        &limitations,
+    );
+    let action = order.action_id;
+    let claim = RecordingClaim::default();
+    let order = ApplyOrder {
+        claim: Some(&claim),
+        ..order
+    };
+
+    let failure = apply::apply(fixture.service(), &order)
+        .expect_err("an apply into a directory that holds an entry that does not propagate");
+    assert_eq!(
+        failure.code(),
+        ErrorCode::UnsupportedCapability,
+        "{failure}"
+    );
+    let said = failure.to_string();
+    assert!(
+        said.contains("README.md"),
+        "the refusal names the path it would have written: {said}"
+    );
+    let account_text = account.to_string();
+    assert!(
+        !account_text.is_empty(),
+        "the account has a name to look for"
+    );
+    assert!(
+        !said.contains(&account_text)
+            && !said
+                .to_lowercase()
+                .contains(&format!("{FILE_ALL_ACCESS:x}"))
+            && !said.contains(&FILE_ALL_ACCESS.to_string()),
+        "it names the class of the entry and neither the account nor its rights: {said}"
+    );
+    assert!(!claim.taken(), "a refused apply never asks for the claim");
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        held,
+        "the destination holds the bytes it held"
+    );
+    assert!(
+        apply::read_apply(fixture.service(), action).is_err(),
+        "a refused apply leaves no apply record"
+    );
+    assert!(
+        std::fs::read_dir(&destination)
+            .expect("the destination's directory is readable")
+            .all(|entry| !entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".kr-apply-")),
+        "no staging directory stands in the destination's directory"
+    );
+
+    // The control: the same destination, with an entry that the staging directory hands on to the
+    // copy, is applied and the content is published.
+    write_a_list(&destination, Some(&entry_with(OBJECT_INHERIT)))
+        .expect("the directory takes an entry that propagates");
+    let affected = expectations(&destination, &["README.md"]);
+    let order = support::apply_order(
+        reference(&record),
+        DestinationClass::SharedExisting,
+        workspace,
+        &affected,
+        &limitations,
+    );
+    let result = apply::apply(fixture.service(), &order).expect("the control apply runs");
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::Applied)),
+        "{}: {:?}",
+        result.detail,
+        result.progress
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        b"content that is not published yet\n",
+        "an entry that propagates does not stop the content from being published"
     );
 }
 
