@@ -2361,6 +2361,44 @@ command = [
 ]
 
 [[step]]
+id = 'typescript-the-key-map-of-the-forms-node-s-test-files-use'
+group = 'typescript'
+what = '''the key map for the forms that Node's test files use'''
+platforms = ['linux']
+reading = 'cargo'
+command = [
+    'cargo',
+    'test',
+    '--locked',
+    '-p',
+    'kr-conformance',
+    '--test',
+    'node_map',
+    '--',
+    '--ignored',
+    '--test-threads=2',
+]
+
+[[step]]
+id = 'typescript-a-run-of-a-step-that-reads-node-s-report'
+group = 'typescript'
+what = '''a run of a step that reads Node's report'''
+platforms = ['linux']
+reading = 'cargo'
+command = [
+    'cargo',
+    'test',
+    '--locked',
+    '-p',
+    'kr-conformance',
+    '--test',
+    'node_steps',
+    '--',
+    '--ignored',
+    '--test-threads=1',
+]
+
+[[step]]
 id = 'typescript-packages-protocol-s-tests'
 group = 'typescript'
 what = '''packages/protocol's tests'''
@@ -2855,6 +2893,20 @@ cases = [
 [ignored_run.runs]
 kind = 'plan'
 line = 'cargo test --locked -p kr-conformance --test map_digest -- --ignored --exact the_key_map_is_written_whole_to_the_file_named_by_the_variable the_command_lines_of_every_selection_are_written_whole_to_the_file_named_by_the_variable --show-output'
+
+[[ignored_run]]
+package = 'kr-conformance'
+target = '--test node_map'
+[ignored_run.runs]
+kind = 'plan'
+line = 'cargo test --locked -p kr-conformance --test node_map -- --ignored --test-threads=2 --show-output'
+
+[[ignored_run]]
+package = 'kr-conformance'
+target = '--test node_steps'
+[ignored_run.runs]
+kind = 'plan'
+line = 'cargo test --locked -p kr-conformance --test node_steps -- --ignored --test-threads=1 --show-output'
 
 [[ignored_run]]
 package = 'kr-conformance'
