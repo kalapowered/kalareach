@@ -8140,6 +8140,50 @@ pub fn a_shell_that_a_key_ends_is_named_as_ended_by_the_serving_check(kind: Shel
     }
 }
 
+/// Dropping a session whose shell runs ends the shell, and does it well inside the window the
+/// clean-up gives it.
+///
+/// The clean-up signals only a shell whose status says that it has not ended. A clean-up that
+/// never signals still leaves the case green when the shell is gone by other means, and costs a
+/// silent wait for each of the two windows it then runs out (the shell and the thread that reads
+/// its terminal). So the case drops a session whose shell runs, times the drop, and asks the
+/// system whether the process is still there: a shell that the clean-up ended is collected, and
+/// its number is gone. The session's own process number is read before the drop, from its own
+/// live child, and only looked up afterwards; nothing is signalled here.
+///
+/// # Panics
+///
+/// Panics when the shell has ended before the drop, when the drop takes longer than three
+/// seconds, and when the shell's process is still there after it.
+#[cfg(target_os = "linux")]
+pub fn dropping_a_session_whose_shell_runs_ends_the_shell_within_the_clean_up_window(
+    kind: ShellKind,
+) {
+    let package = Package::built(kind);
+    let mut session = Session::start(&package);
+    session.first_prompt();
+    let pid = session
+        .child_pid()
+        .expect("the shell's process has an identifier");
+    assert!(
+        session.alive(),
+        "the shell had ended before its session was dropped:\n{}",
+        session.terminal_output()
+    );
+    let started = Instant::now();
+    drop(session);
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(3),
+        "dropping a session whose shell runs took {took:?}: the clean-up ran out its windows and \
+         did not end the shell"
+    );
+    assert!(
+        !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+        "the shell {pid} was still there after its session was dropped"
+    );
+}
+
 #[cfg(test)]
 mod fence_failure_words {
     use super::first_line_of_a_fence_failure;
