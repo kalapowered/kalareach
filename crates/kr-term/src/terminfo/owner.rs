@@ -7,14 +7,14 @@
 //! and an entry is supported only when it equals what its owner produces:
 //!
 //! - an input entry is a key, owned by the client's key encoder. The entry's name says which key
-//!   (the rule is by name, not a list of entries) and the encoder spells it under the keyboard
-//!   protocol and the cursor key mode that the description's own `smkx` selects, read from the
-//!   string by feeding it to a fresh engine: the ordinary encoding when it negotiates no protocol,
-//!   so that a string that changes the `modifyOtherKeys` level or the Kitty flags changes the bytes
-//!   an entry has to equal. The encoder has no application keypad spelling for any
-//!   key, so a keypad entry, the centre key's included, is examined only while that string selects no
-//!   keypad (the centre key follows the cursor key mode: `kr_keys::key` spells it with the
-//!   encoding's `application_cursor_keys`);
+//!   (the rule is by name, not a list of entries) and the encoder spells it under the ordinary
+//!   encoding and the cursor key mode that the description's own `smkx` selects, read from the
+//!   string by feeding it to a fresh engine. Only the ordinary encoding is used: a string that
+//!   negotiates another keyboard protocol is not supported, so the product never sends one and a
+//!   terminal that never gets one stays in the ordinary encoding. The encoder has no application
+//!   keypad spelling for any key, so a keypad entry, the centre key's included, is examined only
+//!   while that string selects no keypad (the centre key follows the cursor key mode:
+//!   `kr_keys::key` spells it with the encoding's `application_cursor_keys`);
 //! - a report entry is a reply, owned by the engine. `u8` is the answer to the query `u9` expands
 //!   to, and `u6` is the answer to the query `u7` expands to, at a cursor position the examination
 //!   sets, beside the entry's own pattern filled in for that position, which is the expansion the
@@ -87,9 +87,9 @@ pub(super) struct SelectedModes {
     pub application_cursor_keys: bool,
     /// DECKPAM or DEC mode 66: the keypad sends its application forms.
     pub application_keypad: bool,
-    /// The keyboard protocol the key encoder is told to speak afterwards: the `modifyOtherKeys`
-    /// level or the Kitty flags that the string negotiates, or the ordinary encoding when it
-    /// negotiates none.
+    /// The keyboard protocol the string ends in: the `modifyOtherKeys` level or the Kitty flags that
+    /// it negotiates, or the ordinary encoding when it negotiates none. A string that negotiates
+    /// one is not supported.
     pub keyboard: Negotiated,
     /// Every other mode the string changes, as the engine tracks it.
     pub others: Vec<(ModeKind, u16)>,
@@ -291,9 +291,13 @@ fn key(description: &[StringCapability], cap: &StringCapability) -> Option<Exami
     })
 }
 
-/// The bytes the encoder sends for the entry `name` stands for, under the modes that `description`'s
-/// own `smkx` selects, or `None` for a name that no rule knows, a description with no `smkx` and a
-/// key that the encoder has no spelling for.
+/// The bytes the encoder sends for the entry `name` stands for, under the cursor key mode and the
+/// keypad that `description`'s own `smkx` selects, or `None` for a name that no rule knows, a
+/// description with no `smkx` and a key that the encoder has no spelling for.
+///
+/// The keys are examined under the ordinary encoding only. A setting string that selects another
+/// keyboard protocol, the `modifyOtherKeys` level or the Kitty flags, is not supported, so the
+/// product never sends one, and a terminal that never gets one stays in the ordinary encoding.
 fn key_bytes(description: &[StringCapability], name: &str) -> Option<Vec<u8>> {
     match name {
         "kmous" => mouse_prefix(),
@@ -307,15 +311,8 @@ fn key_bytes(description: &[StringCapability], name: &str) -> Option<Vec<u8>> {
                 return None;
             }
             let application_cursor_keys = modes.application_cursor_keys;
-            let encoding = match modes.keyboard {
-                Negotiated::Legacy => KeyboardEncoding::Legacy {
-                    application_cursor_keys,
-                },
-                Negotiated::ModifyOtherKeys(level) => KeyboardEncoding::ModifyOtherKeys {
-                    level,
-                    application_cursor_keys,
-                },
-                Negotiated::Kitty(flags) => KeyboardEncoding::Kitty { flags },
+            let encoding = KeyboardEncoding::Legacy {
+                application_cursor_keys,
             };
             kr_keys::key(event, encoding).ok()
         }
