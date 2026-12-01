@@ -8045,9 +8045,13 @@ pub fn a_shell_that_ends_on_the_line_for_a_kept_interrupt_is_named_as_ended(kind
         "the shell did not take the line that sets the hook that ends it:\n{}",
         session.terminal_output()
     );
+    // The recovery writes to the bridge, which goes with the shell that this case ends, and a
+    // refusal of a write after that is a result here and not a fault.
     let budget = Deadline::after(Duration::from_secs(20));
-    let outcome = session.within_budget(budget, |session| {
-        session.fenced_after_a_command_or_the_screen(40)
+    let outcome = session.expecting_the_bridge_to_go(|session| {
+        session.within_budget(budget, |session| {
+            session.fenced_after_a_command_or_the_screen(40)
+        })
     });
     // The failure's words come out the same whether the wait for the reader's return named the
     // ended shell as soon as it looked or ran its window out and had them supplied afterwards, so
