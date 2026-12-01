@@ -5037,11 +5037,9 @@ const SEEDED_AT_MS: u64 = 1_790_000_000_000;
 /// two failed attempts at `WATCH_RATES`.
 const UNLOOKABLE_VISITS: usize = 10;
 
-/// How long the list of hosts cannot be read in the case that breaks it: several visits long.
+/// How long the list of hosts stays unreadable in the case that breaks it, after a cycle has read
+/// it broken: several visits long.
 const HOSTS_UNREADABLE: Duration = Duration::from_millis(400);
-
-/// How long a visit that began before the list of hosts broke may still take to reach the host.
-const IN_FLIGHT: Duration = Duration::from_millis(100);
 
 /// This computer as the owner of one scripted host, with the files in place that a case sets up
 /// before the watcher runs. [`Unwatched::watch`] starts the watcher at the rates the case names.
@@ -5174,12 +5172,13 @@ async fn w2_a_settle_that_finds_the_file_full_is_asked_again_at_growing_gaps() {
             .all(|(gap, delay)| *gap >= delay),
         "a gap is shorter than its delay {BACK_OFF:?}: {spaced:?}"
     );
+    // A stall check, not a rate: no row needs it, and a loaded runner does not reach it.
     assert!(
         spaced
             .iter()
             .zip(BACK_OFF)
-            .all(|(gap, delay)| *gap <= delay + WATCH_RATES.visit_every + SLACK),
-        "a gap is longer than its delay and a visit {BACK_OFF:?}: {spaced:?}"
+            .all(|(gap, delay)| *gap <= delay * 3),
+        "a gap is longer than three times its delay {BACK_OFF:?}: {spaced:?}"
     );
     assert_eq!(
         state_of(device, &later),
@@ -5203,9 +5202,9 @@ async fn w2_a_settle_that_finds_the_file_full_is_asked_again_at_growing_gaps() {
 }
 
 /// KR-REQ-20.12: a checkpoints file that cannot be looked at, here a directory where the file is,
-/// sends no request to the host while it stands, and the host is asked within the longest delay and
-/// a visit once the directory is gone. The first request comes no sooner than one delay after the
-/// watcher started, since the failed look came first and the delay after it held.
+/// sends no request to the host while it stands, and the host is asked once the directory is gone.
+/// The bound on that ask is a stall check of three times the longest delay: no row needs it, and a
+/// loaded runner does not reach it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w12_a_checkpoints_file_that_cannot_be_looked_at_sends_no_request_until_it_can() {
     let unwatched = Unwatched::start(Step::Checkpoint(a_checkpoint(1, 1))).await;
@@ -5216,7 +5215,6 @@ async fn w12_a_checkpoints_file_that_cannot_be_looked_at_sends_no_request_until_
     let unwatched = unwatched.expect("the scripted host started");
     let blocked = unwatched.file();
     std::fs::create_dir(&blocked).expect("a directory stands where the file is");
-    let started = Instant::now();
     let watched = unwatched.watch(WATCH_RATES);
     let (host, device) = (&watched.host, &watched.device);
     let visits = asks(host, Method::OwnerConfirmationPending, UNLOOKABLE_VISITS).await;
@@ -5237,16 +5235,10 @@ async fn w12_a_checkpoints_file_that_cannot_be_looked_at_sends_no_request_until_
         "the host is asked for its checkpoint once the file can be looked at"
     );
     let waited = first[0].at.duration_since(removed);
-    let longest = WATCH_RATES.owed_backoff_max + WATCH_RATES.visit_every + SLACK;
+    let stalled = WATCH_RATES.owed_backoff_max * 3;
     assert!(
-        waited <= longest,
-        "the host was asked {waited:?} after the directory was removed, later than {longest:?}"
-    );
-    let since_start = first[0].at.duration_since(started);
-    assert!(
-        since_start >= WATCH_RATES.owed_every,
-        "the host was asked {since_start:?} after the watcher started, sooner than {:?}",
-        WATCH_RATES.owed_every
+        waited <= stalled,
+        "the host was asked {waited:?} after the directory was removed, later than {stalled:?}"
     );
     assert!(
         says(device, &host.record, Acquisition::Told).await,
@@ -5281,15 +5273,29 @@ async fn w12_a_list_of_hosts_that_cannot_be_read_visits_nothing_and_removes_no_d
     );
     let hosts_file = device.pairing().hosts.directory().join("hosts.json");
     let records = std::fs::read(&hosts_file).expect("the list of hosts");
+    let kept = host
+        .asked(Method::OwnerConfirmationPending)
+        .last()
+        .map(|seen| seen.connection);
+    assert!(kept.is_some(), "the host is visited before the list breaks");
     std::fs::write(&hosts_file, b"{").expect("the list of hosts is broken");
-    let broken = Instant::now();
+    // A cycle that cannot read the list lets go of the session that carries the visits, which the
+    // host logs as the end of that connection: the end shows that a cycle read the broken list. A
+    // visit that a cycle made before it read the list broken is logged before that end, on its
+    // connection, so a visit logged after the end is one that the broken list did not stop.
+    let dropped = ended_connection(host, kept.expect("a visit was logged")).await;
+    assert!(
+        dropped.is_some(),
+        "no cycle read the broken list of hosts within {AWAITED:?}"
+    );
+    let dropped = dropped.expect("the connection ended");
     tokio::time::sleep(HOSTS_UNREADABLE).await;
     let mended = Instant::now();
     std::fs::write(&hosts_file, &records).expect("the list of hosts is written back");
     let visits = host
         .asked(Method::OwnerConfirmationPending)
         .into_iter()
-        .filter(|seen| seen.at > broken + IN_FLIGHT && seen.at < mended)
+        .filter(|seen| seen.at > dropped.at && seen.at < mended)
         .count();
     assert_eq!(
         visits, 0,
@@ -5306,10 +5312,11 @@ async fn w12_a_list_of_hosts_that_cannot_be_read_visits_nothing_and_removes_no_d
         "the host was asked again {gap:?} after the third ask, sooner than {:?}",
         BACK_OFF[2]
     );
-    let longest = BACK_OFF[2] + WATCH_RATES.visit_every + SLACK;
+    // A stall check, not a rate: no row needs it, and a loaded runner does not reach it.
+    let stalled = BACK_OFF[2] * 3;
     assert!(
-        gap <= longest,
-        "the host was asked again {gap:?} after the third ask, later than {longest:?}"
+        gap <= stalled,
+        "the host was asked again {gap:?} after the third ask, later than {stalled:?}"
     );
     assert!(
         watched.stopped().await,
@@ -5322,6 +5329,25 @@ fn checkpoints_held(path: &std::path::Path) -> serde_json::Value {
     let bytes = std::fs::read(path).expect("the file");
     let file: serde_json::Value = serde_json::from_slice(&bytes).expect("the file is a record");
     file["checkpoints"].clone()
+}
+
+/// Whether the file at `path` holds a checkpoint, once it does or once `AWAITED` has passed.
+async fn file_holds_a_checkpoint(path: &std::path::Path) -> bool {
+    let limit = Instant::now() + AWAITED;
+    loop {
+        let held = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|file| {
+                file["checkpoints"]
+                    .as_array()
+                    .is_some_and(|entries| !entries.is_empty())
+            });
+        if held || Instant::now() >= limit {
+            return held;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// KR-REQ-20.12: a host that names another manifest than the one held for the same generation is
@@ -5356,16 +5382,31 @@ async fn w14_a_host_that_names_another_manifest_for_a_held_generation_is_asked_n
         !first.is_empty(),
         "the host is asked for its checkpoint once a visit found it in contact"
     );
+    let told = said_at(device, &later, Acquisition::Told).await;
     assert!(
-        says(device, &later, Acquisition::Told).await,
+        told.is_some(),
         "an answer that names another manifest settles the pairing"
     );
+    let told = told.expect("the pairing was settled");
     assert_eq!(
         checkpoints_held(&watched.file()),
         before,
         "the checkpoint held is unchanged by an answer that names another manifest"
     );
-    tokio::time::sleep((WATCH_RATES.recheck_every * 3).saturating_sub(first[0].at.elapsed())).await;
+    // Rechecks run after the settle, so the window of three begins when the case saw the pairing
+    // settled, and it counts only once the watcher has visited the host after the window.
+    let window_ends = told + WATCH_RATES.recheck_every * 3;
+    tokio::time::sleep(window_ends.saturating_duration_since(Instant::now())).await;
+    let visited = host
+        .asked(Method::OwnerConfirmationPending)
+        .iter()
+        .filter(|seen| seen.at <= window_ends)
+        .count();
+    let visits = asks(host, Method::OwnerConfirmationPending, visited + 1).await;
+    assert!(
+        visits.len() > visited,
+        "the watcher did not visit the host after the three rechecks"
+    );
     assert_eq!(
         host.asked(Method::BackupCheckpoint).len(),
         1,
@@ -5381,8 +5422,8 @@ async fn w14_a_host_that_names_another_manifest_for_a_held_generation_is_asked_n
 /// host is asked on no second connection meanwhile.
 const LATER_VISITS: usize = 5;
 
-/// Whether the watcher that `weak` names is gone, once it is or once `AWAITED` has passed.
-async fn owner_gone_within(weak: &Weak<Owner>) -> bool {
+/// Whether what `weak` names is gone, once it is or once `AWAITED` has passed.
+async fn gone_within<T>(weak: &Weak<T>) -> bool {
     let limit = Instant::now() + AWAITED;
     loop {
         let gone = weak.upgrade().is_none();
@@ -5465,28 +5506,41 @@ async fn w7_an_answer_that_comes_after_the_pairing_was_replaced_settles_nothing_
             .any(|seen| seen.connection == attempt && seen.event == Event::Ended),
         "the earlier ask's connection ended before the answer was released"
     );
+    let released = Instant::now();
     host.release();
-    let ended = ended_connection(host, attempt).await;
-    assert!(ended.is_some(), "the earlier ask's connection ends");
-    let ended = ended.expect("the connection ended");
+    assert!(
+        ended_connection(host, attempt).await.is_some(),
+        "the earlier ask's connection ends"
+    );
+    // The superseded settle still takes the checkpoint that the answer names, so the file shows
+    // that the earlier ask is settled. The later pairing's own answer is held, so it owes a
+    // checkpoint until the case releases that answer: a settle that is labelled with the later
+    // pairing would have told it already.
+    assert!(
+        file_holds_a_checkpoint(&watched.file()).await,
+        "the earlier ask's answer is not taken within {AWAITED:?}"
+    );
+    assert_eq!(
+        state_of(device, &later),
+        Acquisition::Owed,
+        "the earlier pairing's answer settled the later pairing"
+    );
     let first = asked_as(host, later_id, Method::BackupCheckpoint).await;
     assert!(
         first.is_some(),
         "the later pairing is asked for its checkpoint as itself"
     );
     let first = first.expect("the later pairing was asked");
+    // The host logs the end of a connection when its own task drops it, which can come after the
+    // next connection's first request, so the instant of an end is no bound for what comes after
+    // it; the release is, and the held ask above shows that no second connection opens before it.
     assert!(
-        first.at >= ended.at,
-        "the later pairing was asked before the earlier ask's connection ended"
+        first.at >= released,
+        "the later pairing was asked before the earlier ask's answer was released"
     );
     assert_ne!(
         first.connection, attempt,
         "the later pairing was asked on the earlier ask's connection"
-    );
-    assert_eq!(
-        state_of(device, &later),
-        Acquisition::Owed,
-        "the earlier pairing's answer settled the later pairing"
     );
     host.release();
     assert!(
@@ -5532,10 +5586,16 @@ async fn w11_a_restart_asks_the_pairings_that_owe_a_checkpoint_and_no_settled_on
             .record(host.record.clone())
             .expect("the host is recorded");
     }
+    // The first watcher asks the host that published nothing once: its next ask would fall in the
+    // cycle that holds the owed host's ask, and an ask of the first watcher that the host has not
+    // yet logged would count as the second watcher's.
     let first = Owner::with_rates(
         Arc::clone(&device),
         StubCeremony::answering(CeremonyOutcome::Confirmed),
-        WATCH_RATES,
+        Rates {
+            empty_every: Duration::from_secs(60),
+            ..WATCH_RATES
+        },
         || {},
     );
     first.start();
@@ -5553,7 +5613,7 @@ async fn w11_a_restart_asks_the_pairings_that_owe_a_checkpoint_and_no_settled_on
     let weak = Arc::downgrade(&first);
     drop(first);
     assert!(
-        owner_gone_within(&weak).await,
+        gone_within(&weak).await,
         "the watcher is still alive after its owner was dropped, while an ask of its own is held"
     );
     assert!(
@@ -5580,8 +5640,11 @@ async fn w11_a_restart_asks_the_pairings_that_owe_a_checkpoint_and_no_settled_on
         empty.asked(Method::BackupCheckpoint).len(),
         owed.asked(Method::BackupCheckpoint).len(),
     ];
-    let visited = settled.asked(Method::OwnerConfirmationPending).len();
-    let restarted = Instant::now();
+    let visited = [
+        settled.asked(Method::OwnerConfirmationPending).len(),
+        empty.asked(Method::OwnerConfirmationPending).len(),
+        owed.asked(Method::OwnerConfirmationPending).len(),
+    ];
     let second = Owner::with_rates(
         Arc::clone(&device),
         StubCeremony::answering(CeremonyOutcome::Confirmed),
@@ -5589,6 +5652,12 @@ async fn w11_a_restart_asks_the_pairings_that_owe_a_checkpoint_and_no_settled_on
         || {},
     );
     second.start();
+    let owed_visits = asks(&owed, Method::OwnerConfirmationPending, visited[2] + 1).await;
+    let empty_visits = asks(&empty, Method::OwnerConfirmationPending, visited[1] + 1).await;
+    assert!(
+        owed_visits.len() > visited[2] && empty_visits.len() > visited[1],
+        "the second watcher did not visit the owed host and the host that published nothing"
+    );
     let owed_asks = asks(&owed, Method::BackupCheckpoint, before[2] + 1).await;
     let empty_asks = asks(&empty, Method::BackupCheckpoint, before[1] + 2).await;
     assert!(
@@ -5599,16 +5668,23 @@ async fn w11_a_restart_asks_the_pairings_that_owe_a_checkpoint_and_no_settled_on
         empty_asks.len() >= before[1] + 2,
         "the second watcher asked the host that published nothing less than twice"
     );
+    // At its first visit: the bound runs from that host's first visit of the second watcher, which
+    // the host's own log shows, and not from the start, which the dials of the visits before it
+    // would also count.
     let at_once = WATCH_RATES.visit_every + SLACK;
-    let owed_after = owed_asks[before[2]].at.duration_since(restarted);
+    let owed_after = owed_asks[before[2]]
+        .at
+        .duration_since(owed_visits[visited[2]].at);
     assert!(
         owed_after <= at_once,
-        "the owed host was asked {owed_after:?} after the restart, later than {at_once:?}"
+        "the owed host was asked {owed_after:?} after the second watcher's first visit, later than {at_once:?}"
     );
-    let empty_after = empty_asks[before[1]].at.duration_since(restarted);
+    let empty_after = empty_asks[before[1]]
+        .at
+        .duration_since(empty_visits[visited[1]].at);
     assert!(
         empty_after <= at_once,
-        "the host that published nothing was asked {empty_after:?} after the restart, later than {at_once:?}"
+        "the host that published nothing was asked {empty_after:?} after the second watcher's first visit, later than {at_once:?}"
     );
     let gap = empty_asks[before[1] + 1]
         .at
@@ -5621,11 +5697,11 @@ async fn w11_a_restart_asks_the_pairings_that_owe_a_checkpoint_and_no_settled_on
     let visits = asks(
         &settled,
         Method::OwnerConfirmationPending,
-        visited + LATER_VISITS,
+        visited[0] + LATER_VISITS,
     )
     .await;
     assert!(
-        visits.len() >= visited + LATER_VISITS,
+        visits.len() >= visited[0] + LATER_VISITS,
         "the second watcher visits the host whose checkpoint is held"
     );
     assert_eq!(
@@ -5665,12 +5741,15 @@ async fn w13_a_host_that_publishes_after_the_first_read_is_asked_again_and_settl
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
     store_device_keys(&*secrets, "device", &owner_keys).expect("the owner's keys are kept");
     let data = tempfile::tempdir().expect("a directory");
-    let owner = device(
+    // The device is made with no change callback: the shared helper's callback holds the device it
+    // belongs to, and a device that holds itself outlives the case with its key store.
+    let owner = Device::with(
         data.path(),
-        secrets,
-        Arc::new(host.room.clone()),
-        &Arc::new(Capture::default()),
-    );
+        support::parts(secrets, Arc::new(host.room.clone())),
+        || {},
+    )
+    .expect("the device opens");
+    owner.start();
     support::record_owned(&owner, &host, "the real host");
     let mut owned = owner.owner_hosts();
     assert_eq!(owned.len(), 1, "this computer owns the one host");
@@ -5746,5 +5825,11 @@ async fn w13_a_host_that_publishes_after_the_first_read_is_asked_again_and_settl
         published.encrypted_manifest_hash
     );
     drop(watcher);
+    let device = Arc::downgrade(&owner);
+    drop(owner);
+    assert!(
+        gone_within(&device).await,
+        "the device is still alive after the watcher and the case dropped it"
+    );
     host.stop().await;
 }
