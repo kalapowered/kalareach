@@ -442,3 +442,11 @@ fn a_line_after_the_recovery_keys_keeps_its_first_byte_when_the_shell_is_slow_to
         ZSH,
     );
 }
+
+/// A shell that ends on the line typed for a kept interrupt is named as ended, with how it ended.
+#[cfg(unix)]
+#[test]
+#[ignore = "drives this tree's built Zsh package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]
+fn a_shell_that_ends_on_the_line_for_a_kept_interrupt_is_named_as_ended() {
+    shellpkg::a_shell_that_ends_on_the_line_for_a_kept_interrupt_is_named_as_ended(ZSH);
+}

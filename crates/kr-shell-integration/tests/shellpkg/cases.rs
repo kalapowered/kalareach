@@ -7994,6 +7994,86 @@ pub fn a_line_after_the_recovery_keys_keeps_its_first_byte_when_the_shell_is_slo
     );
 }
 
+/// A shell that ends on the line typed for a kept interrupt is named as ended, with how it ended,
+/// and not as a shell that kept an interrupt and never gave the reader back.
+///
+/// A shell that ends while the reader is being put back gives the harness nothing to wait for:
+/// the line for a kept interrupt is typed at a terminal nobody reads any more, and no reader
+/// event follows. Waiting out the window and then saying that the reader did not come back from
+/// that line describes a live shell that is slow, which is the cause the line exists for. The
+/// harness asks the process how it ended each time a wait for the reader comes back empty, and
+/// the failure says so.
+///
+/// The shell ends itself: a hook of the editor that runs when a line is accepted kills the shell
+/// by its own process number. Nothing here signals a number from outside. The hook is set by a
+/// line of this case's own, accepted before the hook exists, so the first line it ends the shell
+/// on is the one the recovery types last, when the keys before it have only cancelled the line.
+///
+/// # Panics
+///
+/// Panics when the shell does not take the line that sets the hook, when the recovery comes back
+/// with a fence from a shell that was to end, and when the failure does not begin with the shell
+/// having ended and name the signal that ended it.
+#[cfg(unix)]
+pub fn a_shell_that_ends_on_the_line_for_a_kept_interrupt_is_named_as_ended(kind: ShellKind) {
+    assert!(
+        dialect(kind).kept_interrupt_line.is_some(),
+        "this shell is given no line for a kept interrupt, so no line ends it there"
+    );
+    let package = Package::built(kind);
+    let mut session = Session::start(&package);
+    session.first_prompt();
+    session.forget_events();
+    let arming = format!(
+        "kr-end-the-shell() {{ kill -KILL $$; }}; zle -N zle-line-finish kr-end-the-shell; {}",
+        print_assembled(kind, "kr-hook-armed")
+    );
+    assert!(
+        session.run(&arming, "kr-hook-armed"),
+        "the shell did not take the line that sets the hook that ends it:\n{}",
+        session.terminal_output()
+    );
+    let outcome = session.within_budget(Deadline::after(Duration::from_secs(20)), |session| {
+        session.fenced_after_a_command_or_the_screen(40)
+    });
+    let failure = match outcome {
+        Ok(_) => panic!("the recovery came back with a fence from a shell that was to end"),
+        Err(failure) => failure,
+    };
+    assert!(
+        failure.starts_with("the shell ended"),
+        "a shell that ended on the line for a kept interrupt was not named as ended:\n{failure}"
+    );
+    assert!(
+        failure
+            .lines()
+            .next()
+            .is_some_and(|first| first.contains("Killed")),
+        "the failure does not name the signal that ended the shell:\n{failure}"
+    );
+}
+
+#[cfg(test)]
+mod fence_failure_words {
+    use super::first_line_of_a_fence_failure;
+
+    /// A fence that cannot be asked for of a shell that has ended says so.
+    #[test]
+    fn a_fence_failure_of_a_shell_that_ended_says_it_ended() {
+        let first = first_line_of_a_fence_failure(true);
+        assert!(first.starts_with("the shell ended"), "{first}");
+        assert!(!first.contains("did not answer"), "{first}");
+    }
+
+    /// A fence that cannot be asked for of a shell that is running says it did not answer.
+    #[test]
+    fn a_fence_failure_of_a_shell_that_is_running_says_it_did_not_answer() {
+        let first = first_line_of_a_fence_failure(false);
+        assert!(first.starts_with("the shell did not answer"), "{first}");
+        assert!(!first.contains("ended"), "{first}");
+    }
+}
+
 #[cfg(test)]
 mod premise_guards {
     use super::{

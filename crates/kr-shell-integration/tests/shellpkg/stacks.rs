@@ -2217,7 +2217,8 @@ impl Session {
         match self.fenced_after_a_command_or_the_screen(index) {
             Ok(fenced) => fenced,
             Err(screen) => {
-                panic!("the shell did not answer before a fence was asked for:\n{screen}")
+                let first = first_line_of_a_fence_failure(self.exit_status().is_some());
+                panic!("{first}:\n{screen}")
             }
         }
     }
@@ -2862,6 +2863,13 @@ pub fn record_outcomes(name: &str, outcomes: &[CaseOutcome]) {
     }
     record(name, &report);
     print!("{report}");
+}
+
+/// The first line of the failure of a fence that could not be asked for, given whether the shell
+/// had ended by then.
+#[must_use]
+pub fn first_line_of_a_fence_failure(_ended: bool) -> &'static str {
+    "the shell did not answer before a fence was asked for"
 }
 
 /// Waits until the terminal has been quiet for `quiet`, or `within` has passed.
