@@ -2518,8 +2518,8 @@ jobs:
       # mirror, the repositories as a bundle of the locked revision from their forge, the crates
       # from static.crates.io. The build script checks every placed file against its pin and fails
       # the job there on any other bytes. The cache is restored by every run and saved by a green
-      # run on the default branch only, as the last step: a cache saved from another branch is used
-      # by that branch alone and takes the room of one every branch uses.
+      # run on the default branch only, after the steps that fill it: a cache saved from another
+      # branch is used by that branch alone and takes the room of one every branch uses.
       - name: Name the pinned upstream sources
         id: shell-sources
         run: |
@@ -2649,8 +2649,8 @@ jobs:
       # and install steps below read the same corpus; a case that finds no index fails rather than
       # returns. The fetch checks what it fetched against its pin and what the cache holds against
       # the digest recorded beside it, so the cache is named by the lock that pins them and costs a
-      # fetch at worst. It is saved by a green run on the default branch only, as the last step does
-      # for the sources.
+      # fetch at worst. It is saved by a green run on the default branch only, like the cache of
+      # the sources.
       - name: Restore the startup customisations
         id: shell-stacks
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
