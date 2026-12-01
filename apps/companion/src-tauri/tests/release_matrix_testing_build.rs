@@ -38,10 +38,9 @@ fn a_testing_build_reads_no_production_matrix() {
         pins_for(true).is_none(),
         "a build with the testing seams holds the production keys"
     );
-    let shipped = pins_for(false).expect("a build without the testing seams names its keys");
     assert_eq!(
-        shipped.first_revision(),
-        PRODUCTION_FIRST_REVISION,
+        pins_for(false).map(|pins| pins.first_revision()),
+        Some(PRODUCTION_FIRST_REVISION),
         "a build without the testing seams does not name the production keys"
     );
 }
