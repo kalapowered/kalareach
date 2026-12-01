@@ -8,7 +8,9 @@
  * that answers late. No case counts readings against time, so a runner that is slow cannot fail one
  * where the helper is right: a case that does not need the end of the time given to a stop gives it
  * none (`NEVER`), and a case that does lets the page's own function hold its thread past `BOUND`, as
- * a stalled runner does, and asks only what is true at any frame rate. The control stands at 2000 px
+ * a stalled runner does, and asks only what is true at any frame rate. A case of a lost answer gives
+ * the one call it hangs on purpose the short bound (`LOST_WITHIN`) and every call that the page
+ * answers the helper's own, which the page keeps waiting past (`SLOW_ANSWER`). The control stands at 2000 px
  * from the top of a tall page, 40 px high, between a bar that covers the top 100 px and a window that
  * ends at 700 px: a scroll of 1700 puts it at 300 px, in its room, and a scroll of 1000 puts it far
  * below the window's foot.
@@ -26,6 +28,12 @@ const BOUND = 1_000
 
 /** The time a case that must not meet the bound gives a stop: it never ends. */
 const NEVER = Number.POSITIVE_INFINITY
+
+/** The short bound that a case of a lost answer gives the one call that it hangs on purpose. */
+const LOST_WITHIN = 300
+
+/** How long the page holds a call that it does answer, in a case of a lost answer: more than `LOST_WITHIN`. */
+const SLOW_ANSWER = 2 * LOST_WITHIN
 
 /**
  * How long the page's own function holds its thread at the reading that settles a late stop: the
@@ -72,6 +80,8 @@ const PAGE = `<!doctype html>
     movedInTheRoom: (n) => ({ scroll: n <= 2 ? 1700 : 1650, ring: 2 }),
     // In its room and still.
     still: () => ({ scroll: 1700, ring: 2 }),
+    // In its room and still, with the thread held at every reading for longer than the short bound.
+    slow: () => ({ scroll: 1700, ring: 2, hold: ${String(SLOW_ANSWER)} }),
     // In its room and still, and the control of the first two readings is another than the one after.
     relabelled: (n) => ({ scroll: 1700, ring: 2, label: n <= 2 ? 'the first control' : 'the second control' }),
     // Cut, and a little further on at every reading, and back at the start after twenty: it stays cut however long it is read.
@@ -151,7 +161,7 @@ const SITE = 'the case'
 /** Settles the stop that the key reached, with the bounds the case gives (the helper's own where it gives none). */
 async function settled(
   page: Page,
-  bounds: { answerWithin?: number; pageWithin?: number } = {},
+  bounds: { answerWithin?: number; readWithin?: number; frameWithin?: number } = {},
   read: () => Promise<Reading | null> = () => measure(page)
 ): Promise<Settled<Reading>> {
   const answered = await settle(page, { site: SITE, read, figures, findingsOf, ...bounds })
@@ -287,12 +297,13 @@ test.describe('settling a stop', () => {
 
   test('says that no frame came where the page draws none, within the time it is given', async ({ page }) => {
     test.setTimeout(10_000)
-    await pressedOn(page, 'still')
+    // Every read is held past the short bound, which only the frame is given: the helper waits for the read.
+    await pressedOn(page, 'slow')
     await page.evaluate(() => {
       window.requestAnimationFrame = () => 0
     })
-    await expect(settled(page, { answerWithin: NEVER, pageWithin: 300 })).rejects.toThrow(
-      /^the case: the page drew no frame in 300 ms after its reading 1, the control, while its focus was being read/
+    await expect(settled(page, { answerWithin: NEVER, frameWithin: LOST_WITHIN })).rejects.toThrow(
+      new RegExp(`^the case: the page drew no frame in ${String(LOST_WITHIN)} ms after its reading 1, the control, while its focus was being read`)
     )
   })
 
@@ -300,24 +311,33 @@ test.describe('settling a stop', () => {
     test.setTimeout(10_000)
     await pressedOn(page, 'still')
     await expect(
-      settled(page, { pageWithin: 300 }, () => new Promise<Reading | null>(() => undefined))
-    ).rejects.toThrow(/^the case: the page gave no answer to a read in 300 ms, before its first reading, while its focus was being read/)
+      settled(page, { readWithin: LOST_WITHIN }, () => new Promise<Reading | null>(() => undefined))
+    ).rejects.toThrow(
+      new RegExp(`^the case: the page gave no answer to a read in ${String(LOST_WITHIN)} ms, before its first reading, while its focus was being read`)
+    )
   })
 
   test('says which stop and which control it was reading where the page gives no answer to a later read', async ({ page }) => {
     test.setTimeout(10_000)
     await pressedOn(page, 'still')
-    // The frames come at once, so that what the case waits for is the read and not a frame.
-    await page.evaluate(() => {
-      window.requestAnimationFrame = (call) => window.setTimeout(() => { call(0) }, 0)
-    })
+    // The first reading is taken before the helper starts, so that no call that the page answers has the short bound.
+    const first = await measure(page)
+    // The frame comes later than the short bound, which only the read is given: the helper waits for the frame.
+    await page.evaluate((late) => {
+      window.requestAnimationFrame = (call) =>
+        window.setTimeout(() => {
+          call(0)
+        }, late)
+    }, SLOW_ANSWER)
     let taken = 0
     await expect(
-      settled(page, { answerWithin: NEVER, pageWithin: 300 }, () => {
+      settled(page, { answerWithin: NEVER, readWithin: LOST_WITHIN }, () => {
         taken += 1
-        return taken === 1 ? measure(page) : new Promise<Reading | null>(() => undefined)
+        return taken === 1 ? Promise.resolve(first) : new Promise<Reading | null>(() => undefined)
       })
-    ).rejects.toThrow(/^the case: the page gave no answer to a read in 300 ms, after its reading 1, the control, while its focus was being read/)
+    ).rejects.toThrow(
+      new RegExp(`^the case: the page gave no answer to a read in ${String(LOST_WITHIN)} ms, after its reading 1, the control, while its focus was being read`)
+    )
   })
 
   test('reads a stop that the case does not check once, and gives null where nothing holds focus', async ({ page }) => {
