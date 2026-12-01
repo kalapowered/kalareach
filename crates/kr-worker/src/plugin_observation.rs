@@ -302,6 +302,8 @@ async fn snapshots(broker: &Broker, lane: &ObservationLane) {
             Err(ServiceError::Disabled { .. }) => lane.forget(binding),
             Err(_) => lane.snapshot_failed(binding, Instant::now()),
         }
+        #[cfg(feature = "testing")]
+        lane.paused_at(Pause::SnapshotGiven(binding)).await;
     }
 }
 

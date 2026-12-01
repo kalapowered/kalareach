@@ -638,6 +638,8 @@ pub enum Pause {
     OfferedTo(BrokerBindingId),
     /// A replay that has given this many pieces, before it hands over the next or ends its step.
     ReplayGiven(u64),
+    /// A snapshot that was asked of this binding and handled, before the next binding's is asked.
+    SnapshotGiven(BrokerBindingId),
 }
 
 /// A pause a test set and the two halves of its hold: a signal that the pump has stopped there, and
