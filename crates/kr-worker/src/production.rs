@@ -54,3 +54,91 @@ impl OrderStamp {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A clock whose two counters read different values, and which says which of them was read.
+    #[derive(Debug)]
+    struct Apart {
+        order: u64,
+        boot: u64,
+        reads: std::sync::Mutex<Vec<&'static str>>,
+    }
+
+    impl Apart {
+        fn new(order: u64, boot: u64) -> Arc<Self> {
+            Arc::new(Self {
+                order,
+                boot,
+                reads: std::sync::Mutex::default(),
+            })
+        }
+
+        fn reads(&self) -> Vec<&'static str> {
+            self.reads.lock().expect("the log is not poisoned").clone()
+        }
+    }
+
+    impl SharedClock for Apart {
+        fn boot_elapsed_ms(&self) -> u64 {
+            self.reads
+                .lock()
+                .expect("the log is not poisoned")
+                .push("boot");
+            self.boot
+        }
+
+        fn order_elapsed_ms(&self) -> u64 {
+            self.reads
+                .lock()
+                .expect("the log is not poisoned")
+                .push("order");
+            self.order
+        }
+    }
+
+    #[test]
+    fn a_stamp_holds_one_reading_of_the_order_counter_and_the_boot_it_was_made_for() {
+        let clock = Apart::new(1_234, 99_999);
+        let stamp = OrderClock::new(
+            Arc::clone(&clock) as Arc<dyn SharedClock>,
+            BootEpoch::new(7),
+        )
+        .stamp();
+        assert_eq!(stamp.boot_ms, 1_234, "the reading is the order counter's");
+        assert_eq!(
+            stamp.boot_epoch,
+            BootEpoch::new(7),
+            "in the boot the clock was made for"
+        );
+        assert_eq!(clock.reads(), ["order"], "and nothing else was read");
+    }
+
+    #[test]
+    fn a_stamp_is_stored_as_its_epoch_in_eight_big_endian_bytes_and_its_reading_as_an_integer() {
+        let clock = Apart::new(5_000, 0);
+        let stamp = OrderClock::new(
+            clock as Arc<dyn SharedClock>,
+            BootEpoch::new(0x0102_0304_0506_0708),
+        )
+        .stamp();
+        assert_eq!(
+            stamp.columns(),
+            (vec![1, 2, 3, 4, 5, 6, 7, 8], 5_000),
+            "the epoch's first byte is its most significant"
+        );
+    }
+
+    #[test]
+    fn a_reading_that_no_integer_column_holds_is_stored_as_no_evidence() {
+        let clock = Apart::new(u64::MAX, 0);
+        let stamp = OrderClock::new(clock as Arc<dyn SharedClock>, BootEpoch::new(7)).stamp();
+        assert!(
+            stamp.columns().1 < 0,
+            "a reading above the signed range is stored where a reader refuses it, and never as a \
+             later reading than the one taken"
+        );
+    }
+}

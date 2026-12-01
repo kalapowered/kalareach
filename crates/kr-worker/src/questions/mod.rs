@@ -114,6 +114,29 @@ impl Questions {
             .stall_next_commit()
     }
 
+    /// Stops the writer of the next question once its commit has returned, for this host's own
+    /// tests.
+    ///
+    /// Returns the end that says the writer has arrived, and the end that lets it go. The stop
+    /// fires once.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the ledger's lock is poisoned.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn stall_after_commit(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.store
+            .lock()
+            .expect("the ledger is not poisoned")
+            .stall_after_commit()
+    }
+
     /// Takes what a qualified bridge says about the agents in this session.
     ///
     /// From then on a question from a source the bridge describes records the binding revision it

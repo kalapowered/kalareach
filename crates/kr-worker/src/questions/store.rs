@@ -94,6 +94,10 @@ pub struct Store {
     /// build.
     #[cfg(feature = "testing")]
     commit_stall: crate::testing::Stall,
+    /// Where this host's own tests stop a question's writer once its commit has returned.
+    /// Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    after_commit_stall: crate::testing::Stall,
 }
 
 impl Store {
@@ -122,6 +126,8 @@ impl Store {
             session_epoch,
             #[cfg(feature = "testing")]
             commit_stall: crate::testing::Stall::default(),
+            #[cfg(feature = "testing")]
+            after_commit_stall: crate::testing::Stall::default(),
         };
         store.prepare()?;
         Ok(store)
@@ -496,6 +502,8 @@ impl Store {
         )?;
         #[cfg(feature = "testing")]
         self.commit_stall.stand();
+        #[cfg(feature = "testing")]
+        self.after_commit_stall.stand();
         crate::input_domain::assert_not_held("a question ledger commit");
         transaction.commit().map_err(QuestionError::unavailable)?;
         Ok(Created {
@@ -518,6 +526,22 @@ impl Store {
         std::sync::mpsc::Sender<()>,
     ) {
         self.commit_stall.arm()
+    }
+
+    /// Stops the writer of the next question once its commit has returned, for this host's own
+    /// tests.
+    ///
+    /// Returns the end that says the writer has arrived, and the end that lets it go. The stop
+    /// fires once.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn stall_after_commit(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.after_commit_stall.arm()
     }
 
     /// Refuses a creation whose request identifier already carries a different payload.
