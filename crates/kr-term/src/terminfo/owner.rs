@@ -107,7 +107,8 @@ pub(super) struct SelectedModes {
 
 /// The modes that `smkx` selects in `description`, read by feeding the string to a fresh engine and
 /// comparing the modes it tracks with a fresh engine's, beside the keypad and the keyboard protocol
-/// the engine ends in, or `None` when it holds no `smkx`.
+/// the engine ends in, or `None` when it holds no `smkx`. A supported string selects the cursor
+/// keys and no other mode, keypad or keyboard state.
 pub(super) fn selected_modes(description: &[StringCapability]) -> Option<SelectedModes> {
     let smkx = named(description, "smkx")?;
     let before = engine_after(&[])?;
@@ -133,7 +134,7 @@ pub(super) fn selected_modes(description: &[StringCapability]) -> Option<Selecte
 
 /// Whether the mode string `name` of `description` is what the examination of the keys rests on:
 /// `smkx` sets the application cursor keys and `rmkx` resets them, and neither changes any other
-/// mode, the keypad or the keyboard protocol, whatever value those have. `smkx` is read from a fresh
+/// mode, keypad or keyboard state, whatever value those have. `smkx` is read from a fresh
 /// engine, which is what the keys are examined under, and both strings are held to it from the same
 /// list of starts, the fresh engine and the states an application can leave behind. Any other name
 /// is not a mode string, and is not held to anything here.
@@ -326,7 +327,9 @@ fn key(description: &[StringCapability], cap: &StringCapability) -> Option<Exami
 ///
 /// The keys are examined under the ordinary encoding only. A setting string that selects another
 /// keyboard protocol, the `modifyOtherKeys` level or the Kitty flags, is not supported, so the
-/// product never sends one, and a terminal that never gets one stays in the ordinary encoding.
+/// product never sends one, and a terminal that never gets one stays in the ordinary encoding. The
+/// claim is about the description's own strings: a description whose setting string negotiates
+/// another level fails as a whole through that string, whatever its key entries read.
 fn key_bytes(description: &[StringCapability], name: &str) -> Option<Vec<u8>> {
     match name {
         "kmous" => mouse_prefix(),

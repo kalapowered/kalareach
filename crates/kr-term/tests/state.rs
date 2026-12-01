@@ -1231,7 +1231,7 @@ fn the_line_drawing_entry_equals_the_engines_set() {
 }
 
 /// KR-REQ-08.11: the pinned mode-setting string sets the application cursor keys and the resetting
-/// string resets them, and neither changes any other mode, the keypad or the keyboard protocol, from
+/// string resets them, and neither changes any other mode, keypad or keyboard state, from
 /// a fresh terminal or from one whose application has chosen every mode away from its default. The
 /// strings are written by hand and the modes are what a fresh engine records, so the case does not
 /// use the examination. The description selects no keypad, so no entry names a keypad application

@@ -1243,7 +1243,7 @@ The database is the ncurses `xterm-256color` entry with these deliberate differe
 | Rewritten | `is2`, `rs2` | The reset strings no longer touch DEC private modes 3 or 4; neither is tracked |
 | Rewritten | `u8` | States the DA1 reply the broker actually sends |
 | Rewritten | `kbs` | The client's key encoder sends DEL (0x7f) for Backspace, not BS (0x08) |
-| Rewritten | `smkx`, `rmkx` | The setting string selects the application cursor keys (DEC mode 1) and the resetting string resets them, and neither changes any other mode, the keypad or the keyboard protocol (the `modifyOtherKeys` level and the Kitty flags), whatever value those have; the stock strings also set and reset the application keypad, whose key forms no entry names |
+| Rewritten | `smkx`, `rmkx` | The setting string selects the application cursor keys (DEC mode 1) and the resetting string resets them, and neither changes any other mode, keypad or keyboard state (the `modifyOtherKeys` level and the Kitty flags), whatever value those have; the stock strings also set and reset the application keypad, whose key forms no entry names |
 | Removed | `kent` | The stock `ESC O M` is what the keypad's Enter sends in the application keypad, which `smkx` does not select; the client's key encoder has no application-keypad spelling and sends the ordinary Return for it |
 | Added | `Tc`, `RGB`, `setrgbf`, `setrgbb` | The profile declares truecolour |
 | Added | `BE`, `BD`, `PS`, `PE` | The profile supports bracketed paste |
@@ -1288,7 +1288,8 @@ selects it by itself gets its terminal's own codes on a raw path and the numeric
 companion. A program that selects the keypad through `smkx`, or through a multiplexer that uses
 `smkx`, gets, under the ordinary encoding, the numeric keypad and cannot tell the keypad's keys from
 the main keys. It gets the numeric keypad only when the person's terminal was not already in the
-application keypad at the attach, which writes no keypad reset.
+application keypad at the attach: a direct attach writes no keypad reset at its start, and a
+projected attach writes the session's keypad state.
 
 Features negotiated outside terminfo, such as synchronised output through DEC mode 2026, still need
 their own profile capability. There is no terminfo capability for them, and there is no implicit
