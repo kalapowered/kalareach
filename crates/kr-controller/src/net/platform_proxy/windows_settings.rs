@@ -277,11 +277,14 @@ fn is_blank(text: &str) -> bool {
 }
 
 /// The text in the bytes of a registry string: little-endian UTF-16 code units, with the NULs that
-/// end it removed. Bytes that are no text are a value of the wrong type.
+/// end it removed. An error for an odd number of bytes, before any conversion: a last byte alone is
+/// no code unit, and a reading that drops it turns a one-byte value into an empty string, which
+/// names nothing, so the read that holds it is unreadable. Code units that are not valid UTF-16 are
+/// a value of the wrong type.
 #[cfg(any(windows, test))]
 pub(super) fn registry_text(bytes: &[u8]) -> Result<Setting<String>, ()> {
     if !bytes.len().is_multiple_of(2) {
-        return Ok(Setting::WrongType);
+        return Err(());
     }
     let mut units: Vec<u16> = bytes
         .chunks_exact(2)
