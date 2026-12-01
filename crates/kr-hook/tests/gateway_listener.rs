@@ -102,6 +102,12 @@ impl Up {
 /// failed read and never an empty answer or another process's arguments. A failure prints the
 /// number and never the arguments.
 fn arguments_of(recorded: &ProcessStartIdentity) -> String {
+    read_arguments(recorded).unwrap_or_else(|why| panic!("{why}"))
+}
+
+/// The read that `arguments_of` makes, with its failure given back and not raised: the start
+/// identity from the kernel's record of the process, and the listing of `ps` for its number.
+fn read_arguments(recorded: &ProcessStartIdentity) -> Result<String, String> {
     let pid = recorded.pid.get();
     arguments_between(
         recorded,
@@ -117,7 +123,6 @@ fn arguments_of(recorded: &ProcessStartIdentity) -> String {
             String::from_utf8_lossy(&listed.stdout).into_owned()
         },
     )
-    .unwrap_or_else(|why| panic!("{why}"))
 }
 
 /// The sequence of a read of one process's arguments: its start identity (`start`), the listing,
@@ -512,6 +517,43 @@ fn kr_req_12_14_the_arguments_of_a_process_are_read_only_for_the_process_recorde
             "with {what} the listing runs as often as it may"
         );
     }
+}
+
+/// KR-REQ-12.14: the arguments of a running process are read through the kernel's record of its
+/// start and the process listing, and are given back only for the start that was recorded.
+///
+/// What is read: `read_arguments`, which `arguments_of` calls, with its own readings and listing,
+/// for this test program's own process: with the start identity the kernel gives for it, the
+/// arguments are given back and hold the program's own name as it was started; with the same
+/// number and a start one tick later, as if another process held the number, the read fails, for
+/// the reason that the first reading is not the recorded start, the failure names the number, and
+/// it holds none of the program's arguments. The case runs the listing once for each read, for its
+/// own number, and starts nothing else.
+#[test]
+fn kr_req_12_14_the_arguments_of_a_running_process_are_read_for_its_recorded_start_only() {
+    let own = kr_ipc::identity::process_start_identity(std::process::id())
+        .expect("this program's start identity");
+    let program = std::env::args().next().expect("this program's name");
+    let read = read_arguments(&own).unwrap_or_default();
+    assert!(
+        read.contains(&program),
+        "the control: the arguments read for this program's own start hold its name"
+    );
+    let later = ProcessStartIdentity::new(own.pid.get(), own.source, own.start_value.get() + 1);
+    let Err(why) = read_arguments(&later) else {
+        panic!("the arguments were read for a start one tick later than this program's own");
+    };
+    assert!(
+        why.contains(&format!(
+            "the process with the number {} before its arguments were read is not the process whose start the case recorded",
+            own.pid.get()
+        )),
+        "the failure names the number and the reason that the first reading is not the recorded start"
+    );
+    assert!(
+        !why.contains(&program),
+        "the failure holds none of the arguments"
+    );
 }
 
 /// The longest name of an environment entry that a failure prints.
