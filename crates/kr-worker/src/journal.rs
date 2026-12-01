@@ -7764,6 +7764,61 @@ mod tests {
     }
 
     #[test]
+    fn a_statement_is_read_through_the_escapes_and_quotes_of_its_literal() {
+        // A normal literal holds what its escapes say, and the scan reads that text.
+        for source in [
+            "fn made() { db.execute(\"DELETE FROM\\nhost_events\"); }\n",
+            "fn made() { db.execute(\"UPDATE\\thost_events SET kind = 'x'\"); }\n",
+            "fn made() { db.execute(\"DELETE\\nFROM host_events\"); }\n",
+            "fn made() { db.execute(\"DELETE FROM \\\n                host_events\"); }\n",
+            "fn made() { db.execute(\"SELECT 1 -- note\\nDELETE FROM host_events\"); }\n",
+            "fn made() { db.execute(\"DELETE FROM\\x20host_events\"); }\n",
+            "fn made() { db.execute(\"DELETE FROM\\u{20}host_events\"); }\n",
+            "fn made() { db.execute(\"DELETE FROM \\\"host_events\\\"\"); }\n",
+            // A raw literal is read as written, and a real line break in it ends a comment.
+            "fn made() { db.execute(r\"SELECT 1 -- note\nDELETE FROM host_events\"); }\n",
+            "fn made() { db.execute(r#\"DELETE FROM \"host_events\"\"#); }\n",
+        ] {
+            assert!(
+                !refused_in("src/planted.rs", source).is_empty(),
+                "{source:?} changes a row"
+            );
+        }
+        // The same text in a raw literal keeps its backslashes: `\n` ends no comment and no
+        // word, so it is no statement of the kinds the scan refuses.
+        for source in [
+            "fn made() { db.execute(r\"SELECT 1 -- note\\nDELETE FROM host_events\"); }\n",
+            "fn made() { db.execute(r\"DELETE FROM\\nhost_events\"); }\n",
+            "fn made() { db.execute(\"SELECT 1 -- note; DELETE FROM host_events\"); }\n",
+        ] {
+            assert!(
+                refused_in("src/planted.rs", source).is_empty(),
+                "{source:?} is no statement that changes a row"
+            );
+        }
+        // Text in SQL quotes holds no comment: a `--` or a `/*` in it ends nothing.
+        for source in [
+            "fn made() { db.execute(\"SELECT '--'; DELETE FROM host_events\"); }\n",
+            "fn made() { db.execute(\"SELECT '/*'; DELETE FROM host_events\"); }\n",
+            "fn made() { db.execute(\"SELECT \\\"--\\\"; UPDATE host_events SET kind = 'x'\"); }\n",
+            "fn made() { db.execute(\"SELECT 'it''s --'; DELETE FROM host_events\"); }\n",
+        ] {
+            assert!(
+                !refused_in("src/planted.rs", source).is_empty(),
+                "{source:?} changes a row"
+            );
+        }
+        assert!(
+            refused_in(
+                "src/planted.rs",
+                "fn made() { db.execute(\"SELECT 'a' -- it's; DELETE FROM host_events\"); }\n"
+            )
+            .is_empty(),
+            "while a comment that follows quoted text still ends at the end of its line"
+        );
+    }
+
+    #[test]
     fn a_verb_that_a_quote_or_a_bracket_follows_still_names_its_table() {
         for statement in [
             "UPDATE\"host_events\" SET kind = 'x'",
@@ -7775,6 +7830,13 @@ mod tests {
             "INSERT INTO\"host_events\" (kind) VALUES ('a') ON CONFLICT (sequence) DO NOTHING",
             "UPDATE\\\"host_events\\\" SET kind = 'x'",
             "UPDATE OR REPLACE\"host_events\" SET kind = 'x'",
+            // SQLite reads a name in single quotes too.
+            "UPDATE 'host_events' SET kind = 'x'",
+            "DELETE FROM 'host_events' WHERE sequence = 1",
+            "DELETE FROM'host_events'",
+            "UPDATE main.'host_events' SET kind = 'x'",
+            "REPLACE INTO 'host_events' (kind) VALUES ('a')",
+            "INSERT INTO 'host_events' (kind) VALUES ('a') ON CONFLICT (sequence) DO NOTHING",
         ] {
             assert!(
                 changes_a_row_of(statement, "host_events"),
@@ -7782,6 +7844,8 @@ mod tests {
             );
         }
         for statement in [
+            "UPDATE 'host_events_archive' SET kind = 'x'",
+            "DELETE FROM 'question_events' WHERE sequence = 1",
             "UPDATE\"host_events_archive\" SET kind = 'x'",
             "DELETE FROM[question_events] WHERE sequence = 1",
             "UPDATE\"privacy\" SET host_events_head = 4",
@@ -7815,6 +7879,11 @@ mod tests {
                 format!("ALTER TABLE {table} DROP produced_boot_ms"),
                 format!("alter table main.\"{table}\" drop column produced_boot_ms"),
                 format!("SELECT 1; ALTER TABLE {table} DROP COLUMN produced_boot_ms"),
+                // A rename takes the table or its column from the name the readers use.
+                format!("ALTER TABLE {table} RENAME TO {table}_old"),
+                format!("alter table main.\"{table}\" rename to moved"),
+                format!("ALTER TABLE '{table}' RENAME COLUMN produced_boot_ms TO moved"),
+                format!("DROP TABLE '{table}'"),
             ] {
                 assert!(
                     changes_a_row_of(&statement, table),
@@ -7825,6 +7894,8 @@ mod tests {
                 format!("DROP TABLE {table}_archive"),
                 "DROP TABLE privacy".to_owned(),
                 "ALTER TABLE privacy DROP COLUMN host_events_head".to_owned(),
+                "ALTER TABLE privacy RENAME TO moved".to_owned(),
+                format!("ALTER TABLE {table}_archive RENAME TO moved"),
                 format!("ALTER TABLE {table} ADD COLUMN produced_boot_ms INTEGER"),
                 format!("ALTER TABLE {table} ADD produced_boot_ms INTEGER"),
                 format!("DROP INDEX {table}_by_kind"),
@@ -7909,10 +7980,37 @@ mod tests {
             refused_in("src/journal.rs", &site(others)).is_empty(),
             "the control: the site as it stands, with a list of other tables, is allowed"
         );
+        assert_eq!(
+            run_time_site_tables(&site("\"Results\", \"Observations\"")),
+            ["results", "observations"],
+            "the helper reads each name in lower case, as SQLite compares them"
+        );
+        assert!(
+            run_time_site_tables(&site("\"results\", EVENTS")).is_empty(),
+            "and no list that holds an element that is not a string literal"
+        );
         for refused in [
             refused_in("src/other.rs", &site(others)),
             refused_in("src/journal.rs", &site("\"results\", \"host_events\"")),
             refused_in("src/journal.rs", &site("\"question_events\"")),
+            // SQLite reads names without regard to case.
+            refused_in("src/journal.rs", &site("\"results\", \"HOST_EVENTS\"")),
+            refused_in("src/journal.rs", &site("\"Question_Events\"")),
+            // Every element of the list is a string literal.
+            refused_in("src/journal.rs", &site("\"results\", EVENTS")),
+            refused_in("src/journal.rs", &site("\"results\".to_owned()")),
+            refused_in(
+                "src/journal.rs",
+                &site("\"results\", \"observations\", table_of(1)"),
+            ),
+            // And the loop's table is the one the statement names.
+            refused_in(
+                "src/journal.rs",
+                &site(others).replace(
+                    "{\n        transaction.execute(",
+                    "{\n        let table = \"host_events\";\n        transaction.execute(",
+                ),
+            ),
             refused_in("src/journal.rs", &site("")),
             refused_in(
                 "src/journal.rs",
