@@ -232,7 +232,8 @@ impl Store {
         }
         // The feed's two evidence columns, which say where in the order of a boot a question was
         // created: only a row of a creation holds them, and the rows of its resolutions leave them
-        // empty. The statement that creates the feed defines them, so a feed made fresh has them. A feed an earlier build of this version made has neither, and every row it holds is
+        // empty. The statement that creates the feed defines them, so a feed made fresh has them.
+        // A feed an earlier build of this version made has neither, and every row it holds is
         // then no evidence. This runs outside the version, after it has been read, every time the
         // ledger opens: a release that reads the ledger afterwards names the columns it reads, so
         // two more of them do not matter to it, which a version it refuses to read would not

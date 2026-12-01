@@ -101,7 +101,7 @@ fn null_cells(path: &Path, sequence: u64) -> (bool, bool) {
         .expect("the row is in the feed")
 }
 
-// Case 7: one function makes a stamp, and the question's site calls it once.
+// One function makes a stamp, and the question's site calls it once.
 
 /// The part of a source file that ships: all of it but the bodies of its test modules, which may
 /// stand anywhere in a file with shipped items after them. A module that is declared and kept in a
@@ -317,7 +317,7 @@ fn a_stamp_is_built_only_in_its_own_module_and_the_question_site_takes_one() {
     );
 }
 
-// Case 10: what the ledger keeps of a stamp.
+// What the ledger keeps of a stamp.
 
 #[test]
 fn a_created_question_keeps_its_stamp_through_a_replay_and_a_closed_read() {
@@ -429,7 +429,7 @@ fn a_created_question_keeps_its_stamp_through_a_replay_and_a_closed_read() {
     );
 }
 
-// Case 21: each reader reads its own row.
+// Each reader reads its own row.
 
 fn a_notification() -> kr_term::sideeffect::SideEffect {
     kr_term::sideeffect::SideEffect {
@@ -494,7 +494,7 @@ fn a_question_and_a_host_event_with_one_sequence_are_each_read_by_their_own_row(
     );
 }
 
-// Case 23: the stamp is in the row the commit made.
+// The stamp is in the row the commit made.
 
 #[test]
 fn a_committed_creation_row_holds_both_columns_when_the_writer_stops_after_the_commit() {
@@ -539,7 +539,7 @@ fn a_committed_creation_row_holds_both_columns_when_the_writer_stops_after_the_c
     );
 }
 
-// Cases 8 and 9: the question's reading, through the create arm that ships.
+// The question's reading, through the create arm that ships.
 //
 // The arm binds its caller to the session before it runs, and a caller outside the session is
 // refused before any clock is read. So the session's own shell runs this program's application
