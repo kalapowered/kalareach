@@ -654,7 +654,7 @@ CHANGESET_HOOKS = (
     "kr-changeset's seams that a test arms to stop an apply, or a capture, at a point: each place that differs when the feature is off is the shipping path (the clock, the stop point), and without the feature no hook can be armed, so the cases of {job} run the shipping path; a package of {job} that armed a hook would not compile; the crate's own tests and kr-controller's dev-dependency take it"
 )
 CLI_SEAMS = (
-    "the command line's test seams (the stand-in service manager and the start hook of `service_manager.rs`), compiled in only with the feature and taken by the crate's own tests through its dev-dependency on itself; in {job} the one package that depends on kr-cli is kr-faults, which reads only `kr_cli::render`, and the `kr` program that the job's suites start is built by the job's program step with the whole workspace's features"
+    "the command line's test seams (the stand-in service manager and the start hook of `service_manager.rs`), compiled in only with the feature and taken by the crate's own tests through its dev-dependency on itself; in {job}, the one package that depends on kr-cli is kr-faults, which reads only `kr_cli::render`, and the `kr` program that its suites start is built by its program step with the whole workspace's features"
 )
 CLIENT_DEFAULT = (
     "kr-client's `default` is `terminal` and nothing else, `terminal` is on in {job} (no difference is listed for it), and no code names `default`, so the build is the same"
@@ -703,19 +703,26 @@ FEATURE_ROWS = [
 ]
 
 
+JOB_NAMES = {RUST_JOB: "the rust job", "tests-2": "the tests-2 leg", "tests-3": "the tests-3 leg"}
+
+
 def cause_text(who, job):
     """The sentence that names who asks for a row's features."""
     if isinstance(who, str):
         return f"asked for in the whole workspace: {who}"
-    names = ", ".join(who)
+    if len(who) == 1:
+        return (
+            f"asked for in the whole workspace through the dependency graph of {who[0]} "
+            f"(adding it to the list of {JOB_NAMES[job]} brings it in)"
+        )
     return (
-        f"asked for in the whole workspace through the dependency graph of {names} "
-        f"(adding any one of them to {job}'s list brings it in)"
+        f"asked for in the whole workspace through the dependency graph of {', '.join(who)} "
+        f"(adding any one of them to the list of {JOB_NAMES[job]} brings it in)"
     )
 
 
 FEATURE_DIFFERENCES = {
-    (package, job, "less", feature): f"{cause_text(who, job)}; {effect.replace('{job}', job)}"
+    (package, job, "less", feature): f"{cause_text(who, job)}; {effect.replace('{job}', JOB_NAMES[job])}"
     for jobs, who, effect, pairs in FEATURE_ROWS
     for job in jobs.split()
     for package, names in pairs
@@ -730,7 +737,7 @@ FEATURE_DIFFERENCES = {
 TARGETS_NOT_BUILT = {
     ("tests-3", "kr-cli", "upgrade"): "needs `upgrade-suite`, which no `cargo test` of the workspace turns on, `--workspace` included; the `contract-tests` job runs it with the feature (`bash scripts/contract-cases.sh upgrade`)",
     ("tests-3", "kr-cli", "upgrade_windows"): "needs `upgrade-suite`, which no `cargo test` of the workspace turns on, `--workspace` included; the `contract-tests-windows` job runs it with the feature (`bash scripts/contract-cases.sh windows`)",
-    ("rust", "kr-boundary-windows", "kr-launch-stand-in"): "the program that the Windows launch cases start inside a disposable guest, which builds with `testing`; no `cargo test` of this workflow turns that feature on, `--workspace` included, and the cases that start it are ignored on a hosted runner",
+    ("rust", "kr-boundary-windows", "kr-launch-stand-in"): "the program that the Windows launch cases start inside a disposable Windows guest, whose builds set `testing`; those cases are `cfg(all(windows, feature = \"testing\"))`, so no Linux build has them, and no `cargo test` of this workflow turns the feature on, `--workspace` included",
 }
 
 
