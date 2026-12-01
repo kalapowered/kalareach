@@ -4305,3 +4305,161 @@ fn a_file_written_after_the_last_recheck_of_a_removal_is_taken_away_with_the_pat
         "what the destination held before the apply is recoverable, and the other writer's bytes are not claimed"
     );
 }
+
+/// What the trace of an apply holds, in the order the steps were taken.
+fn steps_of(trace: &kr_changeset::apply::Trace) -> Vec<String> {
+    trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// Asks the service to record the steps of the next apply, and returns the record.
+fn tracing(fixture: &Fixture) -> kr_changeset::apply::Trace {
+    let trace = kr_changeset::apply::Trace::default();
+    fixture.service().inject(Some(Fault {
+        trace: Some(std::sync::Arc::clone(&trace)),
+        ..support::quiet_fault()
+    }));
+    trace
+}
+
+/// KR-REQ-14.28: the recheck is the last question this host asks of the destination before the
+/// rename. Every other check comes before it, and after it come only the test's own hook and the
+/// rename or the removal.
+///
+/// The trace is the record of the steps in the order the apply took them. The first entry is the
+/// batch's staging copy, which is read back against its digest before any path starts. The copy
+/// that each path's rename publishes is written for that path from memory and is not read back
+/// before the rename: the check that stands before it compares the staged file's identity, and
+/// nothing more. Inside the recheck the index read comes before the content read, so that no Git
+/// run stands between the content read and the rename.
+///
+/// Two applies are traced: a write over a file the destination holds, with the index checked, and
+/// a removal.
+#[cfg(not(windows))]
+#[test]
+fn the_recheck_is_the_last_check_before_the_rename() {
+    let fixture = Fixture::create();
+    let source = ordinary_repository(fixture.work(), "order-source");
+    write(&source, "README.md", "the first change\n");
+    let source_workspace = fixture.workspace("order-source");
+    let record = fixture.capture(source_workspace, &include_everything());
+    let destination = ordinary_repository(fixture.work(), "order-destination");
+    let workspace = fixture.workspace("order-destination");
+    let affected = support::expectations_with_index(&destination, &["README.md"]);
+    let limitations = apply::limitations(DestinationClass::SharedExisting);
+    let trace = tracing(&fixture);
+    let order = support::apply_order(
+        reference(&record),
+        DestinationClass::SharedExisting,
+        workspace,
+        &affected,
+        &limitations,
+    );
+    let result = apply::apply(fixture.service(), &order).expect("the apply runs");
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::Applied)),
+        "{result:?}"
+    );
+    assert_eq!(
+        steps_of(&trace),
+        [
+            "staged-validated",
+            "before-checks README.md",
+            "permissions README.md",
+            "location README.md",
+            "staged-identity README.md",
+            "recheck-index README.md",
+            "recheck-content README.md",
+            "before-rename README.md",
+            "rename README.md",
+        ],
+        "a write: every check, then the recheck's index read and then its content read, then the rename"
+    );
+
+    // A removal has no staged file and no permissions to carry: it asks the location and rechecks.
+    let source = ordinary_repository(fixture.work(), "order-removal-source");
+    std::fs::remove_file(source.join("src/lib.rs")).expect("the user deletes a tracked file");
+    let source_workspace = fixture.workspace("order-removal-source");
+    let record = fixture.capture(source_workspace, &include_everything());
+    let destination = ordinary_repository(fixture.work(), "order-removal-destination");
+    let workspace = fixture.workspace("order-removal-destination");
+    let affected = support::expectations_with_index(&destination, &["src/lib.rs"]);
+    let trace = tracing(&fixture);
+    let order = support::apply_order(
+        reference(&record),
+        DestinationClass::SharedExisting,
+        workspace,
+        &affected,
+        &limitations,
+    );
+    let result = apply::apply(fixture.service(), &order).expect("the removal runs");
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::Applied)),
+        "{result:?}"
+    );
+    assert_eq!(
+        steps_of(&trace),
+        [
+            "staged-validated",
+            "before-checks src/lib.rs",
+            "location src/lib.rs",
+            "recheck-index src/lib.rs",
+            "recheck-content src/lib.rs",
+            "before-rename src/lib.rs",
+            "remove src/lib.rs",
+        ],
+        "a removal: the location, then the recheck, then the removal"
+    );
+}
+
+/// KR-REQ-14.28 and 14.29: a staged file that somebody else replaced after the last check is
+/// published, and the read-back after the rename finds other content than this host installed.
+///
+/// The path is unresolved and the apply is an uncertain outcome. The destination holds the other
+/// file's bytes, and the before version holds what the destination held before the apply, which is
+/// what a person recovers from. This is the window this host does not close: the check that
+/// compares the staged file's identity stands before the last moment a writer can act.
+#[cfg(not(windows))]
+#[test]
+fn a_staged_file_replaced_after_the_last_check_is_published_and_found_by_the_read_back() {
+    let fixture = Fixture::create();
+    let (destination, result) =
+        support::apply_three_paths(&fixture, "late-replace", false, |root| Fault {
+            before_rename: Some(support::for_path(
+                "src/lib.rs",
+                replaces_the_staged_file(root, "src/lib.rs", b"another file\n"),
+            )),
+            ..support::quiet_fault()
+        });
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::UncertainOutcome)),
+        "{result:?}"
+    );
+    assert_eq!(
+        result.changed_paths,
+        vec!["README.md".to_owned(), "src/main.rs".to_owned()]
+    );
+    assert_eq!(result.unresolved_paths, vec!["src/lib.rs".to_owned()]);
+    assert_eq!(
+        support::read_bytes(&destination, "src/lib.rs"),
+        b"another file\n",
+        "the rename published the other file"
+    );
+    assert!(
+        result.progress[1]
+            .detail
+            .contains("the destination holds something other than the content this host installed"),
+        "{}",
+        result.progress[1].detail
+    );
+    assert_eq!(
+        support::before_version_content(fixture.service(), &result, "src/lib.rs"),
+        b"pub fn answer() -> u32 { 42 }\n",
+        "what the destination held before the apply is recoverable"
+    );
+}

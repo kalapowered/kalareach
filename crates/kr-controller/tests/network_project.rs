@@ -5112,6 +5112,8 @@ enum WithdrawnAt {
     /// Once the first path is staged and before this host asks any question about its
     /// destination.
     BeforePublishing,
+    /// After the last check of the first path, immediately before its rename.
+    AfterTheLastCheck,
 }
 
 /// Applies a version of two paths to a working copy of a device twice, and returns what the second
@@ -5204,6 +5206,20 @@ async fn apply_two_paths_while_the_owner_withdraws_the_location(
                 withdraw();
                 true
             })),
+            trace: None,
+            after_claim: None,
+            refuse_staging_record: false,
+            detail: String::new(),
+        },
+        WithdrawnAt::AfterTheLastCheck => kr_changeset::apply::Fault {
+            after_paths: usize::MAX,
+            act: None,
+            stop: false,
+            before_rename: Some(std::sync::Arc::new(move |_| {
+                withdraw();
+                true
+            })),
+            before_checks: None,
             trace: None,
             after_claim: None,
             refuse_staging_record: false,
@@ -5373,6 +5389,47 @@ async fn a_location_withdrawn_while_a_path_is_staged_has_nothing_published_into_
     assert_eq!(
         states_of(&answer),
         [PathProgressState::Unresolved, PathProgressState::Skipped],
+        "{answer:?}"
+    );
+    granted.stop().await;
+}
+
+/// KR-REQ-23.44: the owner withdraws the location after the last check of the first path of an
+/// apply and before its rename. That rename is not stopped: the first path is published and
+/// confirmed. The apply's next look at the location is the first check of the second path, which
+/// finds it withdrawn, so the apply stops there and the second path is untouched. This is the
+/// window this host does not close, and it is shown by what it leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_location_withdrawn_after_the_last_check_of_a_path_publishes_it_and_stops_the_next() {
+    use kr_protocol::changeset::{ApplyOutcomeClass, DiffApplyResult, PathProgressState};
+
+    let _place = take_a_place().await;
+    let Some((outcome, written, granted)) = apply_two_paths_while_the_owner_withdraws_the_location(
+        "a_location_withdrawn_after_the_last_check_of_a_path_publishes_it_and_stops_the_next",
+        WithdrawnAt::AfterTheLastCheck,
+        "extra.txt",
+    )
+    .await
+    else {
+        return;
+    };
+    assert_eq!(
+        written, 1,
+        "the first path is published and the second is not written"
+    );
+    assert!(
+        no_staging_left_in(&granted.root.join("withdrawn")),
+        "the apply left nothing of its own beside the destination"
+    );
+    let answer: DiffApplyResult = typed(&outcome.expect("the apply is settled and answered"));
+    assert_eq!(
+        answer.outcome.0,
+        Some(ApplyOutcomeClass::UncertainOutcome),
+        "{answer:?}"
+    );
+    assert_eq!(
+        states_of(&answer),
+        [PathProgressState::Written, PathProgressState::Skipped],
         "{answer:?}"
     );
     granted.stop().await;
