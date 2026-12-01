@@ -519,6 +519,23 @@ pub struct PauseEpisodes {
     pub inference_failed: u64,
 }
 
+impl PauseEpisodes {
+    /// Counts one pause that began, for the reason it began for.
+    fn begin(&mut self, reason: PauseReason) {
+        let count = match reason {
+            PauseReason::MemoryReserve => &mut self.memory_reserve,
+            PauseReason::MemoryPressure => &mut self.memory_pressure,
+            PauseReason::Thermal => &mut self.thermal,
+            PauseReason::Battery => &mut self.battery,
+            PauseReason::SignalUnqualified { .. } => &mut self.signal_unqualified,
+            PauseReason::Disabled => &mut self.disabled,
+            PauseReason::NotDownloaded => &mut self.not_downloaded,
+            PauseReason::InferenceFailed => &mut self.inference_failed,
+        };
+        *count = count.saturating_add(1);
+    }
+}
+
 /// What the description process has.
 #[derive(Clone, Debug)]
 enum Model {
@@ -714,6 +731,8 @@ pub struct DescriptionService {
     latency: LatencyLedger,
     no_sessions_since_ms: Option<u64>,
     inference_restarts: u64,
+    ceiling_ends: u64,
+    episodes: PauseEpisodes,
     progress: DownloadProgress,
     settings: ResourceSettings,
     next_id: u64,
@@ -809,6 +828,8 @@ impl DescriptionService {
             latency: LatencyLedger::new(),
             no_sessions_since_ms: None,
             inference_restarts: 0,
+            ceiling_ends: 0,
+            episodes: PauseEpisodes::default(),
             progress: DownloadProgress::NotStarted,
             settings,
             next_id: 0,
@@ -957,21 +978,24 @@ impl DescriptionService {
 
     /// Returns how many pauses inference has entered, counted for each reason.
     #[must_use]
-    pub fn pause_episodes(&self) -> PauseEpisodes {
-        PauseEpisodes::default()
+    pub const fn pause_episodes(&self) -> PauseEpisodes {
+        self.episodes
     }
 
     /// Returns the reason inference is paused for now, when it is.
     #[must_use]
-    pub fn reason_in_force(&self) -> Option<PauseReason> {
-        None
+    pub const fn reason_in_force(&self) -> Option<PauseReason> {
+        match self.state {
+            ResourceState::ResourcePaused { reason, .. } => Some(reason),
+            ResourceState::Ready | ResourceState::Admitted => None,
+        }
     }
 
     /// Returns how many times the process was found past its memory ceiling: ended for it, reported
     /// by a job that ended at it, or reported with a peak above it.
     #[must_use]
-    pub fn ceiling_ends(&self) -> u64 {
-        0
+    pub const fn ceiling_ends(&self) -> u64 {
+        self.ceiling_ends
     }
 
     /// Returns how every job has ended, counted.
@@ -1525,10 +1549,10 @@ impl DescriptionService {
         }
         // Without the files nothing is loaded, and a model that is loaded without them is let go.
         if !self.assets_held {
-            self.state = ResourceState::ResourcePaused {
+            self.enter(ResourceState::ResourcePaused {
                 reason: PauseReason::NotDownloaded,
                 unloaded: resident,
-            };
+            });
             if resident {
                 self.release();
                 return Ok(Instruction::Unload {
@@ -1543,8 +1567,16 @@ impl DescriptionService {
         let cost = self
             .resident_cost()
             .unwrap_or(profile.execution().resident_estimate);
-        self.state = self.policy.evaluate(conditions, &cost, resident).to;
-        if let ResourceState::ResourcePaused { reason, .. } = self.state {
+        let answered = self.policy.evaluate(conditions, &cost, resident).to;
+        // A process that passed its ceiling leaves inference paused until the next load may
+        // happen, whether or not work is waiting. A pause the policy gives comes first: the
+        // restart's own is looked at only when the policy admits.
+        let restarting = match answered {
+            ResourceState::ResourcePaused { .. } => None,
+            ResourceState::Ready | ResourceState::Admitted => self.restart_pause(resident, now),
+        };
+        self.enter(restarting.unwrap_or(answered));
+        if let ResourceState::ResourcePaused { reason, .. } = answered {
             if resident {
                 self.release();
                 return Ok(Instruction::Unload {
@@ -1556,19 +1588,10 @@ impl DescriptionService {
                     .then(|| now.monotonic_ms().saturating_add(PAUSE_RECHECK_MS)),
             });
         }
-        // A process that passed its ceiling leaves inference paused until the next load may
-        // happen, whether or not work is waiting.
-        if let Some(reason) = self.restart.pause {
-            if now.monotonic_ms() < self.restart.not_before_ms {
-                self.state = ResourceState::ResourcePaused {
-                    reason,
-                    unloaded: !resident,
-                };
-                return Ok(Instruction::Wait {
-                    until_ms: Some(self.restart.not_before_ms),
-                });
-            }
-            self.restart.pause = None;
+        if restarting.is_some() {
+            return Ok(Instruction::Wait {
+                until_ms: Some(self.restart.not_before_ms),
+            });
         }
         if !resident {
             return Ok(self.load_when_due(profile, now));
@@ -1579,6 +1602,44 @@ impl DescriptionService {
             });
         }
         Ok(self.dispatch(&profile, now))
+    }
+
+    /// Returns the pause that a failed process leaves while the restart delay runs, when it does,
+    /// and clears it when the delay has passed.
+    fn restart_pause(&mut self, resident: bool, now: Reading) -> Option<ResourceState> {
+        let reason = self.restart.pause?;
+        if now.monotonic_ms() < self.restart.not_before_ms {
+            return Some(ResourceState::ResourcePaused {
+                reason,
+                unloaded: !resident,
+            });
+        }
+        self.restart.pause = None;
+        None
+    }
+
+    /// Moves inference to `next`, and counts a pause when `next` begins one: a pause that was not in
+    /// force, or one whose reason differs from the reason in force. Reasons are compared by kind,
+    /// so a pause that only changes the signal it names, or whether a model was let go for it,
+    /// begins nothing. This is the only place that writes the state.
+    fn enter(&mut self, next: ResourceState) {
+        if let ResourceState::ResourcePaused { reason, .. } = next
+            && self.reason_in_force().map(PauseReason::as_str) != Some(reason.as_str())
+        {
+            self.episodes.begin(reason);
+        }
+        self.state = next;
+    }
+
+    /// Takes note that the process passed its memory ceiling: counts it, delays the next load as
+    /// after any failure, and pauses inference for memory pressure with no model loaded.
+    fn ceiling_passed(&mut self, now: Reading) {
+        self.ceiling_ends = self.ceiling_ends.saturating_add(1);
+        self.restart.failed(now, Some(PauseReason::MemoryPressure));
+        self.enter(ResourceState::ResourcePaused {
+            reason: PauseReason::MemoryPressure,
+            unloaded: true,
+        });
     }
 
     /// Takes the process's answer to one piece of work.
@@ -1690,22 +1751,18 @@ impl DescriptionService {
         self.release();
         if why.is_failure() {
             self.inference_restarts = self.inference_restarts.saturating_add(1);
-            self.restart.failed(
-                now,
-                (why == ProcessEnd::MemoryCeiling).then_some(PauseReason::MemoryPressure),
-            );
+            if why == ProcessEnd::MemoryCeiling {
+                // The process is gone, so there is no model to let go.
+                self.ceiling_passed(now);
+            } else {
+                self.restart.failed(now, None);
+            }
         } else if load_called_off || why == ProcessEnd::LimitNotChanged {
             // Not a failure of inference, but a host that is near the reserve would otherwise admit
             // a load, call it off and end the process in a loop with nothing between; and one
             // whose system will not change a limit would otherwise end and start a process at
             // every turn.
             self.restart.paced(now);
-        }
-        if why == ProcessEnd::MemoryCeiling {
-            self.state = ResourceState::ResourcePaused {
-                reason: PauseReason::MemoryPressure,
-                unloaded: true,
-            };
         }
         outcomes.push(Outcome::ProcessEnded { why });
         Ok(outcomes)
@@ -1831,8 +1888,9 @@ impl DescriptionService {
         let Some(cost) = cost else {
             return false;
         };
-        self.state = self.policy.evaluate(conditions, &cost, resident).to;
-        matches!(self.state, ResourceState::ResourcePaused { .. })
+        let answered = self.policy.evaluate(conditions, &cost, resident).to;
+        self.enter(answered);
+        matches!(answered, ResourceState::ResourcePaused { .. })
     }
 
     /// Asks for a load when work is due, the restart delay has passed and this environment may
@@ -2092,11 +2150,7 @@ impl DescriptionService {
             // produced stands; the model is unloaded and inference pauses until the restart delay
             // has passed.
             self.unload_owed = Some(UnloadReason::Paused(PauseReason::MemoryPressure));
-            self.restart.failed(now, Some(PauseReason::MemoryPressure));
-            self.state = ResourceState::ResourcePaused {
-                reason: PauseReason::MemoryPressure,
-                unloaded: true,
-            };
+            self.ceiling_passed(now);
         } else if matches!(
             outcome,
             Outcome::Published { .. } | Outcome::SummaryPublished { .. }
@@ -2388,11 +2442,7 @@ impl DescriptionService {
             JobEnd::MemoryCeiling => {
                 // The job is not queued again: it is the job that passed the ceiling.
                 self.unload_owed = Some(UnloadReason::Paused(PauseReason::MemoryPressure));
-                self.restart.failed(now, Some(PauseReason::MemoryPressure));
-                self.state = ResourceState::ResourcePaused {
-                    reason: PauseReason::MemoryPressure,
-                    unloaded: true,
-                };
+                self.ceiling_passed(now);
                 self.counts.failed = self.counts.failed.saturating_add(1);
                 Outcome::Failed {
                     session_id,
