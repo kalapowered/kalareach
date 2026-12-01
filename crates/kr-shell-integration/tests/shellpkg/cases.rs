@@ -8095,8 +8095,9 @@ pub fn a_shell_that_ends_on_the_line_for_a_kept_interrupt_is_named_as_ended(kind
 /// # Panics
 ///
 /// Panics when the shell does not take the line that binds the key, when the check comes back
-/// with success from a shell that was to end, and when its failure does not begin with the shell
-/// having ended and name the signal that ended it.
+/// with success from a shell that was to end, when the check uses up its whole budget on it at
+/// either place, and when its failure does not begin with the shell having ended and name the
+/// signal that ended it.
 #[cfg(unix)]
 pub fn a_shell_that_a_key_ends_is_named_as_ended_by_the_serving_check(kind: ShellKind) {
     let places: [(&[&[u8]], &str); 2] = [
@@ -8119,9 +8120,19 @@ pub fn a_shell_that_a_key_ends_is_named_as_ended_by_the_serving_check(kind: Shel
             "the shell did not take the line that binds the key that ends it:\n{}",
             session.terminal_output()
         );
-        let outcome = session.within_budget(Deadline::after(Duration::from_secs(30)), |session| {
-            session.serving_after_teardown(teardown, "kr-served")
+        // The check writes to the bridge, which went with the shell, and a refusal of a write
+        // after that is a result here and not a fault.
+        let budget = Deadline::after(Duration::from_secs(30));
+        let outcome = session.expecting_the_bridge_to_go(|session| {
+            session.within_budget(budget, |session| {
+                session.serving_after_teardown(teardown, "kr-served")
+            })
         });
+        // A shell that has ended is named at once: the budget must still be there.
+        assert!(
+            !budget.passed(),
+            "the check used up its whole budget on a shell that had ended at {place}"
+        );
         let failure = match outcome {
             Ok(left) => panic!("a shell that ended at {place} was said to serve: {left}"),
             Err(failure) => failure,
