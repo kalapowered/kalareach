@@ -354,6 +354,24 @@ fn datagram_socket() -> (OwnedFd, Witness) {
     (handed.into(), Witness::Count)
 }
 
+/// A stream socket of the Internet family to hand over. It is never bound or connected, so the case
+/// needs no network.
+fn internet_stream_socket() -> (OwnedFd, Witness) {
+    let socket = rustix::net::socket(
+        rustix::net::AddressFamily::INET,
+        rustix::net::SocketType::STREAM,
+        None,
+    )
+    .expect("a stream socket of the Internet family");
+    (socket, Witness::Count)
+}
+
+/// A device opened for reading to hand over: readable, and no pipe.
+fn device_read_only() -> (OwnedFd, Witness) {
+    let device = std::fs::File::open("/dev/null").expect("the null device opens for reading");
+    (device.into(), Witness::Count)
+}
+
 /// The read end of a pipe to hand over.
 fn pipe_read_end() -> (OwnedFd, Witness) {
     let (reader, writer) = std::io::pipe().expect("a pipe");
@@ -513,6 +531,317 @@ fn kr_req_12_27_a_datagram_socket_is_refused_for_its_kind_and_closed() {
             BOUND,
             "the datagram socket of the refused message is closed",
         );
+    });
+}
+
+/// Hands `set` over and receives it with a helper that has a room count of its own, answering the
+/// refusal the receipt gave and what the process held before and after.
+async fn refused_set(
+    launcher: &UnixStream,
+    worker: &tokio::net::UnixStream,
+    helper: &Helper,
+    set: Vec<(OwnedFd, Witness)>,
+) -> (Option<Refusal>, Vec<Witness>, usize) {
+    let witnesses = hand_over(launcher, set);
+    let before = open_descriptors();
+    let refused = receive_descriptors(
+        worker,
+        helper,
+        tokio::time::Instant::now() + BOUND,
+        kr_worker::testing::RIGHTS_ROOM,
+    )
+    .await;
+    (refused.err(), witnesses, before)
+}
+
+/// KR-REQ-12.27: a stream socket with a pipe's write end in the pipe's place is refused for its
+/// kind, and both are closed.
+///
+/// The right two descriptors are accepted first, so that a receipt that refuses everything does not
+/// pass.
+#[test]
+fn kr_req_12_27_a_pipes_write_end_is_refused_for_its_kind_and_closed() {
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let helper = helper();
+        let mut good = hand_over(&launcher, good_set());
+        let accepted = receive_descriptors(
+            &worker,
+            &helper,
+            tokio::time::Instant::now() + BOUND,
+            kr_worker::testing::RIGHTS_ROOM,
+        )
+        .await
+        .expect("the right two descriptors are accepted");
+        drop(accepted);
+        every_end_is_seen(
+            &mut good,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+
+        let (refused, mut witnesses, _) = refused_set(
+            &launcher,
+            &worker,
+            &helper,
+            vec![stream_socket(), pipe_write_end()],
+        )
+        .await;
+        assert_eq!(
+            refused,
+            Some(Refusal::Kind),
+            "a pipe's write end is not the read end of a pipe"
+        );
+        every_end_is_seen(
+            &mut witnesses,
+            "both descriptors of the refused message are closed",
+        );
+    });
+}
+
+/// KR-REQ-12.27: a stream socket with a device opened for reading in the pipe's place is refused for
+/// its kind, and both are closed: reading is not enough, the descriptor has to be a pipe.
+#[test]
+fn kr_req_12_27_a_device_in_the_pipes_place_is_refused_for_its_kind_and_closed() {
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let helper = helper();
+        let mut good = hand_over(&launcher, good_set());
+        let accepted = receive_descriptors(
+            &worker,
+            &helper,
+            tokio::time::Instant::now() + BOUND,
+            kr_worker::testing::RIGHTS_ROOM,
+        )
+        .await
+        .expect("the right two descriptors are accepted");
+        drop(accepted);
+        every_end_is_seen(
+            &mut good,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+
+        let (refused, mut witnesses, before) = refused_set(
+            &launcher,
+            &worker,
+            &helper,
+            vec![stream_socket(), device_read_only()],
+        )
+        .await;
+        assert_eq!(
+            refused,
+            Some(Refusal::Kind),
+            "a device opened for reading is not the read end of a pipe"
+        );
+        every_end_is_seen(
+            &mut witnesses,
+            "the stream of the refused message is closed",
+        );
+        until(
+            || open_descriptors() == before,
+            BOUND,
+            "the device of the refused message is closed",
+        );
+    });
+}
+
+/// KR-REQ-12.27: a stream socket of another family, in the stream's place, is refused for its kind,
+/// and both descriptors are closed.
+#[test]
+fn kr_req_12_27_a_stream_socket_of_another_family_is_refused_for_its_kind_and_closed() {
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let helper = helper();
+        let mut good = hand_over(&launcher, good_set());
+        let accepted = receive_descriptors(
+            &worker,
+            &helper,
+            tokio::time::Instant::now() + BOUND,
+            kr_worker::testing::RIGHTS_ROOM,
+        )
+        .await
+        .expect("the right two descriptors are accepted");
+        drop(accepted);
+        every_end_is_seen(
+            &mut good,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+
+        let (refused, mut witnesses, before) = refused_set(
+            &launcher,
+            &worker,
+            &helper,
+            vec![internet_stream_socket(), pipe_read_end()],
+        )
+        .await;
+        assert_eq!(
+            refused,
+            Some(Refusal::Kind),
+            "a stream socket of the Internet family is not the agent's stream"
+        );
+        every_end_is_seen(
+            &mut witnesses,
+            "the pipe's read end of the refused message is closed",
+        );
+        until(
+            || open_descriptors() == before,
+            BOUND,
+            "the Internet socket of the refused message is closed",
+        );
+    });
+}
+
+/// KR-REQ-12.27: the descriptors of an accepted hand-over come in the order the launcher sends them:
+/// the stream first, then the pipe's read end.
+#[test]
+fn kr_req_12_27_the_accepted_pair_is_the_stream_and_then_the_pipes_read_end() {
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let helper = helper();
+        let mut witnesses = hand_over(&launcher, good_set());
+        let accepted = receive_descriptors(
+            &worker,
+            &helper,
+            tokio::time::Instant::now() + BOUND,
+            kr_worker::testing::RIGHTS_ROOM,
+        )
+        .await
+        .expect("the right two descriptors are accepted");
+        let (stream, pipe) = accepted.into_parts();
+        let kind = |descriptor: &OwnedFd| {
+            rustix::fs::FileType::from_raw_mode(
+                rustix::fs::fstat(descriptor)
+                    .expect("the descriptor is open")
+                    .st_mode,
+            )
+        };
+        assert_eq!(
+            kind(&stream),
+            rustix::fs::FileType::Socket,
+            "the first descriptor is not the stream"
+        );
+        assert_eq!(
+            kind(&pipe),
+            rustix::fs::FileType::Fifo,
+            "the second descriptor is not the pipe"
+        );
+        drop((stream, pipe));
+        every_end_is_seen(
+            &mut witnesses,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+    });
+}
+
+/// KR-REQ-12.27: a connection that stays silent is refused for its deadline, the room goes back, and
+/// the connection is still there for a message that comes later.
+///
+/// The right two descriptors are accepted first, so that a receipt that refuses everything does not
+/// pass. The wait for the refusal has a bound of the case's own, because a receipt with no deadline
+/// would wait for good.
+#[test]
+fn kr_req_12_27_a_silent_connection_is_refused_at_the_deadline_and_its_room_goes_back() {
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let rooms = Rooms::new(HELPER_ROOM);
+        let helper = Helper::new(&rooms);
+        let mut good = hand_over(&launcher, good_set());
+        let accepted = receive_descriptors(
+            &worker,
+            &helper,
+            tokio::time::Instant::now() + BOUND,
+            kr_worker::testing::RIGHTS_ROOM,
+        )
+        .await
+        .expect("the right two descriptors are accepted");
+        drop(accepted);
+        every_end_is_seen(
+            &mut good,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+
+        let silent = tokio::time::timeout(
+            BOUND,
+            receive_descriptors(
+                &worker,
+                &helper,
+                tokio::time::Instant::now() + Duration::from_millis(100),
+                kr_worker::testing::RIGHTS_ROOM,
+            ),
+        )
+        .await;
+        assert!(
+            silent.is_ok(),
+            "a receipt with a deadline of a tenth of a second waited for good"
+        );
+        assert_eq!(
+            silent.ok().and_then(Result::err),
+            Some(Refusal::Deadline),
+            "a silent connection was not refused for its deadline"
+        );
+        assert_eq!(rooms.free(), HELPER_ROOM, "a refusal kept its room");
+
+        let mut later = hand_over(&launcher, good_set());
+        let accepted = receive_descriptors(
+            &worker,
+            &helper,
+            tokio::time::Instant::now() + BOUND,
+            kr_worker::testing::RIGHTS_ROOM,
+        )
+        .await
+        .expect("a message that comes after the refusal is received");
+        drop(accepted);
+        every_end_is_seen(
+            &mut later,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+    });
+}
+
+/// KR-REQ-12.27: a connection whose peer has closed is refused as closed, and the room goes back.
+///
+/// The right two descriptors are accepted first, so that a receipt that refuses everything does not
+/// pass.
+#[test]
+fn kr_req_12_27_a_closed_connection_is_refused_as_closed_and_its_room_goes_back() {
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let rooms = Rooms::new(HELPER_ROOM);
+        let helper = Helper::new(&rooms);
+        let mut good = hand_over(&launcher, good_set());
+        let accepted = receive_descriptors(
+            &worker,
+            &helper,
+            tokio::time::Instant::now() + BOUND,
+            kr_worker::testing::RIGHTS_ROOM,
+        )
+        .await
+        .expect("the right two descriptors are accepted");
+        drop(accepted);
+        every_end_is_seen(
+            &mut good,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+
+        drop(launcher);
+        let refused = receive_descriptors(
+            &worker,
+            &helper,
+            tokio::time::Instant::now() + BOUND,
+            kr_worker::testing::RIGHTS_ROOM,
+        )
+        .await;
+        assert_eq!(
+            refused.err(),
+            Some(Refusal::Closed),
+            "a connection that ended before a message came was not refused as closed"
+        );
+        assert_eq!(rooms.free(), HELPER_ROOM, "a refusal kept its room");
     });
 }
 
