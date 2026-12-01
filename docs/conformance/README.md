@@ -1203,7 +1203,9 @@ The result's schema is `kalareach.conformance/1`, and this section is where it i
 KalaReach repository that publishes conformance results. Fields whose value would be empty or absent
 are left out of a test's record: `reason`, `command`, `needs` and `known_differences`, and an
 identifier's `references` and `figures`. A flag that is false and a count that is zero are left
-out too: `flaky` on a run and on a test, and in the counts.
+out too: `flaky` on a run and on a test, and in the counts. The example shows `release` and
+`source` together so that it names both members; a run records one of them at most, because `run`
+refuses the two options together.
 
 ```json
 {
@@ -1222,7 +1224,7 @@ out too: `flaky` on a run and on a test, and in the counts.
     "packages": [ { "name": "kr-term", "version": "0.1.0" }, { "name": "@kalareach/protocol", "version": "0.34.0" } ],
     "applications": [ { "id": "neovim", "version": "0.12.5", "status": "installed", "url": "https://...", "sha256": "...", "build": "release", "reason": null } ],
     "selection": ["rust", "end-to-end", "performance", "typescript", "applications", "phones"],
-    "part": "1/3",
+    "part": "1/2",
     "all_terminals": false,
     "evidence_directory": "/tmp/kr-test-artifacts"
   },
@@ -1312,7 +1314,7 @@ the summary names it by the digest of its bytes.
   "tool": { "name": "kr-conformance", "version": "0.1.0", "release": null, "source": "tree", "bounds": { "sections": 30, "acceptance_rows": 35, "performance_rows": 10 } },
   "plan_sha256": "<64 hex digits>",
   "platform": "linux",
-  "selection": { "groups": ["rust", "end-to-end", "performance", "typescript", "applications", "phones"], "part": "1/3", "all_terminals": false },
+  "selection": { "groups": ["rust", "end-to-end", "performance", "typescript", "applications", "phones"], "part": "1/2", "all_terminals": false },
   "passed": true,
   "counts": {
     "problems": 0, "failed_steps": 0, "failures_outside_identifiers": 0, "terminals_not_passed": 0,
