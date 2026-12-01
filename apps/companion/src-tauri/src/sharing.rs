@@ -2328,6 +2328,79 @@ mod tests {
         )));
     }
 
+    /// What a selection held before it could carry an earlier-history span: the six members of the
+    /// release before, as a type that this build's encoder never touches.
+    #[derive(Serialize)]
+    struct EarlierSelection {
+        role: SessionRole,
+        history_from_cursor_ms: Nullable<TimestampMs>,
+        include_live_screen: bool,
+        include_question_respond: bool,
+        named_questions: Vec<()>,
+        named_approvals: Vec<()>,
+    }
+
+    /// What an invitation held before its selection could carry an earlier-history span.
+    #[derive(Serialize)]
+    struct EarlierShare {
+        session_id: SessionId,
+        recipient_device_id: DeviceId,
+        parent_grant_id: Nullable<GrantId>,
+        selection: EarlierSelection,
+        lifetime_ms: Nullable<DurationMs>,
+        accepted_notices: Vec<()>,
+        owner_confirmation: Nullable<GrantId>,
+    }
+
+    /// A kept invitation in the shape of the release before, with the live view of the screen or
+    /// without it.
+    fn an_earlier_invitation(live: bool) -> Attempt {
+        attempt_of(
+            Kind::Invite,
+            Method::GrantCreate,
+            &EarlierShare {
+                session_id: SessionId::new(Uuid::from_bytes([2; 16])),
+                recipient_device_id: DeviceId::new(Uuid::from_bytes([4; 16])),
+                parent_grant_id: Nullable::null(),
+                selection: EarlierSelection {
+                    role: SessionRole::Viewer,
+                    history_from_cursor_ms: Nullable::null(),
+                    include_live_screen: live,
+                    include_question_respond: false,
+                    named_questions: Vec::new(),
+                    named_approvals: Vec::new(),
+                },
+                lifetime_ms: Nullable::null(),
+                accepted_notices: Vec::new(),
+                owner_confirmation: Nullable::null(),
+            },
+        )
+    }
+
+    /// An invitation that an earlier build kept names its session and its device in the view of
+    /// it, and a live one still owes the person its follow-up, as one of today's shape does.
+    #[test]
+    fn a_kept_invitation_of_the_earlier_shape_names_its_session_and_device_and_a_live_one_owes_its_follow_up()
+     {
+        let session = SessionId::new(Uuid::from_bytes([2; 16]));
+        let device = DeviceId::new(Uuid::from_bytes([4; 16]));
+        let kept = an_earlier_invitation(false);
+        let about = About::of(&kept);
+        assert_eq!(about.session, Some(session), "it names its session");
+        assert_eq!(about.device, Some(device), "it names its device");
+        let view = AttemptView::of(&kept, None, 0, Duration::from_secs(60));
+        assert_eq!(view.session_id, Some(session.to_string()));
+        assert_eq!(view.device_id, Some(device.to_string()));
+        assert!(
+            !owes(&kept),
+            "an invitation without the live view owes nothing"
+        );
+        assert!(
+            owes(&an_earlier_invitation(true)),
+            "a live invitation owes the screen the host kept"
+        );
+    }
+
     /// A revocation and a hand-over say which grant they take away, which the page checks again
     /// by: the protocol's list of the grants a revocation reached is sorted by identity and can be
     /// cut, so it does not say which one was named.

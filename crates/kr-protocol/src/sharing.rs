@@ -1371,7 +1371,11 @@ pub struct AuthorityFeedStatus {
 
 #[cfg(test)]
 mod tests {
+    use kr_cbor::{CanonicalMap, CanonicalValue, Limits};
+
     use super::*;
+    use crate::envelope::ParamsValue;
+    use crate::wire;
 
     #[test]
     fn each_role_carries_everything_the_role_below_it_carries() {
@@ -1412,65 +1416,181 @@ mod tests {
         assert!(history.named_approvals.is_empty());
     }
 
-    /// The earlier-history span is a member that must be present and may be null: a selection
-    /// with it null or set decodes and encodes as it was, one that omits it does not decode, the
-    /// schema lists it as required, and a plain selection carries it as null.
+    /// A selection as the release before wrote it, which has no earlier-history span: the six
+    /// members of a plain viewer selection, with `span` added when one is given.
+    fn selection_map(span: Option<CanonicalValue>) -> CanonicalValue {
+        let mut members = vec![
+            ("role".to_owned(), CanonicalValue::Text("viewer".to_owned())),
+            ("history_from_cursor_ms".to_owned(), CanonicalValue::Null),
+            (
+                "include_live_screen".to_owned(),
+                CanonicalValue::Bool(false),
+            ),
+            (
+                "include_question_respond".to_owned(),
+                CanonicalValue::Bool(false),
+            ),
+            (
+                "named_questions".to_owned(),
+                CanonicalValue::Array(Vec::new()),
+            ),
+            (
+                "named_approvals".to_owned(),
+                CanonicalValue::Array(Vec::new()),
+            ),
+        ];
+        if let Some(span) = span {
+            members.push(("history_back_ms".to_owned(), span));
+        }
+        CanonicalValue::Map(CanonicalMap::from_entries(members).expect("distinct keys"))
+    }
+
+    /// A selection with no span has the bytes of a selection of the release before: it reads as no
+    /// span, encodes to the bytes it was read from, and is what a plain selection writes.
     #[test]
-    fn a_selection_carries_the_earlier_history_span_as_a_required_member_that_may_be_null() {
-        let selection = |span: serde_json::Value| {
-            serde_json::json!({
-                "role": "viewer",
-                "history_from_cursor_ms": null,
-                "history_back_ms": span,
-                "include_live_screen": false,
-                "include_question_respond": false,
-                "named_questions": [],
-                "named_approvals": []
-            })
-        };
-        let plain = RoleSelection::plain(SessionRole::Viewer);
+    fn a_selection_without_the_earlier_history_span_reads_as_no_span_and_encodes_to_the_same_bytes()
+    {
+        let earlier = selection_map(None);
+        let bytes = kr_cbor::encode(&earlier);
+        let read = wire::decode::<RoleSelection>(&bytes, &Limits::DEFAULT);
         assert!(
-            plain.history_back_ms.as_ref().is_none(),
-            "plain sets it null"
+            read.is_ok(),
+            "a selection without the span is read: {read:?}"
         );
-        let decoded: RoleSelection = serde_json::from_value(selection(serde_json::Value::Null))
-            .expect("a selection with a null span decodes");
-        assert_eq!(decoded, plain);
-        assert_eq!(
-            serde_json::to_value(&plain).expect("a selection encodes"),
-            selection(serde_json::Value::Null),
-            "a null span is written, not left out"
-        );
-
-        let spanned = RoleSelection {
-            history_back_ms: Nullable::some(DurationMs::new(3_600_000)),
-            ..plain
-        };
-        let written = serde_json::to_value(&spanned).expect("a selection with a span encodes");
-        assert!(!written["history_back_ms"].is_null(), "the span is written");
-        assert_eq!(
-            serde_json::from_value::<RoleSelection>(written).expect("it decodes again"),
-            spanned
-        );
-
-        let mut omitted = selection(serde_json::Value::Null);
-        omitted
-            .as_object_mut()
-            .expect("an object")
-            .remove("history_back_ms");
+        let read = read.expect("read above");
         assert!(
-            serde_json::from_value::<RoleSelection>(omitted).is_err(),
-            "a selection that omits the span does not decode"
+            read.history_back_ms.as_ref().is_none(),
+            "it reads as no span"
         );
+        assert_eq!(read, RoleSelection::plain(SessionRole::Viewer));
+        assert_eq!(
+            kr_cbor::to_canonical_vec(&read).expect("bytes"),
+            bytes,
+            "it encodes to the bytes it was read from"
+        );
+        assert_eq!(
+            kr_cbor::to_canonical_value(&RoleSelection::plain(SessionRole::Viewer))
+                .expect("a value"),
+            earlier,
+            "a plain selection writes no member for the span"
+        );
+        let typed = ParamsValue::from(earlier).to_typed::<RoleSelection>();
+        assert_eq!(
+            typed.ok(),
+            Some(read),
+            "the parameters' own door reads it too"
+        );
+    }
 
+    /// A span is written as its number and read back as the same number.
+    #[test]
+    fn an_earlier_history_span_is_written_with_its_value_and_read_back() {
+        let span = CanonicalValue::Integer(3_600_000_u64.into());
+        let bytes = kr_cbor::encode(&selection_map(Some(span.clone())));
+        let read = wire::decode::<RoleSelection>(&bytes, &Limits::DEFAULT);
+        assert!(read.is_ok(), "a selection with a span is read: {read:?}");
+        let read = read.expect("read above");
+        assert_eq!(
+            read.history_back_ms.as_ref().map(|span| span.get()),
+            Some(3_600_000),
+            "the span is read as it was written"
+        );
+        let CanonicalValue::Map(written) = kr_cbor::to_canonical_value(&read).expect("a value")
+        else {
+            unreachable!("a selection is a map");
+        };
+        assert_eq!(
+            written.get("history_back_ms"),
+            Some(&span),
+            "the span is written with its value"
+        );
+        assert_eq!(
+            kr_cbor::to_canonical_vec(&read).expect("bytes"),
+            bytes,
+            "it encodes to the bytes it was read from"
+        );
+    }
+
+    /// A null span is not a second spelling of no span: the one encoding that a selection with no
+    /// span has leaves the member out, so a null does not re-encode to itself and is refused.
+    #[test]
+    fn a_present_null_span_is_refused_at_the_canonical_door_as_non_canonical() {
+        let nulled = selection_map(Some(CanonicalValue::Null));
+        let refused = wire::decode::<RoleSelection>(&kr_cbor::encode(&nulled), &Limits::DEFAULT);
+        assert!(refused.is_err(), "a null span is refused: {refused:?}");
+        let error = refused.expect_err("refused above");
+        assert_eq!(error.rule(), "non_canonical", "{error}");
+        assert_eq!(wire::refusal_code(&error).as_str(), "INVALID_ARGUMENT");
+        let through_params = ParamsValue::from(nulled).to_typed::<RoleSelection>();
+        assert!(
+            through_params.is_err(),
+            "the parameters' own door refuses it too: {through_params:?}"
+        );
+        assert_eq!(
+            through_params.expect_err("refused above").rule(),
+            "non_canonical"
+        );
+    }
+
+    /// The published schema says what the wire accepts: the member may be left out and is never
+    /// null, so a client type generated from it cannot hold a span that the wire refuses.
+    #[test]
+    fn the_schema_declares_the_earlier_history_span_optional_and_never_null() {
         let schema = crate::schema::protocol_schema();
-        let required = schema["$defs"]["RoleSelection"]["required"]
+        let selection = &schema["$defs"]["RoleSelection"];
+        let member = &selection["properties"]["history_back_ms"];
+        assert_eq!(
+            member["$ref"], "#/$defs/DurationMs",
+            "the member is a duration and nothing else: {member}"
+        );
+        for alternative in ["anyOf", "oneOf", "type"] {
+            assert!(
+                member.get(alternative).is_none(),
+                "the member has no {alternative}, so it has no null arm: {member}"
+            );
+        }
+        let required = selection["required"]
             .as_array()
             .expect("the selection lists its required members");
         assert!(
-            required.iter().any(|member| member == "history_back_ms"),
-            "the span is a required member"
+            required.iter().all(|name| name != "history_back_ms"),
+            "the member is not required: {required:?}"
         );
+        assert!(
+            required.iter().any(|name| name == "role"),
+            "the other members still are"
+        );
+    }
+
+    /// A selection as the release before declares it, a closed type with six members.
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct EarlierSelection {
+        role: SessionRole,
+        history_from_cursor_ms: Nullable<TimestampMs>,
+        include_live_screen: bool,
+        include_question_respond: bool,
+        named_questions: CanonicalSet<QuestionId>,
+        named_approvals: CanonicalSet<PendingResourceId>,
+    }
+
+    /// A reader of the release before reads the bytes that a selection with no span has, and
+    /// refuses a selection with a span as a member it does not know, so a span fails closed there.
+    #[test]
+    fn a_reader_of_the_release_before_reads_a_selection_without_a_span_and_refuses_one_with_it() {
+        let plain = kr_cbor::to_canonical_value(&RoleSelection::plain(SessionRole::Viewer))
+            .expect("a value");
+        let read = wire::from_value::<EarlierSelection>(&plain);
+        assert!(
+            read.is_ok(),
+            "the release before reads what a plain selection writes: {read:?}"
+        );
+        let spanned = selection_map(Some(CanonicalValue::Integer(3_600_000_u64.into())));
+        let refused = wire::from_value::<EarlierSelection>(&spanned);
+        assert!(refused.is_err(), "the release before refuses a span");
+        let error = refused.expect_err("refused above");
+        assert_eq!(error.rule(), "unknown_field", "{error}");
+        assert_eq!(wire::refusal_code(&error).as_str(), "UNSUPPORTED_SCHEMA");
     }
 
     #[test]

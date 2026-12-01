@@ -2236,7 +2236,7 @@ fn an_invitation_refuses_an_earlier_history_span_and_compiles_without_one() {
     use kr_protocol::sharing::{RoleSelection, SessionRole};
 
     let asking = |span_ms: Option<u64>| RoleSelection {
-        history_back_ms: Nullable(span_ms.map(DurationMs::new)),
+        history_back_ms: span_ms.map(DurationMs::new).into(),
         ..RoleSelection::plain(SessionRole::Viewer)
     };
     let compile =
@@ -4617,44 +4617,82 @@ async fn a_share_whose_record_was_never_written_is_answered_from_what_it_wrote_a
     );
 }
 
-/// The parameters of a share as an earlier build wrote them: a selection without the
-/// earlier-history span.
-fn share_params_of_the_earlier_shape(
-    params: &kr_protocol::sharing::GrantCreateParams,
+/// What a selection held before it could carry an earlier-history span: the six members of the
+/// release before, as a type that this build's encoder never touches.
+#[derive(serde::Serialize)]
+struct EarlierSelection {
+    role: kr_protocol::sharing::SessionRole,
+    history_from_cursor_ms: Nullable<kr_protocol::scalars::TimestampMs>,
+    include_live_screen: bool,
+    include_question_respond: bool,
+    named_questions: Vec<()>,
+    named_approvals: Vec<()>,
+}
+
+/// What a share request held before its selection could carry an earlier-history span.
+#[derive(serde::Serialize)]
+struct EarlierShare {
+    session_id: SessionId,
+    recipient_device_id: DeviceId,
+    parent_grant_id: Nullable<GrantId>,
+    selection: EarlierSelection,
+    lifetime_ms: Nullable<kr_protocol::scalars::DurationMs>,
+    accepted_notices: Vec<()>,
+    owner_confirmation: Nullable<GrantId>,
+}
+
+/// A share of a viewer role to one device in the shape of the release before.
+fn earlier_share(session: SessionId, recipient: DeviceId) -> EarlierShare {
+    EarlierShare {
+        session_id: session,
+        recipient_device_id: recipient,
+        parent_grant_id: Nullable::null(),
+        selection: EarlierSelection {
+            role: kr_protocol::sharing::SessionRole::Viewer,
+            history_from_cursor_ms: Nullable::null(),
+            include_live_screen: false,
+            include_question_respond: false,
+            named_questions: Vec::new(),
+            named_approvals: Vec::new(),
+        },
+        lifetime_ms: Nullable::null(),
+        accepted_notices: Vec::new(),
+        owner_confirmation: Nullable::null(),
+    }
+}
+
+/// `params` with `span` added to its selection as the earlier-history span.
+fn with_the_span(
+    params: &impl serde::Serialize,
+    span: kr_cbor::CanonicalValue,
 ) -> kr_protocol::envelope::ParamsValue {
     use kr_cbor::{CanonicalMap, CanonicalValue};
 
-    let CanonicalValue::Map(whole) = kr_protocol::envelope::ParamsValue::from_typed(params)
-        .expect("the parameters encode")
-        .into_value()
-    else {
+    let CanonicalValue::Map(whole) = kr_cbor::to_canonical_value(params).expect("a value") else {
         panic!("parameters are a map");
     };
-    let entries =
-        whole
-            .into_entries()
-            .into_iter()
-            .map(|(key, value)| match (key.as_str(), value) {
-                ("selection", CanonicalValue::Map(selection)) => {
-                    let kept = selection
-                        .into_entries()
-                        .into_iter()
-                        .filter(|(member, _)| member != "history_back_ms");
-                    (
-                        key,
-                        CanonicalValue::Map(CanonicalMap::from_entries(kept).expect("a map")),
-                    )
-                }
-                (_, value) => (key, value),
-            });
-    CanonicalValue::Map(CanonicalMap::from_entries(entries).expect("a map")).into()
+    let entries = whole.into_entries().into_iter().map(|(key, value)| {
+        let CanonicalValue::Map(selection) = value else {
+            return (key, value);
+        };
+        if key != "selection" {
+            return (key, CanonicalValue::Map(selection));
+        }
+        let mut members = selection.into_entries();
+        members.push(("history_back_ms".to_owned(), span.clone()));
+        (
+            key,
+            CanonicalValue::Map(CanonicalMap::from_entries(members).expect("distinct members")),
+        )
+    });
+    CanonicalValue::Map(CanonicalMap::from_entries(entries).expect("distinct members")).into()
 }
 
-/// A share request that an earlier build kept has a selection without the earlier-history span.
-/// The daemon refuses it as an invalid argument and writes nothing, and the same request with the
-/// span null is taken.
+/// A share request in the shape of the release before, with a selection of six members, is
+/// taken, and the same bytes again under the same action are answered from the answer the daemon
+/// kept: the same grant and invitation, and nothing is written again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_share_request_whose_selection_omits_the_earlier_history_span_is_refused_and_writes_nothing()
+async fn a_share_request_of_the_earlier_shape_is_taken_and_its_repeat_is_answered_from_the_kept_answer()
  {
     let host = Serving::start().await;
     let session = open_session(&host);
@@ -4672,22 +4710,74 @@ async fn a_share_request_whose_selection_omits_the_earlier_history_span_is_refus
     };
     let before = grants();
     let mut client = host.client().await;
-    let params = share_params(session, device_id(0xf3), None);
 
     let earlier = client
         .compose(
             Method::GrantCreate,
             kr_protocol::ids::ActionId::new(Uuid::from_bytes([0x62; 16])),
             shared_session(host.temp.environment_id(), session),
-            &share_params_of_the_earlier_shape(&params),
+            &earlier_share(session, device_id(0xf3)),
+        )
+        .await
+        .expect("the request is composed");
+    let first: kr_protocol::sharing::GrantCreateResult = client
+        .repeat(&earlier)
+        .await
+        .expect("the daemon answers")
+        .expect("a share request of the earlier shape is taken")
+        .to_typed()
+        .expect("a share result");
+    assert_eq!(grants(), before + 1, "it wrote one grant");
+
+    let again: kr_protocol::sharing::GrantCreateResult = client
+        .repeat(&earlier)
+        .await
+        .expect("the daemon answers")
+        .expect("the same bytes again are answered, not refused")
+        .to_typed()
+        .expect("a share result");
+    assert_eq!(again, first, "answered from the kept answer, as it was");
+    assert_eq!(grants(), before + 1, "nothing was written again");
+}
+
+/// A null span is not a way to say no span: a share request whose selection carries the member
+/// as null is refused as an invalid argument and writes nothing, and the same request with the
+/// member left out is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_request_whose_selection_carries_a_null_earlier_history_span_is_refused_and_writes_nothing()
+ {
+    let host = Serving::start().await;
+    let session = open_session(&host);
+    host.controller
+        .devices()
+        .commit(&paired_record(device_id(0xf3)))
+        .expect("the recipient is paired");
+    let grants = || {
+        host.controller
+            .sharing()
+            .grants()
+            .records()
+            .expect("readable")
+            .len()
+    };
+    let before = grants();
+    let mut client = host.client().await;
+    let earlier = earlier_share(session, device_id(0xf3));
+
+    let nulled = client
+        .compose(
+            Method::GrantCreate,
+            kr_protocol::ids::ActionId::new(Uuid::from_bytes([0x64; 16])),
+            shared_session(host.temp.environment_id(), session),
+            &with_the_span(&earlier, kr_cbor::CanonicalValue::Null),
         )
         .await
         .expect("the request is composed");
     let refusal = client
-        .repeat(&earlier)
+        .repeat(&nulled)
         .await
         .expect("the daemon answers")
-        .expect_err("a selection without the span is refused");
+        .expect_err("a null span is refused");
     assert_eq!(
         refusal.code,
         kr_protocol::error::ErrorCode::InvalidArgument,
@@ -4695,20 +4785,20 @@ async fn a_share_request_whose_selection_omits_the_earlier_history_span_is_refus
     );
     assert_eq!(grants(), before, "nothing was written");
 
-    let current = client
+    let left_out = client
         .compose(
             Method::GrantCreate,
             kr_protocol::ids::ActionId::new(Uuid::from_bytes([0x63; 16])),
             shared_session(host.temp.environment_id(), session),
-            &params,
+            &earlier,
         )
         .await
         .expect("the request is composed");
     client
-        .repeat(&current)
+        .repeat(&left_out)
         .await
         .expect("the daemon answers")
-        .expect("a selection with the span null is taken");
+        .expect("the member left out is taken");
     assert_eq!(grants(), before + 1, "the control wrote one grant");
 }
 

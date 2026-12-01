@@ -434,21 +434,60 @@ describe('the scripted host and attention, review and sharing', () => {
       ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
     })
 
-    it('takes a selection that carries the earlier-history span as null, and refuses one that omits it', async () => {
+    /** A selection with `span` as its earlier-history span, or without the member when there is none. */
+    function selectionWithSpan(span?: unknown): Record<string, unknown> {
+      const selection: Record<string, unknown> = {
+        role: 'viewer',
+        history_from_cursor_ms: null,
+        include_live_screen: false,
+        include_question_respond: true,
+        named_questions: [],
+        named_approvals: []
+      }
+      if (span !== undefined) selection.history_back_ms = span
+      return selection
+    }
+
+    function invitationWith(selection: Record<string, unknown>): GrantCreateParams {
+      return { ...invitation(), selection } as unknown as GrantCreateParams
+    }
+
+    it('takes a selection without the earlier-history span', async () => {
       const { port, controls } = fakeHost()
-      const carrying = invitation()
-      expect(carrying.selection.history_back_ms).toBeNull()
-      await expect(port.grantCreate(carrying, {})).resolves.toMatchObject({
+      const selection = selectionWithSpan()
+      expect('history_back_ms' in selection).toBe(false)
+      await expect(port.grantNotices(selection as unknown as RoleSelection)).resolves.toBeDefined()
+      await expect(port.grantCreate(invitationWith(selection), {})).resolves.toMatchObject({
         attempt: { outcome: 'happened' }
       })
       expect(controls.sharing.grants()).toHaveLength(1)
+    })
 
-      const selection: Record<string, unknown> = { ...carrying.selection }
-      delete selection.history_back_ms
-      const omitting = { ...carrying, selection } as unknown as GrantCreateParams
-      await expect(port.grantCreate(omitting, {})).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    it('refuses a selection that carries the earlier-history span as null', async () => {
+      const { port, controls } = fakeHost()
+      const selection = selectionWithSpan(null)
       await expect(port.grantNotices(selection as unknown as RoleSelection)).rejects.toMatchObject({
         code: 'INVALID_ARGUMENT'
+      })
+      await expect(port.grantCreate(invitationWith(selection), {})).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT'
+      })
+      expect(controls.sharing.grants()).toHaveLength(0)
+    })
+
+    it('refuses an earlier-history span in the words of the host, before it writes a grant', async () => {
+      const { port, controls } = fakeHost()
+      for (const span of [0, 3_600_000]) {
+        await expect(
+          port.grantCreate(invitationWith(selectionWithSpan(span)), {})
+        ).rejects.toMatchObject({
+          code: 'INVALID_ARGUMENT',
+          message: 'this host does not take an earlier-history span with an invitation'
+        })
+      }
+      expect(controls.sharing.grants()).toHaveLength(0)
+      await expect(port.grantCreate(invitationWith(selectionWithSpan()), {})).resolves.toMatchObject({
+        attempt: { outcome: 'happened' }
       })
       expect(controls.sharing.grants()).toHaveLength(1)
     })

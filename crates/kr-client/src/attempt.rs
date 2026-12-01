@@ -2145,15 +2145,15 @@ mod tests {
     }
 
     /// A share request that an earlier build kept has a selection without the earlier-history
-    /// span, so it no longer decodes as a share. It still holds the gate its session and device
-    /// name: a second invitation of that session to that device is refused while it is not over,
-    /// and one to another device is not.
+    /// span, and it decodes as a share. It holds the gate its session and device name: a second
+    /// invitation of that session to that device is refused while it is not over, and one to
+    /// another device is not.
     #[test]
     fn a_kept_invitation_of_the_earlier_shape_still_gates_a_second_of_its_session_and_device() {
         let earlier = earlier_invite_request(1, 7, 8);
         assert!(
-            earlier.params.to_typed::<GrantCreateParams>().is_err(),
-            "a share request of the earlier shape does not decode as a share"
+            earlier.params.to_typed::<GrantCreateParams>().is_ok(),
+            "a share request of the earlier shape decodes as a share"
         );
         let kept = kept_attempt(Kind::Invite, earlier);
         assert_eq!(

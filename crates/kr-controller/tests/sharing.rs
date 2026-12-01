@@ -1641,11 +1641,11 @@ fn a_delegation_narrows_what_the_issuer_holds() {
 #[test]
 fn a_share_that_carries_an_earlier_history_span_is_refused_and_writes_nothing() {
     use kr_controller::error::ControllerError;
-    use kr_protocol::scalars::{DurationMs, Nullable};
+    use kr_protocol::scalars::DurationMs;
 
     let service = SharingService::in_memory(device_id(0xf0)).expect("a sharing service");
     let spanned = RoleSelection {
-        history_back_ms: Nullable::some(DurationMs::new(3_600_000)),
+        history_back_ms: Some(DurationMs::new(3_600_000)).into(),
         ..RoleSelection::plain(SessionRole::Viewer)
     };
     let asking = ShareRequest {

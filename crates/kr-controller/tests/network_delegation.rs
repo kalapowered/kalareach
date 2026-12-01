@@ -186,6 +186,111 @@ async fn kr_req_18_03_a_device_delegates_a_narrower_grant_and_revokes_what_it_de
     host.stop().await;
 }
 
+/// What a selection held before it could carry an earlier-history span: the six members of the
+/// release before, as a type that this build's encoder never touches.
+#[derive(serde::Serialize)]
+struct EarlierSelection {
+    role: SessionRole,
+    history_from_cursor_ms: Nullable<kr_protocol::scalars::TimestampMs>,
+    include_live_screen: bool,
+    include_question_respond: bool,
+    named_questions: Vec<()>,
+    named_approvals: Vec<()>,
+}
+
+/// What a delegation held before its selection could carry an earlier-history span.
+#[derive(serde::Serialize)]
+struct EarlierDelegation {
+    session_id: SessionId,
+    recipient_device_id: kr_protocol::ids::DeviceId,
+    parent_grant_id: Nullable<GrantId>,
+    selection: EarlierSelection,
+    lifetime_ms: Nullable<DurationMs>,
+    accepted_notices: Vec<()>,
+    owner_confirmation: Nullable<GrantId>,
+}
+
+/// A device delegates a viewer's share in the shape of the release before, a selection of six
+/// members, over its own connection, and the same bytes sent again under the same action are
+/// answered from the answer the host kept: the same grant, and nothing is issued again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delegation_of_the_earlier_shape_is_issued_and_its_repeat_is_answered_from_the_kept_answer()
+ {
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let host = Host::start(&owner).await;
+    let (boss, boss_record) = recipient(&host, &owner).await;
+    let (_friend, friend_record) = recipient(&host, &owner).await;
+    let session_id = net_support::an_open_session(&host).0;
+    let (above, boss_connection) = owned_by(&host, session_id, &boss, &boss_record).await;
+    let earlier = EarlierDelegation {
+        session_id,
+        recipient_device_id: friend_record.device_id,
+        parent_grant_id: Nullable::some(above.grant.grant_id),
+        selection: EarlierSelection {
+            role: SessionRole::Viewer,
+            history_from_cursor_ms: Nullable::null(),
+            include_live_screen: false,
+            include_question_respond: false,
+            named_questions: Vec::new(),
+            named_approvals: Vec::new(),
+        },
+        lifetime_ms: Nullable::some(DurationMs::new(600_000)),
+        accepted_notices: Vec::new(),
+        owner_confirmation: Nullable::null(),
+    };
+    // What the device lists is what it issued, and nothing it was issued.
+    let issued = || async {
+        let listed: GrantListResult = boss_connection
+            .read(
+                Method::GrantList,
+                &GrantListParams {
+                    session_id: Nullable::some(session_id),
+                    include_resolved: false,
+                },
+            )
+            .await
+            .expect("the device lists what it issued")
+            .to_typed()
+            .expect("decodes");
+        listed.grants.len()
+    };
+    let action = ActionId::new(kr_ipc::new_uuid());
+
+    let first: GrantCreateResult = boss_connection
+        .mutate(
+            Method::GrantCreate,
+            action,
+            on_the_session(&host, session_id),
+            &earlier,
+        )
+        .await
+        .expect("the delegation of the earlier shape is issued")
+        .to_typed()
+        .expect("decodes");
+    assert_eq!(first.grant.issuer_device_id, boss_record.device_id);
+    assert_eq!(first.grant.recipient_device_id, friend_record.device_id);
+    assert_eq!(
+        first.grant.parent_grant_id,
+        Nullable::some(above.grant.grant_id)
+    );
+    assert_eq!(issued().await, 1, "it issued one grant");
+
+    let again: GrantCreateResult = boss_connection
+        .mutate(
+            Method::GrantCreate,
+            action,
+            on_the_session(&host, session_id),
+            &earlier,
+        )
+        .await
+        .expect("the same bytes again are answered, not refused")
+        .to_typed()
+        .expect("decodes");
+    assert_eq!(again, first, "answered from the kept answer, as it was");
+    assert_eq!(issued().await, 1, "nothing was issued again");
+    host.stop().await;
+}
+
 /// The host renews a connection's action window at half its validity, and a window it has issued
 /// is retired once its validity is over, so a device that acts long after it connected is admitted
 /// only under a window the host gave it lately. The host here gives windows of ten seconds, renewed

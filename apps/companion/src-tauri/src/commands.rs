@@ -6063,6 +6063,58 @@ mod tests {
         );
     }
 
+    /// The page's JSON door reads a selection whose earlier-history span is left out and one whose
+    /// span is null alike, as no span, and the request composed from what it read leaves the
+    /// member out, so a null never reaches the host.
+    #[test]
+    fn the_json_door_reads_an_absent_and_a_null_earlier_history_span_alike_as_no_span() {
+        let params = |span: Option<serde_json::Value>| {
+            let mut selection = serde_json::json!({
+                "role": "viewer",
+                "history_from_cursor_ms": null,
+                "include_live_screen": false,
+                "include_question_respond": false,
+                "named_questions": [],
+                "named_approvals": []
+            });
+            if let Some(span) = span {
+                selection["history_back_ms"] = span;
+            }
+            serde_json::json!({
+                "session_id": "22222222-2222-4222-8222-222222222222",
+                "recipient_device_id": "44444444-4444-4444-8444-444444444444",
+                "parent_grant_id": null,
+                "selection": selection,
+                "lifetime_ms": null,
+                "accepted_notices": [],
+                "owner_confirmation": null
+            })
+        };
+        for (what, span) in [("left out", None), ("null", Some(serde_json::Value::Null))] {
+            let read = decode::<kr_protocol::sharing::GrantCreateParams>(params(span));
+            assert!(read.is_ok(), "a span that is {what} is read: {read:?}");
+            let read = read.expect("read above");
+            assert!(
+                read.selection.history_back_ms.as_ref().is_none(),
+                "a span that is {what} reads as no span"
+            );
+            let composed = kr_protocol::envelope::ParamsValue::from_typed(&read)
+                .expect("the request encodes")
+                .into_value();
+            let kr_cbor::CanonicalValue::Map(whole) = composed else {
+                panic!("parameters are a map");
+            };
+            let Some(kr_cbor::CanonicalValue::Map(selection)) = whole.get("selection") else {
+                panic!("the request holds a selection");
+            };
+            assert_eq!(
+                selection.get("history_back_ms"),
+                None,
+                "a span that is {what} leaves the member out of the composed request"
+            );
+        }
+    }
+
     /// KR-REQ-10.42, KR-REQ-25.08: a viewer asked to answer the agent's questions carries the
     /// notice that an answer is input the agent acts on under its own permissions, in the
     /// protocol's own sentence, which says it is not a restricted sandbox. A plain viewer carries
