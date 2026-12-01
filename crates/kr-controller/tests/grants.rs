@@ -2227,7 +2227,9 @@ fn an_invitation_refuses_a_history_that_starts_after_the_moment_it_is_issued() {
 }
 
 /// An invitation takes no earlier-history span: any span is refused where the invitation is
-/// compiled, a span of 0 included, and a null span compiles.
+/// compiled, a span of 0 included, for every role, and the span is read before the lifetime and
+/// the history's start, so a selection that also has a zero lifetime and a start after now is
+/// refused for its span. A selection with no span compiles.
 #[test]
 fn an_invitation_refuses_an_earlier_history_span_and_compiles_without_one() {
     use kr_controller::error::ControllerError;
@@ -2235,20 +2237,36 @@ fn an_invitation_refuses_an_earlier_history_span_and_compiles_without_one() {
     use kr_protocol::scalars::DurationMs;
     use kr_protocol::sharing::{RoleSelection, SessionRole};
 
-    let asking = |span_ms: Option<u64>| RoleSelection {
+    let asking = |role: SessionRole, span_ms: Option<u64>| RoleSelection {
         history_back_ms: span_ms.map(DurationMs::new),
-        ..RoleSelection::plain(SessionRole::Viewer)
+        ..RoleSelection::plain(role)
     };
-    let compile =
-        |selection: &RoleSelection| roles::compile(selection, session_id(0xa0), None, 5_000);
+    let compile = |selection: &RoleSelection, lifetime_ms: Option<u64>| {
+        roles::compile(selection, session_id(0xa0), lifetime_ms, 5_000)
+    };
 
-    compile(&asking(None)).expect("a null span compiles");
-    for span_ms in [0, 1, 3_600_000] {
-        let error = compile(&asking(Some(span_ms))).expect_err("a span is refused");
-        assert!(
-            matches!(error, ControllerError::InvalidArgument(_)),
-            "span {span_ms}: unexpected refusal: {error}"
-        );
+    for role in SessionRole::ALL {
+        compile(&asking(role, None), None)
+            .unwrap_or_else(|error| panic!("{role}: a selection with no span compiles: {error}"));
+        for span_ms in [0, 1, 3_600_000] {
+            let error = compile(&asking(role, Some(span_ms)), None)
+                .expect_err("a span is refused for every role");
+            assert!(
+                matches!(&error, ControllerError::InvalidArgument(words) if words.contains("earlier-history span")),
+                "{role}, span {span_ms}: unexpected refusal: {error}"
+            );
+
+            let also_wrong = RoleSelection {
+                history_from_cursor_ms: Nullable::some(TimestampMs::new(5_001)),
+                ..asking(role, Some(span_ms))
+            };
+            let error = compile(&also_wrong, Some(0))
+                .expect_err("a span is refused before the lifetime and the start are read");
+            assert!(
+                matches!(&error, ControllerError::InvalidArgument(words) if words.contains("earlier-history span")),
+                "{role}, span {span_ms}, zero lifetime, start after now: the span is read first: {error}"
+            );
+        }
     }
 }
 

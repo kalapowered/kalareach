@@ -1185,12 +1185,18 @@ mod tests {
             "the control: a large value is read as written"
         );
         assert!(
-            read(negative_wall).is_err(),
-            "a negative wall value is refused"
+            matches!(
+                read(negative_wall),
+                Err(ControllerError::RegistryUnavailable { .. })
+            ),
+            "a negative wall value is refused with the registry's error"
         );
         assert!(
-            read(negative_boot).is_err(),
-            "a negative reading is refused"
+            matches!(
+                read(negative_boot),
+                Err(ControllerError::RegistryUnavailable { .. })
+            ),
+            "a negative reading is refused with the registry's error"
         );
     }
 }
