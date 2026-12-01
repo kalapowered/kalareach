@@ -1,9 +1,9 @@
 //! The rows of an invocation's journal: what each says, in a form that reads back the same.
 //!
-//! A row is written, durable, before the step it protects, so that whatever happened after a crash
-//! is told by the rows that reached the file and by none that did not. Each row is JSON, framed by
-//! [`super::framing`]. The file belongs to one invocation, so no row repeats its identity but the
-//! first.
+//! A row is durable before the first step that it protects, and a group of rows may share one
+//! flush, so that whatever happened after a crash is told by the rows that reached the file and by
+//! none that did not. Each row is JSON, framed by [`super::framing`]. The file belongs to one
+//! invocation, so no row repeats its identity but the first.
 
 use serde::{Deserialize, Serialize};
 
