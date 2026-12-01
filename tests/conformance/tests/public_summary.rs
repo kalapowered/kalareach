@@ -620,6 +620,15 @@ fn the_identities_come_from_the_members_that_hold_them() {
     );
     assert_eq!(summary["selection"]["part"], "2/3");
     assert_eq!(summary["selection"]["all_terminals"], true);
+    // The two flags are independent: each one set alone is read from its own member.
+    for (modified, all_terminals) in [(true, false), (false, true)] {
+        let mut alone = fixture();
+        alone["run"]["commit"]["modified"] = json!(modified);
+        alone["run"]["all_terminals"] = json!(all_terminals);
+        let (_, summary) = summarized(&alone);
+        assert_eq!(summary["modified"], json!(modified));
+        assert_eq!(summary["selection"]["all_terminals"], json!(all_terminals));
+    }
     // A result of the whole plan has no part.
     let mut whole = fixture();
     whole["run"].as_object_mut().expect("run").remove("part");
