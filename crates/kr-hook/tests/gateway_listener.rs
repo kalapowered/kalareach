@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use common::LIVENESS;
 use common::client_state;
-use common::credential::LaunchCredential;
+use common::credential::{LaunchCredential, PART, shown, shown_bytes};
 use common::gateway::{COMMAND, Gateway, Launched, Ledger, directory_of, eventually};
 use common::session::session;
 use kr_protocol::identity::ProcessStartIdentity;
@@ -160,6 +160,23 @@ fn same_process(
     Ok(())
 }
 
+/// The failure of a registration and a launch record that name two endpoints, or `None` where both
+/// name one. The message prints each endpoint through `shown`, since what each holds is what the
+/// product wrote.
+fn endpoints_differ(
+    credential: &LaunchCredential,
+    registered: &str,
+    endpoint: &str,
+) -> Option<String> {
+    (registered != endpoint).then(|| {
+        format!(
+            "the registration and the launch record name one endpoint, and name {} and {}",
+            shown(credential, registered),
+            shown(credential, endpoint)
+        )
+    })
+}
+
 /// KR-REQ-12.14: no address the listener publishes has a network form, and its socket and the
 /// folder it is in are private. This is the part of the evidence that the listener is never
 /// exposed through iroh that the published addresses and the file modes show; the rest is argued
@@ -189,7 +206,10 @@ fn kr_req_12_14_no_published_address_has_a_network_form_and_the_socket_and_folde
     let up = up();
     let directory = up.directory();
     let record: serde_json::Value = serde_json::from_slice(&up.record()).expect("a JSON record");
-    let registration = String::from_utf8(up.registration()).expect("a text registration");
+    // A registration that is not text fails in fixed words: the error of the conversion holds
+    // every byte of what was read.
+    let registration = String::from_utf8(up.registration())
+        .unwrap_or_else(|_| panic!("the registration is text, and what was read is not"));
     let registered = registration
         .lines()
         .find_map(|line| line.strip_prefix("endpoint="))
@@ -197,10 +217,9 @@ fn kr_req_12_14_no_published_address_has_a_network_form_and_the_socket_and_folde
     let endpoint = record["endpoint"]
         .as_str()
         .expect("the record names the endpoint");
-    assert_eq!(
-        registered, endpoint,
-        "the registration and the launch record name one endpoint"
-    );
+    if let Some(why) = endpoints_differ(&up.credential, registered, endpoint) {
+        panic!("{why}");
+    }
     let gateway = record["gateway"]
         .as_str()
         .expect("the record names the gateway socket");
@@ -233,10 +252,10 @@ fn kr_req_12_14_no_published_address_has_a_network_form_and_the_socket_and_folde
             "{what} is an absolute path: {}",
             shown(&up.credential, address)
         );
-        assert_eq!(
-            path.parent(),
-            Some(directory.as_path()),
-            "{what} is directly inside the launch's own folder"
+        assert!(
+            path.parent() == Some(directory.as_path()),
+            "{what} is directly inside the launch's own folder: {}",
+            shown(&up.credential, address)
         );
         assert!(
             std::fs::symlink_metadata(path)
@@ -324,7 +343,10 @@ fn kr_req_12_14_no_registration_record_or_address_a_launch_publishes_carries_its
             };
             urls += 1;
             let token = shown(&up.credential, token);
-            assert_eq!(scheme, "unix", "{what}: {token}");
+            assert!(
+                scheme == "unix",
+                "{what}: a URL with the scheme unix: {token}"
+            );
             assert!(
                 rest.starts_with('/'),
                 "{what}: a URL with no host before its path: {token}"
@@ -495,9 +517,6 @@ fn kr_req_12_14_the_arguments_of_a_process_are_read_only_for_the_process_recorde
 /// The longest name of an environment entry that a failure prints.
 const NAME_LIMIT: usize = 40;
 
-/// The length of a run of the credential's characters that no message holds.
-const PART: usize = 20;
-
 /// How a failure names the entry at `index` of an environment that holds the credential: by the
 /// index, and by its name only where the entry has one (the text before the first `=`), the name is
 /// an identifier (a letter or an underscore, then letters, digits and underscores) of at most 40
@@ -529,38 +548,18 @@ fn entry_label(credential: &LaunchCredential, index: usize, entry: &[u8]) -> Str
     }
 }
 
-/// `text` as a failure may print it. A text that holds the credential in one of its forms, or a run
-/// of 20 bytes of one, is not printed: what stands in its place is that it holds it, the form's
-/// name where a whole form is found, and the text's length in bytes. Any other text is printed
-/// whole. A message that prints a text that a case read goes through this, so that a text that
-/// holds the credential, and a control that fails at the same time, print the credential in no log.
-fn shown(credential: &LaunchCredential, text: &str) -> String {
-    let bytes = text.as_bytes();
-    if let Some(form) = credential.found_in(bytes) {
-        format!(
-            "(not printed, {} bytes: it holds the credential in its {form} form)",
-            bytes.len()
-        )
-    } else if credential.holds_part(bytes, PART) {
-        format!(
-            "(not printed, {} bytes: it holds a part of the credential)",
-            bytes.len()
-        )
-    } else {
-        text.to_owned()
-    }
-}
-
-/// KR-REQ-12.14: a text that a failed control prints is printed whole only where it holds no part
-/// of the credential, and otherwise as what it is.
+/// KR-REQ-12.14: a text that a failed control prints is printed whole only where it holds no form of
+/// the credential and no run of 20 bytes of one, and otherwise as what it is.
 ///
 /// What is read: `shown`, as the cases' messages use it, for each form of a credential planted in a
 /// text that is text (the raw bytes of a credential are not text, so that form is not among them),
 /// for 30 characters of the hexadecimal form planted in a text, and for a text that holds nothing of
-/// the credential. A text that holds a form gives a message that names the form and the text's
-/// length and holds no run of 20 bytes of the credential; a text that holds part of one gives a
-/// message that says so, with the same two properties; any other text is given back unchanged. The
-/// control is that a form is among those planted. The case starts no process.
+/// the credential; and `shown_bytes`, which the Windows cases print bytes through, for the raw-bytes
+/// form planted in bytes and for a text. A text that holds a form gives a message that names the
+/// form and the text's length and holds no run of 20 bytes of the credential; a text that holds a
+/// run of 20 bytes of one gives a message that says so, with the same two properties; any other
+/// text is given back unchanged. The control is that a form is among those planted. The case starts
+/// no process.
 #[test]
 fn kr_req_12_14_a_failed_control_prints_no_text_that_holds_the_credential() {
     const PLANTED: &str = "a9c29c465995faa0778d4f55a6d9d702571b7cee7ad18a4cec374e9ddca72dc4";
@@ -607,6 +606,80 @@ fn kr_req_12_14_a_failed_control_prints_no_text_that_holds_the_credential() {
     assert!(
         shown(&credential, clean) == clean,
         "a text with nothing of the credential is printed whole"
+    );
+    let (_, raw) = credential
+        .planted()
+        .into_iter()
+        .find(|(form, _)| *form == "raw bytes")
+        .expect("the control: the raw-bytes form is planted");
+    let message = shown_bytes(&credential, &raw);
+    assert!(
+        message
+            == format!(
+                "(not printed, {} bytes: it holds the credential in its raw bytes form)",
+                raw.len()
+            ),
+        "the message for bytes that hold the raw-bytes form is not the one expected"
+    );
+    assert!(
+        !credential.holds_part(message.as_bytes(), PART),
+        "the message for bytes that hold the raw-bytes form holds a run of the credential"
+    );
+    assert!(
+        shown_bytes(&credential, clean.as_bytes()) == clean,
+        "bytes with nothing of the credential are printed whole"
+    );
+}
+
+/// KR-REQ-12.14: the failure of a registration and a launch record that name two endpoints prints
+/// each endpoint through `shown`, so that an endpoint that holds the credential is not printed.
+///
+/// What is read: `endpoints_differ`, as the case for the published addresses calls it, for each
+/// form of a credential planted in a text that is text, in the registration's endpoint and then in
+/// the record's, against an endpoint that holds nothing of the credential. The message must exist,
+/// hold no run of 20 bytes of the credential, and, for a planted text, say that it was not
+/// printed. The controls: one endpoint twice is no difference, and two endpoints with nothing of
+/// the credential are both printed whole. The case starts no process, and its own failures print
+/// no endpoint.
+#[test]
+fn kr_req_12_14_two_endpoints_that_differ_print_no_run_of_the_credential() {
+    const PLANTED: &str = "a9c29c465995faa0778d4f55a6d9d702571b7cee7ad18a4cec374e9ddca72dc4";
+    const CLEAN: &str = "/a/folder/endpoint.sock";
+    let credential = LaunchCredential::from_hexadecimal(PLANTED);
+    assert!(
+        endpoints_differ(&credential, CLEAN, CLEAN).is_none(),
+        "the control: one endpoint twice is no difference"
+    );
+    let other = "/another/folder/endpoint.sock";
+    let message = endpoints_differ(&credential, CLEAN, other).unwrap_or_default();
+    assert!(
+        message.contains(CLEAN) && message.contains(other),
+        "the control: two endpoints with nothing of the credential are both printed"
+    );
+    let mut forms = 0_usize;
+    for (form, planted) in credential.planted() {
+        let Ok(text) = String::from_utf8(planted) else {
+            continue;
+        };
+        forms += 1;
+        for (place, registered, endpoint) in [
+            ("the registration's", text.as_str(), CLEAN),
+            ("the record's", CLEAN, text.as_str()),
+        ] {
+            let message = endpoints_differ(&credential, registered, endpoint).unwrap_or_default();
+            assert!(
+                message.contains("(not printed"),
+                "the message for the {form} form in {place} endpoint says it was not printed"
+            );
+            assert!(
+                !credential.holds_part(message.as_bytes(), PART),
+                "the message for the {form} form in {place} endpoint holds a run of the credential"
+            );
+        }
+    }
+    assert!(
+        forms >= 5,
+        "the control: the forms that are text were planted"
     );
 }
 
@@ -800,11 +873,20 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_the_terminal_the_server_or_w
         }
     }
 
-    let created = kr_ipc::testing::created::read(&up.created).expect("the creation record");
+    // The error of a read of the record holds the line it could not read.
+    let created = kr_ipc::testing::created::read(&up.created).unwrap_or_else(|why| {
+        panic!(
+            "the creation record is read: {}",
+            shown(&up.credential, &why)
+        )
+    });
     assert!(
         created.iter().any(|line| line.what == "backend"),
         "the control: the creation record holds the server's start: {:?}",
-        created.iter().map(|line| &line.what).collect::<Vec<_>>()
+        created
+            .iter()
+            .map(|line| shown(&up.credential, &line.what))
+            .collect::<Vec<_>>()
     );
     for line in &created {
         for (position, word) in std::iter::once(&line.program)
@@ -814,7 +896,7 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_the_terminal_the_server_or_w
             assert!(
                 up.credential.found_in(word.as_bytes()).is_none(),
                 "word {position} of a creation of {:?} carries the credential",
-                line.what
+                shown(&up.credential, &line.what)
             );
         }
     }

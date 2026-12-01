@@ -8,6 +8,9 @@
 
 use std::path::Path;
 
+/// The length of a run of the credential's bytes that no message holds.
+pub const PART: usize = 20;
+
 /// The credential of one launch, read from the file the launch wrote it to.
 pub struct LaunchCredential {
     forms: Vec<(&'static str, Vec<u8>)>,
@@ -102,4 +105,40 @@ impl LaunchCredential {
             })
             .collect()
     }
+}
+
+/// What a failure prints in place of `bytes` where they hold the credential in one of its forms, or
+/// a run of `PART` bytes of one, and `None` where they hold neither. What stands in the text's
+/// place is that it holds the credential, the form's name where a whole form is found, and the
+/// length in bytes.
+fn withheld(credential: &LaunchCredential, bytes: &[u8]) -> Option<String> {
+    if let Some(form) = credential.found_in(bytes) {
+        Some(format!(
+            "(not printed, {} bytes: it holds the credential in its {form} form)",
+            bytes.len()
+        ))
+    } else if credential.holds_part(bytes, PART) {
+        Some(format!(
+            "(not printed, {} bytes: it holds a part of the credential)",
+            bytes.len()
+        ))
+    } else {
+        None
+    }
+}
+
+/// `text` as a failure may print it: whole where it holds no form of the credential and no run of
+/// 20 bytes of one, and otherwise as `withheld` gives it. A message that prints a text that a case
+/// read goes through this, so that a text that holds the credential, and a control that fails at
+/// the same time, print the credential in no log.
+pub fn shown(credential: &LaunchCredential, text: &str) -> String {
+    withheld(credential, text.as_bytes()).unwrap_or_else(|| text.to_owned())
+}
+
+/// `bytes` as a failure may print them: as `shown` gives them, after the same check of the bytes
+/// themselves, so that the raw bytes of a credential are found before a lossy reading of the bytes
+/// as text replaces them.
+pub fn shown_bytes(credential: &LaunchCredential, bytes: &[u8]) -> String {
+    withheld(credential, bytes)
+        .unwrap_or_else(|| shown(credential, &String::from_utf8_lossy(bytes)))
 }
