@@ -39,10 +39,10 @@
 //! - **A job that panics is caught.** Its caller is told nothing is known, what it owned is dropped
 //!   on the thread, and the next job runs with no new offer. So is a drop that panics, of a job's
 //!   input or of a late value: the call's claim on the thread and its room end once, whatever a
-//!   destructor does. Queued disposals belong to the shared
-//!   state and only the thread runs them: where no thread can run the queue, the shared state
-//!   forgets what is queued when it drops, so the descriptors stay open in the process until it
-//!   ends and are never closed by the caller.
+//!   destructor does and whatever the failure it raised carries. Queued disposals belong to the
+//!   shared state and only the thread runs them: where no thread can run the queue, the shared
+//!   state forgets what is queued when it drops, so the descriptors stay open in the process until
+//!   it ends and are never closed by the caller.
 //! - **Capacity is reserved before the value exists.** [`Helper::reserve`] comes before the
 //!   descriptor or the child it makes room for, so a full helper refuses before anything is made.
 
@@ -588,6 +588,21 @@ impl<T> Slot<T> {
     }
 }
 
+/// Runs `work` and answers what it made, or nothing when it failed. What it failed with is dropped
+/// here, inside a catch of its own: a payload whose drop fails cannot leave this call. The payload
+/// of that second failure is leaked, because dropping it could fail again without end.
+fn caught<T>(work: impl FnOnce() -> T) -> Option<T> {
+    match catch_unwind(AssertUnwindSafe(work)) {
+        Ok(made) => Some(made),
+        Err(payload) => {
+            if let Err(again) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
+                std::mem::forget(again);
+            }
+            None
+        }
+    }
+}
+
 /// Runs a waited job on the thread, and decides who owns its value.
 ///
 /// `left` is the flag a call offered behind this job reads. It is set before the thread drops what
@@ -605,10 +620,10 @@ fn run_waited<T: Send + 'static>(
         // Nothing is done after the deadline, and what the job owns is dropped here. A drop that
         // fails is caught, so that the call below is settled whatever a destructor does.
         left.store(true, Ordering::SeqCst);
-        let _ = catch_unwind(AssertUnwindSafe(|| drop(job)));
+        caught(|| drop(job));
         None
     } else {
-        catch_unwind(AssertUnwindSafe(|| job(Within { deadline }))).ok()
+        caught(|| job(Within { deadline }))
     };
     let mut state = locked(&slot.state);
     let caller_present = matches!(*state, SlotState::Waiting);
@@ -632,7 +647,7 @@ fn run_waited<T: Send + 'static>(
     *state = SlotState::Closed;
     drop(state);
     // A drop that fails is caught: the call's claim on the thread and its room end exactly once.
-    let _ = catch_unwind(AssertUnwindSafe(|| drop(value)));
+    caught(|| drop(value));
     slot.finish(shared);
     slot.answered.notify_one();
 }
