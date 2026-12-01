@@ -83,14 +83,16 @@
 //! in the other order.
 //!
 //! One path still reaches the service's client with the gate closed: a skew that is found after the
-//! cache has looked and before its request is made. The request's own check refuses it
-//! ([`ManagedPairingAdmission::gated_by`]), and the cache keeps that failure as it keeps any
-//! failed request. The ask was counted in the locked step, before the request's task ran, so when
-//! it was the third with no connection, no ask is made for the window of ten minutes after it;
-//! otherwise a dial asks again twenty seconds after the failure, as after any failed request,
-//! unless a stop of requests holds the ask back. An answer of the service's that is held has its
-//! time to ask again moved to that moment, and keeps what it said. The report is not affected: it
-//! says skew while the gate is closed and is the service's word again when the gate opens.
+//! cache has looked and before the request's own check, which is the first step of the request
+//! ([`ManagedPairingAdmission::gated_by`]). That check refuses it, and the cache keeps that failure
+//! as it keeps any failed request, with one exception: an admission that has not ended stays the
+//! service's word, as it is for the report. The ask was counted in the locked step, before the
+//! request's task ran, so when it was the third with no connection, no ask is made for the window
+//! of ten minutes after it; otherwise a dial asks again twenty seconds after the failure, as after
+//! any failed request, unless a stop of requests holds the ask back. An answer of the service's
+//! that is held has its time to ask again moved to that moment, and keeps what it said. The report
+//! is not affected: it says skew while the gate is closed and no admission stands, and is the
+//! service's word again when the gate opens.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -913,8 +915,15 @@ impl PairingAdmissions {
         }) {
             state.suspended_until = Some(now + SUSPEND);
         }
+        // A request that the client's own gate refused, because the gate closed after the cache
+        // looked, says nothing of the service: an admission that has not ended stays its word until
+        // it ends. The ask stays counted, so the retry controls hold as for any failed request.
+        let gate_refused = answer.is_err() && self.gate_is_closed();
         if let Some(entry) = state.entries.get_mut(&key) {
-            entry.settle(answer, now);
+            let standing = matches!(entry.held, Held::Admitted { until } if now < until);
+            if !(gate_refused && standing) {
+                entry.settle(answer, now);
+            }
         }
         state.keep_for_the_stop(now);
     }

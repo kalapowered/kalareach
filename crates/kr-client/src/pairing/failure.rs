@@ -65,9 +65,10 @@ pub enum FailureKind {
         /// The device's own wait, in seconds, until it asks the service again.
         retry_after_seconds: u64,
     },
-    /// The signed release matrix lists no tier for this build, so the device asked the managed
-    /// service for nothing: not a failure of the host, and not the service's refusal. It holds no
-    /// wait, because it ends when the matrix is read again and lists the build.
+    /// The signed release matrix lists no tier for this build, so the device asks the managed
+    /// service for nothing while the gate is closed: not a failure of the host, and not the
+    /// service's refusal. It holds no wait, because it ends when the matrix is read again and lists
+    /// the build.
     ReleaseSkew,
     /// The host did not match its invitation, so nothing was sent to it.
     HostMismatch,
