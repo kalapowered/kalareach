@@ -1212,11 +1212,20 @@ pub struct PresentedAcp {
     socket: tokio::net::UnixStream,
     wire: u32,
     release: Option<String>,
-    #[expect(
-        dead_code,
-        reason = "the admission of a launcher reads the hello once the build matches"
-    )]
     hello: serde_json::Value,
+}
+
+#[cfg(unix)]
+impl PresentedAcp {
+    /// The build the launcher said it is: its wire version and its release, when it sent one.
+    pub(crate) fn build(&self) -> (u32, Option<&str>) {
+        (self.wire, self.release.as_deref())
+    }
+
+    /// What the launcher presented. Its members are not interpreted before the build is matched.
+    pub(crate) const fn hello(&self) -> &serde_json::Value {
+        &self.hello
+    }
 }
 
 #[cfg(unix)]

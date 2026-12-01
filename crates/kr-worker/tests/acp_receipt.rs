@@ -1365,6 +1365,34 @@ fn kr_req_11_26_a_launchers_first_frame_with_a_byte_after_it_is_refused() {
     );
 }
 
+/// KR-REQ-11.26: the opening of a launcher keeps what the first frame said: the wire version, the
+/// release and the hello, each as it was sent.
+///
+/// The frame opens as a launcher first, so that a worker that answers nothing does not pass.
+#[test]
+fn kr_req_11_26_a_launchers_opening_keeps_the_wire_the_release_and_the_hello() {
+    let _turn = turn();
+    let opening = first_frame::opened(first_frame::FRAME)
+        .expect("a launcher's first frame with nothing after it is accepted");
+    let presented = kr_worker::testing::presented_launcher(&opening);
+    assert!(
+        presented.is_some(),
+        "a launcher's first frame did not open as a launcher"
+    );
+    let (wire, release, hello) = presented.unwrap_or_default();
+    assert_eq!(wire, 1, "the wire version was not kept");
+    assert_eq!(
+        release.as_deref(),
+        Some("0.0.0+0"),
+        "the release was not kept"
+    );
+    assert_eq!(
+        hello,
+        serde_json::json!({"credential": "00", "pid": 1, "start": 1, "path": "/x"}),
+        "the hello was not kept as it was sent"
+    );
+}
+
 /// KR-REQ-11.26: the endpoint's bridge accept refuses a launcher's connection, and says why, where
 /// it would admit a bridge. It does not wait for more from a connection it has no use for.
 ///

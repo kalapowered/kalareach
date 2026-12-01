@@ -993,3 +993,19 @@ pub async fn receive_descriptors(
 ) -> Result<Received, Refusal> {
     crate::acp::receipt::receive(socket, helper, deadline, rights_room).await
 }
+
+/// What a launcher's first frame said, for a harness that reads a connection's opening by hand: the
+/// wire version, the release, and the hello as it was sent. Answers nothing for any other opening.
+#[cfg(unix)]
+#[must_use]
+pub fn presented_launcher(
+    opening: &crate::broker::attach::Opening,
+) -> Option<(u32, Option<String>, serde_json::Value)> {
+    match opening {
+        crate::broker::attach::Opening::Acp(presented) => {
+            let (wire, release) = presented.build();
+            Some((wire, release.map(str::to_owned), presented.hello().clone()))
+        }
+        _ => None,
+    }
+}
