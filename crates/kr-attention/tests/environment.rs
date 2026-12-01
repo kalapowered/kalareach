@@ -12,8 +12,8 @@ use kr_attention::{
 };
 use kr_protocol::attention::{
     AttentionAutomationSubject, AttentionItem, AttentionItemRevision, AttentionKey, AttentionLevel,
-    AttentionReadParams, AttentionRule, AttentionSource, DEDUPLICATION_WINDOW_MS, IDLE_REMINDER_MS,
-    QuietHours, ReviewSubject,
+    AttentionReadParams, AttentionRouting, AttentionRule, AttentionSource, DEDUPLICATION_WINDOW_MS,
+    IDLE_REMINDER_MS, QuietHours, ReviewSubject,
 };
 use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
 use kr_protocol::ids::{
@@ -1285,8 +1285,8 @@ fn the_workflow_journal_s_numbering_has_holes_that_are_not_gaps() {
 
 /// KR-REQ-25.20, the attention item of a workflow's notice node: one notice raises one notable,
 /// trusted item under the grant the event names, holding the workflow author's words clipped to 512
-/// bytes on a character boundary; one item belongs to one node of one run; and the same events
-/// replayed raise the same items and announce nothing.
+/// bytes on a character boundary; one item belongs to one node of one run, whatever words a later
+/// notice for it carries; and the same events replayed raise the same items and announce nothing.
 #[test]
 fn a_notice_event_raises_an_item_keyed_by_run_and_node() {
     let run = |byte: u8| WorkflowRunId::new(Uuid::from_bytes([byte; 16]));
@@ -1303,6 +1303,7 @@ fn a_notice_event_raises_an_item_keyed_by_run_and_node() {
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].level, AttentionLevel::Notable);
     assert!(items[0].trusted);
+    assert_eq!(items[0].routing, AttentionRouting::OwnerPolicy);
     assert!(items[0].session_id.0.is_none());
     let item = only_item(&attention);
     assert_eq!(item.grant, Some(grant(1)));
@@ -1349,6 +1350,14 @@ fn a_notice_event_raises_an_item_keyed_by_run_and_node() {
     let keys: std::collections::HashSet<_> = items.iter().map(|item| item.key.clone()).collect();
     assert_eq!(keys.len(), 4);
     assert!(announced, "the notices are announced as they happen");
+
+    // Another notice for a node that already has an item, in other words, is that item again.
+    live.apply(
+        &automation_notice(5, run(1), "build", "the build is done again", None),
+        reading(4_000),
+    )
+    .expect("the store records the decision");
+    assert_eq!(owner_inbox(&live).len(), 4);
 
     // The same events read back raise the same four items and announce nothing.
     let mut replayed = engine();
