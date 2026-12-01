@@ -116,6 +116,18 @@ impl Drop for Blocker {
     }
 }
 
+/// A value whose drop fails, as a close that panics would. It fails only when no other panic is
+/// under way, so that a failed case does not turn into an abort.
+struct Fails;
+
+impl Drop for Fails {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            panic!("a value whose drop fails");
+        }
+    }
+}
+
 /// A waker that says whether it was woken.
 #[derive(Default)]
 struct Woken(AtomicBool);
@@ -133,6 +145,16 @@ async fn assert_answers(helper: &Helper) {
         Reading::Known(7),
         "a good job answers"
     );
+}
+
+/// A helper whose state holds `marker`: the marker's count is back to one only once the helper's
+/// thread has ended and every handle of the helper is gone, so a case sees the end of the thread
+/// in the count.
+fn marked_helper(rooms: &Rooms, marker: &Arc<()>) -> Helper {
+    let held = Arc::clone(marker);
+    Helper::with_disposal_seam(rooms, move |_| {
+        let _ = &held;
+    })
 }
 
 /// A job that fails once the case opens its gate. The panic is here and not in a case's body, so
@@ -928,4 +950,311 @@ async fn kr_req_11_26_a_fixtures_runtime_ends_in_bounded_time() {
         "the fixture's runtime waited for a blocking task that was still held"
     );
     gate.open();
+}
+
+/// Holds the helper's thread at a gate with a call that its caller has polled once.
+async fn held_thread(helper: &Helper) -> (Arc<Gate>, Call<'_, ()>) {
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let held = offer(helper, far(), move |_| at_gate.wait());
+    until(|| gate.arrived() == 1, BOUND, "the first job is held").await;
+    (gate, held)
+}
+
+/// KR-REQ-11.26: a call that a reservation refuses behind a disposal gives its job to the
+/// helper's thread with its room, and its caller never drops what the job owns.
+///
+/// The reservation comes first and the input after it, as a caller with something to protect does:
+/// the room is there, and the refusal comes from the disposal that the thread has not finished.
+#[tokio::test]
+async fn kr_req_11_26_a_call_refused_behind_a_disposal_gives_its_job_to_the_thread() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+
+    let gate = Arc::new(Gate::default());
+    helper
+        .reserve()
+        .expect("a room for the disposal")
+        .dispose(Box::new(Blocker {
+            gate: Arc::clone(&gate),
+        }));
+    until(
+        || gate.arrived() == 1,
+        BOUND,
+        "the close is waiting on the helper's thread",
+    )
+    .await;
+
+    let reservation = helper.reserve().expect("a room for the call");
+    let drops = Arc::new(Drops::default());
+    let input = Probe(Arc::clone(&drops));
+    let mut call = Box::pin(reservation.call(far(), move |_| {
+        drop(input);
+        5_u32
+    }));
+    let waker = Waker::from(Arc::new(Woken::default()));
+    let polled = call.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(
+        matches!(polled, Poll::Ready(Reading::Unknown)),
+        "the call behind a disposal did not answer at once"
+    );
+    assert_eq!(
+        drops.count(),
+        0,
+        "the caller dropped the input of a job that was refused"
+    );
+
+    gate.open();
+    until(
+        || drops.count() == 1,
+        BOUND,
+        "the helper's thread dropped the refused job's input",
+    )
+    .await;
+    assert!(
+        drops.none_here(),
+        "the refused job's input was dropped on the caller's thread"
+    );
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the refused call's room went back after its job was dropped",
+    )
+    .await;
+    assert_answers(&helper).await;
+}
+
+/// KR-REQ-11.26: a call made from a reservation and dropped before its first poll leaves its job to
+/// the helper's thread: the job is queued when the call is made, not when it is first polled.
+#[tokio::test]
+async fn kr_req_11_26_a_reservations_call_dropped_before_its_first_poll_leaves_its_job_to_the_thread()
+ {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+    let (gate, held) = held_thread(&helper).await;
+
+    let drops = Arc::new(Drops::default());
+    let input = Probe(Arc::clone(&drops));
+    let call = helper
+        .reserve()
+        .expect("a room for the call")
+        .call(far(), move |_| drop(input));
+    drop(call);
+    assert_eq!(
+        drops.count(),
+        0,
+        "a call dropped before its first poll dropped its job on the caller's thread"
+    );
+
+    gate.open();
+    assert_eq!(held.await, Reading::Known(()), "the held job answers");
+    until(
+        || drops.count() == 1,
+        BOUND,
+        "the helper's thread dropped the job of the call that was dropped",
+    )
+    .await;
+    assert!(
+        drops.none_here(),
+        "the job of a call dropped before its first poll was dropped on the caller's thread"
+    );
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the room of the dropped call went back",
+    )
+    .await;
+}
+
+/// KR-REQ-11.26: the same for a call made on the helper: it reserves and queues its job when it is
+/// made, so a call dropped before its first poll leaves the job to the thread.
+#[tokio::test]
+async fn kr_req_11_26_a_helpers_call_dropped_before_its_first_poll_leaves_its_job_to_the_thread() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+    let (gate, held) = held_thread(&helper).await;
+
+    let drops = Arc::new(Drops::default());
+    let input = Probe(Arc::clone(&drops));
+    let call = helper.call(far(), move |_| drop(input));
+    drop(call);
+    assert_eq!(
+        drops.count(),
+        0,
+        "a call dropped before its first poll dropped its job on the caller's thread"
+    );
+
+    gate.open();
+    assert_eq!(held.await, Reading::Known(()), "the held job answers");
+    until(
+        || drops.count() == 1,
+        BOUND,
+        "the helper's thread dropped the job of the call that was dropped",
+    )
+    .await;
+    assert!(
+        drops.none_here(),
+        "the job of a call dropped before its first poll was dropped on the caller's thread"
+    );
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the room of the dropped call went back",
+    )
+    .await;
+}
+
+/// KR-REQ-11.26: a job that is skipped because its deadline passed while it waited is dropped on
+/// the helper's thread, and an input whose drop fails does not leave the call unsettled: the
+/// helper's thread ends once nothing is left to do.
+#[tokio::test]
+async fn kr_req_11_26_a_skipped_jobs_input_that_fails_to_drop_leaves_no_call_unsettled() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let marker = Arc::new(());
+    let helper = marked_helper(&rooms, &marker);
+    assert_answers(&helper).await;
+    let (gate, held) = held_thread(&helper).await;
+
+    let input = Fails;
+    let time = brief();
+    let skipped = offer(&helper, time, move |_| {
+        drop(input);
+        1_u8
+    });
+    until(
+        || Instant::now() >= time,
+        BOUND,
+        "the time of the second job has passed",
+    )
+    .await;
+    gate.open();
+    assert_eq!(held.await, Reading::Known(()), "the held job answers");
+    assert_eq!(
+        skipped.await,
+        Reading::Unknown,
+        "a job that was skipped for its deadline answered"
+    );
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the skipped call's room went back",
+    )
+    .await;
+    drop(helper);
+    until(
+        || Arc::strong_count(&marker) == 1,
+        BOUND,
+        "the helper's thread ended after a skipped job's input failed to drop",
+    )
+    .await;
+}
+
+/// KR-REQ-11.26: a value made after its caller's deadline is dropped on the helper's thread, and a
+/// value whose drop fails does not leave the call unsettled: the helper's thread ends once nothing
+/// is left to do.
+#[tokio::test]
+async fn kr_req_11_26_a_late_value_that_fails_to_drop_leaves_no_call_unsettled() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let marker = Arc::new(());
+    let helper = marked_helper(&rooms, &marker);
+    assert_answers(&helper).await;
+
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let time = brief();
+    let late = offer(&helper, time, move |_| {
+        at_gate.wait();
+        Fails
+    });
+    until(|| gate.arrived() == 1, BOUND, "the job is held").await;
+    until(
+        || Instant::now() >= time,
+        BOUND,
+        "the time of the held job has passed",
+    )
+    .await;
+    gate.open();
+    let answer = late.await;
+    assert!(
+        matches!(answer, Reading::Unknown),
+        "a value made after its caller's time was given to the caller"
+    );
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the late call's room went back",
+    )
+    .await;
+    drop(helper);
+    until(
+        || Arc::strong_count(&marker) == 1,
+        BOUND,
+        "the helper's thread ended after a late value failed to drop",
+    )
+    .await;
+}
+
+/// KR-REQ-11.26: while the thread still drops a value made after its caller's deadline, a call
+/// offered next answers at once and queues nothing, though its predecessor's caller was told that
+/// nothing is known only after the slot was closed.
+#[tokio::test]
+async fn kr_req_11_26_a_call_behind_a_late_value_that_is_still_dropping_answers_at_once() {
+    let rooms = Rooms::new(HELPER_ROOM);
+    let helper = Helper::new(&rooms);
+    assert_answers(&helper).await;
+
+    let gate = Arc::new(Gate::default());
+    let at_gate = Arc::clone(&gate);
+    let drop_gate = Arc::new(Gate::default());
+    let value = Arc::clone(&drop_gate);
+    let time = brief();
+    let late = offer(&helper, time, move |_| {
+        at_gate.wait();
+        Blocker { gate: value }
+    });
+    until(|| gate.arrived() == 1, BOUND, "the job is held").await;
+    until(
+        || Instant::now() >= time,
+        BOUND,
+        "the time of the held job has passed",
+    )
+    .await;
+    gate.open();
+    until(
+        || drop_gate.arrived() == 1,
+        BOUND,
+        "the thread is dropping the late value",
+    )
+    .await;
+    // The caller is polled only now: the slot is closed and the value is still being dropped.
+    let answer = late.await;
+    assert!(
+        matches!(answer, Reading::Unknown),
+        "a value made after its caller's time was given to the caller"
+    );
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    let behind = Arc::clone(&ran);
+    let mut next = Box::pin(helper.call(far(), move |_| {
+        behind.fetch_add(1, Ordering::SeqCst);
+    }));
+    let waker = Waker::from(Arc::new(Woken::default()));
+    let polled = next.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(
+        matches!(polled, Poll::Ready(Reading::Unknown)),
+        "a call behind a late value that was still being dropped did not answer at once"
+    );
+    assert_eq!(ran.load(Ordering::SeqCst), 0, "the refused job was queued");
+
+    drop_gate.open();
+    until(
+        || rooms.free() == HELPER_ROOM,
+        BOUND,
+        "the late value was dropped and the rooms went back",
+    )
+    .await;
+    assert_answers(&helper).await;
 }

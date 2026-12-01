@@ -819,6 +819,67 @@ fn kr_req_12_27_a_disposal_queued_when_the_thread_fails_is_not_closed_by_the_run
     });
 }
 
+/// KR-REQ-12.27: a message that is readable when the deadline has passed is not read: the receipt
+/// refuses for its deadline, gives its room back, takes no descriptor, and the message stays on the
+/// connection for a receipt that comes in time.
+///
+/// A message is accepted first, so that a receipt that reads nothing does not pass for one that
+/// refuses at the deadline. The connection is known to be readable before the late receipt starts,
+/// because a wait that is ready is polled before its timer.
+#[test]
+fn kr_req_12_27_a_readable_message_is_not_read_after_the_deadline() {
+    let _turn = turn();
+    run(async {
+        let (launcher, worker) = connection();
+        let rooms = Rooms::new(HELPER_ROOM);
+        let helper = Helper::new(&rooms);
+        let mut good = hand_over(&launcher, good_set());
+        let received = receive_descriptors(
+            &worker,
+            &helper,
+            tokio::time::Instant::now() + BOUND,
+            kr_worker::testing::RIGHTS_ROOM,
+        )
+        .await
+        .expect("the right two descriptors are accepted");
+        drop(received);
+        every_end_is_seen(
+            &mut good,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+
+        let mut waiting = hand_over(&launcher, good_set());
+        worker.readable().await.expect("the connection is readable");
+        let late = tokio::time::Instant::now();
+        let refused =
+            receive_descriptors(&worker, &helper, late, kr_worker::testing::RIGHTS_ROOM).await;
+        assert_eq!(
+            refused.err(),
+            Some(Refusal::Deadline),
+            "a message that was readable after the deadline was read"
+        );
+        assert_eq!(rooms.free(), HELPER_ROOM, "a refusal kept its room");
+        assert!(
+            waiting.iter_mut().all(|witness| !witness.ended()),
+            "the descriptors of a message that was not read were closed"
+        );
+
+        let received = receive_descriptors(
+            &worker,
+            &helper,
+            tokio::time::Instant::now() + BOUND,
+            kr_worker::testing::RIGHTS_ROOM,
+        )
+        .await
+        .expect("the message that was not read is still on the connection");
+        drop(received);
+        every_end_is_seen(
+            &mut waiting,
+            "the accepted descriptors are closed with the receipt's answer",
+        );
+    });
+}
+
 /// The first frame of a connection, as the worker reads it.
 mod first_frame {
     use std::sync::Arc;
