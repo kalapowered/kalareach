@@ -1451,6 +1451,11 @@ fn an_external_write_between_the_recheck_and_the_rename_is_a_conflict_after_part
     assert_eq!(result.changed_paths, vec!["README.md".to_owned()]);
     assert_eq!(result.conflicts.len(), 1);
     assert_eq!(result.conflicts[0].path, "src/lib.rs");
+    // The path that landed holds the new content in the tree.
+    assert_eq!(
+        support::read_bytes(&destination, "README.md"),
+        b"the first change\n"
+    );
     // The other writer's bytes are still there: this host did not write over them.
     assert_eq!(
         support::read_bytes(&destination, "src/lib.rs"),
