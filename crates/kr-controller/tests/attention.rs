@@ -2254,27 +2254,33 @@ async fn a_review_subject_recorded_before_a_devices_pairing_is_answered_to_it_as
 
 /// KR-REQ-10.49: a device whose history starts at a moment is shown a number for a completed turn's
 /// version that carries no order, and the host takes it back by equality. A turn that ends again
-/// shows a new number that may be lower than the one the device last acknowledged, and the number
-/// it acknowledged still takes, because the host does not compare the two by size; the host's own
-/// number for the version is refused in the device's numbers.
+/// shows a new number that may be higher or lower than the one the device last acknowledged, and
+/// the number it acknowledged still takes, because the host does not compare the two by size;
+/// the number shown for a version that is below the last one acknowledged takes too, and the
+/// host's own number for the version is refused in the device's numbers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
-    // How many times the turn ends in each of the two searches below. Every number is drawn
-    // evenly from its range, so each version is shown one in the upper half with a chance of one
-    // half, and one below a number that stands in the upper half with a chance of at least one
-    // half: a search that finds none in this many versions has a chance of at most one half to
-    // the power of it, and the two together under 2^-39.
-    const MOST_ENDINGS: u64 = 40;
+    // How many times the turn ends in each of the three searches below. Every number is drawn
+    // evenly from its range, so each version is shown one in the middle half of the range with a
+    // chance of one half. Once the device has acknowledged such a number, each later one is above
+    // it with a chance of at least a quarter and below it with a chance of at least a quarter. A
+    // search that finds none in this many versions has a chance of at most three quarters to the
+    // power of it, under 3.2e-13, and the three together under 7e-13.
+    const MOST_ENDINGS: u64 = 100;
 
     let owner_keys = DeviceKeys::generate().expect("owner keys");
-    let host = net_support::Host::start(&owner_keys).await;
+    let host = answers("the host's start", net_support::Host::start(&owner_keys)).await;
     let session_id = SessionId::new(kr_ipc::new_uuid());
     let subject = turn_subject(session_id);
-    let (_phone, device) =
-        net_support::paired_device(&host, &owner_keys, &[ActionRight::SessionView]).await;
+    let (_phone, device) = answers(
+        "the device's pairing",
+        net_support::paired_device(&host, &owner_keys, &[ActionRight::SessionView]),
+    )
+    .await;
     let shown = || async {
-        let reviews: ReviewReadResult = device
-            .read(
+        let reviews: ReviewReadResult = answers(
+            "the device's review read",
+            device.read(
                 Method::ReviewRead,
                 &ReviewReadParams {
                     session_id: Nullable::null(),
@@ -2282,9 +2288,10 @@ async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
                     max_reviews: U64::new(50),
                     after: Nullable::null(),
                 },
-            )
-            .await
-            .expect("a device's review read is served");
+            ),
+        )
+        .await
+        .expect("a device's review read is served");
         reviews
             .reviews
             .into_iter()
@@ -2298,11 +2305,14 @@ async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
             subject: turn_subject(session_id),
             version: U64::new(version),
         };
-        device_mutation::<ReviewAcknowledgeResult>(
-            device_ref,
-            session_target(host_ref, session_id),
-            Method::ReviewAcknowledge,
-            &params,
+        answers(
+            "the device's acknowledgement",
+            device_mutation::<ReviewAcknowledgeResult>(
+                device_ref,
+                session_target(host_ref, session_id),
+                Method::ReviewAcknowledge,
+                &params,
+            ),
         )
         .await
     };
@@ -2318,46 +2328,86 @@ async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
 
     // The numbers a device is shown for a version are drawn from the host's own secret, which
     // every host draws for itself, so which version is shown a high number or a low one is not
-    // known ahead. The turn ends until the number shown for it stands in the upper half of the
-    // range the numbers are drawn from, and the device acknowledges that one: each later number
-    // is below it with a chance of at least a half.
-    let upper_half = OFFSET_FLOOR + OFFSET_FLOOR / 2;
-    let mut high = None;
+    // known ahead. The turn ends until the number shown for it stands in the middle half of the
+    // range the numbers are drawn from, and the device acknowledges that one.
+    let middle = (OFFSET_FLOOR + OFFSET_FLOOR / 4)..(OFFSET_FLOOR + OFFSET_FLOOR / 4 * 3);
+    let mut middling = None;
     for version in 1..=MOST_ENDINGS {
         let current = end_turn(version).await.current_version.get();
         assert_ne!(
             current, version,
             "the device is not shown the record's own number"
         );
-        if current >= upper_half {
-            high = Some((version, current));
+        if middle.contains(&current) {
+            middling = Some((version, current));
             break;
         }
     }
-    let (ended, first) = high.expect("some version is shown a number in the upper half");
-    acknowledge(first)
-        .await
-        .expect("the number the device was shown");
+    let Some((ended, acknowledged)) = middling else {
+        panic!("none of {MOST_ENDINGS} versions is shown a number in the middle of the range");
+    };
+    let taken = acknowledge(acknowledged).await;
+    assert!(
+        taken.is_ok(),
+        "the number the device was shown takes: {:?}",
+        taken.as_ref().err()
+    );
 
-    // The turn ends again, until the number the device is shown for it is below the one it
-    // acknowledged: an ordered compare would refuse the acknowledged number then.
-    let mut latest = None;
+    // The turn ends again, until the number the device is shown for it is above the one it
+    // acknowledged: an ordered compare that refuses a number below the current one would refuse
+    // the acknowledged number then.
+    let mut higher = None;
     for version in ended + 1..=ended + MOST_ENDINGS {
         let current = end_turn(version).await.current_version.get();
-        if current < first {
-            latest = Some((version, current));
+        if current > acknowledged {
+            higher = Some(version);
             break;
         }
     }
-    let (version, current) = latest.expect("some later version is shown a number below the first");
-    let again = acknowledge(first).await;
+    let Some(higher) = higher else {
+        panic!(
+            "none of {MOST_ENDINGS} later versions is shown a number above the acknowledged one, {acknowledged}"
+        );
+    };
+    let again = acknowledge(acknowledged).await;
     assert!(
         again.is_ok(),
-        "the number the device acknowledged takes again, whatever its size: {:?}",
+        "the number the device acknowledged takes while a higher number is shown, {acknowledged}: {:?}",
         again.as_ref().err()
     );
     let state = shown().await;
-    assert_eq!(state.acknowledged_version, Nullable::some(U64::new(first)));
+    assert_eq!(
+        state.acknowledged_version,
+        Nullable::some(U64::new(acknowledged))
+    );
+    assert!(state.outstanding, "the later version is not read yet");
+
+    // And again, until the number shown is below the one acknowledged: an ordered compare that
+    // refuses a number above the current one would refuse the acknowledged number then.
+    let mut lower = None;
+    for version in higher + 1..=higher + MOST_ENDINGS {
+        let current = end_turn(version).await.current_version.get();
+        if current < acknowledged {
+            lower = Some((version, current));
+            break;
+        }
+    }
+    let Some((version, current)) = lower else {
+        panic!(
+            "none of {MOST_ENDINGS} later versions is shown a number below the acknowledged one, {acknowledged}"
+        );
+    };
+    let again = acknowledge(acknowledged).await;
+    assert!(
+        again.is_ok(),
+        "the number the device acknowledged takes while a lower number is shown, {acknowledged}: {:?}",
+        again.as_ref().err()
+    );
+    let state = shown().await;
+    assert_eq!(
+        state.acknowledged_version,
+        Nullable::some(U64::new(acknowledged))
+    );
     assert!(state.outstanding, "the later version is not read yet");
 
     let refused = acknowledge(version)
@@ -2367,11 +2417,15 @@ async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
         refused.to_string().contains(&current.to_string()),
         "the refusal states the number shown: {refused}"
     );
-    acknowledge(current)
-        .await
-        .expect("the number shown for the current version");
+    // The number shown for the current version is below the last one acknowledged, and takes.
+    let last = acknowledge(current).await;
+    assert!(
+        last.is_ok(),
+        "the number shown for the current version, {current}, takes though it is below the acknowledged one, {acknowledged}: {:?}",
+        last.as_ref().err()
+    );
     assert!(!shown().await.outstanding);
-    host.stop().await;
+    answers("the host's stop", host.stop()).await;
 }
 
 /// KR-REQ-23.45: a device whose grant carries `host.manage` and no `session.view` sees none of a
@@ -3416,6 +3470,18 @@ where
                 .to_typed()
                 .expect("decodes")
         })
+}
+
+/// How long a start, a pairing, a read, an acknowledgement or a stop of one case may go
+/// unanswered before the case fails and names the one that did not answer.
+const ANSWER_WITHIN: Duration = Duration::from_secs(120);
+
+/// Waits for `wait` for [`ANSWER_WITHIN`] at most, and fails the case, naming `what`, when it has
+/// not finished by then.
+async fn answers<T>(what: &str, wait: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(ANSWER_WITHIN, wait)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not answer within {ANSWER_WITHIN:?}"))
 }
 
 // ---------------------------------------------------------------------------------------------
