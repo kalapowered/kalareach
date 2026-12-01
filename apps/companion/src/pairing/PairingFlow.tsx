@@ -745,7 +745,9 @@ export function PairingFlow({
 /**
  * How an attempt ended, in the words for how it was made and the service it went through, with
  * the one thing the person can do next. A failure that names paths that still work lists them
- * after "Until then:", each as text exactly as the service wrote it.
+ * after "Until then:", each as text as received: the managed relay service's own words for a
+ * failure for want of capacity, this application's own for a version the managed relay does not
+ * support.
  */
 function Ended({
   failure,

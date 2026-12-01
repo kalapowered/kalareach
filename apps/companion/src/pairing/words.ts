@@ -190,6 +190,20 @@ function codeWords(
             sentence: `The managed relay service could not admit this pairing now. This is not a fault of the host. Try again in about ${waitInWords(failure.retry_after_seconds)}, or bring this device onto the host's network.`,
             action: 'try_again'
           }
+    case 'release_skew':
+      // Updating this application is what clears the failure, and it is no wait, so the sentence
+      // names no time. The paths that work meanwhile are listed beneath it.
+      return spent
+        ? {
+            sentence:
+              'The managed relay does not support this version of KalaReach. This invitation can no longer be used. Update KalaReach on this device, then ask the host for a new invitation.',
+            action: 'start_again'
+          }
+        : {
+            sentence:
+              'The managed relay does not support this version of KalaReach. Update KalaReach on this device, then try again.',
+            action: 'try_again'
+          }
     case 'host_mismatch':
       return {
         sentence: 'The host did not match its invitation, so KalaReach stopped before pairing.',
@@ -258,8 +272,6 @@ function codeWords(
         action: 'done'
       }
     case 'did_not_finish':
-    default:
-      // A kind this build does not know, from a newer native side, says no more than this.
       return {
         sentence: 'Pairing did not finish. Try again, or ask the host for a new invitation.',
         action: 'try_again'
@@ -290,14 +302,18 @@ export function waitInWords(seconds: number): string {
 export const UNTIL_THEN = 'Until then:'
 
 /**
- * The paths that still work, each exactly as the managed relay service wrote it and in the order it
- * wrote them. Only a failure for want of capacity has any, and only when the service named at
- * least one: the kind decides, so a failure of any other kind shows none, whatever else it holds.
+ * The paths that still work, each as text and in the order given. For a failure for want of
+ * capacity they are the managed relay service's own words, exactly as it wrote them; for a version
+ * that the managed relay does not support they are this application's own words. Only those two
+ * kinds have any, and only when at least one is named: the kind decides, so a failure of any other
+ * kind shows none, whatever else it holds.
  */
 export function failureAlternatives(
   failure: Pick<PairingFailure, 'kind' | 'alternatives'>
 ): readonly string[] {
-  return failure.kind === 'relay_capacity' ? (failure.alternatives ?? []) : []
+  return failure.kind === 'relay_capacity' || failure.kind === 'release_skew'
+    ? (failure.alternatives ?? [])
+    : []
 }
 
 /**

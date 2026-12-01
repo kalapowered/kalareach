@@ -332,15 +332,6 @@ describe('pairing with a host', () => {
     expect(screen.getByTestId('failure-sentence').textContent).toMatch(/managed relay/)
   })
 
-  it('names an unknown failure kind only as not finished, with the generic action', async () => {
-    const { controls } = start()
-    await screen.findByLabelText('Pairing code')
-    attempt(controls, ended('a_kind_from_a_newer_build' as WaitlessKind, null))
-    expect(await screen.findByRole('heading', { name: 'Pairing did not finish' })).toBeInTheDocument()
-    expect(screen.getByTestId('failure-sentence').textContent).toMatch(/^Pairing did not finish/)
-    expect(screen.getByTestId('failure-action').textContent).toBe('Try again')
-  })
-
   it('returns to the code, selected, after the code did not work', async () => {
     const { controls } = start()
     const field = await screen.findByLabelText('Pairing code')

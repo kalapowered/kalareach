@@ -903,9 +903,10 @@ interface FailureCommon {
   /** The tries this computer has left, when the attempt was charged. */
   readonly tries_left: number | null
   /**
-   * The paths that still work, each exactly as the managed relay service wrote it, in the order it
-   * wrote them. Present only with `relay_capacity`, and only when the service named at least one.
-   * The page shows each as text and never builds one.
+   * The paths that still work, in the order given. Present only with `relay_capacity` and
+   * `release_skew`, and only when at least one is named. For `relay_capacity` each is exactly as the
+   * managed relay service wrote it; for `release_skew` each is this application's own words. The
+   * page shows each as text and never builds one.
    */
   readonly alternatives?: readonly string[]
   /**
