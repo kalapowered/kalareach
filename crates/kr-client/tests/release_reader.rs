@@ -633,13 +633,14 @@ async fn the_report_carries_the_held_skew_the_gate_and_the_failure_of_the_last_r
     assert_eq!(report.observed.refused, None);
 }
 
-/// KR-REQ-17.46: a report holds the lock on what the reads met from the moment it takes the lock
-/// until it has read the held copy and the gate, and lets go of it when it ends. A read records
-/// what it met under the same lock, so a read that has not recorded yet waits until the report has
-/// read the held copy and the gate.
+/// KR-REQ-17.46: the lock on what the reads met is held each time a report runs its pause, and it
+/// is let go when the report ends. A read records what it met under the same lock, so a report that
+/// let go of the lock early would let a read record while the report is still reading.
 ///
-/// The case looks at the lock at two points of the report: after the report takes the lock and
-/// before it reads the held copy, and after it has read the held copy.
+/// The report pauses at two points: after it takes the lock and before it reads the held copy, and
+/// after it has read the held copy. The case shows that the lock is held at both. It does not show
+/// where the held copy is read: a report that reads the held copy before it takes the lock, and
+/// pauses after, passes it.
 #[test]
 fn a_report_holds_the_lock_on_what_the_reads_met_until_it_has_read_the_held_copy() {
     let rig = Rig::publishing(&supporting("7"));
@@ -654,8 +655,7 @@ fn a_report_holds_the_lock_on_what_the_reads_met_until_it_has_read_the_held_copy
     assert_eq!(
         held_by_the_report,
         [true, true],
-        "the lock is held after the report takes it and before it reads the held copy, and again \
-         after it has read the held copy"
+        "the lock is held each time the report runs its pause, at both of its points"
     );
     assert_eq!(report.observed, Observed::default());
     assert!(

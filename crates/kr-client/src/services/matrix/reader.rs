@@ -303,9 +303,11 @@ impl MatrixReader {
     ///
     /// What the reads met is copied under the lock that a read takes to record it, and the lock is
     /// held while the held copy and the gate are read, so no read changes it within one report.
-    /// A read clears the failure of the one before it, under that lock, before it accepts a copy, so
-    /// a failure that a report carries beside a closed gate is the failure of the last read that
-    /// recorded one, and not of an earlier read. The report is not one snapshot, though. A read accepts a copy without that lock, and the
+    /// A read clears the failure of the one before it, under that lock, before it accepts a copy,
+    /// so a failure that a report carries beside a closed gate is the failure of the last read that
+    /// recorded one, and not of an earlier read.
+    ///
+    /// The report is not one snapshot, though. A read accepts a copy without that lock, and the
     /// held copy is read twice, once for the view and once for the gate, each time under its own
     /// lock. A copy accepted between the two reads pairs the old view with the new gate, and a read
     /// clears its refusal only after it accepts a copy, so a report between the two carries the
@@ -337,8 +339,9 @@ impl MatrixReader {
 
     /// [`Self::report`], calling `after_the_lock` twice, for a case that looks at the lock at both
     /// points: after the report takes the lock and before it reads the held copy, and after it has
-    /// read the held copy. The closure runs with the lock held, so a closure that takes the lock
-    /// never returns; a call of [`Self::report`] and a wait for a read to record are two ways.
+    /// read the held copy. The closure runs with the lock held. A closure that takes the lock
+    /// again, calls [`Self::report`] or waits for a read to record never returns: it deadlocks or
+    /// panics. A closure that panics poisons the lock, which the reader recovers from.
     #[must_use]
     #[cfg(any(test, feature = "testing"))]
     pub fn report_pausing(&self, after_the_lock: impl FnMut()) -> Report {
