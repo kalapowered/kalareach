@@ -12,7 +12,8 @@
 //! The matrix is served over a loopback socket where a case holds a read, and in process where a
 //! case needs the read to end without the runtime running anything else. No case sleeps, and none
 //! waits for a condition by looking at it again: a wait is on an event, bounded by a limit whose
-//! expiry fails the case.
+//! expiry fails the case. The one other bound is a dial's: a case does not wait for a dial to end,
+//! so the dial's own short bound passes.
 #![cfg(desktop)]
 
 #[path = "../../../../crates/kr-controller/tests/net_support/mod.rs"]
@@ -441,11 +442,26 @@ impl Rig {
     /// waited for, and a call that finds the last read recent has nothing to add. This is the call
     /// whose return proves it; the device's own reads do not.
     async fn a_read_has_ended(&self) {
-        self.device
+        let read = self
+            .device
             .matrix()
             .expect("the device reads the matrix")
-            .read(now_ms())
-            .await;
+            .read(now_ms());
+        assert!(
+            tokio::time::timeout(LIMIT, read).await.is_ok(),
+            "the read did not end within {LIMIT:?}"
+        );
+    }
+
+    /// Asks the device to read the matrix if its copy is due, and waits for the read, or fails the
+    /// case.
+    async fn read_if_due(&self) {
+        assert!(
+            tokio::time::timeout(LIMIT, self.device.read_if_due())
+                .await
+                .is_ok(),
+            "the read did not end within {LIMIT:?}"
+        );
     }
 
     /// A dial to a host through a relay of the service, as a device that is about to pair makes it.
@@ -617,14 +633,24 @@ async fn a_companion_with_no_kept_copy_reads_the_matrix_when_it_starts_and_keeps
     let rig = Rig::new(Setup::served().publishing(supporting("3"))).await;
     rig.web.fail(matrix::PATH, 1, Moment::Slow);
     assert!(!rig.kept_file().exists(), "no copy is kept to begin with");
+    let before = now_ms();
     rig.device.start();
     rig.matrix_requested(1).await;
     rig.web.release_held();
     rig.a_read_has_ended().await;
+    let after = now_ms();
 
     assert!(
         rig.kept_file().is_file(),
         "the accepted copy is kept in the folder"
+    );
+    let kept = record::File::in_dir(&rig.data.path().join(RELEASE_MATRIX_DIRECTORY))
+        .load()
+        .expect("the kept copy loads");
+    assert!(
+        (before..=after).contains(&kept.fetched_at_ms),
+        "the copy is stamped with the time of its read: {before} <= {} <= {after}",
+        kept.fetched_at_ms
     );
 }
 
@@ -790,7 +816,7 @@ async fn a_copy_that_is_due_is_read_when_the_device_asks() {
         ("no copy", Setup::served()),
     ] {
         let rig = Rig::new(setup.publishing(supporting("5"))).await;
-        rig.device.read_if_due().await;
+        rig.read_if_due().await;
         assert_eq!(
             rig.requests(matrix::PATH),
             1,
@@ -808,7 +834,7 @@ async fn a_copy_read_just_now_is_left_when_the_device_asks() {
             .publishing(supporting("5")),
     )
     .await;
-    rig.device.read_if_due().await;
+    rig.read_if_due().await;
 
     assert_eq!(rig.requests(matrix::PATH), 0, "a fresh copy was read again");
 }
