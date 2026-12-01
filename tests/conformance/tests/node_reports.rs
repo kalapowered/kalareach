@@ -897,6 +897,47 @@ fn a_cancelled_test_under_a_suite_that_ended_for_another_reason_reads_failed() {
     assert!(text_of(case).contains("parent"), "{case:?}");
 }
 
+/// The event `event` as it stands in another file.
+fn elsewhere(mut event: Value) -> Value {
+    event["data"]["file"] = "/r/pkg/b.mjs".into();
+    event
+}
+
+/// KR-REQ-29.01: a failed set-up hook settles the tests that were cancelled after its suite started
+/// and in its own file, and no others: a cancelled test that stands before the suite in the same
+/// file, and one of another file whose events came between the suite's start and its end, stay
+/// failed.
+#[test]
+fn a_failed_set_up_settles_only_the_cancelled_tests_after_its_suite_in_its_own_file() {
+    let report = planted(&[
+        start("before", 0, 3),
+        start("earlier test", 1, 4),
+        fail("earlier test", 1, 4, "cancelledByParent"),
+        fail_suite("before", 0, 3, "cancelledByParent"),
+        start("suite", 0, 8),
+        elsewhere(start("other suite", 0, 3)),
+        elsewhere(start("other test", 1, 4)),
+        elsewhere(fail("other test", 1, 4, "cancelledByParent")),
+        elsewhere(fail_suite("other suite", 0, 3, "cancelledByParent")),
+        start("child", 1, 9),
+        fail("child", 1, 9, "cancelledByParent"),
+        fail_suite("suite", 0, 8, "hookFailed"),
+    ])
+    .expect("the report is read");
+    assert_eq!(
+        one(&report, PLANTED, &["suite", "child"]).outcome,
+        Outcome::NotRun
+    );
+    assert_eq!(
+        one(&report, PLANTED, &["before", "earlier test"]).outcome,
+        Outcome::Failed
+    );
+    assert_eq!(
+        one(&report, "/r/pkg/b.mjs", &["other suite", "other test"]).outcome,
+        Outcome::Failed
+    );
+}
+
 /// KR-REQ-29.01: only the file that Node reports as a test is dropped: a test of another name at the
 /// file's first line, one named by the file's path inside a suite, and one named by it at another
 /// line or column each read as a case.
