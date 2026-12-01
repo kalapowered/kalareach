@@ -2897,6 +2897,19 @@ impl Session {
         self.child.try_wait().ok().flatten()
     }
 
+    /// How the shell ended, in the words a failure begins with, or `None` while it runs.
+    ///
+    /// A shell that ended leaves the terminal and the endpoint with nothing to say, so a wait
+    /// for its reader runs out its window on it. Asking the process says what happened to it: a
+    /// signal names itself, and an exit names its code.
+    pub fn how_the_shell_ended(&mut self) -> Option<String> {
+        let status = self.exit_status()?;
+        Some(match status.signal() {
+            Some(signal) => format!("the shell ended, terminated by the signal \"{signal}\""),
+            None => format!("the shell ended, exiting with code {}", status.exit_code()),
+        })
+    }
+
     /// Whether the bridge's side of the endpoint is still there, both ways.
     ///
     /// A write that found the peer gone and a read that reached the end of the stream are separate

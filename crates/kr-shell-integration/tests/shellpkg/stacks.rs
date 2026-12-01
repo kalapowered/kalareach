@@ -1649,10 +1649,13 @@ impl Session {
                 ));
             }
             self.give_a_kept_interrupt_a_line(line).map_err(|why| {
-                format!(
-                    "the line for a kept interrupt did not come back to a reader, so no command \
-                     was typed: {why}; {left}"
-                )
+                match self.how_the_shell_ended() {
+                    Some(ended) => format!("{ended}, so no command was typed; {left}"),
+                    None => format!(
+                        "the line for a kept interrupt did not come back to a reader, so no \
+                         command was typed: {why}; {left}"
+                    ),
+                }
             })?;
         }
         self.still_serving(marker)
@@ -1679,15 +1682,13 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Returns which of the two the reader never reported: the line handed back, or a reader
-    /// entering after it.
+    /// Returns that the shell ended, where it did, or which of the two the reader never reported:
+    /// the line handed back, or a reader entering after it.
     fn give_a_kept_interrupt_a_line(&mut self, line: &str) -> Result<(), String> {
         let lifecycle = self.reader_lifetime;
         self.type_line(line);
         let deadline = self.deadline_for(REPLY);
-        self.return_from_a_command(lifecycle, deadline)
-            .map(|_| ())
-            .map_err(str::to_owned)
+        self.return_from_a_command(lifecycle, deadline).map(|_| ())
     }
 
     /// Offers `keys` until the reader says a typed line would be text, and returns what it said.
@@ -2211,7 +2212,8 @@ impl Session {
     ///
     /// Panics when the shell does not answer the command that makes the prompt, or when the
     /// reader does not come back from the line for a kept interrupt (see
-    /// [`Session::recover_or_why`]). The first line of the message is the same for both, and the
+    /// [`Session::recover_or_why`]). The first line of the message is the same for both and says
+    /// whether the shell had ended or did not answer (see [`first_line_of_a_fence_failure`]); the
     /// second adds the words of that line ahead of the screen.
     pub fn fenced_after_a_command(&mut self, index: u8) -> (RootEditorEnterParams, EditorFence) {
         match self.fenced_after_a_command_or_the_screen(index) {
@@ -2231,6 +2233,7 @@ impl Session {
     /// Returns why the reader did not come back from the line for a kept interrupt (see
     /// [`Session::recover_or_why`]), or the terminal's output when the shell does not answer the
     /// command that makes the prompt the fence is about, which is a shell that has stopped reading.
+    /// Where the process has ended, either begins with how it ended.
     ///
     /// # Panics
     ///
@@ -2247,7 +2250,10 @@ impl Session {
         // queue. It stays because it is the boundary every caller of the fence draws.
         self.forget_events();
         if !self.answered("kr-fence-ready") {
-            return Err(self.terminal_output());
+            return Err(match self.how_the_shell_ended() {
+                Some(ended) => format!("{ended}:\n{}", self.terminal_output()),
+                None => self.terminal_output(),
+            });
         }
         let published = self.fenced_latest(index);
         // An editor that reaches its own queue only when the reader steps has not taken the
@@ -2352,13 +2358,15 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Returns which of the two the reader never reported: the leave that hands the line back, or
-    /// an entry after it.
+    /// Returns that the shell ended, with how it ended, as soon as a look for the reader finds the
+    /// process gone: a shell that ended reports nothing, and waiting out the window on it says
+    /// nothing about it. Otherwise returns which of the two the reader never reported: the leave
+    /// that hands the line back, or an entry after it.
     fn return_from_a_command(
         &mut self,
         lifecycle: u64,
         deadline: Deadline,
-    ) -> Result<RootEditorEnterParams, &'static str> {
+    ) -> Result<RootEditorEnterParams, String> {
         let mut handed_back = false;
         loop {
             if let Some(received) = self.events.take_command_return(lifecycle, &mut handed_back) {
@@ -2366,12 +2374,16 @@ impl Session {
                 self.last_entry = Some(entry.clone());
                 return Ok(entry);
             }
+            if let Some(ended) = self.how_the_shell_ended() {
+                return Err(ended);
+            }
             if deadline.passed() {
                 return Err(if handed_back {
                     "the reader handed the line back and no reader entered after it"
                 } else {
                     "the bridge reported no reader handing an accepted line back"
-                });
+                }
+                .to_owned());
             }
             self.pump(Duration::from_millis(50));
         }
@@ -2573,19 +2585,22 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Returns that the reader did not come back from the line, with which of the two the reader
-    /// never reported and what the terminal showed.
+    /// Returns that the shell ended, with how it ended, where the process is gone; otherwise that
+    /// the reader did not come back from the line, with which of the two the reader never reported
+    /// and what the terminal showed.
     pub fn spent_a_kept_interrupt_or_why(&mut self) -> Result<(), String> {
         let Some(line) = dialect(self.package_kind).kept_interrupt_line else {
             return Ok(());
         };
-        self.give_a_kept_interrupt_a_line(line).map_err(|why| {
-            format!(
-                "the line for a kept interrupt did not come back to a reader after an interrupt: \
-                 {why}:\n{}",
-                self.terminal_output()
-            )
-        })
+        self.give_a_kept_interrupt_a_line(line)
+            .map_err(|why| match self.how_the_shell_ended() {
+                Some(ended) => format!("{ended}:\n{}", self.terminal_output()),
+                None => format!(
+                    "the line for a kept interrupt did not come back to a reader after an \
+                     interrupt: {why}:\n{}",
+                    self.terminal_output()
+                ),
+            })
     }
 
     /// The keys [`Session::recover`] types, in the order it types them.
@@ -2868,8 +2883,12 @@ pub fn record_outcomes(name: &str, outcomes: &[CaseOutcome]) {
 /// The first line of the failure of a fence that could not be asked for, given whether the shell
 /// had ended by then.
 #[must_use]
-pub fn first_line_of_a_fence_failure(_ended: bool) -> &'static str {
-    "the shell did not answer before a fence was asked for"
+pub fn first_line_of_a_fence_failure(ended: bool) -> &'static str {
+    if ended {
+        "the shell ended before a fence was asked for"
+    } else {
+        "the shell did not answer before a fence was asked for"
+    }
 }
 
 /// Waits until the terminal has been quiet for `quiet`, or `within` has passed.
