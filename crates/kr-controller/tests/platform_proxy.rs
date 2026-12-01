@@ -2183,43 +2183,213 @@ fn proxy_port(proxy: &ConnectProxy) -> u16 {
 struct Input {
     path: std::path::PathBuf,
     text: String,
+    tokens: proc_macro2::TokenStream,
 }
 
-/// The Rust files below `folder`, each with its path and its text.
-fn sources_below(folder: &Path, found: &mut Vec<(std::path::PathBuf, String)>) {
-    for entry in std::fs::read_dir(folder).expect("reads a source folder") {
-        let path = entry.expect("a directory entry").path();
-        if path.is_dir() {
-            sources_below(&path, found);
+/// Why the scan cannot cover `what`.
+fn cannot_cover(what: &Path, why: impl std::fmt::Display) -> String {
+    format!("the scan cannot cover {}: {why}", what.display())
+}
+
+/// The files whose names end in `.rs` below `folder`. A symbolic link is an input that the scan
+/// does not follow, so it is refused.
+fn rust_files_below(folder: &Path, found: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+    for entry in std::fs::read_dir(folder).map_err(|error| cannot_cover(folder, error))? {
+        let entry = entry.map_err(|error| cannot_cover(folder, error))?;
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|error| cannot_cover(&path, error))?;
+        if kind.is_symlink() {
+            return Err(cannot_cover(&path, "a symbolic link"));
+        } else if kind.is_dir() {
+            rust_files_below(&path, found)?;
         } else if path.extension().is_some_and(|extension| extension == "rs") {
-            let text = std::fs::read_to_string(&path).expect("reads a source file");
-            found.push((path, text));
+            found.push(path);
         }
+    }
+    Ok(())
+}
+
+/// The files that the manifest of the package at `root` names as targets (the library, the
+/// binaries, the tests, the benches, the examples, the build script), each joined to the root.
+fn manifest_targets(root: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+    let manifest = root.join("Cargo.toml");
+    let text =
+        std::fs::read_to_string(&manifest).map_err(|error| cannot_cover(&manifest, error))?;
+    let document: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|error| cannot_cover(&manifest, error))?;
+    let mut named = Vec::new();
+    let mut take = |item: Option<&toml_edit::Item>| {
+        if let Some(path) = item.and_then(toml_edit::Item::as_str) {
+            named.push(path.to_owned());
+        }
+    };
+    take(document.get("lib").and_then(|lib| lib.get("path")));
+    take(
+        document
+            .get("package")
+            .and_then(|package| package.get("build")),
+    );
+    for kind in ["bin", "test", "bench", "example"] {
+        let tables = document
+            .get(kind)
+            .and_then(toml_edit::Item::as_array_of_tables);
+        for table in tables.into_iter().flatten() {
+            take(table.get("path"));
+        }
+    }
+    Ok(named.into_iter().map(|name| root.join(name)).collect())
+}
+
+/// The text of a plain string literal, or the reason that it is no such literal.
+fn string_of(literal: &proc_macro2::Literal) -> Result<String, String> {
+    let shown = literal.to_string();
+    match shown
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
+        Some(text) if !text.contains('\\') => Ok(text.to_owned()),
+        _ => Err(format!("a path that is not a plain string: {shown}")),
     }
 }
 
-/// Every source input of the package at `root`, or the reason that the scan cannot cover one.
-fn inputs(root: &Path) -> Result<Vec<Input>, String> {
-    let mut found = Vec::new();
-    sources_below(&root.join("src"), &mut found);
-    Ok(found
-        .into_iter()
-        .map(|(path, text)| {
-            let relative = path.strip_prefix(root).expect("below the package's root");
-            Input {
-                path: relative.to_owned(),
-                text,
+/// The files that `stream` names for the compiler to read: those of `include!("...")` and of
+/// `#[path = "..."]`, also inside a macro's body. An include that does not name its file by a
+/// plain string is an input that the scan cannot cover.
+fn named_files(stream: proc_macro2::TokenStream, named: &mut Vec<String>) -> Result<(), String> {
+    use proc_macro2::{Delimiter, TokenTree};
+    let trees: Vec<TokenTree> = stream.into_iter().collect();
+    for (at, tree) in trees.iter().enumerate() {
+        match tree {
+            TokenTree::Ident(name) if name == "include" => {
+                if let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group))) =
+                    (trees.get(at + 1), trees.get(at + 2))
+                    && bang.as_char() == '!'
+                {
+                    let argument: Vec<TokenTree> = group.stream().into_iter().collect();
+                    let [TokenTree::Literal(path)] = argument.as_slice() else {
+                        return Err("an include that does not name its file by a string".to_owned());
+                    };
+                    named.push(string_of(path)?);
+                }
             }
-        })
-        .collect())
+            TokenTree::Punct(hash) if hash.as_char() == '#' => {
+                // An attribute, outer or inner: `#[...]` or `#![...]`.
+                let rest = &trees[at + 1..];
+                let rest = match rest {
+                    [TokenTree::Punct(bang), rest @ ..] if bang.as_char() == '!' => rest,
+                    rest => rest,
+                };
+                if let Some(TokenTree::Group(attribute)) = rest.first()
+                    && attribute.delimiter() == Delimiter::Bracket
+                {
+                    paths_of_attribute(attribute.stream(), named)?;
+                }
+            }
+            TokenTree::Group(group) => named_files(group.stream(), named)?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
-/// The files of the package at `root` that name the lint for unsafe code, by their paths from the
-/// root, or the reason that the scan cannot cover an input.
+/// The files that an attribute names by `path = "..."`, also inside `cfg_attr(...)`.
+fn paths_of_attribute(
+    stream: proc_macro2::TokenStream,
+    named: &mut Vec<String>,
+) -> Result<(), String> {
+    use proc_macro2::TokenTree;
+    let trees: Vec<TokenTree> = stream.into_iter().collect();
+    for (at, tree) in trees.iter().enumerate() {
+        match tree {
+            TokenTree::Ident(name) if name == "path" => {
+                if let (Some(TokenTree::Punct(equals)), Some(TokenTree::Literal(path))) =
+                    (trees.get(at + 1), trees.get(at + 2))
+                    && equals.as_char() == '='
+                {
+                    named.push(string_of(path)?);
+                }
+            }
+            TokenTree::Group(group) => paths_of_attribute(group.stream(), named)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Every source input of the package at `root`, by its path from the root (a file outside the
+/// package, which the package reads, by its full path): each `.rs` file below the root (the
+/// sources, the test files, the build script, examples and benches), each target that the manifest
+/// names, and each file that one of them includes or names as a module's path, wherever it stands.
+/// The reason that the scan cannot cover an input is an error: a symbolic link, a file that is no
+/// text or no Rust tokens, a file that is named and not there, an include that names its file by
+/// anything but a string.
+fn inputs(root: &Path) -> Result<Vec<Input>, String> {
+    let root = root
+        .canonicalize()
+        .map_err(|error| cannot_cover(root, error))?;
+    let mut queue = manifest_targets(&root)?;
+    rust_files_below(&root, &mut queue)?;
+    let mut found: Vec<Input> = Vec::new();
+    while let Some(path) = queue.pop() {
+        let path = path
+            .canonicalize()
+            .map_err(|error| cannot_cover(&path, error))?;
+        let relative = path.strip_prefix(&root).unwrap_or(&path).to_owned();
+        if found.iter().any(|input| input.path == relative) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).map_err(|error| cannot_cover(&path, error))?;
+        let tokens = <proc_macro2::TokenStream as std::str::FromStr>::from_str(&text)
+            .map_err(|error| cannot_cover(&path, error))?;
+        let mut named = Vec::new();
+        named_files(tokens.clone(), &mut named).map_err(|why| cannot_cover(&path, why))?;
+        for name in named {
+            let target = path
+                .parent()
+                .expect("a file stands in a folder")
+                .join(&name);
+            let target = target
+                .canonicalize()
+                .map_err(|error| cannot_cover(&path, format!("it names {name}: {error}")))?;
+            queue.push(target);
+        }
+        found.push(Input {
+            path: relative,
+            text,
+            tokens,
+        });
+    }
+    found.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(found)
+}
+
+/// How often `stream` holds the identifier `name`, in a group or out of one. The name in a
+/// comment or in a string is no token of it.
+fn count_ident(stream: &proc_macro2::TokenStream, name: &str) -> usize {
+    use proc_macro2::TokenTree;
+    stream
+        .clone()
+        .into_iter()
+        .map(|tree| match tree {
+            TokenTree::Ident(ident) => {
+                usize::from(ident.to_string().trim_start_matches("r#") == name)
+            }
+            TokenTree::Group(group) => count_ident(&group.stream(), name),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// The files of the package at `root` that name the lint for unsafe code as a token, in an
+/// attribute, a conditional attribute or a macro's body, by their paths from the root, or the
+/// reason that the scan cannot cover an input.
 fn unsafe_code_holders(root: &Path) -> Result<Vec<std::path::PathBuf>, String> {
     Ok(inputs(root)?
         .into_iter()
-        .filter(|input| input.text.contains("unsafe_code"))
+        .filter(|input| count_ident(&input.tokens, "unsafe_code") > 0)
         .map(|input| input.path)
         .collect())
 }
@@ -2372,16 +2542,12 @@ fn a_build_script_fails_the_assertion() {
     assert!(message.contains("build.rs"), "{message}");
 }
 
-/// KR-REQ-10.02: an input that the scan cannot cover fails the assertion and says so: an include
-/// that names its file by anything but a string, an include or a path module outside the package,
-/// and a target of the manifest outside the package.
+/// KR-REQ-10.02: a file outside the package that the package reads is scanned: an include, a path
+/// module and a target of the manifest each name a file beside the package, and the assertion
+/// fails naming it.
 #[test]
-fn an_input_the_scan_cannot_cover_fails_the_assertion() {
+fn a_file_outside_the_package_that_it_reads_fails_the_assertion() {
     for planted in [
-        &[(
-            "src/lib.rs",
-            "include!(concat!(env!(\"OUT_DIR\"), \"/generated.rs\"));\n",
-        )][..],
         &[
             ("src/lib.rs", "include!(\"../../outside.rs\");\n"),
             ("../outside.rs", "#![allow(unsafe_code)]\n"),
@@ -2402,8 +2568,50 @@ fn an_input_the_scan_cannot_cover_fails_the_assertion() {
         ],
     ] {
         let message = failure_of_the_assertion(planted);
+        assert!(message.contains("outside.rs"), "{planted:?}: {message}");
+    }
+}
+
+/// KR-REQ-10.02: an input that the scan cannot cover fails the assertion and says so: an include
+/// that names its file by anything but a string, an include and a manifest target that name a
+/// file that is not there, a file that is no Rust, and a symbolic link.
+#[test]
+fn an_input_the_scan_cannot_cover_fails_the_assertion() {
+    for planted in [
+        &[(
+            "src/lib.rs",
+            "include!(concat!(env!(\"OUT_DIR\"), \"/generated.rs\"));\n",
+        )][..],
+        &[("src/lib.rs", "include!(\"missing.rs\");\n")],
+        &[(
+            "Cargo.toml",
+            "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\n[lib]\npath = \"missing.rs\"\n",
+        )],
+        &[("src/not_rust.rs", "fn broken( {\n")],
+    ] {
+        let message = failure_of_the_assertion(planted);
         assert!(message.contains("cannot cover"), "{planted:?}: {message}");
     }
+}
+
+/// KR-REQ-10.02: a symbolic link below the package is an input that the scan does not follow, so
+/// it fails the assertion and says so.
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_fails_the_assertion() {
+    let (_folder, root) = scratch_package(&[("../outside.rs", "#![allow(unsafe_code)]\n")]);
+    std::os::unix::fs::symlink(root.join("../outside.rs"), root.join("src/linked.rs"))
+        .expect("makes the link");
+    let message = std::panic::catch_unwind(|| assert_sole_exemption(&root))
+        .expect_err("the assertion held for a package with a link");
+    let message = message
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        message.contains("cannot cover") && message.contains("linked.rs"),
+        "{message}"
+    );
 }
 
 /// KR-REQ-10.02: the crate's own lint table holds every lint of the workspace's table, each at the
@@ -2522,7 +2730,7 @@ fn the_reader_names_no_call_that_takes_its_size_from_the_registry() {
 fn raw_queries(root: &Path) -> Result<Vec<(std::path::PathBuf, usize)>, String> {
     Ok(inputs(root)?
         .into_iter()
-        .map(|input| (input.path, input.text.matches(".raw_get_bytes(").count()))
+        .map(|input| (input.path, count_ident(&input.tokens, "raw_get_bytes")))
         .filter(|(_, named)| *named > 0)
         .collect())
 }
