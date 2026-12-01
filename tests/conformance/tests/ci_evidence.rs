@@ -12,9 +12,11 @@
 //! default; and the table of those jobs in the conformance document. It reads the workflow as text,
 //! line by line, which holds its layout (jobs at two spaces, steps at six, a trigger or a key on a
 //! line of its own, no comment after a compared value, though a comment after a job's name is read
-//! as that job's header): a reformatting fails it loudly. What it
-//! does not read is what a step's command does: a step that swallows its failure (`|| true`),
-//! runs no test (`--no-run`), leaves early or changes the shell it runs in is not looked for.
+//! as that job's header): a reformatting fails it loudly. What it does not read is what a step's
+//! command does, except for the one step that runs the release tree's ignored cases, whose keys and
+//! command block the case for the shell-packages job holds whole: any other step that swallows its
+//! failure (`|| true`), runs no test (`--no-run`), leaves early or changes the shell it runs in is
+//! not looked for.
 
 #![cfg(unix)]
 
@@ -3443,7 +3445,9 @@ fn the_ios_job_runs_the_session_packages_unit_tests_and_keeps_their_results() {
 /// of this checkout's packages, sign it and check it. The step runs the manual workflow's own
 /// command, whole, so that the plan's entry for those cases names a line the gate runs. It stands
 /// after every step that builds a package, runs whenever the steps before it passed, and has a
-/// limit of its own.
+/// limit of its own. The job waits for no other job, which could leave it skipped. The step has no
+/// key but its name, its limit and its run block, and that block is the command alone, so that no
+/// line around it, folded block, shell or environment changes what runs.
 #[test]
 fn the_shell_packages_job_runs_the_release_trees_ignored_cases_after_it_builds_the_packages() {
     const COMMAND: &str =
@@ -3451,14 +3455,16 @@ fn the_shell_packages_job_runs_the_release_trees_ignored_cases_after_it_builds_t
     let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
         .expect("the landing workflow");
     let packages = job(&workflow, "shell-packages");
-    assert!(
-        !is_disabled(&header(&packages)),
-        "the shell-packages job is disabled"
-    );
+    let head = header(&packages);
+    assert!(!is_disabled(&head), "the shell-packages job is disabled");
     assert_eq!(
         job_condition(&packages),
         None,
         "the shell-packages job has a condition of its own"
+    );
+    assert!(
+        value_at(&head, 4, "needs").is_none() && !head.contains("\n    needs:"),
+        "the shell-packages job waits for another job, which can leave it skipped"
     );
     let steps = steps_of(&packages);
     let running: Vec<usize> = (0..steps.len())
@@ -3484,6 +3490,22 @@ fn the_shell_packages_job_runs_the_release_trees_ignored_cases_after_it_builds_t
     assert!(
         value_at(step, 8, "timeout-minutes").is_some(),
         "the step that runs the release tree's cases has no limit"
+    );
+    assert_eq!(
+        commands_of(step),
+        Some(vec![COMMAND]),
+        "the step that runs the release tree's cases has a run block that is not the command alone in a literal block: a line before or after it, control flow around it or a folded block changes what runs"
+    );
+    let keys: Vec<String> = step
+        .lines()
+        .filter_map(key_value)
+        .filter(|(indent, ..)| *indent == 8)
+        .map(|(_, key, _)| key)
+        .collect();
+    assert_eq!(
+        keys,
+        ["name", "timeout-minutes", "run"],
+        "the step that runs the release tree's cases has keys other than its name, its limit and its run block: a shell, an environment, a directory or an action changes what runs"
     );
     let built = steps.iter().rposition(|step| {
         step.lines()
