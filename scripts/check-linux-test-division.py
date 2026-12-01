@@ -1092,7 +1092,7 @@ def _package(name):
 # dependency. `psi` is a procedural macro that depends on the first `dup`, taken by `chi` without its
 # feature `y` and by `chi2` with it; each has a test target that needs `psi/y`.
 RESOLUTION_FIXTURE = {
-    "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2", "rho", "zbuild", "aaa", "hw", "theta", "lambda", "mu", "mur"]\n'
+    "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2", "rho", "zbuild", "aaa", "hw", "theta", "lambda", "mu", "mur", "phi", "upsilon"]\n'
     'exclude = ["dup1", "dup2"]\nresolver = "3"\n',
     "alpha/Cargo.toml": '[package]\nname = "alpha"\nversion = "0.1.0"\nedition = "2021"\n[features]\ntesting = []\n'
     '[[test]]\nname = "seam"\npath = "tests/seam.rs"\nrequired-features = ["testing"]\n',
@@ -1158,10 +1158,14 @@ RESOLUTION_FIXTURE = {
     # `testing` feature, and `mur` depends on it.
     "mu/Cargo.toml": _package("mu") + '[features]\nf = []\n[dev-dependencies]\nmu = { path = ".", features = ["f"] }\n',
     "mur/Cargo.toml": _package("mur") + '[dependencies]\nmu = { path = "../mu" }\n',
+    # `phi` depends on `upsilon`, which has a build dependency on `alpha`: a list with `phi` builds
+    # `upsilon`, and so builds `alpha` for the host through it.
+    "phi/Cargo.toml": _package("phi") + '[dependencies]\nupsilon = { path = "../upsilon" }\n',
+    "upsilon/Cargo.toml": _package("upsilon") + '[build-dependencies]\nalpha = { path = "../alpha" }\n',
     "dup1/src/lib.rs": "",
     "dup2/src/lib.rs": "",
 }
-for _member in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2", "rho", "zbuild", "aaa", "hw", "theta", "lambda", "mu", "mur"):
+for _member in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux", "psi", "chi", "chi2", "rho", "zbuild", "aaa", "hw", "theta", "lambda", "mu", "mur", "phi", "upsilon"):
     RESOLUTION_FIXTURE[f"{_member}/src/lib.rs"] = ""
 for _path in (
     "alpha/tests/seam.rs", "zeta/tests/never.rs", "zeta/examples/demo.rs", "eta/tests/viadep.rs",
@@ -1601,6 +1605,7 @@ def seam_self_test():
     more = {RUST_JOB: ["alpha", "beta", "kappa"]}
     other = {RUST_JOB: ["alpha", "kappa"]}
     deep = {RUST_JOB: ["alpha", "beta", "theta"]}
+    through_build = {RUST_JOB: ["alpha", "beta", "phi"]}
     renamed = {RUST_JOB: ["alpha", "lambda"]}
     own = {RUST_JOB: ["mu", "mur"]}
     # (what, the list, the package that the premise names, the module that it allows, what must be
@@ -1617,6 +1622,13 @@ def seam_self_test():
             "beta",
             "seam",
             ["rust: beta, eta depend on alpha"],
+        ),
+        (
+            "a package that the list builds only as a dependency, and that has a build dependency on it",
+            through_build,
+            "beta",
+            "seam",
+            ["rust: beta, upsilon depend on alpha"],
         ),
         (
             "a use under the name that the manifest gives the dependency",
