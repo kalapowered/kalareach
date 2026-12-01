@@ -2273,7 +2273,7 @@ async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
     let owner_keys = DeviceKeys::generate().expect("owner keys");
     let host = answers(
         "the host's start",
-        ANSWER_WITHIN,
+        SETUP_WITHIN,
         net_support::Host::start(&owner_keys),
     )
     .await;
@@ -2281,7 +2281,7 @@ async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
     let subject = turn_subject(session_id);
     let (_phone, device) = answers(
         "the device's pairing",
-        PAIRING_WITHIN,
+        SETUP_WITHIN,
         net_support::paired_device(&host, &owner_keys, &[ActionRight::SessionView]),
     )
     .await;
@@ -3505,14 +3505,16 @@ where
         })
 }
 
-/// How long a start, a read, an acknowledgement or a stop of one case may go unanswered before the
-/// case fails and names the one that did not answer.
+/// How long a read, an acknowledgement or a stop of one case may go unanswered before the case
+/// fails and names the one that did not answer.
 const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 
-/// How long a pairing may take. The pairing helper makes two attempts to reach the host, the
-/// invitation's and the first connection's, each given up on after 300 seconds, so this stands
-/// above both and ends only a pairing that the helper would not have ended.
-const PAIRING_WITHIN: Duration = Duration::from_secs(660);
+/// How long the host's start or a pairing may take: above the longest the helpers behind them go
+/// on, so that it ends only a set-up that they would not have ended, and under the 3,600 seconds
+/// that a box step gives a whole program. The start retries the bind up to five times, 120 seconds
+/// each, and pairs the owner through the pairing helper; the pairing helper dials up to four times
+/// (the dial and its three redials), 300 seconds each, and then the connection takes another 300.
+const SETUP_WITHIN: Duration = Duration::from_secs(2_400);
 
 /// Waits for `wait` for `within` at most, and fails the case, naming `what`, when it has not
 /// finished by then.
