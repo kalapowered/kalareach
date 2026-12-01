@@ -3287,6 +3287,7 @@ async fn a_standing_admission_is_the_services_own_word_and_is_not_reported_as_a_
 
 /// A service that refuses a request as the managed client's own gate does, before it asks anything:
 /// with the gate closed the answer is the client's refusal, and with it open `inner` answers.
+#[derive(Debug)]
 struct GateChecked {
     gate: Arc<ReleaseGate>,
     inner: Arc<Scripted>,
