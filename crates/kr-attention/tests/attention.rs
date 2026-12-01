@@ -22,7 +22,7 @@ use kr_protocol::attention_rule::{ADAPTER_ESCALATION_MS, REMINDER_INTERVAL_MS, R
 use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
 use kr_protocol::ids::{
     ActorId, AgentTurnId, ApprovalRequestId, ChangeSetId, GrantId, PluginId, QuestionId, SessionId,
-    WorkflowId,
+    WorkflowId, WorkflowRunId,
 };
 use kr_protocol::scalars::{Nullable, TimestampMs, U64, Uuid};
 
@@ -516,6 +516,20 @@ fn every_rule_in_the_set_is_raised_by_the_typed_event_it_covers() {
             },
         ),
         SourceEvent::new(
+            EventCursor::new(AttentionSource::Automation, 5),
+            TimestampMs::new(NOON + 8_500),
+            EventKind::AutomationNotice {
+                run_id: WorkflowRunId::new(Uuid::from_bytes([6; 16])),
+                node_id: "build".to_owned(),
+                subject: AttentionAutomationSubject::Workflow {
+                    workflow_id: WorkflowId::new(Uuid::from_bytes([4; 16])),
+                    revision: U64::new(2),
+                },
+                summary: "the build is done".to_owned(),
+                grant_id: Some(GrantId::new(Uuid::from_bytes([5; 16]))),
+            },
+        ),
+        SourceEvent::new(
             EventCursor::new(AttentionSource::Authority, 1_700_000_000_000),
             TimestampMs::new(NOON + 9_000),
             EventKind::AuthorityFeedRemoved,
@@ -534,18 +548,13 @@ fn every_rule_in_the_set_is_raised_by_the_typed_event_it_covers() {
         .expect("the store records the decision");
     seen.extend(raised(&outcomes));
 
-    // The three rules no event of this release covers: a later release raises them, and this one
+    // The two rules no event of this release covers: a later release raises them, and this one
     // only reads and lists what it raised.
     let expected: BTreeSet<_> = RULES
         .iter()
         .map(|rule| rule.id)
         .filter(|id| {
-            ![
-                "attention.receipt_uncertain",
-                "attention.receipts_gap",
-                "attention.automation_notice",
-            ]
-            .contains(&id.as_str())
+            !["attention.receipt_uncertain", "attention.receipts_gap"].contains(&id.as_str())
         })
         .collect();
     assert_eq!(seen, expected, "every rule in the set was exercised");
