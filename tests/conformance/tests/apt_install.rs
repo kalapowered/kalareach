@@ -1261,8 +1261,8 @@ fn a_plan_that_fails_after_a_clean_update_ends_the_script_and_after_a_warning_is
     );
 }
 
-// What the script does where `sudo` is not the runner's: it never waits for a person, and a call
-// that cannot be made ends it at once.
+// What the script does where `sudo` asks for a password, or a program that its calls need is not
+// installed: a call that cannot be made ends it at once.
 
 /// The status of a script that cannot use `sudo`, or a program that its calls need.
 const UNUSABLE: i32 = 3;

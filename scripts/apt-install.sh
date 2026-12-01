@@ -54,8 +54,9 @@
 #
 # No `sudo` of the script asks for a password. Each is given `-n`, with which it refuses where it
 # would ask, as it does on a runner, where it asks for none, and `LC_ALL=C`, so that the words it
-# refuses with are the English ones read below. The calls of the update, the plan and the download
-# stay bounded as above, and when one of them shows that `sudo` wants a password, or that a program
+# refuses with are the English ones of classic `sudo`, read below. `LC_ALL=C` also reaches the
+# commands that `sudo` runs. The calls of the update, the plan and the download stay bounded as
+# above, and when one of them shows that `sudo` wants a password, or that a program
 # of the call is not installed (`sudo`, `timeout`, `env` or `apt-get`: status 127, or `sudo`'s own
 # words), the script ends at once with status 3 and words that say why, since another attempt would
 # meet the same refusal.
@@ -132,11 +133,11 @@ pause() {
 # made: `sudo -n` refused because it wants a password, or a program of the call is not installed.
 # The status of a program that the shell, `env` or `timeout` could not find is 127; `sudo` says
 # "command not found" itself and exits 1 when it cannot find the program it is to run. The words are
-# read as `sudo` says them in the C locale, in which every call of `sudo` is made.
+# read as classic `sudo` says them in the C locale, in which every call of `sudo` is made.
 unusable_call() {
   local status=$1 log=$2
   if grep -q 'sudo: .*a password is required' "$log"; then
-    echo "apt-install: sudo asks for a password and this script never waits for a person; run it as root or with a sudo that asks for none" >&2
+    echo "apt-install: sudo asks for a password; run it as root or with a sudo that asks for none" >&2
     exit 3
   fi
   if [ "$status" -eq 127 ] || grep -q '^sudo: .*command not found' "$log"; then
@@ -152,7 +153,7 @@ run_apt() {
   local bound=$1 log=$2 grace=10 status=0
   shift 2
   [ "$grace" -lt "$bound" ] || grace=$((bound - 1))
-  echo "apt-install: sudo -n timeout --kill-after=$grace $((bound - grace)) env DEBIAN_FRONTEND=noninteractive apt-get $*"
+  echo "apt-install: LC_ALL=C sudo -n timeout --kill-after=$grace $((bound - grace)) env DEBIAN_FRONTEND=noninteractive apt-get $*"
   LC_ALL=C sudo -n timeout --kill-after="$grace" "$((bound - grace))" env DEBIAN_FRONTEND=noninteractive apt-get "$@" 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
   if [ "$status" -ne 0 ]; then
     unusable_call "$status" "$log"
@@ -445,7 +446,7 @@ fi
 
 install_status=0
 if [ "${#all[@]}" -gt 0 ]; then
-  echo "apt-install: sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --no-download --yes ${all[*]}"
+  echo "apt-install: LC_ALL=C sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --no-download --yes ${all[*]}"
   LC_ALL=C sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --no-download --yes "${all[@]}" || install_status=$?
 fi
 if [ -n "$archive" ]; then
