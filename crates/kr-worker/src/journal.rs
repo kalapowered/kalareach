@@ -7139,20 +7139,70 @@ mod tests {
         lexed(text).0
     }
 
-    /// A source's string literals, each as the text between its quotes with its escapes as they are
-    /// written, in the order they stand.
+    /// A source's string literals, each as the text it holds, in the order they stand: a normal
+    /// literal with its escapes read as the compiler reads them, and a raw literal as it is
+    /// written.
     fn string_literals(text: &str) -> Vec<String> {
         let chars: Vec<char> = text.chars().collect();
         lexed(text)
             .1
             .into_iter()
-            .map(|span| chars[span].iter().collect())
+            .map(|(span, raw)| {
+                let written: String = chars[span].iter().collect();
+                if raw { written } else { unescaped(&written) }
+            })
             .collect()
     }
 
+    /// The text that a normal string literal holds, from the text between its quotes: its escapes
+    /// read as the compiler reads them, and a backslash that ends a line taking the line break and
+    /// the white space after it. An escape that Rust does not have stays as it is written.
+    fn unescaped(written: &str) -> String {
+        let mut text = String::with_capacity(written.len());
+        let mut chars = written.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                text.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('n') => text.push('\n'),
+                Some('r') => text.push('\r'),
+                Some('t') => text.push('\t'),
+                Some('0') => text.push('\0'),
+                Some(quoted @ ('\\' | '\'' | '"')) => text.push(quoted),
+                Some('x') => {
+                    let digits: String = chars.by_ref().take(2).collect();
+                    text.push(u8::from_str_radix(&digits, 16).map_or('?', char::from));
+                }
+                Some('u') if chars.peek() == Some(&'{') => {
+                    chars.next();
+                    let digits: String = chars.by_ref().take_while(|&c| c != '}').collect();
+                    text.push(
+                        u32::from_str_radix(&digits, 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                            .unwrap_or('?'),
+                    );
+                }
+                Some('\n' | '\r') => {
+                    while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                        chars.next();
+                    }
+                }
+                Some(other) => {
+                    text.push('\\');
+                    text.push(other);
+                }
+                None => text.push('\\'),
+            }
+        }
+        text
+    }
+
     /// A source's code, as [`code_of`] gives it, and the span of each string literal's text between
-    /// its quotes.
-    fn lexed(text: &str) -> (Vec<char>, Vec<std::ops::Range<usize>>) {
+    /// its quotes, with whether the literal is raw.
+    fn lexed(text: &str) -> (Vec<char>, Vec<(std::ops::Range<usize>, bool)>) {
         let chars: Vec<char> = text.chars().collect();
         let mut code = chars.clone();
         let mut literals = Vec::new();
@@ -7207,7 +7257,7 @@ mod tests {
                 {
                     end += 1;
                 }
-                literals.push(at + 2 + hashes..end.min(chars.len()));
+                literals.push((at + 2 + hashes..end.min(chars.len()), true));
                 end = (end + 1 + hashes).min(chars.len());
                 blank(at, end);
                 at = end;
@@ -7216,7 +7266,7 @@ mod tests {
                 while end < chars.len() && chars[end] != '"' {
                     end += if chars[end] == '\\' { 2 } else { 1 };
                 }
-                literals.push(at + 1..end.min(chars.len()));
+                literals.push((at + 1..end.min(chars.len()), false));
                 end = (end + 1).min(chars.len());
                 blank(at, end);
                 at = end;
@@ -7326,13 +7376,37 @@ mod tests {
         kept
     }
 
+    /// Where the quoted text that begins at the start of `rest` ends, just after its closing quote:
+    /// text in single or double quotes or backticks, in which a doubled quote stays inside. None
+    /// when `rest` does not begin with a quote or no closing quote follows.
+    fn quoted_end(rest: &str) -> Option<usize> {
+        let quote = rest
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '\'' | '"' | '`'))?;
+        let mut at = quote.len_utf8();
+        while let Some(next) = rest[at..].find(quote) {
+            at += next + quote.len_utf8();
+            if rest[at..].starts_with(quote) {
+                at += quote.len_utf8();
+            } else {
+                return Some(at);
+            }
+        }
+        None
+    }
+
     /// `text`, the text of one statement, with its SQL comments replaced by a space: `/* ... */`,
-    /// and `--` up to the end of the line. An opener with no closer after it is plain text.
+    /// and `--` up to the end of the line. An opener with no closer after it is plain text, and
+    /// text in quotes holds no comment.
     fn without_comments(text: &str) -> String {
         let mut kept = String::with_capacity(text.len());
         let mut rest = text;
         while let Some(first) = rest.chars().next() {
-            if let Some((_, after)) = rest
+            if let Some(close) = quoted_end(rest) {
+                kept.push_str(&rest[..close]);
+                rest = &rest[close..];
+            } else if let Some((_, after)) = rest
                 .strip_prefix("/*")
                 .and_then(|inside| inside.split_once("*/"))
             {
@@ -7360,6 +7434,7 @@ mod tests {
         let closer = match rest(at).chars().next()? {
             '"' => Some('"'),
             '`' => Some('`'),
+            '\'' => Some('\''),
             '[' => Some(']'),
             _ => None,
         };
@@ -7398,7 +7473,7 @@ mod tests {
             at
         };
         at = skip(at);
-        at = skip(at + usize::from(text[at..].starts_with(['"', '`', '['])));
+        at = skip(at + usize::from(text[at..].starts_with(['"', '`', '\'', '['])));
         let rest = &text[at..];
         (rest.is_empty() || rest.starts_with('{'))
             .then(|| rest.find('}').map_or(text.len(), |close| at + close + 1))
@@ -7457,7 +7532,7 @@ mod tests {
                 text[after..]
                     .chars()
                     .next()
-                    .is_some_and(|next| matches!(next, ' ' | '"' | '`' | '[' | '\\'))
+                    .is_some_and(|next| matches!(next, ' ' | '"' | '`' | '\'' | '[' | '\\'))
             })
     }
 
@@ -7527,12 +7602,12 @@ mod tests {
                 continue;
             };
             let action: String = text[named.end..]
-                .trim_start_matches([' ', '\\', '"', '`', ']'])
+                .trim_start_matches([' ', '\\', '"', '`', '\'', ']'])
                 .chars()
                 .take_while(char::is_ascii_alphabetic)
                 .collect();
             let changes = if named.name.is_some() {
-                action == "drop"
+                action == "drop" || action == "rename"
             } else {
                 action != "add"
             };
@@ -7579,7 +7654,30 @@ mod tests {
         if site - loop_at > 400 || list_at + close > site {
             return Vec::new();
         }
-        string_literals(&production[list_at..=list_at + close])
+        // The loop's table is the one the statement names: nothing but the loop's own brace and
+        // the call that holds the statement stands between the list and the statement's text.
+        let between: String = production[list_at + close..site]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if between != "]{transaction.execute(&format!(\"" {
+            return Vec::new();
+        }
+        // Every element of the list is a string literal: nothing but literals, commas and white
+        // space stands between its brackets.
+        let list = &production[list_at..=list_at + close];
+        let code: String = code_of(list)
+            .into_iter()
+            .filter(|c| !c.is_whitespace() && *c != ',')
+            .collect();
+        if code != "[]" {
+            return Vec::new();
+        }
+        // SQLite compares the names of tables without regard to case.
+        string_literals(list)
+            .into_iter()
+            .map(|name| name.to_lowercase())
+            .collect()
     }
 
     /// What the scan refuses in the production text of the source at `path`, each as a sentence: a
