@@ -2076,44 +2076,109 @@ mod tests {
         assert!(store.keep_unless_gated(&other).expect("kept").is_none());
     }
 
-    /// What a selection held before it carried an earlier-history span.
-    #[derive(Serialize)]
-    struct EarlierSelection {
-        role: kr_protocol::sharing::SessionRole,
-        history_from_cursor_ms: Nullable<TimestampMs>,
-        include_live_screen: bool,
-        include_question_respond: bool,
-        named_questions: Vec<()>,
-        named_approvals: Vec<()>,
-    }
+    /// The share request of the release before this one, copied from the release tag
+    /// `packages/v0.78.0+e03f8dd17f5c` with `git show`, a closed type that has no span member.
+    /// From `crates/kr-protocol/src/sharing.rs` at that tag: `RoleSelection` is lines 157-182 and
+    /// its `plain` is lines 184-196 (the closing brace of the `impl` is added here), and
+    /// `GrantCreateParams` is lines 511-534. `invitation_gate` is the body of the share arm of
+    /// `Attempt::gate`, lines 524-528 of `crates/kr-client/src/attempt.rs` at that tag. The types
+    /// that the members name are this build's.
+    mod release_before {
+        use super::{Gate, ParamsValue};
+        use kr_protocol::ids::{DeviceId, GrantId, PendingResourceId, QuestionId, SessionId};
+        use kr_protocol::pairing::OwnerConfirmationProof;
+        use kr_protocol::scalars::{CanonicalSet, DurationMs, Nullable, TimestampMs};
+        use kr_protocol::sharing::{AuthorityNotice, SessionRole};
+        use schemars::JsonSchema;
+        use serde::{Deserialize, Serialize};
 
-    /// What a share request held before its selection carried an earlier-history span.
-    #[derive(Serialize)]
-    struct EarlierShare {
-        session_id: SessionId,
-        recipient_device_id: DeviceId,
-        parent_grant_id: Nullable<GrantId>,
-        selection: EarlierSelection,
-        lifetime_ms: Nullable<DurationMs>,
-        accepted_notices: Vec<()>,
-        owner_confirmation: Nullable<GrantId>,
+        /// What the issuer chose, on top of the role, before the grant was written.
+        ///
+        /// Every field here is an explicit choice. A default-constructed selection adds nothing to the
+        /// role, which is what section 25 requires: earlier history, the live screen, `question.respond`
+        /// below controller, and named pre-cutoff resources are each opted into or absent.
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        pub struct RoleSelection {
+            /// The role the issuer chose.
+            pub role: SessionRole,
+            /// Earlier history, from this cursor. Null keeps the recipient to the live screen and what
+            /// follows it.
+            pub history_from_cursor_ms: Nullable<TimestampMs>,
+            /// Whether the currently visible screen is included, previewed to the issuer.
+            ///
+            /// The exception never reaches inactive screen buffers, scrollback or the backing transcript.
+            pub include_live_screen: bool,
+            /// Whether a viewer or reviewer also receives `question.respond`.
+            ///
+            /// Ignored for controller and owner, which carry it already.
+            pub include_question_respond: bool,
+            /// Current questions this invitation names explicitly.
+            pub named_questions: CanonicalSet<QuestionId>,
+            /// Current approvals this invitation names explicitly, by the broker's resource identity.
+            pub named_approvals: CanonicalSet<PendingResourceId>,
+        }
+
+        impl RoleSelection {
+            /// A selection that adds nothing to the role.
+            #[must_use]
+            pub fn plain(role: SessionRole) -> Self {
+                Self {
+                    role,
+                    history_from_cursor_ms: Nullable::null(),
+                    include_live_screen: false,
+                    include_question_respond: false,
+                    named_questions: CanonicalSet::from_iter([]),
+                    named_approvals: CanonicalSet::from_iter([]),
+                }
+            }
+        }
+
+        /// Parameters of `grant.create`.
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        pub struct GrantCreateParams {
+            /// The session being shared.
+            pub session_id: SessionId,
+            /// The device the grant is issued to.
+            pub recipient_device_id: DeviceId,
+            /// The grant this one is delegated from. Null issues from the issuer's own authority.
+            pub parent_grant_id: Nullable<GrantId>,
+            /// The role and the explicit choices on top of it.
+            pub selection: RoleSelection,
+            /// How long the invitation lasts. Null takes [`DEFAULT_INVITATION_LIFETIME_MS`].
+            pub lifetime_ms: Nullable<DurationMs>,
+            /// The notices the issuer states it was shown and accepted.
+            ///
+            /// The host computes the notices the grant actually carries and refuses the request when the
+            /// two sets differ. Section 25 makes a controller's terminal input conditional on the issuer
+            /// accepting its account-level implications, and a surface that showed a softer set than the
+            /// grant carries therefore cannot get the grant written.
+            pub accepted_notices: CanonicalSet<AuthorityNotice>,
+            /// The owner's confirmation, when the request enlarges persistent authority.
+            pub owner_confirmation: Nullable<OwnerConfirmationProof>,
+        }
+
+        /// The gate that the release before reads from a share request.
+        pub fn invitation_gate(params: &ParamsValue) -> Option<Gate> {
+            let invitation: GrantCreateParams = params.to_typed().ok()?;
+            Some(Gate::Invite {
+                recipient: invitation.recipient_device_id,
+                session: invitation.session_id,
+            })
+        }
     }
 
     fn earlier_invite_request(action: u8, device: u8, session: u8) -> MutationRequest {
-        let params = EarlierShare {
+        let params = release_before::GrantCreateParams {
             session_id: SessionId::new(Uuid::from_bytes([session; 16])),
             recipient_device_id: DeviceId::new(Uuid::from_bytes([device; 16])),
             parent_grant_id: Nullable::null(),
-            selection: EarlierSelection {
-                role: kr_protocol::sharing::SessionRole::Viewer,
-                history_from_cursor_ms: Nullable::null(),
-                include_live_screen: false,
-                include_question_respond: false,
-                named_questions: Vec::new(),
-                named_approvals: Vec::new(),
-            },
+            selection: release_before::RoleSelection::plain(
+                kr_protocol::sharing::SessionRole::Viewer,
+            ),
             lifetime_ms: Nullable::null(),
-            accepted_notices: Vec::new(),
+            accepted_notices: kr_protocol::scalars::CanonicalSet::new(),
             owner_confirmation: Nullable::null(),
         };
         MutationRequest {
@@ -2164,6 +2229,52 @@ mod tests {
                 .expect("kept")
                 .is_none(),
             "an invitation to another device is not"
+        );
+    }
+
+    /// A share request that this build composes and keeps is read by the release before this one:
+    /// that release's closed request type takes it with every member as written, writes back the
+    /// bytes that were kept, and its gate names the session and device that this build's gate
+    /// names.
+    #[test]
+    fn a_kept_invitation_of_this_build_is_read_by_the_release_before_and_holds_the_same_gate() {
+        let composed = invite_request(1, 7, 8);
+        let read = composed
+            .params
+            .to_typed::<release_before::GrantCreateParams>()
+            .expect("the release before reads a share request of this build");
+        let (device, session) = (
+            DeviceId::new(Uuid::from_bytes([7; 16])),
+            SessionId::new(Uuid::from_bytes([8; 16])),
+        );
+        assert_eq!(read.session_id, session, "the session");
+        assert_eq!(read.recipient_device_id, device, "the recipient");
+        assert!(!read.parent_grant_id.is_present(), "no parent");
+        assert_eq!(
+            read.selection,
+            release_before::RoleSelection::plain(kr_protocol::sharing::SessionRole::Viewer),
+            "the selection is the plain one of its role"
+        );
+        assert!(!read.lifetime_ms.is_present(), "no lifetime");
+        assert!(read.accepted_notices.is_empty(), "no notice");
+        assert!(!read.owner_confirmation.is_present(), "no confirmation");
+        assert!(
+            ParamsValue::from_typed(&read).expect("encodes") == composed.params,
+            "the release before writes back the bytes that were kept"
+        );
+        let gate = Gate::Invite {
+            recipient: device,
+            session,
+        };
+        assert_eq!(
+            release_before::invitation_gate(&composed.params),
+            Some(gate),
+            "the gate of the release before"
+        );
+        assert_eq!(
+            kept_attempt(Kind::Invite, composed).gate(),
+            Some(gate),
+            "the gate of this build"
         );
     }
 
