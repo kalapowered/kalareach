@@ -507,6 +507,7 @@ fn drawn(designation: &[u8], sent: char) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{Owner, SelectedModes, answer, examine_in, is_one_drawn_glyph, selected_modes};
+    use crate::modes::ModeKind;
     use crate::terminfo::{Coverage, Direction, StringCapability, coverage_of, strings};
 
     /// An entry examined within the pinned description.
@@ -887,5 +888,42 @@ mod tests {
         let arrow = entry(&coverage, "kcuu1");
         assert!(!arrow.checked, "no mode to examine the key under");
         assert!(!arrow.supported);
+    }
+
+    /// KR-REQ-08.11: a mode-setting string that selects the application cursor keys and another mode
+    /// is not supported, and the report names the other mode.
+    #[test]
+    fn a_mode_setting_string_that_selects_another_mode_is_not_supported() {
+        let cases = [
+            ("\x1b[?1h\x1b[?25l", (ModeKind::Dec, 25)),
+            ("\x1b[?1h\x1b[?2004h", (ModeKind::Dec, 2004)),
+        ];
+        for (smkx, other) in cases {
+            let description = planted(smkx, PINNED_RMKX, &[]);
+            assert_eq!(
+                selected_modes(&description),
+                Some(SelectedModes {
+                    application_cursor_keys: true,
+                    application_keypad: false,
+                    others: vec![other],
+                }),
+                "{smkx:?} changes a mode besides the cursor keys"
+            );
+            let coverage = coverage_of(&description);
+            assert!(!entry(&coverage, "smkx").supported, "{smkx:?}");
+        }
+    }
+
+    /// KR-REQ-08.11: the resetting string undoes the setting string, so a description with no setting
+    /// string has nothing for it to undo and its resetting string is not supported.
+    #[test]
+    fn a_resetting_string_is_not_supported_without_a_setting_string() {
+        let without: Vec<StringCapability> = strings()
+            .iter()
+            .filter(|cap| cap.name != "smkx")
+            .copied()
+            .collect();
+        let coverage = coverage_of(&without);
+        assert!(!entry(&coverage, "rmkx").supported);
     }
 }
