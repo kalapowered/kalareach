@@ -28,6 +28,7 @@
 //! | [`chunks`] | The attachment-chunk stream, which is how a 1 MiB chunk travels |
 //! | [`clock`] | The clock expiries are measured on |
 //! | [`error`] | The failures above, each mapped to one stable protocol error code |
+//! | `inheritance` (private; its one function is re-exported) | Which entries of a directory's access-control list a copy staged inside a directory made there does not receive |
 //!
 //! Two more modules, each private to this crate and each compiled on one platform alone, own what
 //! that platform says about an opened object's access-control list and the account it belongs to.
