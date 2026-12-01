@@ -195,6 +195,11 @@ fn a_node_step_with_no_reporter_or_destination_or_a_second_or_a_split_one_is_ref
             "--test-reporter={node_reporter}",
         ),
         (
+            "a destination that is not the tool's",
+            format!("{reporter}, '--test-reporter-destination=/tmp/x', 'pkg/a.test.mjs'"),
+            "--test-reporter-destination={output}",
+        ),
+        (
             "a second reporter",
             format!("{reporter}, '--test-reporter=spec', {destination}, 'pkg/a.test.mjs'"),
             "once",
@@ -255,9 +260,55 @@ fn a_node_step_takes_a_package_and_covers_and_no_config_or_lane() {
     refused(plan(&own, "lane = 'junit'\n"), "reads node");
     refused(plan(&own, "config = 'node.config.mjs'\n"), "`config`");
     refused(plan(&own, "covers = []\n"), "`covers`");
-    let cargo = plan(&own, "covers = ['pkg/**']\n")
+    let exit = plan("'pkg/a.test.mjs'", "covers = ['pkg/**']\n")
         .replace("reading = 'node'", "reading = 'exit'")
+        .replace("output = '{evidence}/conformance/unit.jsonl'\n", "")
         .replace("package = 'pkg'\n", "");
-    let refusal = steps_of(&cargo).expect_err("a step that reads only its exit");
-    assert!(refusal.contains("node"), "{refusal}");
+    let refusal = steps_of(&exit).expect_err("a step that reads only its exit");
+    assert!(
+        refusal.contains("vitest, playwright or node reading takes `covers`"),
+        "{refusal}"
+    );
+}
+
+/// KR-REQ-29.01: a step that reads Node's report runs `node` itself, since the command of each test
+/// starts with the step's program: a step that runs it through another program, and so does not
+/// read as a node command whose test files are checked, is refused.
+#[test]
+fn a_node_step_whose_program_is_not_node_is_refused() {
+    let own = format!("{REPORTING}, 'pkg/a.test.mjs'");
+    for program in ["pnpm", "bash", "python3", "cargo"] {
+        let text =
+            plan(&own, "").replace("command = ['node',", &format!("command = ['{program}',"));
+        let refusal = steps_of(&text).expect_err(program);
+        assert!(
+            refusal.contains("step `unit`")
+                && refusal.contains(&format!("runs `{program}`"))
+                && refusal.contains("a node step runs `node`"),
+            "{program}: {refusal}"
+        );
+    }
+}
+
+/// KR-REQ-29.01: a step that reads Node's report holds no `--`, whichever side of it the reporter's
+/// options and the test files stand on: the command of a test puts its name pattern among the
+/// options, where a `--` would turn the pattern into a file.
+#[test]
+fn a_node_step_that_holds_a_double_dash_is_refused() {
+    for (what, words) in [
+        (
+            "the files after it",
+            format!("{REPORTING}, '--', 'pkg/a.test.mjs'"),
+        ),
+        (
+            "the reporter's options after it",
+            format!("'--', {REPORTING}, 'pkg/a.test.mjs'"),
+        ),
+    ] {
+        let refusal = steps_of(&plan(&words, "")).expect_err(what);
+        assert!(
+            refusal.contains("step `unit`") && refusal.contains("holds `--`"),
+            "{what}: {refusal}"
+        );
+    }
 }
