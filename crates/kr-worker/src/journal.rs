@@ -7645,8 +7645,11 @@ mod tests {
     );
 
     /// The names in the list that the one allowed site walks: the string literals of the array in
-    /// the `for table in [...]` loop that stands in front of the site's statement, empty when the
-    /// text holds no such statement or the loop does not stand right before it.
+    /// the `for table in [...]` loop that stands in front of the site's statement, in lower case.
+    /// Empty when the text holds no such statement, when the loop does not stand right before it,
+    /// when the call that holds the statement does not end right after its text (an argument
+    /// could name the table in another way), when an element of the list is not a string literal,
+    /// and when a name is not a bare one (letters, digits and underscores).
     fn run_time_site_tables(production: &str) -> Vec<String> {
         let Some(site) = production.find(RUN_TIME_SITE.1) else {
             return Vec::new();
@@ -7716,7 +7719,9 @@ mod tests {
     /// statement in one of its string literals that changes a row of one of the two event tables
     /// or drops one, and a statement of that kind that names its table at run time, but at the one
     /// site that is allowed to, as it stands, once, with a list of tables that holds neither of
-    /// the two. A comment is stripped only inside the text of one literal.
+    /// the two. A comment is stripped only inside the text of one literal. The scan reads each
+    /// literal alone, so a table name that the program joins from two literals, such as
+    /// `"host_" + "events"`, is a limit of it.
     fn refused_in(path: &str, production: &str) -> Vec<String> {
         let site = run_time_site_tables(production);
         let site_stands = is_the_site_file(path)
@@ -8164,7 +8169,7 @@ mod tests {
             .is_empty(),
             "the site with its call broken across lines is the site as it stands"
         );
-        for refused in [
+        for (index, refused) in [
             refused_in("src/other.rs", &site(others)),
             refused_in("src/journal.rs", &site("\"results\", \"host_events\"")),
             refused_in("src/journal.rs", &site("\"question_events\"")),
@@ -8213,8 +8218,15 @@ mod tests {
                 "src/journal.rs",
                 &site(others).replace("IN ({SELECT})", "IN ({OTHER})"),
             ),
-        ] {
-            assert!(!refused.is_empty(), "the site is allowed only as it stands");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                !refused.is_empty(),
+                "the site is allowed only as it stands, and element {index} of this list (counted \
+                 from 0, comments aside) is not refused"
+            );
         }
     }
 
