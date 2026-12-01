@@ -622,8 +622,8 @@ impl AutomationService {
     ///
     /// The checks of the trigger itself come in this order: one already recorded is answered first,
     /// one from another generation of its chain's budget is refused next, as late, and only then
-    /// are the rates and limits read. A late trigger therefore spends no allowance and pauses no
-    /// workflow.
+    /// are the rates and limits read. A late trigger therefore spends no allowance and cannot pause
+    /// its workflow by breaching a rate or a limit.
     fn admit(
         &self,
         journal: &Journal<'_>,
@@ -669,7 +669,8 @@ impl AutomationService {
 
         // A trigger from another generation of its chain's budget is late: a rearm has moved the
         // chain on since it was made, and no budget would spend it. It is refused before the rates
-        // are read, so that it spends no allowance and pauses no workflow, and it writes nothing.
+        // are read, so that it spends no allowance and cannot pause its workflow by breaching a
+        // rate or a limit, and it writes nothing.
         journal.check_chain_generation(&causal)?;
 
         // The host-wide rate, the grant's rate and the workflow's own limits, all read from the
