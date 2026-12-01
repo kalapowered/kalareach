@@ -398,11 +398,18 @@ CARGO_LIMIT = 120
 
 def cargo(arguments, cwd=None):
     """Runs Cargo (`$CARGO` when set, as a test run sets it) and returns its output, or ends the
-    check with Cargo's own words."""
+    check with Cargo's own words. Colour is off: a listing that Cargo colours has escape codes in its
+    section lines and branches, and the workflow asks for colour."""
     command = [os.environ.get("CARGO", "cargo"), *arguments]
     try:
         answer = subprocess.run(
-            command, capture_output=True, text=True, check=False, cwd=cwd, timeout=CARGO_LIMIT
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=cwd,
+            timeout=CARGO_LIMIT,
+            env={**os.environ, "CARGO_TERM_COLOR": "never"},
         )
     except subprocess.TimeoutExpired:
         raise SystemExit(f"cargo {arguments[0]} took more than {CARGO_LIMIT} seconds")
@@ -1396,7 +1403,7 @@ def resolution_self_test():
         metadata = json.loads(
             cargo(["metadata", "--format-version", "1", "--locked", "--filter-platform", TRIPLE], root)
         )
-        for what, command, lists, allowed, wanted, *unwanted in cases:
+        def judge(what, command, lists, allowed, wanted, *unwanted):
             if command == "features":
                 found, _ = feature_faults(lists, allowed, root)
             else:
@@ -1404,9 +1411,40 @@ def resolution_self_test():
             ok = all(any(want in fault for fault in found) for want in wanted) and bool(found) == bool(wanted)
             ok = ok and not any(word in fault for word in (unwanted[0] if unwanted else []) for fault in found)
             if not ok:
-                failed = True
                 print(f"self-test: {what}: faults found {found}")
             print(f"self-test: {what}: {'ok' if ok else 'WRONG'}")
+            return ok
+
+        for case in cases:
+            failed = not judge(*case) or failed
+        # The workflow asks Cargo for colour (`CARGO_TERM_COLOR: always`), and a listing that Cargo
+        # colours has escape codes in its section lines and its branches, which the host view reads
+        # by: the two checks must read the same with colour on.
+        asked = os.environ.get("CARGO_TERM_COLOR")
+        os.environ["CARGO_TERM_COLOR"] = "always"
+        try:
+            for what, command, lists, allowed, wanted in (
+                (
+                    "features: a host copy that the list builds with less, with colour asked for",
+                    "features",
+                    host_alone,
+                    {},
+                    ["rust builds alpha with testing less than the whole workspace's one step in the host copy"],
+                ),
+                (
+                    "targets: a build dependency whose host copy has the feature, with colour asked for",
+                    "targets",
+                    built_on,
+                    skipped,
+                    [],
+                ),
+            ):
+                failed = not judge(what, command, lists, allowed, wanted) or failed
+        finally:
+            if asked is None:
+                del os.environ["CARGO_TERM_COLOR"]
+            else:
+                os.environ["CARGO_TERM_COLOR"] = asked
     tree = (
         "kr-cli v0.1.0 (/w/crates/kr-cli) testing,default\n"
         "wezterm-dynamic-derive v0.1.1 (proc-macro) (https://example.org/wezterm?rev=ab#cd)\n"
