@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
 use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW,
+    DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
@@ -47,7 +48,6 @@ use kr_boundary_windows::win::grant::{
 use kr_boundary_windows::win::hold::{TreeHold, hold_tree};
 use kr_boundary_windows::win::journal::Journal;
 use kr_boundary_windows::win::launch::InvocationId;
-use kr_boundary_windows::win::sd::stored_of_handle;
 
 use common::entries::grant_write_to_identifier;
 use common::people::{Boundary, Person, acting_as, prepare, runs_as_the_system};
@@ -176,6 +176,87 @@ fn key_of(handle: &Handle) -> FileKey {
     }
 }
 
+/// What the case reads of an object's descriptor: its owner as text, its control flags and its
+/// permission list as the platform stores it, or none when the descriptor has no list.
+struct Descriptor {
+    owner: String,
+    control: u16,
+    list: Option<Vec<u8>>,
+}
+
+/// The text of the identifier that starts `sid`: its revision, its authority and its sub-authorities.
+fn sid_text(sid: &[u8]) -> String {
+    let authority = sid[2..8]
+        .iter()
+        .fold(0_u64, |all, byte| (all << 8) | u64::from(*byte));
+    let sub_authorities: String = (0..usize::from(sid[1]))
+        .map(|each| {
+            let at = 8 + 4 * each;
+            format!(
+                "-{}",
+                u32::from_le_bytes(sid[at..at + 4].try_into().unwrap())
+            )
+        })
+        .collect();
+    format!("S-{}-{authority}{sub_authorities}", sid[0])
+}
+
+/// Reads the owner, the control flags and the list of the object that `handle` opens, with the
+/// platform's own call for a kernel object and the case's own reading of the bytes: nothing of the
+/// reader that the grant uses stands between the platform and what the case compares the grant's
+/// rows with.
+fn descriptor_of(handle: &Handle) -> Descriptor {
+    let wanted = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let mut needed = 0_u32;
+    // SAFETY: the handle is open with the right to read the descriptor; with no buffer the call
+    // only says how large a buffer is needed.
+    unsafe {
+        GetKernelObjectSecurity(
+            handle.raw(),
+            wanted,
+            std::ptr::null_mut(),
+            0,
+            &raw mut needed,
+        );
+    }
+    assert!(needed >= 20, "the descriptor's size reads: {needed}");
+    let mut bytes = vec![0_u8; needed as usize];
+    let mut written = 0_u32;
+    // SAFETY: the buffer is as large as the call was told, and the handle is open as above.
+    let read = unsafe {
+        GetKernelObjectSecurity(
+            handle.raw(),
+            wanted,
+            bytes.as_mut_ptr().cast(),
+            needed,
+            &raw mut written,
+        )
+    };
+    assert_ne!(read, 0, "the descriptor reads");
+    let at_u16 = |at: usize| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
+    let at_u32 = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let control = at_u16(2);
+    assert_eq!(bytes[0], 1, "the descriptor's revision");
+    assert!(
+        control & SELF_RELATIVE != 0,
+        "the descriptor holds its parts after its header"
+    );
+    let owner_at = at_u32(4);
+    assert_ne!(owner_at, 0, "the descriptor has an owner");
+    let list_at = at_u32(16);
+    let list = if control & LIST_PRESENT == 0 || list_at == 0 {
+        None
+    } else {
+        let size = usize::from(at_u16(list_at + 2));
+        Some(bytes[list_at..list_at + size].to_vec())
+    };
+    Descriptor {
+        owner: sid_text(&bytes[owner_at..]),
+        control,
+        list,
+    }
+}
+
 fn see(path: &Path, below: &str, found: &mut BTreeMap<String, Seen>) {
     use std::os::windows::fs::MetadataExt as _;
     let attributes = fs::symlink_metadata(path)
@@ -183,7 +264,7 @@ fn see(path: &Path, below: &str, found: &mut BTreeMap<String, Seen>) {
         .file_attributes();
     let directory = attributes & 0x10 != 0;
     let handle = open_for_descriptor(path);
-    let stored = stored_of_handle(&handle).expect("the descriptor reads");
+    let stored = descriptor_of(&handle);
     found.insert(
         below.to_owned(),
         Seen {
@@ -1796,7 +1877,14 @@ fn broker_grant_refuses_a_second_name_made_between_an_objects_row_and_its_write(
     let outside = scratch.path("outside");
     fs::create_dir_all(&outside).unwrap();
     let second_name = outside.join("main.rs");
+    // The object has a known owner that is not the system's own, so that the case's own reading of
+    // the descriptor shows it and a reader that gives another owner is told apart from it.
+    run("icacls", &[&display(&target), "/setowner", "*S-1-5-32-544"]);
     let before = scan(&project.root);
+    assert_eq!(
+        before["src\\main.rs"].owner, "S-1-5-32-544",
+        "the owner that the case gave the object, read by the case's own reader"
+    );
     let outside_before = scan(&outside);
     let order = order_of(&project.root);
     let at = order
