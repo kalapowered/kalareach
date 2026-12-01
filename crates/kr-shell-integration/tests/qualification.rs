@@ -42,8 +42,8 @@ use kr_shell_integration::contract::requests::{
 
 use shellpkg::{
     CaseOutcome, CaseSetup, DriveObservation, Package, QualificationCase, Session, StackIndex,
-    StackLock, cases, corpus_root, in_each_locale, record_outcomes, repository_root, settle,
-    unsupported,
+    StackLock, cases, corpus_root, in_each_locale, raise_again, record_outcomes, repository_root,
+    settle, unsupported,
 };
 
 /// Every check a case may claim. A name outside this set is a corpus that says something this
@@ -470,6 +470,63 @@ fn run_case_in_each_locale(case: &QualificationCase, package: &Package) -> Vec<D
         }
     });
     narrowed.expect("the byte locale is a run of every case")
+}
+
+/// A log that takes `room` bytes and then fails, as a pipe does once its reader has gone.
+struct LogThatEnds {
+    room: usize,
+    kept: Vec<u8>,
+}
+
+impl std::io::Write for LogThatEnds {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.room == 0 {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        let taken = bytes.len().min(self.room);
+        self.room -= taken;
+        self.kept.extend_from_slice(&bytes[..taken]);
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The panic of a failed run comes out of the helper as its body raised it, whether the log that
+/// names the run takes the whole line, part of it or none: a second panic for the log's own failure
+/// would replace what the body said failed.
+#[test]
+fn a_failed_runs_panic_is_raised_again_as_it_was_when_the_log_cannot_take_the_line() {
+    struct Own(&'static str);
+    let line = "a case (Bash) failed under the byte locale C: a panic that carries no message\n";
+    for room in [0, 9, 4096] {
+        let mut log = LogThatEnds {
+            room,
+            kept: Vec::new(),
+        };
+        let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            raise_again(
+                &mut log,
+                ShellKind::Bash,
+                "a case",
+                "byte",
+                "C",
+                Box::new(Own("its own words")),
+            );
+        }));
+        let payload = raised.expect_err("a failed run raises its panic again");
+        let own = payload.downcast::<Own>().expect(
+            "the panic that comes out is the body's own: the log's failure raised no other",
+        );
+        assert_eq!(own.0, "its own words");
+        assert_eq!(
+            log.kept,
+            line.as_bytes()[..room.min(line.len())],
+            "the log keeps what it had room for of the line that names the run, with room for {room}"
+        );
+    }
 }
 
 /// What one case of the corpus came to.

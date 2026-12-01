@@ -13,6 +13,7 @@
 //! A platform that cannot be asked at all is a failure whatever the switch says: a probe that
 //! could not run has not found that there is no UTF-8 locale.
 
+use std::any::Any;
 use std::env::VarError;
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -206,6 +207,36 @@ fn say(line: &str) {
         .expect("the log takes the line that names the locale of a run");
 }
 
+/// Names a failed run in `log` and raises the panic of its body again as it was.
+///
+/// The line is for the person who reads the log. A log that cannot take it (a pipe whose reader has
+/// gone, a disk that is full) loses the line and not the failure: a second panic here would replace
+/// the payload that says what failed, so the write's error is dropped and the payload is raised
+/// whatever the log did.
+pub fn raise_again(
+    log: &mut impl Write,
+    kind: ShellKind,
+    case: &str,
+    label: &str,
+    name: &str,
+    payload: Box<dyn Any + Send>,
+) -> ! {
+    let reason = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .unwrap_or_else(|| "a panic that carries no message".to_owned());
+    let _ = writeln!(
+        log,
+        "{case} ({kind:?}) failed under the {label} locale {name}: {reason}"
+    );
+    resume_unwind(payload)
+}
+
 /// Runs `body` once under each locale this platform has, and says in the log which locale each run
 /// used and which one the platform lacks. Every shell the body starts on its own thread runs in
 /// that run's locale.
@@ -214,13 +245,13 @@ fn say(line: &str) {
 /// name, unless `KR_REQUIRE_UTF8_LOCALE=1` is set, which makes it a failure; a case that stays
 /// quiet about a run it did not make would pass as if it had made it. A failure in the body is
 /// raised again as it was, so that the log shows one panic, at the failed check, and a line of its
-/// own names the case, the shell and the locale it happened under.
+/// own names the case, the shell and the locale it happened under (see [`raise_again`]).
 ///
 /// # Panics
 ///
 /// Panics when the switch holds a value other than `1`, when the platform cannot be asked for its
-/// locales, when a UTF-8 locale is required and the platform lists none, when a line cannot be
-/// written to the log, and when the body panics.
+/// locales, when a UTF-8 locale is required and the platform lists none, when a line that names a
+/// run cannot be written to the log, and when the body panics.
 pub fn in_each_locale(kind: ShellKind, case: &str, mut body: impl FnMut()) {
     let required = required();
     for locale in Locale::BOTH {
@@ -249,19 +280,7 @@ pub fn in_each_locale(kind: ShellKind, case: &str, mut body: impl FnMut()) {
         ));
         let _in_force = InForce::set(&name);
         if let Err(payload) = catch_unwind(AssertUnwindSafe(&mut body)) {
-            let reason = payload
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| {
-                    payload
-                        .downcast_ref::<&str>()
-                        .map(|text| (*text).to_owned())
-                })
-                .unwrap_or_else(|| "a panic that carries no message".to_owned());
-            say(&format!(
-                "{case} ({kind:?}) failed under the {label} locale {name}: {reason}"
-            ));
-            resume_unwind(payload);
+            raise_again(&mut std::io::stderr(), kind, case, label, &name, payload);
         }
     }
 }
