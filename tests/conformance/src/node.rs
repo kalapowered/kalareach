@@ -48,13 +48,29 @@ pub(crate) const REPORTER_FILE: &str = "node-reporter.mjs";
 /// step starts.
 pub(crate) const REPORTER_MODULE: &str = include_str!("../node-reporter.mjs");
 
-/// The refusal of a step that reads Node whose command does not name the tool's reporter and the
-/// file it writes, each once and in the `=` form. The tracked-script rule takes a word of a
-/// `node --test` command that does not start with a dash for a test file, so the value of an
-/// option written as a second word would be read as one.
+/// The refusal of a step that reads Node whose command does not run `node` itself, holds `--`, or
+/// does not name the tool's reporter and the file it writes, each once and in the `=` form. The
+/// command of a test starts with the step's program and puts the test's name pattern among the
+/// options, so another program in front of `node` would receive the pattern, and a `--` would turn
+/// it into a file. The tracked-script rule takes a word of a `node --test` command that does not
+/// start with a dash for a test file, so the value of an option written as a second word would be
+/// read as one.
 pub(crate) fn refused(command: &[String]) -> Option<String> {
     const REPORTER: &str = "--test-reporter";
     const DESTINATION: &str = "--test-reporter-destination";
+    if let Some(program) = command.first().filter(|program| *program != "node") {
+        return Some(format!(
+            "runs `{program}`, and a node step runs `node` itself: the command of each of its tests \
+             starts with the same program"
+        ));
+    }
+    if command.iter().any(|word| word == "--") {
+        return Some(
+            "holds `--`: a node step writes its options and its test files without it, since the \
+             command of each of its tests puts the test's name pattern among the options"
+                .to_owned(),
+        );
+    }
     let wanted = [
         (REPORTER, format!("{REPORTER}={{{PLACEHOLDER}}}")),
         (DESTINATION, format!("{DESTINATION}={{output}}")),
