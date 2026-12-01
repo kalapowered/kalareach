@@ -3025,6 +3025,22 @@ fn question_feed_head(journal: &Path) -> u64 {
     u64::try_from(head).expect("a head that is not negative")
 }
 
+/// The two evidence cells of one row of a session's question feed, the boot's identity and the
+/// reading, through a connection that writes nothing: `None` when either cell is NULL.
+fn question_stamp_at(journal: &Path, sequence: u64) -> Option<(Vec<u8>, i64)> {
+    let connection =
+        rusqlite::Connection::open_with_flags(journal, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("opens the session's journal");
+    let (epoch, reading): (Option<Vec<u8>>, Option<i64>) = connection
+        .query_row(
+            "SELECT produced_boot_epoch, produced_boot_ms FROM question_events WHERE sequence = ?1",
+            [i64::try_from(sequence).expect("a sequence that fits")],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("reads the row of the question feed");
+    epoch.zip(reading)
+}
+
 /// Asks a question in a session's journal as a worker of this release does, through the question
 /// ledger that lives in the journal's own file, and returns what it asked.
 fn ask_in_the_journal(journal: &Path, session_id: SessionId) -> String {
@@ -5813,6 +5829,17 @@ async fn the_release_before_reads_a_question_this_release_wrote_while_no_daemon_
     stamp_events(&journal, "host_events");
     let head = question_feed_head(&journal);
     assert!(head > 0, "the question is in the feed");
+    assert_eq!(
+        question_stamp_at(&journal, head),
+        Some((
+            kr_worker::testing::ORDER_STAMP_BOOT_EPOCH
+                .to_be_bytes()
+                .to_vec(),
+            0
+        )),
+        "the question row that the release before is given holds the stamp that this release's \
+         ledger wrote with it"
+    );
     assert_eq!(
         store_position_of(&store, session_now, "questions"),
         None,
