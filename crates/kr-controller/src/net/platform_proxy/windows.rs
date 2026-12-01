@@ -856,10 +856,10 @@ mod tests {
     }
 
     /// KR-REQ-10.02: a key that this account may not read is an error, never an absence. The
-    /// machine's `SECURITY` key lets the system account query it and no other, an administrator
-    /// included, so the open is refused; the user's source given as that place is unreadable, and
-    /// the route closes from the user's source. On a runner that runs as the system account the key
-    /// opens and the case fails: it does not skip.
+    /// machine's `SECURITY` key lets the system account query it and no other, an account with
+    /// full rights over the machine included, so the open is refused; the user's source given as
+    /// that place is unreadable, and the route closes from the user's source. On a runner that
+    /// runs as the system account the key opens and the case fails: it does not skip.
     #[test]
     fn a_key_the_account_may_not_read_is_an_error_and_not_an_absence() {
         let refused = Place {
