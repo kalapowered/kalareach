@@ -906,17 +906,23 @@ def fixture(
     )
 
 
-# A workspace of path packages that the self-test gives to Cargo itself, so that `features` and
-# `targets` are put through the real `cargo metadata` and `cargo tree`. `alpha`'s one test target needs
-# its `testing` feature, which `beta`'s development dependency turns on, so a list that has `alpha`
-# without `beta` skips it; `eta`'s needs the same feature of its dependency; `zeta`'s needs a feature
-# that nothing turns on, and its example (not a test target) needs the same; `gamma`'s `wide` feature
-# is turned on by `epsilon`'s development dependency, and `delta` depends on `gamma` without it.
-# `iota` turns `testing` on for `alpha` in a build dependency, which only the host copy of `alpha` has.
 def _package(name):
     return f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n'
 
 
+# A workspace of path packages that the self-test gives to Cargo itself, so that `features` and
+# `targets` are put through the real `cargo metadata` and `cargo tree`. `alpha`'s one test target needs
+# its `testing` feature, which `beta`'s development dependency turns on, so a list that has `alpha`
+# without `beta` skips it; `eta`'s needs the same feature of its dependency; `zeta`'s needs a feature
+# that nothing turns on, its example (not a test target) needs the same, and its program (a test
+# target with a harness, as a program is) too; `gamma`'s `wide` feature is turned on by `epsilon`'s
+# development dependency, and `delta` depends on `gamma` without it. `iota` turns `testing` on for
+# `alpha` in a build dependency, which only the host copy of `alpha` has, and `kappa` builds `alpha`
+# for the host with none. `dup` stands in two versions outside the workspace, each with a feature `x`:
+# `nu` and `sigma` take the first without it, `xi` takes it with it, `pi` takes the second with it,
+# `omicron` takes both under other names, and `tau` and `taux` build the first for the host, `taux`
+# with the feature; `sigma`, `omicron` and `tau` each have a test target that needs `x` of their own
+# dependency.
 RESOLUTION_FIXTURE = {
     "Cargo.toml": '[workspace]\nmembers = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa", "nu", "xi", "pi", "omicron", "sigma", "tau", "taux"]\n'
     'exclude = ["dup1", "dup2"]\nresolver = "3"\n',
@@ -931,7 +937,8 @@ RESOLUTION_FIXTURE = {
     '[dev-dependencies]\ngamma = { path = "../gamma", features = ["wide"] }\n',
     "zeta/Cargo.toml": '[package]\nname = "zeta"\nversion = "0.1.0"\nedition = "2021"\n[features]\nopt = []\n'
     '[[test]]\nname = "never"\npath = "tests/never.rs"\nrequired-features = ["opt"]\n'
-    '[[example]]\nname = "demo"\npath = "examples/demo.rs"\nrequired-features = ["opt"]\n',
+    '[[example]]\nname = "demo"\npath = "examples/demo.rs"\nrequired-features = ["opt"]\n'
+    '[[bin]]\nname = "tool"\npath = "src/tool.rs"\nrequired-features = ["opt"]\n',
     "iota/Cargo.toml": '[package]\nname = "iota"\nversion = "0.1.0"\nedition = "2021"\n'
     '[build-dependencies]\nalpha = { path = "../alpha", features = ["testing"] }\n',
     "eta/Cargo.toml": '[package]\nname = "eta"\nversion = "0.1.0"\nedition = "2021"\n'
@@ -968,6 +975,7 @@ for _path in (
     "omicron/tests/viaold.rs", "omicron/tests/vianew.rs", "sigma/tests/vialone.rs", "tau/tests/viabuild.rs",
 ):
     RESOLUTION_FIXTURE[_path] = ""
+RESOLUTION_FIXTURE["zeta/src/tool.rs"] = "fn main() {}\n"
 
 
 def write_resolution_fixture(root):
@@ -990,7 +998,10 @@ def resolution_self_test():
     """The two checks through Cargo, on RESOLUTION_FIXTURE: each fault must be refused and named,
     and the division that holds must pass. Returns whether every case did."""
     holds = {RUST_JOB: ["alpha", "beta", "eta"], "tests-2": ["gamma", "delta", "epsilon"], "tests-3": ["zeta"]}
-    skipped = {("tests-3", "zeta", "never"): "its feature is on nowhere"}
+    skipped = {
+        ("tests-3", "zeta", "never"): "its feature is on nowhere",
+        ("tests-3", "zeta", "tool"): "a program with a test harness, its feature on nowhere",
+    }
     unified = {RUST_JOB: ["alpha", "beta", "eta", "epsilon"], "tests-2": ["gamma", "delta"], "tests-3": ["zeta"]}
     moved = {RUST_JOB: ["beta", "eta"], "tests-2": ["gamma", "delta", "epsilon"], "tests-3": ["zeta", "alpha"]}
     apart = {RUST_JOB: ["alpha", "beta"], "tests-2": ["gamma", "delta", "epsilon"], "tests-3": ["zeta", "eta"]}
@@ -1097,7 +1108,7 @@ def resolution_self_test():
             "targets",
             holds,
             {},
-            ["tests-3: the target never of zeta requires `opt`"],
+            ["tests-3: the target never of zeta requires `opt`", "tests-3: the target tool of zeta requires `opt`"],
         ),
         (
             "targets: a target moved to a job whose build lacks its feature",
