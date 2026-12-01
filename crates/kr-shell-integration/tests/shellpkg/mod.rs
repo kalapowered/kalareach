@@ -3012,7 +3012,7 @@ impl Session {
             return false;
         }
         self.cleaned_up = true;
-        hang_up(&mut *self.child);
+        let hung_up = hang_up_unless_ended(&mut *self.child, hang_up);
         // The terminal keeps being read while the shell goes away: a process whose last bytes have
         // nowhere to go cannot finish leaving, and a session that cannot be torn down would hold
         // up every test after it.
@@ -3029,7 +3029,27 @@ impl Session {
         // still hold that terminal would otherwise hold up every case after this one, and a thread
         // that outlives its session is a smaller problem than a suite that cannot be torn down.
         let _ = self.stopped_reading.recv_timeout(READER_STOP);
+        hung_up
+    }
+}
+
+/// Uses `hang_up` on a shell that has not ended, and says whether it did.
+///
+/// A shell whose status has been collected has no process behind its number any more, and the
+/// number can belong to another process by now, which a signal sent by number would reach. So the
+/// shell is asked first, and a status that says it ended, or that cannot be read, settles it. Only
+/// the session that owns the shell collects its status, so nothing can end the shell between the
+/// question and the signal and free its number: a shell that ends in between stays a zombie, which
+/// holds its number, until this session asks again.
+fn hang_up_unless_ended(
+    child: &mut (dyn Child + Send + Sync),
+    hang_up: impl FnOnce(&mut (dyn Child + Send + Sync)),
+) -> bool {
+    if matches!(child.try_wait(), Ok(None)) {
+        hang_up(child);
         true
+    } else {
+        false
     }
 }
 

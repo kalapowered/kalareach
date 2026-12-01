@@ -2794,7 +2794,9 @@ impl Drop for SpawnGuard {
         let Some(mut child) = self.child.take() else {
             return;
         };
-        let _ = child.kill();
+        hang_up_unless_ended(&mut *child, |child| {
+            let _ = child.kill();
+        });
         // The terminal keeps being read while the shell goes away: a process whose last bytes
         // have nowhere to go cannot finish leaving.
         let deadline = Instant::now() + Duration::from_secs(5);
