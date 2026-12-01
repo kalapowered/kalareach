@@ -3537,7 +3537,8 @@ fn a_replaced_document_keeps_exactly_its_permission_bits() {
 }
 
 /// A document a replacement would give another group is not replaced: the replacement would
-/// change who can read or change it.
+/// change who can read or change it. A host that gives no second group stands the case down, with
+/// the line that says why; a run that sets `KR_REQUIRE_SECOND_GROUP` fails it instead.
 #[cfg(unix)]
 #[test]
 fn a_document_a_replacement_would_give_another_group_is_refused() {
@@ -3567,7 +3568,9 @@ fn a_document_a_replacement_would_give_another_group_is_refused() {
 }
 
 /// A document given another group between the read and the replacement is read again, and not
-/// replaced by a copy that would take that group away.
+/// replaced by a copy that would take that group away. A host that gives no second group stands
+/// the case down, with the line that says why; a run that sets `KR_REQUIRE_SECOND_GROUP` fails it
+/// instead.
 #[cfg(unix)]
 #[test]
 fn a_document_given_another_group_meanwhile_is_not_replaced() {

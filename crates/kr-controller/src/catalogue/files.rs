@@ -741,7 +741,9 @@ pub(crate) mod tests {
 
     /// KR-REQ-11.50: on macOS and Linux a document whose group is not the one a replacement written
     /// beside it would get is not replaced: the copy that would take its place is refused, and so
-    /// is the document, before anything is written. The document keeps its bytes and its group.
+    /// is the document, before anything is written. The document keeps its bytes and its group. A
+    /// host that gives no second group stands the case down, with the line that says why; a run
+    /// that sets `KR_REQUIRE_SECOND_GROUP` fails it instead.
     #[cfg(unix)]
     #[test]
     fn a_document_of_another_group_is_not_replaced() {
@@ -818,6 +820,8 @@ pub(crate) mod tests {
 
     /// The owners a replacement is taken to get are the ones a file made in its directory gets:
     /// in a directory that passes its group on to what is made in it, and in one that does not.
+    /// The part that needs a second group stands down where the host gives none, with the line that
+    /// says why; a run that sets `KR_REQUIRE_SECOND_GROUP` fails it instead.
     #[cfg(unix)]
     #[test]
     fn a_new_file_gets_the_owners_the_guard_expects() {

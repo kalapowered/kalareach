@@ -4072,7 +4072,8 @@ mod tests {
     /// KR-REQ-11.50: on macOS and Linux a configuration document whose group is not the one its
     /// replacement would get is refused before anything is written, naming both, and keeps its
     /// bytes and its group. The control is every other installation here: the person's own
-    /// document is replaced as before.
+    /// document is replaced as before. A host that gives no second group stands the case down,
+    /// with the line that says why; a run that sets `KR_REQUIRE_SECOND_GROUP` fails it instead.
     #[cfg(unix)]
     #[test]
     fn a_configuration_of_another_group_is_refused_before_anything_is_written() {
