@@ -1567,19 +1567,20 @@ fn the_linux_tests_run_in_the_rust_job_and_in_two_legs_of_the_rust_tests_job() {
     );
 }
 
-/// Whether the keys at `indent` in `text` have a `defaults` block that sets a `shell`, in a block
-/// or on the key's own line. A default shell changes how every step below it runs its commands,
-/// and `bash {0}` leaves out the `-e` that fails a step when a command in it fails.
+/// Whether the keys at `indent` in `text` have a `defaults` block that names a `shell`, on the key's
+/// own line or on any line of its block, in whatever form (a key, a flow mapping, a value), with the
+/// comments left out. A default shell changes how every step below it runs its commands, and
+/// `bash {0}` leaves out the `-e` that fails a step when a command in it fails.
 fn defaults_set_a_shell(text: &str, indent: usize) -> bool {
     let mut inside = false;
     for line in text.lines() {
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+        let code = line.split(" #").next().unwrap_or_default();
+        if code.trim().is_empty() || code.trim_start().starts_with('#') {
             continue;
         }
-        let at = line.len() - line.trim_start().len();
-        let key = key_value(line);
-        if let Some((found, name, value)) = &key
-            && *found == indent
+        let at = code.len() - code.trim_start().len();
+        if let Some((found, name, value)) = key_value(code)
+            && found == indent
             && name == "defaults"
         {
             if value.contains("shell") {
@@ -1591,7 +1592,7 @@ fn defaults_set_a_shell(text: &str, indent: usize) -> bool {
         if inside && at <= indent {
             inside = false;
         }
-        if inside && key.is_some_and(|(_, name, _)| name == "shell") {
+        if inside && code.contains("shell") {
             return true;
         }
     }
