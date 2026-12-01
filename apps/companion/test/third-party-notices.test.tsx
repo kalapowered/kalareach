@@ -16,6 +16,7 @@ import {
   NOTICES_TITLE
 } from '../src/model/notices'
 import committed from '../../../docs/releases/companion-third-party-notices.txt?raw'
+import licence from '../../../LICENSE?raw'
 import linux from '../src-tauri/tauri.linux.conf.json'
 import macos from '../src-tauri/tauri.macos.conf.json'
 import shared from '../src-tauri/tauri.conf.json'
@@ -89,6 +90,21 @@ describe('the third-party notices row', () => {
     await person.click(screen.getByRole('button', { name: NOTICES_SHOW }))
     expect(await screen.findByRole('region', { name: NOTICES_TITLE })).toBeInTheDocument()
     expect(fetched).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the holder of the copyright and the terms of the typeface', async () => {
+    const person = userEvent.setup()
+    const holder = licence.split('\n').find((line) => line.startsWith('Copyright (c)')) ?? ''
+    expect(holder).toMatch(/^Copyright \(c\) \d{4}, \S/)
+    vi.stubGlobal('fetch', answer(committed))
+    render(<Notices target={44} />)
+    await person.click(screen.getByRole('button', { name: NOTICES_SHOW }))
+    const region = await screen.findByRole('region', { name: NOTICES_TITLE })
+    const shown = region.textContent ?? ''
+    expect(shown).toContain(`\n${holder}\n`)
+    expect(region).toHaveTextContent(
+      "The Kala typeface, in apps/companion/src/assets/Kala.woff and Kala.woff2, is an original work of KalaReach contributors and is licensed under this repository's BSD 3-Clause License."
+    )
   })
 
   it('says that the text cannot be read, and asks again the next time it is opened', async () => {

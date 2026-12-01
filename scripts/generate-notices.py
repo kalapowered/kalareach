@@ -1774,6 +1774,17 @@ for path in paths:
     expect("the companion's notice covers every mobile target that the graph check reads",
            bool(graph) and set(re.findall(r'"([^"]+)"', graph.group(1))) <= set(read_companion()["targets"]))
 
+    # The first party: each notice names the holder of the copyright that LICENSE names, as a line of its
+    # own, and the companion's says what the Kala typeface is and under which licence.
+    with open(os.path.join(ROOT, "LICENSE"), encoding="utf-8") as source:
+        holder = next((line for line in source.read().split("\n") if line.startswith("Copyright (c)")), "")
+    expect("the header of each notice names the holder that LICENSE names, as a line of its own",
+           bool(holder) and f"\n{holder}\n" in HEADER and f"\n{holder}\n" in COMPANION_HEADER)
+    expect("the companion's header says that the Kala typeface is an original work of the holder under the repository's licence",
+           "The Kala typeface, in apps/companion/src/assets/Kala.woff and Kala.woff2, is an original work of "
+           "KalaReach contributors and is licensed under this repository's BSD 3-Clause License."
+           in " ".join(COMPANION_HEADER.split()))
+
     lined = "one\ntwo\nthree\nfour\n"
     write(standard, "lined", lined)
     lined_item = {"id": "lined", "licence": "MIT", "source": "https://example.org/Readme", "lines": [2, 3],
