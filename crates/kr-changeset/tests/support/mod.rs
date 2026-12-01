@@ -843,3 +843,128 @@ impl Unrecorded {
             .expect("the journal drops the trigger");
     }
 }
+
+/// What the request expects each path to hold, with the index's own object and mode checked as
+/// well.
+///
+/// A path the index does not hold is expected to be absent from it.
+///
+/// # Panics
+///
+/// Panics when Git cannot list the index.
+#[must_use]
+pub fn expectations_with_index(
+    root: &Path,
+    paths: &[&str],
+) -> Vec<kr_protocol::changeset::AffectedVersion> {
+    let mut every = expectations(root, paths);
+    for expected in &mut every {
+        let listed = git_raw(root, ["ls-files", "--stage", "--", expected.path.as_str()]);
+        let mut fields = listed.split_whitespace();
+        expected.expected_index_mode = Nullable(fields.next().map(str::to_owned));
+        expected.expected_index_object_id = Nullable(fields.next().map(str::to_owned));
+        expected.check_index = true;
+    }
+    every
+}
+
+/// A fault that does nothing: a test sets the one field it acts through.
+#[must_use]
+pub fn quiet_fault() -> kr_changeset::apply::Fault {
+    kr_changeset::apply::Fault {
+        after_paths: usize::MAX,
+        act: None,
+        stop: false,
+        before_rename: None,
+        before_checks: None,
+        trace: None,
+        after_claim: None,
+        refuse_staging_record: false,
+        detail: String::new(),
+    }
+}
+
+/// What a hook does for the one path it is named for, and lets every other path go on.
+#[must_use]
+pub fn for_path(
+    named: &'static str,
+    act: impl Fn() + Send + Sync + 'static,
+) -> Arc<dyn Fn(&str) -> bool + Send + Sync> {
+    Arc::new(move |path: &str| {
+        if path == named {
+            act();
+        }
+        true
+    })
+}
+
+/// What one path held in the version an apply captured of the destination before it wrote.
+///
+/// # Panics
+///
+/// Panics when the answer names no such version or the version does not hold the path.
+#[must_use]
+pub fn before_version_content(
+    service: &ChangeSetService,
+    result: &kr_protocol::changeset::DiffApplyResult,
+    path: &str,
+) -> Vec<u8> {
+    let Nullable(Some(before)) = &result.recovery.before_version else {
+        panic!("an apply records what the destination held");
+    };
+    let manifest = service
+        .manifest(before.change_set_id, before.version)
+        .expect("its manifest");
+    service
+        .objects()
+        .get(manifest.path(path).expect("it is there").content_digest)
+        .expect("its content")
+}
+
+/// The three paths of [`apply_three_paths`], in the order the apply takes them.
+pub const THREE_PATHS: [&str; 3] = ["README.md", "src/lib.rs", "src/main.rs"];
+
+/// Applies a version of three paths to a repository that holds the first two, and returns the
+/// repository and what the apply answered.
+///
+/// The second path is a file the destination already holds, so an apply carries its permissions
+/// across, and the third does not exist there. `fault` is given the destination and returns what
+/// the apply is made to meet.
+///
+/// # Panics
+///
+/// Panics when a fixture cannot be built or the apply returns an error.
+pub fn apply_three_paths(
+    fixture: &Fixture,
+    name: &str,
+    check_index: bool,
+    fault: impl FnOnce(&Path) -> kr_changeset::apply::Fault,
+) -> (PathBuf, kr_protocol::changeset::DiffApplyResult) {
+    let source = ordinary_repository(fixture.work(), &format!("{name}-source"));
+    write(&source, "README.md", "the first change\n");
+    write(&source, "src/lib.rs", "pub fn answer() -> u32 { 43 }\n");
+    write(&source, "src/main.rs", "fn main() {}\n");
+    let source_workspace = fixture.workspace(&format!("{name}-source"));
+    let record = fixture.capture(source_workspace, &include_everything());
+
+    let destination = ordinary_repository(fixture.work(), &format!("{name}-destination"));
+    let workspace = fixture.workspace(&format!("{name}-destination"));
+    let affected = if check_index {
+        expectations_with_index(&destination, &THREE_PATHS)
+    } else {
+        expectations(&destination, &THREE_PATHS)
+    };
+    let limitations =
+        kr_changeset::apply::limitations(kr_protocol::changeset::DestinationClass::SharedExisting);
+    fixture.service().inject(Some(fault(&destination)));
+    let order = apply_order(
+        reference(&record),
+        kr_protocol::changeset::DestinationClass::SharedExisting,
+        workspace,
+        &affected,
+        &limitations,
+    );
+    let result = kr_changeset::apply::apply(fixture.service(), &order)
+        .expect("the apply reports what happened");
+    (destination, result)
+}
