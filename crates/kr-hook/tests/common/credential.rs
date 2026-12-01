@@ -21,6 +21,16 @@ impl LaunchCredential {
     /// Panics when the file does not hold 64 hexadecimal characters.
     pub fn read(file: &Path) -> Self {
         let text = std::fs::read_to_string(file).expect("the launch's credential file");
+        Self::from_hexadecimal(&text)
+    }
+
+    /// The credential that `text` writes in 64 hexadecimal characters, around which white space
+    /// is ignored.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `text` is not 64 hexadecimal characters.
+    pub fn from_hexadecimal(text: &str) -> Self {
         let text = text.trim();
         assert_eq!(text.len(), 64, "the credential is 32 bytes in hexadecimal");
         let bytes: Vec<u8> = (0..32)
@@ -55,6 +65,27 @@ impl LaunchCredential {
             .iter()
             .find(|(_, form)| written.windows(form.len()).any(|window| window == form))
             .map(|(name, _)| *name)
+    }
+
+    /// Whether `written` holds `length` or more consecutive bytes of one form of the credential:
+    /// a part of it, where `found_in` finds only a form whole. A text that no case may print
+    /// holds no such part.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `length` is 0.
+    pub fn holds_part(&self, written: &[u8], length: usize) -> bool {
+        self.forms.iter().any(|(_, form)| {
+            form.windows(length)
+                .any(|part| written.windows(length).any(|window| window == part))
+        })
+    }
+
+    /// Each form of the credential, under its name.
+    pub fn forms(&self) -> impl Iterator<Item = (&'static str, &[u8])> {
+        self.forms
+            .iter()
+            .map(|(name, form)| (*name, form.as_slice()))
     }
 
     /// Each form of the credential planted in text of its own, which the search must find under
