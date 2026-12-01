@@ -1,16 +1,19 @@
 //! The voice service of a host whose route to its services is closed.
 //!
-//! A host whose configuration names a voice broker that its closed route leaves unreached says so
-//! and says why; a host that names none keeps the sentence of a host with no voice service.
+//! A host whose configuration names a voice broker, or a provider of the owner's own key, that its
+//! closed route leaves unreached says so and says why; a host that names none keeps the sentence
+//! of a host with no voice service.
 
-use kr_protocol::hostinfo::configuration::ConfigurationDocument;
-use kr_protocol::ids::SessionId;
+use kr_protocol::hostinfo::configuration::{ConfigurationDocument, OwnVoiceProvider};
+use kr_protocol::ids::{DeviceId, SessionId};
 use kr_protocol::scalars::{CanonicalSet, Nullable, Uuid};
 use kr_protocol::voice::{
-    VoiceGrantParams, VoicePrepareParams, VoicePrepareProvider, VoiceStartParams,
+    VoiceGrantParams, VoicePrepareParams, VoicePrepareProvider, VoicePrepareResult,
+    VoiceStartParams,
 };
 
-use super::a_transfer_on_a_closed_route::{a_script, started_following};
+use super::Controller;
+use super::a_transfer_on_a_closed_route::{a_script, no_proxy, started_following};
 use super::a_voice_grant_on_the_floor::paired;
 
 /// What a device is told when the host has no voice service, and what it is told while the
@@ -23,13 +26,12 @@ const UNREACHED: &str = "this host's voice service is not reached, because this 
                          starts no call until it starts again with a setting it can use. The \
                          agent already running in the session still works.";
 
-/// What the preparation and the start of a managed call say to a device with a voice grant, on a
-/// closed host over `document`.
-async fn what_a_closed_host_says_of_its_voice_service(
-    document: ConfigurationDocument,
-) -> (String, String, String) {
-    let (_temp, controller) = started_following(a_script(), document).await;
-    let device = paired(&controller, 1, None).device_id;
+/// A paired device with a standing voice grant on `controller`, and the preparation of a call
+/// under it.
+async fn a_device_and_its_preparation(
+    controller: &Controller,
+) -> (DeviceId, SessionId, VoicePrepareResult) {
+    let device = paired(controller, 1, None).device_id;
     let session_id = SessionId::new(Uuid::from_bytes([0xa0; 16]));
     let coordinator = controller.voice().coordinator();
     coordinator
@@ -55,6 +57,17 @@ async fn what_a_closed_host_says_of_its_voice_service(
         )
         .await
         .expect("a preparation");
+    (device, session_id, prepared)
+}
+
+/// What the preparation and the start of a managed call say to a device with a voice grant, on a
+/// closed host over `document`.
+async fn what_a_closed_host_says_of_its_voice_service(
+    document: ConfigurationDocument,
+) -> (String, String, String) {
+    let (_temp, controller) = started_following(a_script(), document).await;
+    let (device, session_id, prepared) = a_device_and_its_preparation(&controller).await;
+    let coordinator = controller.voice().coordinator();
     let started = coordinator
         .start(
             device,
@@ -109,4 +122,37 @@ async fn a_voice_broker_a_closed_route_leaves_unreached_is_refused_for_the_closu
         "no broker is named"
     );
     assert_eq!(started, NO_SERVICE, "no broker is named");
+}
+
+/// KR-REQ-10.02: a provider of the owner's own key that the document names is not attached while
+/// the route is closed, since nothing may reach it around the proxy the machine requires: the
+/// host says the reason of the closure, as for a broker. The same document over an open route
+/// attaches the provider.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_own_key_provider_a_closed_route_leaves_unreached_is_refused_for_the_closure() {
+    let mut document = ConfigurationDocument::empty();
+    document.revision = 1;
+    document.network.platform_proxy = Nullable::some(true);
+    document.own_voice.provider = Nullable::some(OwnVoiceProvider::OpenaiLive);
+    let (prepared, started, _) =
+        what_a_closed_host_says_of_its_voice_service(document.clone()).await;
+    assert_eq!(
+        prepared,
+        format!("T{}", &UNREACHED[1..]),
+        "the preparation says why"
+    );
+    assert_eq!(started, UNREACHED, "the start says why");
+
+    // The control: a machine that names no proxy leaves the route open, and the provider the
+    // document names is attached, so the preparation does not say that no service is configured.
+    let (_temp, controller) = started_following(no_proxy(), document).await;
+    let (_, _, prepared) = a_device_and_its_preparation(&controller).await;
+    match prepared.provider {
+        VoicePrepareProvider::Unavailable { message } => assert!(
+            !message.contains("no voice service configured") && !message.contains("not reached"),
+            "an open route attaches the provider: {message}"
+        ),
+        VoicePrepareProvider::OwnKey { .. } => {}
+        other => panic!("an own-key provider was not offered: {other:?}"),
+    }
 }

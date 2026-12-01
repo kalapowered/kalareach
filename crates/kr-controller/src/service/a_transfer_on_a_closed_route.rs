@@ -39,7 +39,7 @@ pub(super) fn a_script() -> Raw {
 }
 
 /// A Mac that names no proxy.
-fn no_proxy() -> Raw {
+pub(super) fn no_proxy() -> Raw {
     Raw::MacOs(MacOsSettings::default())
 }
 
