@@ -314,6 +314,29 @@ fn a_command_that_selects_the_tests_below_a_name_says_so_and_a_subtest_takes_its
     assert_eq!(note, None);
 }
 
+/// KR-REQ-29.01: a test inside a test inside a test is selected with the outermost test of the
+/// three, since Node runs no test whose parent test the pattern does not select: its command is the
+/// outermost one's, and a test between them has the command of the same test.
+#[test]
+fn a_test_two_tests_deep_takes_the_pattern_of_the_outermost_test() {
+    let cases = || {
+        vec![
+            case(FILE, 12, &["parent"]),
+            case(FILE, 13, &["parent", "mid"]),
+            case(FILE, 14, &["parent", "mid", "leaf"]),
+        ]
+    };
+    for line in [13, 14] {
+        let found = commands_at(node_step(&WORDS, &COVERS), line, cases());
+        let (note, command) = note_and_command(&found[0]);
+        assert_eq!(note, Some(SUBTEST), "line {line}: {command}");
+        assert!(
+            command.contains("'--test-name-pattern=^parent$'"),
+            "line {line}: {command}"
+        );
+    }
+}
+
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
 /// test that no report of the run holds never gets the command of another runner: where only the
 /// plan's Node step covers it, and where it and a Vitest step both do, it gets none.
