@@ -83,6 +83,28 @@ refused with status 2 and their reason; the report never falls back to another p
 could be read, no test failed that names no identifier, and every record a test wrote for the report
 could be read.
 
+`run` takes two options that say where the program came from. `--tool-release <text>` records the
+text as given in `run.tool.release`, and `--tool-source tree` records `tree` in `run.tool.source`,
+which says the program was built from the tree it tests. Both are a caller's declaration: the
+program cannot check either, and a reader of the result takes them as the caller stated them. `run`
+refuses, with status 2 and its usage line, the two together (a release and a tree are two answers to
+where the program came from), a source other than `tree` and an empty release. `scripts/run-conformance.sh`
+and the Windows step of the conformance workflow build the program from the tested tree and pass
+`--tool-source tree`. `map` reads the two options as it reads `--part` and does nothing with them.
+
+```sh
+kr-conformance summarize --result <evidence>/conformance/result.json --out <summary.json>
+```
+
+`summarize` writes the public summary of a result, which "The summary" below states. It takes no
+repository, reads no file but the result and starts no program. It exits 0 when it wrote the
+summary, whatever the summary says about the run, because a failed run has a summary too. It exits 2,
+with its reason and no file written, when the result is missing, cannot be read, is not JSON, has
+another schema, lacks a member that a result of this program holds (a result of an older program
+has no `run.tool` and no `run.plan`), or holds a part that is not `<number>/<parts>`; it also
+exits 2 when `--out` exists, since nothing is overwritten, or its directory does not, or an option is
+missing.
+
 ### Groups
 
 Each repository keeps its plan at `conformance/plan.toml`, or names another file with `--plan`. The
@@ -1193,11 +1215,14 @@ out too: `flaky` on a run and on a test, and in the counts.
     "platform": "linux",
     "system": { "os": "linux", "release": "Ubuntu 24.04.3 LTS, Linux 6.11.0", "arch": "x86_64", "target": "x86_64-unknown-linux-gnu" },
     "commit": { "id": "<40 hex digits>", "modified": false },
+    "plan": { "path": "conformance/plan.toml", "sha256": "<64 hex digits>" },
+    "tool": { "name": "kr-conformance", "version": "0.1.0", "release": "<the text of --tool-release>", "source": "tree", "bounds": { "sections": 30, "acceptance_rows": 35, "performance_rows": 10 } },
     "toolchain": { "rustc": "rustc 1.97.1 (...)", "cargo": "cargo 1.97.1 (...)", "node": "v22.23.1", "pnpm": "11.14.0", "typescript": "5.9.3", "phones": { "gradle": "8.14.3", "java": "17.0.20 (Eclipse Adoptium 17.0.20+101)" } },
     "terminal_profile": { "profile": "kr-vt/1", "term": "xterm-256color" },
     "packages": [ { "name": "kr-term", "version": "0.1.0" }, { "name": "@kalareach/protocol", "version": "0.34.0" } ],
     "applications": [ { "id": "neovim", "version": "0.12.5", "status": "installed", "url": "https://...", "sha256": "...", "build": "release", "reason": null } ],
     "selection": ["rust", "end-to-end", "performance", "typescript", "applications", "phones"],
+    "part": "1/3",
     "all_terminals": false,
     "evidence_directory": "/tmp/kr-test-artifacts"
   },
@@ -1241,6 +1266,9 @@ out too: `flaky` on a run and on a test, and in the counts.
 
 | Field | Meaning |
 | --- | --- |
+| `run.plan` | The plan file the run read: `path` is its path relative to the repository with forward slashes (the file's name alone for a `--plan` file outside the repository, decided on the paths as given with no link followed), and `sha256` is the SHA-256, in lowercase hexadecimal, of the bytes that were read |
+| `run.tool` | The program that wrote the result: `name` (`kr-conformance`), `version` (the crate's), `release` (the text of `--tool-release`, as given, left out without the option), `source` (`tree` from `--tool-source tree`, left out without it) and `bounds`, the last section, acceptance row and performance row that the identifier grammar accepts. `release` and `source` are a caller's declaration that the program cannot check. The bounds are three numbers and not a digest of the specification's tables, so a tool release does not prove which revision of the specification a repository cites |
+| `run.toolchain` | `rustc` and `cargo` are recorded when the plan has Rust (a selected step runs `cargo` on this platform, or `[rust] manifests` names a workspace), and a tree with no Rust leaves both out. `node` and `pnpm` are recorded when the selection, taken before `--part` cuts the plan, holds a step that starts with `node` or `pnpm` on this platform, so a part with no such step still records them and a selection of shell-script steps records neither |
 | `run` | What was tested, with what, where: the commit (and whether tracked files differed from it), the toolchain, the machine, the terminal profile from the file the plan names (left out when it names none), the TypeScript compiler's version when the run read TypeScript, every package's version, the applications and how each was installed, the groups selected, and whether the whole terminal matrix was asked for (`all_terminals`) |
 | `steps` | Every command the run ran, as run, with its exit status, how long it took and its log, relative to the evidence directory. `needs` names the variables a step reads from the environment |
 | `steps[].observation` | Present on a failed step whose log names a program the system would not start: each program's path, the log's lines about it and what its file looked like when the step ended, and whether a test also failed in the log; `log` is present, with no programs, when the step's log was not read, and says what its path held or why it could not be read |
@@ -1265,6 +1293,102 @@ out too: `flaky` on a run and on a test, and in the counts.
 
 The result carries only paths relative to the repository or to the evidence directory, the
 evidence directory itself, and commands as they were run.
+
+## The summary
+
+`kr-conformance summarize` writes the public summary of a result. Its schema is
+`kalareach.conformance-summary/1`, and it is an explicit schema, not a filtered copy of the result:
+every key is always present, and a value that does not apply is `null`, so the set of keys does not
+depend on the data. A repository's gate and its release read the summary as the evidence that the
+repository's conformance run passed. The full result stays in the repository's own CI artifact, and
+the summary names it by the digest of its bytes.
+
+```json
+{
+  "schema": "kalareach.conformance-summary/1",
+  "repository": "kalareach",
+  "commit": "<40 hex digits>",
+  "modified": false,
+  "tool": { "name": "kr-conformance", "version": "0.1.0", "release": null, "source": "tree", "bounds": { "sections": 30, "acceptance_rows": 35, "performance_rows": 10 } },
+  "plan_sha256": "<64 hex digits>",
+  "platform": "linux",
+  "selection": { "groups": ["rust", "end-to-end", "performance", "typescript", "applications", "phones"], "part": "1/3", "all_terminals": false },
+  "passed": true,
+  "counts": {
+    "problems": 0, "failed_steps": 0, "failures_outside_identifiers": 0, "terminals_not_passed": 0,
+    "identifiers": 652, "passed": 598, "failed": 0, "not_run": 54, "known_difference": 0, "known_differences": 2,
+    "tests": { "passed": 4012, "failed": 0, "ignored": 31, "not_run": 188, "not_built": 22, "known_difference": 2, "flaky": 0 }
+  },
+  "identifiers": {
+    "KR-ACC-004": { "verdict": "passed", "counts": { "passed": 19, "failed": 0, "ignored": 0, "not_run": 0, "not_built": 0, "known_difference": 1, "flaky": 0 } }
+  },
+  "result_sha256": "<64 hex digits>"
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `schema` | `kalareach.conformance-summary/1` |
+| `repository` | The plan's repository name |
+| `commit` | The commit the run tested: the result's `run.commit.id` |
+| `modified` | Whether tracked files differed from that commit: `run.commit.modified` |
+| `tool.name` | The program's name |
+| `tool.version` | The program's crate version |
+| `tool.release` | The release the caller declared with `--tool-release`, or `null` |
+| `tool.source` | `tree` when the caller declared with `--tool-source tree` that the program was built from the tree it tests, or `null` |
+| `tool.bounds.sections` | The last section of the specification that the identifier grammar accepts |
+| `tool.bounds.acceptance_rows` | The last row of section 21's acceptance table that the grammar accepts |
+| `tool.bounds.performance_rows` | The last row of section 27's performance table that the grammar accepts |
+| `plan_sha256` | The SHA-256 of the plan file's bytes: the digest only, never the plan's path |
+| `platform` | The platform the run was on |
+| `selection.groups` | The plan's groups the run selected |
+| `selection.part` | `<number>/<parts>` for a run that is one part of the platform's plan, or `null` |
+| `selection.all_terminals` | Whether the whole terminal matrix was asked for |
+| `passed` | `Document::passed()` over the complete result: no identifier failed, every step exited 0 and was read, no test failed outside an identifier, no problem was recorded and every terminal of a requested matrix passed |
+| `counts.problems` | How many problems make the result incomplete |
+| `counts.failed_steps` | How many steps did not pass |
+| `counts.failures_outside_identifiers` | How many tests failed that name no identifier |
+| `counts.terminals_not_passed` | How many terminals of the matrix did not pass; 0 when no matrix was asked for |
+| `counts.identifiers` | Identifiers in the result |
+| `counts.passed` | Identifiers that passed |
+| `counts.failed` | Identifiers that failed |
+| `counts.not_run` | Identifiers not run |
+| `counts.known_difference` | Identifiers whose only outcome is a known difference |
+| `counts.known_differences` | Known differences recorded |
+| `counts.tests.passed` | Tests that passed |
+| `counts.tests.failed` | Tests that failed |
+| `counts.tests.ignored` | Tests that were ignored |
+| `counts.tests.not_run` | Tests that were not run |
+| `counts.tests.not_built` | Tests whose target this platform does not build |
+| `counts.tests.known_difference` | Tests that came to a known difference |
+| `counts.tests.flaky` | Tests with a flaky run, whatever each came to in the end |
+| `identifiers.<id>.verdict` | The identifier's verdict in the result: `passed`, `failed`, `known_difference` or `not_run` |
+| `identifiers.<id>.counts.passed` | Its tests that passed |
+| `identifiers.<id>.counts.failed` | Its tests that failed |
+| `identifiers.<id>.counts.ignored` | Its tests that were ignored |
+| `identifiers.<id>.counts.not_run` | Its tests that were not run |
+| `identifiers.<id>.counts.not_built` | Its tests whose target this platform does not build |
+| `identifiers.<id>.counts.known_difference` | Its tests that came to a known difference |
+| `identifiers.<id>.counts.flaky` | Its tests with a flaky run |
+| `result_sha256` | The SHA-256 of the result file's bytes as `summarize` read them |
+
+An identifier passes when any of its tests passes and none fails, so its verdict alone does not say
+how much ran: the counts do. Every value under `counts` is a number of tests, identifiers, problems,
+steps or terminals, never a step number or a text, and `<id>` stands for an identifier's own id.
+
+The summary never holds a test name, a path, a command, a log, a source location, the text of a step,
+a reason or the text of a known difference. A field added to the result later is not in the summary
+until the schema above states it, and the key set of the summary is held to this table.
+
+`release` and `source` are a caller's declaration: the program cannot check either, so a reader of
+the summary takes them as stated. The bounds are the program's own limits and not a digest of the
+specification's tables, so a tool release does not prove which revision of the specification a
+repository cites.
+
+`passed` is false for a run that failed, and the summary of a failed run is still written: the gate
+refuses it. The conformance workflow keeps each job's summary as the artifact
+`conformance-summary-<platform>-part-<n>`, beside `conformance-<platform>-part-<n>`, which holds the
+full result and its evidence.
 
 ## The application matrix
 
