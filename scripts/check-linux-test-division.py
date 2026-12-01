@@ -83,7 +83,8 @@ target whose feature only the host copy of its package has; a target that needs 
 dependency, through the dependency's own edge (another version, a renamed dependency, a build
 dependency, a procedural macro); a program with a test harness; an example that is no test target.
 On listings, metadata and a lock written out in the script it reads a package with its source (two
-sources of one name and version are two packages), and it puts the seam premises through the
+sources of one name and version are two packages), and it takes a member's test targets from the
+member, not from a package of its name from another source. It puts the seam premises through the
 workspace (a second package that depends on the crate, a package built only as a dependency, through
 a normal or a build edge, a use under a renamed dependency's name, a use of another module or by an
 absolute path), and through metadata written out in the script (a package of another source that has
@@ -697,11 +698,14 @@ def features():
     return 1 if faults else 0
 
 
-def required_targets(packages, names):
-    """The test targets of the packages `names` that have `required-features`, as
-    (package, target, required features): the targets `cargo test` runs by default (`test` is true)."""
+def required_targets(metadata, names):
+    """The test targets of the workspace members `names` that have `required-features`, as
+    (package, target, required features): the targets `cargo test` runs by default (`test` is true).
+    A member is found among the workspace members only, so a package of another source that has its
+    name does not stand for it."""
     found = []
-    by_name = {package["name"]: package for package in packages}
+    members = set(metadata["workspace_members"])
+    by_name = {package["name"]: package for package in metadata["packages"] if package["id"] in members}
     for name in names:
         for target in by_name.get(name, {}).get("targets", []):
             if target.get("test") and target.get("required-features"):
@@ -760,7 +764,7 @@ def target_faults(lists, allowed, metadata, cwd=None):
     seen = set()
     for job, names in lists.items():
         built = resolve(list_arguments(names), cwd, cache)
-        for package, target, required in required_targets(metadata["packages"], names):
+        for package, target, required in required_targets(metadata, names):
             missing = missing_features(required, package, built, metadata)
             if not missing:
                 continue
@@ -1499,7 +1503,8 @@ def resolution_self_test():
 def source_self_test():
     """How a package's source is read, on listings, metadata and a lock that are written out here: a
     name and version that two sources hold are two packages, in the listings, in a required
-    `dependency/feature`, in a table's label and in the lock. Returns whether every case did."""
+    `dependency/feature`, in a table's label and in the lock. A member's test targets are read from the
+    member, not from a package of its name from another source. Returns whether every case did."""
     crates = ("dup", "1.0.0", "crates.io")
     git = ("dup", "1.0.0", "https://example.org/dup?rev=ab")
     flat = (
@@ -1548,6 +1553,17 @@ def source_self_test():
     from_crates = metadata("registry+https://github.com/rust-lang/crates.io-index#dup@1.0.0")
     from_git = metadata("git+https://example.org/dup?rev=abcdef#dup@1.0.0")
     built = {"target": unified_features(flat), "host": host_features(indented, {app: set()})}
+    shadowed = {
+        "workspace_members": ["path+file:///w/app#0.1.0"],
+        "packages": [
+            {
+                "id": "path+file:///w/app#0.1.0",
+                "name": "app",
+                "targets": [{"name": "t", "test": True, "required-features": ["x"]}],
+            },
+            {"id": "registry+https://github.com/rust-lang/crates.io-index#app@9.0.0", "name": "app", "targets": []},
+        ],
+    }
     held = {crates, git}
     whole = {crates: {"x"}, git: set()}
     job = {crates: set(), git: {"x"}}
@@ -1573,6 +1589,10 @@ def source_self_test():
             "a difference in each of two sources, named by source",
             differences
             == [("dup@1.0.0 (crates.io)", "less", "x"), ("dup@1.0.0 (https://example.org/dup?rev=ab)", "more", "x")],
+        ),
+        (
+            "a package of another source that has a member's name does not hide the member's targets",
+            required_targets(shadowed, ["app"]) == [("app", "t", ["x"])],
         ),
         (
             "a name that has one version and one source is named plain",
