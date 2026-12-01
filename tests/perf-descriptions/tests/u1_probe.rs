@@ -531,7 +531,7 @@ fn table(host: &Host, standings: &[Standing]) -> String {
 #[ignore = "starts a daemon and real shells; runs on the build host in a namespace of its own"]
 async fn a_managed_session_with_a_typed_writer_queues_one_description_job() {
     if cfg!(target_os = "macos") {
-        println!("not run here: this host does not run the inference program");
+        println!("skipped: not run here, this host does not run the inference program");
         return;
     }
     let package = match managed_zsh() {
@@ -541,8 +541,7 @@ async fn a_managed_session_with_a_typed_writer_queues_one_description_job() {
                 !std::env::var("KR_REQUIRE_SHELL_PACKAGES").is_ok_and(|value| value == "1"),
                 "the managed zsh package is required and is not here: {reason}"
             );
-            println!("skipped: no managed zsh package");
-            println!("({reason})");
+            println!("skipped: no managed zsh package ({reason})");
             return;
         }
     };
