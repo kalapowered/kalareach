@@ -330,11 +330,6 @@ fn the_system_packages_of_the_browsers_are_installed_through_the_bounded_script(
     assert_eq!(step.group, "typescript");
     assert_eq!(step.platforms, [Platform::Linux]);
     assert!(step.weight.is_empty() && step.weighed.is_none(), "{step:?}");
-    assert_bare_setup(step);
-}
-
-/// A set-up step reads no variable, sets none, and waits for no other step.
-fn assert_bare_setup(step: &StepDef) {
     assert!(step.needs.is_empty(), "{step:?}");
     assert!(step.env.is_empty(), "{step:?}");
     assert!(step.after.is_empty(), "{step:?}");
@@ -367,7 +362,9 @@ fn the_browsers_are_installed_by_a_setup_step_and_no_command_installs_with_deps(
     assert_eq!(step.group, "typescript");
     assert_eq!(step.platforms, [Platform::Linux]);
     assert!(step.weight.is_empty() && step.weighed.is_none(), "{step:?}");
-    assert_bare_setup(step);
+    assert!(step.needs.is_empty(), "{step:?}");
+    assert!(step.env.is_empty(), "{step:?}");
+    assert!(step.after.is_empty(), "{step:?}");
     for other in &plan.steps {
         assert!(
             !other
