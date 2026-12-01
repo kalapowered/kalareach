@@ -370,9 +370,13 @@ pub struct TerminalRun {
 /// Opens the master end of a pseudo-terminal that no program started from this process inherits.
 ///
 /// A copy of that end in another process keeps the terminal open after the program that wrote to it
-/// has ended, and tests start programs on several threads at once. Linux, FreeBSD and NetBSD take
-/// the close-on-exec flag when the terminal is opened; the other targets, macOS among them, have no
-/// such flag there, so it is set by a call right after.
+/// has ended, and tests start programs on several threads at once. So the end is opened with its
+/// close-on-exec flag already set, in one call, wherever the target has a call that takes it: Linux,
+/// FreeBSD and NetBSD take the flag in `posix_openpt`, and macOS has no flag there but opens the
+/// same device that `posix_openpt` opens, with the flag, as a plain file. On any other target the
+/// flag is set by a call right after the open, and a program that another thread starts between the
+/// two calls keeps a copy of the end; such a copy cannot make a run wait, since a run reads its own
+/// end and has a limit, and it only keeps the terminal allocated while that program lives.
 ///
 /// # Panics
 ///
@@ -381,7 +385,7 @@ pub struct TerminalRun {
 #[must_use]
 pub fn open_terminal_master() -> rustix::fd::OwnedFd {
     use rustix::io::{FdFlags, fcntl_getfd};
-    use rustix::pty::{OpenptFlags, grantpt, openpt, unlockpt};
+    use rustix::pty::{grantpt, unlockpt};
 
     #[cfg(any(
         target_os = "linux",
@@ -389,15 +393,33 @@ pub fn open_terminal_master() -> rustix::fd::OwnedFd {
         target_os = "freebsd",
         target_os = "netbsd"
     ))]
-    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)
-        .expect("a pseudo-terminal can be opened");
+    let master = {
+        use rustix::pty::{OpenptFlags, openpt};
+
+        openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)
+            .expect("a pseudo-terminal can be opened")
+    };
+    #[cfg(target_vendor = "apple")]
+    let master = {
+        use rustix::fs::{Mode, OFlags};
+
+        rustix::fs::open(
+            "/dev/ptmx",
+            OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .expect("a pseudo-terminal can be opened")
+    };
     #[cfg(not(any(
         target_os = "linux",
         target_os = "android",
         target_os = "freebsd",
-        target_os = "netbsd"
+        target_os = "netbsd",
+        target_vendor = "apple"
     )))]
     let master = {
+        use rustix::pty::{OpenptFlags, openpt};
+
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)
             .expect("a pseudo-terminal can be opened");
         rustix::io::fcntl_setfd(&master, FdFlags::CLOEXEC)
@@ -415,49 +437,67 @@ pub fn open_terminal_master() -> rustix::fd::OwnedFd {
     master
 }
 
-/// Reads `source` to its end on a thread of its own and sends everything it read when it ends.
+/// Makes reads of `end` return at once, with nothing, when it has nothing to give yet.
 ///
-/// The end is the source's own: a terminal whose other end is closed, or a pipe whose writers are
-/// all gone. A caller that must not wait for ever waits on the receiver with a limit.
+/// # Panics
+///
+/// Panics when the descriptor's flags cannot be read or set.
 #[cfg(unix)]
-fn drain(mut source: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let mut chunk = [0_u8; 4096];
-        loop {
-            match source.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                // Linux answers a read of a terminal whose other end has gone with an error.
-                Err(_) => break,
-            }
+fn make_nonblocking(end: &rustix::fd::OwnedFd) {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+
+    let flags = fcntl_getfl(end).expect("the descriptor's status flags are read");
+    fcntl_setfl(end, flags | OFlags::NONBLOCK).expect("the descriptor is made non-blocking");
+}
+
+/// Reads what `end` holds now into `into`, and says whether `end` has reached its own end.
+///
+/// The end is the one the other side's closing gives: a terminal whose other end is closed, or a
+/// pipe whose writers are all gone. Linux answers a read of a terminal whose other end has gone with
+/// an I/O error, and macOS with a read of nothing.
+#[cfg(unix)]
+fn take_what_is_there(
+    end: &rustix::fd::OwnedFd,
+    into: &mut Vec<u8>,
+) -> Result<bool, rustix::io::Errno> {
+    use rustix::io::Errno;
+
+    let mut chunk = [0_u8; 4096];
+    loop {
+        match rustix::io::read(end, &mut chunk) {
+            Ok(0) | Err(Errno::IO) => return Ok(true),
+            Ok(count) => into.extend_from_slice(&chunk[..count]),
+            Err(Errno::INTR) => {}
+            Err(Errno::AGAIN) => return Ok(false),
+            Err(other) => return Err(other),
         }
-        let _ = sender.send(bytes);
-    });
-    receiver
+    }
 }
 
 /// Whether the program `leader` started has ended, which it sees without reaping it: a reaped
 /// child's id can be given to another process, and the caller signals the group of this id only
 /// while the id is still the child's.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics when the wait itself fails.
+/// Fails when the wait itself fails, which is what a program that something else reaped gives.
 #[cfg(unix)]
-fn has_ended_unreaped(leader: rustix::process::Pid) -> bool {
+fn has_ended_unreaped(leader: rustix::process::Pid) -> Result<bool, rustix::io::Errno> {
     use rustix::process::{WaitId, WaitIdOptions, waitid};
 
-    matches!(
+    Ok(matches!(
         waitid(
             WaitId::Pid(leader),
             WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
-        )
-        .expect("the program can be waited on"),
+        )?,
         Some(status) if status.exited() || status.killed() || status.dumped()
-    )
+    ))
+}
+
+/// The cut of what a run wrote, as text, kept to two thousand characters.
+#[cfg(unix)]
+fn cut(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).chars().take(2000).collect()
 }
 
 /// How long a run on a terminal may take.
@@ -479,6 +519,54 @@ impl TerminalLimits {
     };
 }
 
+/// Ends a run that reached a limit, and says what became of it. This is the one place in the helper
+/// that signals, and its caller panics with the account it returns.
+///
+/// The group of the program `leader` is ended once, and only while the program is still unreaped, so
+/// that its id is still its own: the program is reaped last, after the ends are closed. A leader
+/// that is no longer there to be waited on makes this panic with no signal sent, since the id may
+/// then be another process's. `what` says which program reached which limit.
+///
+/// # Panics
+///
+/// Panics, with no signal sent, when the program is not waitable.
+#[cfg(unix)]
+fn end_the_run(
+    mut child: std::process::Child,
+    leader: rustix::process::Pid,
+    master: rustix::fd::OwnedFd,
+    stderr: rustix::fd::OwnedFd,
+    what: &str,
+) -> String {
+    use rustix::process::{Signal, kill_process_group};
+    use std::time::{Duration, Instant};
+
+    if let Err(error) = has_ended_unreaped(leader) {
+        panic!(
+            "{what}; no signal went to its group, because its leader is not there to be waited \
+             on: {error}"
+        );
+    }
+    let signal = match kill_process_group(leader, Signal::KILL) {
+        Ok(()) => "the signal was delivered".to_owned(),
+        Err(error) => format!("the signal failed: {error}"),
+    };
+    drop(master);
+    drop(stderr);
+    let patience = Instant::now() + Duration::from_secs(10);
+    let reaped = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break "was reaped",
+            Ok(None) if Instant::now() < patience => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) | Err(_) => break "could not be reaped within ten seconds",
+        }
+    };
+    format!(
+        "its group was ended once ({signal}), its terminal and standard error were closed, and it \
+         {reaped}"
+    )
+}
+
 /// Runs a program with a pseudo-terminal as its standard output and nothing on its standard input,
 /// in exactly the environment it is given, and waits for it.
 ///
@@ -486,18 +574,21 @@ impl TerminalLimits {
 /// cannot tell a pager that was disabled from one that never had the chance to start, so the
 /// pager cases run Git here.
 ///
-/// The program leads a process group of its own, and the run is bounded. A program that has not
-/// ended after a minute is ended with its group. A program that has ended but whose terminal or
-/// standard error something it started still holds open is waited for ten seconds more; its group
-/// is then ended and the run waits ten seconds more again. The group is signalled only on those
-/// paths, only while the program's own process is still unreaped (so its id is still its own), and
-/// never when that id is 0 or 1. A run that ends on its own signals nothing.
+/// The run is one loop of the calling thread, with no thread of its own: it reads the terminal and
+/// the program's standard error as each has something to give, and sees the program's end without
+/// reaping it. It is done when the program has ended and both have reached their own end. The
+/// program leads a process group of its own, and each of two limits is a failure: the program has
+/// not ended within the run limit (a minute), or it has ended and its terminal or standard error is
+/// still open, because something it started holds it, after the hand-back limit (ten seconds). A
+/// limit that is reached ends the program's group once (see `end_the_run`), closes the terminal,
+/// reaps the program and panics, even when all of that went well, so a run that returns has
+/// signalled nothing.
 ///
 /// # Panics
 ///
-/// Panics when the terminal cannot be made, when the program cannot be started, when it has not
-/// ended within a minute, and when its terminal or its standard error is still open a long while
-/// after it ended.
+/// Panics when the terminal cannot be made, when the program cannot be started, when a limit is
+/// reached, and when the terminal, the standard error or the program cannot be read or waited on.
+/// The panic names the program, the limit and what was read, cut to two thousand characters.
 #[cfg(unix)]
 #[must_use]
 pub fn run_on_a_terminal(
@@ -535,11 +626,10 @@ pub fn run_on_a_terminal_within(
     use std::os::unix::ffi::OsStringExt as _;
     use std::os::unix::process::CommandExt as _;
     use std::process::Stdio;
-    use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::time::{Duration, Instant};
 
     use rustix::fs::{Mode, OFlags};
-    use rustix::process::{Pid, Signal, kill_process_group};
+    use rustix::process::Pid;
     use rustix::pty::ptsname;
 
     let name = PathBuf::from(std::ffi::OsString::from_vec(
@@ -553,6 +643,7 @@ pub fn run_on_a_terminal_within(
         Mode::empty(),
     )
     .expect("the terminal's other end opens");
+    make_nonblocking(&master);
     let mut child = {
         // The command holds the terminal's other end until it is dropped, and the terminal reports
         // its end only once nobody holds that end open, so the command goes at the end of this block.
@@ -572,9 +663,9 @@ pub fn run_on_a_terminal_within(
         command.spawn().expect("the program starts")
     };
     // The one group this function may signal: the one the program leads, whose id is the program's
-    // own. The id is the program's only while the program is unreaped, and it is reaped by the last
-    // call below; no signal goes anywhere once it is. A group id of 0 or 1 would reach this process's
-    // own group or every process the caller may signal, so such an id signals nothing at all.
+    // own. The id is the program's only while the program is unreaped, and `end_the_run` signals
+    // only then. A group id of 0 or 1 would reach this process's own group or every process the
+    // caller may signal, so such an id signals nothing at all.
     let Some(leader) = i32::try_from(child.id())
         .ok()
         .filter(|raw| *raw > 1)
@@ -588,54 +679,79 @@ pub fn run_on_a_terminal_within(
             program.display()
         );
     };
-    let end_the_group = || {
-        let _ = kill_process_group(leader, Signal::KILL);
-    };
-    let written = drain(std::fs::File::from(master));
-    let complained = drain(child.stderr.take().expect("standard error is a pipe"));
+    let stderr = rustix::fd::OwnedFd::from(child.stderr.take().expect("standard error is a pipe"));
+    make_nonblocking(&stderr);
+
+    let (mut terminal, mut complaint) = (Vec::new(), Vec::new());
+    let (mut terminal_open, mut stderr_open) = (true, true);
     let started = Instant::now();
-    while !has_ended_unreaped(leader) {
-        if started.elapsed() > limits.run {
-            end_the_group();
-            let _ = child.wait();
-            panic!("{} did not end within a minute", program.display());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    // Each reader hands its bytes back once nothing holds its end open. Something the program
-    // started that stayed in its group may hold one open, and then the reader would never end, so
-    // the readers get ten seconds, the group is ended once, and they get ten seconds more.
-    let mut deadline = Instant::now() + limits.hand_back;
-    let mut group_ended = false;
-    let mut hand_back = |reader: &str, receiver: &Receiver<Vec<u8>>| -> Vec<u8> {
-        loop {
-            match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(bytes) => return bytes,
-                Err(RecvTimeoutError::Timeout) if !group_ended => {
-                    end_the_group();
-                    group_ended = true;
-                    deadline = Instant::now() + limits.hand_back;
-                }
-                Err(_) => {
-                    if !group_ended {
-                        end_the_group();
-                    }
-                    let _ = child.wait();
-                    panic!(
-                        "{} ended, but its {reader} was not handed back",
-                        program.display()
-                    );
+    let mut ended_at: Option<Instant> = None;
+    loop {
+        let before = terminal.len() + complaint.len();
+        let mut trouble = None;
+        for (end, open, bytes, which) in [
+            (&master, &mut terminal_open, &mut terminal, "terminal"),
+            (&stderr, &mut stderr_open, &mut complaint, "standard error"),
+        ] {
+            if *open {
+                match take_what_is_there(end, bytes) {
+                    Ok(reached) => *open = !reached,
+                    Err(error) => trouble = Some(format!("could not read its {which}: {error}")),
                 }
             }
         }
-    };
-    let terminal = hand_back("terminal", &written);
-    let stderr = hand_back("standard error", &complained);
+        if ended_at.is_none() {
+            match has_ended_unreaped(leader) {
+                Ok(true) => ended_at = Some(Instant::now()),
+                Ok(false) => {}
+                Err(error) => trouble = Some(format!("could not be waited on: {error}")),
+            }
+        }
+        if ended_at.is_some() && !terminal_open && !stderr_open {
+            break;
+        }
+        let late = match ended_at {
+            None if started.elapsed() > limits.run => {
+                Some(format!("did not end within {:?}", limits.run))
+            }
+            Some(at) if at.elapsed() > limits.hand_back => Some(format!(
+                "ended, but {} still open {:?} later",
+                match (terminal_open, stderr_open) {
+                    (true, true) => "its terminal and standard error are",
+                    (true, false) => "its terminal is",
+                    _ => "its standard error is",
+                },
+                limits.hand_back
+            )),
+            _ => None,
+        };
+        if let Some(reason) = trouble.or(late) {
+            let ended = end_the_run(
+                child,
+                leader,
+                master,
+                stderr,
+                &format!("{} {reason}", program.display()),
+            );
+            panic!(
+                "{} {reason}: {ended}. It wrote {:?} to the terminal and {:?} to its standard \
+                 error.",
+                program.display(),
+                cut(&terminal),
+                cut(&complaint)
+            );
+        }
+        if terminal.len() + complaint.len() == before {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    // Both ends have reached their own end and the program has ended: nothing was signalled, and
+    // the program is reaped here, with the id still its own.
     let status = child.wait().expect("the program ended and is reaped");
     TerminalRun {
         status: status.code(),
         terminal: String::from_utf8_lossy(&terminal).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        stderr: String::from_utf8_lossy(&complaint).into_owned(),
     }
 }
 
