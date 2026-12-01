@@ -74,7 +74,7 @@ reason = 'the TypeScript suites are qualified on Linux and macOS'
 [[group_absent]]
 group = 'typescript'
 platform = 'macos'
-reason = '''the companion's end-to-end tests run in the Linux report; the landing workflow's companion job runs them on Linux and on macOS'''
+reason = '''this macOS run executed no step that covers this test: the unit tests of a TypeScript package run in the part of a macOS run that holds their step, and the companion's end-to-end tests run in the Linux report; the landing workflow's companion job runs them on Linux and on macOS'''
 
 [[group_absent]]
 group = 'applications'
