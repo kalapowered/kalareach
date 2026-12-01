@@ -1,5 +1,7 @@
 THIRD-PARTY NOTICES
 
+Copyright (c) 2026, KalaReach contributors
+
 KalaReach is distributed under the BSD-3-Clause licence in share/LICENSE. Each shell package keeps
 its own licence in its directory under shells/. This file carries the licence texts and notices of
 the third-party crates that the release's programs and its fish package are built from, as the

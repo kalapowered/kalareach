@@ -1,11 +1,16 @@
 THIRD-PARTY NOTICES
 
-KalaReach is distributed under the BSD-3-Clause licence. This file carries the licence texts and
-notices of the third-party software that the KalaReach companion application is built from: the Rust
-crates of its native program, for every platform it is built for, and the JavaScript packages in the
-production dependency closure of its interface, as the packages themselves state them, and the licence
-texts of the libraries that some of those crates bundle. It does not yet list the native libraries that
-the Android and iOS builds link.
+Copyright (c) 2026, KalaReach contributors
+
+KalaReach is distributed under the BSD-3-Clause licence. The Kala typeface, in
+apps/companion/src/assets/Kala.woff and Kala.woff2, is an original work of KalaReach contributors
+and is licensed under this repository's BSD 3-Clause License.
+
+This file carries the licence texts and notices of the third-party software that the KalaReach
+companion application is built from: the Rust crates of its native program, for every platform it is
+built for, and the JavaScript packages in the production dependency closure of its interface, as the
+packages themselves state them, and the licence texts of the libraries that some of those crates
+bundle. It does not yet list the native libraries that the Android and iOS builds link.
 
 The list covers every platform the application is built for, so the list for one platform is a subset
 of it. A package that is offered under several licences is recorded under the one this project takes
