@@ -789,7 +789,8 @@ impl Environment {
                     .iter()
                     .map(|(name, path)| (name.as_str(), path.as_path()))
                     .collect();
-                kr_controller::describe::hooks::link_assets(&state_dir, &selected, &files);
+                kr_controller::describe::hooks::link_assets(&state_dir, &selected, &files)
+                    .expect("the model's files are linked");
             }
             (None, true) => kr_controller::describe::hooks::hold_assets(
                 &state_dir,

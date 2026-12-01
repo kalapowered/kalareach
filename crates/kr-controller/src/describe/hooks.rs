@@ -188,21 +188,26 @@ pub fn hold_assets(state_dir: &Path, catalogue: &Catalogue, files: &[(&str, &[u8
 /// As [`hold_assets`], for files that already exist and are too large to hold in memory: each file
 /// is a link to the one at the path it is given.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics when a link cannot be made.
-pub fn link_assets(state_dir: &Path, catalogue: &Catalogue, files: &[(&str, &Path)]) {
+/// Returns the error of the first step that fails: making the model directory, making a link, or
+/// writing the marker.
+pub fn link_assets(
+    state_dir: &Path,
+    catalogue: &Catalogue,
+    files: &[(&str, &Path)],
+) -> std::io::Result<()> {
     let profile = selected(catalogue);
     let models = super::host::models_dir(state_dir);
     let here = super::assets::directory(&models, &profile);
-    std::fs::create_dir_all(&here).expect("the model directory");
+    std::fs::create_dir_all(&here)?;
     for (name, target) in files {
         #[cfg(unix)]
-        std::os::unix::fs::symlink(target, here.join(name)).expect("a link to a model file");
+        std::os::unix::fs::symlink(target, here.join(name))?;
         #[cfg(not(unix))]
-        std::fs::hard_link(target, here.join(name)).expect("a link to a model file");
+        std::fs::hard_link(target, here.join(name))?;
     }
-    super::assets::mark_held(&models, &profile).expect("the marker");
+    super::assets::mark_held(&models, &profile)
 }
 
 /// Where a profile's files are kept under the daemon whose state directory this is.
