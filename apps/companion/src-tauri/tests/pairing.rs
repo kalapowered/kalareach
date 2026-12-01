@@ -3990,6 +3990,13 @@ const BACK_OFF: [Duration; 4] = [
     Duration::from_millis(800),
 ];
 
+/// A scripted host that started within `AWAITED`, or none.
+async fn started(owner_keys: &DeviceKeys, name: &str) -> Option<ScriptedHost> {
+    tokio::time::timeout(AWAITED, ScriptedHost::start(owner_keys, name))
+        .await
+        .ok()
+}
+
 /// This computer as the owner of one scripted host that answers `script`, with a watcher running at
 /// `WATCH_RATES`.
 struct Watched {
@@ -4001,7 +4008,8 @@ struct Watched {
 }
 
 impl Watched {
-    async fn start(script: Step) -> Self {
+    /// The owner of a host that started within `AWAITED`, or none.
+    async fn start(script: Step) -> Option<Self> {
         Self::start_with(script, WATCH_RATES, || {}).await
     }
 
@@ -4010,9 +4018,9 @@ impl Watched {
         script: Step,
         rates: Rates,
         changed: impl Fn() + Send + Sync + 'static,
-    ) -> Self {
+    ) -> Option<Self> {
         let owner_keys = DeviceKeys::generate().expect("keys");
-        let host = ScriptedHost::start(&owner_keys, "a scripted host").await;
+        let host = started(&owner_keys, "a scripted host").await?;
         host.script(script);
         let data = tempfile::tempdir().expect("a directory");
         let device = support::scripted::owner_device(&host, &owner_keys, data.path());
@@ -4023,13 +4031,18 @@ impl Watched {
             changed,
         );
         watcher.start();
-        Self {
+        Some(Self {
             host,
             device,
             owner_keys,
             _watcher: watcher,
             _data: data,
-        }
+        })
+    }
+
+    /// Whether the host stopped within `AWAITED`.
+    async fn stopped(self) -> bool {
+        host_stopped(self.host).await
     }
 
     /// The file that the settles write.
@@ -4184,6 +4197,11 @@ async fn asked_while_failing(host: &ScriptedHost) -> (Vec<Seen>, usize) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w1_a_host_that_published_nothing_is_asked_again_on_a_connection_of_its_own() {
     let watched = Watched::start(Step::NothingPublished).await;
+    assert!(
+        watched.is_some(),
+        "the scripted host did not start within {AWAITED:?}"
+    );
+    let watched = watched.expect("the scripted host started");
     let host = &watched.host;
     let first = asks(host, Method::BackupCheckpoint, 1).await;
     assert!(
@@ -4228,7 +4246,10 @@ async fn w1_a_host_that_published_nothing_is_asked_again_on_a_connection_of_its_
         visits.is_disjoint(&reads),
         "an ask for the checkpoint came on the connection of the visits: {visits:?}, {reads:?}"
     );
-    watched.host.stop().await;
+    assert!(
+        watched.stopped().await,
+        "the scripted host did not stop within {AWAITED:?}"
+    );
 }
 
 /// The most asks that a host which published nothing may receive in three seconds at `empty_every`
@@ -4240,6 +4261,11 @@ const MOST_EMPTY_ASKS: usize = 6;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w4_a_host_that_published_nothing_is_asked_no_oftener_than_empty_every() {
     let watched = Watched::start(Step::NothingPublished).await;
+    assert!(
+        watched.is_some(),
+        "the scripted host did not start within {AWAITED:?}"
+    );
+    let watched = watched.expect("the scripted host started");
     let host = &watched.host;
     let first = asks(host, Method::BackupCheckpoint, 1).await;
     assert!(
@@ -4279,7 +4305,10 @@ async fn w4_a_host_that_published_nothing_is_asked_no_oftener_than_empty_every()
         written,
         "the file does not change while the host is asked again"
     );
-    watched.host.stop().await;
+    assert!(
+        watched.stopped().await,
+        "the scripted host did not stop within {AWAITED:?}"
+    );
 }
 
 /// KR-REQ-20.12: an owed host that refuses, as a host of an earlier release does, is asked again at
@@ -4287,6 +4316,11 @@ async fn w4_a_host_that_published_nothing_is_asked_no_oftener_than_empty_every()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w5_an_owed_host_that_refuses_is_asked_at_growing_gaps() {
     let watched = Watched::start(Step::PermissionDenied).await;
+    assert!(
+        watched.is_some(),
+        "the scripted host did not start within {AWAITED:?}"
+    );
+    let watched = watched.expect("the scripted host started");
     let host = &watched.host;
     let (asked, within) = asked_while_failing(host).await;
     assert!(
@@ -4319,7 +4353,10 @@ async fn w5_an_owed_host_that_refuses_is_asked_at_growing_gaps() {
         !watched.file().exists(),
         "a refusal writes nothing to the file"
     );
-    watched.host.stop().await;
+    assert!(
+        watched.stopped().await,
+        "the scripted host did not stop within {AWAITED:?}"
+    );
 }
 
 /// KR-REQ-20.12: an owed host whose answer does not prove itself for the ask is asked again at the
@@ -4327,6 +4364,11 @@ async fn w5_an_owed_host_that_refuses_is_asked_at_growing_gaps() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w5_an_owed_host_whose_answer_is_not_proven_is_asked_at_growing_gaps() {
     let watched = Watched::start(Step::Unproven(Form::Challenge, a_checkpoint(1, 1))).await;
+    assert!(
+        watched.is_some(),
+        "the scripted host did not start within {AWAITED:?}"
+    );
+    let watched = watched.expect("the scripted host started");
     let host = &watched.host;
     let (asked, within) = asked_while_failing(host).await;
     assert!(
@@ -4359,7 +4401,10 @@ async fn w5_an_owed_host_whose_answer_is_not_proven_is_asked_at_growing_gaps() {
         !watched.file().exists(),
         "an answer that is not proven writes nothing to the file"
     );
-    watched.host.stop().await;
+    assert!(
+        watched.stopped().await,
+        "the scripted host did not stop within {AWAITED:?}"
+    );
 }
 
 /// KR-REQ-20.12: a pairing that holds a checkpoint is looked at again after `recheck_every`, and
@@ -4370,6 +4415,11 @@ async fn w5_an_owed_host_whose_answer_is_not_proven_is_asked_at_growing_gaps() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w8_a_removed_file_is_asked_for_again_within_a_recheck() {
     let watched = Watched::start(Step::Checkpoint(a_checkpoint(1, 1))).await;
+    assert!(
+        watched.is_some(),
+        "the scripted host did not start within {AWAITED:?}"
+    );
+    let watched = watched.expect("the scripted host started");
     let (host, device) = (&watched.host, &watched.device);
     assert!(
         in_contact_within(device, "a scripted host").await,
@@ -4437,7 +4487,10 @@ async fn w8_a_removed_file_is_asked_for_again_within_a_recheck() {
         restored.is_some_and(|restored| restored <= restored_by),
         "the file was back {restored:?} after its second removal, later than {restored_by:?}"
     );
-    watched.host.stop().await;
+    assert!(
+        watched.stopped().await,
+        "the scripted host did not stop within {AWAITED:?}"
+    );
 }
 
 /// The rates of the case that replaces a pairing: no rate is measured, and a pairing that holds a
@@ -4480,6 +4533,11 @@ async fn w6_a_session_of_an_earlier_pairing_serves_no_visit_of_the_pairing_that_
         at_gate.pass()
     })
     .await;
+    assert!(
+        watched.is_some(),
+        "the scripted host did not start within {AWAITED:?}"
+    );
+    let watched = watched.expect("the scripted host started");
     let (host, device) = (&watched.host, &watched.device);
     let earlier = host.record.clone();
     let first = asks(host, Method::BackupCheckpoint, 1).await;
@@ -4548,7 +4606,10 @@ async fn w6_a_session_of_an_earlier_pairing_serves_no_visit_of_the_pairing_that_
         !stored.contains(&earlier_id),
         "the file still holds the earlier pairing's checkpoint"
     );
-    watched.host.stop().await;
+    assert!(
+        watched.stopped().await,
+        "the scripted host did not stop within {AWAITED:?}"
+    );
 }
 
 /// KR-REQ-20.12: a read that the host never answers holds up neither a review nor another host's
@@ -4559,9 +4620,18 @@ async fn w6_a_session_of_an_earlier_pairing_serves_no_visit_of_the_pairing_that_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w3_a_hung_read_holds_up_neither_a_review_nor_another_hosts_checkpoint() {
     let owner_keys = DeviceKeys::generate().expect("keys");
-    let hung = ScriptedHost::start(&owner_keys, "the hung host").await;
-    let other = ScriptedHost::start(&owner_keys, "the other host").await;
-    let refused = ScriptedHost::start(&owner_keys, "the refused host").await;
+    let hung = started(&owner_keys, "the hung host").await;
+    let other = started(&owner_keys, "the other host").await;
+    let refused = started(&owner_keys, "the refused host").await;
+    assert!(
+        hung.is_some() && other.is_some() && refused.is_some(),
+        "a scripted host did not start within {AWAITED:?}"
+    );
+    let (hung, other, refused) = (
+        hung.expect("the hung host started"),
+        other.expect("the other host started"),
+        refused.expect("the refused host started"),
+    );
     hung.script(Step::Silent);
     other.script(Step::Checkpoint(a_checkpoint(2, 1)));
     refused.script_pending(Pending::PermissionDenied);
@@ -4663,9 +4733,16 @@ async fn w3_a_hung_read_holds_up_neither_a_review_nor_another_hosts_checkpoint()
         refused.asked(Method::BackupCheckpoint).is_empty(),
         "a host whose visit is refused is asked for no checkpoint"
     );
-    hung.stop().await;
-    other.stop().await;
-    refused.stop().await;
+    let stopped = (
+        host_stopped(hung).await,
+        host_stopped(other).await,
+        host_stopped(refused).await,
+    );
+    assert_eq!(
+        stopped,
+        (true, true, true),
+        "a scripted host did not stop within {AWAITED:?}: the hung host, the other, the refused"
+    );
 }
 
 /// The rates of the case that holds a cycle: a delay after an empty answer that no pause between
@@ -4778,7 +4855,12 @@ async fn host_stopped(host: ScriptedHost) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cycle_that_took_its_list_earlier_removes_no_delay_of_a_pairing_made_since() {
     let owner_keys = DeviceKeys::generate().expect("keys");
-    let host = ScriptedHost::start(&owner_keys, "a scripted host").await;
+    let host = started(&owner_keys, "a scripted host").await;
+    assert!(
+        host.is_some(),
+        "the scripted host did not start within {AWAITED:?}"
+    );
+    let host = host.expect("the scripted host started");
     host.script(Step::Checkpoint(a_checkpoint(1, 1)));
     let data = tempfile::tempdir().expect("a directory");
     let device = support::scripted::owner_device(&host, &owner_keys, data.path());
