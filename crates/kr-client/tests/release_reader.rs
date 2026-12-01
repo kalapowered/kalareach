@@ -633,6 +633,34 @@ async fn the_report_carries_the_held_skew_the_gate_and_the_failure_of_the_last_r
     assert_eq!(report.observed.refused, None);
 }
 
+/// KR-REQ-17.46: a report holds the lock on what the reads met from the moment it copies that state
+/// until it has read the held copy and the gate, and lets go of it when it ends. A read records
+/// what it met under the same lock, so a read that has not recorded yet waits until the report has
+/// read the held copy and the gate.
+#[test]
+fn a_report_holds_the_lock_on_what_the_reads_met_until_it_has_read_the_held_copy() {
+    let rig = Rig::publishing(&supporting("7"));
+    let reader = rig.reader(Arc::clone(&rig.web) as _);
+    assert!(
+        !reader.observed_lock_is_held(),
+        "nothing holds the lock outside a report"
+    );
+
+    let mut held_by_the_report = None;
+    let report =
+        reader.report_pausing(|| held_by_the_report = Some(reader.observed_lock_is_held()));
+    assert_eq!(
+        held_by_the_report,
+        Some(true),
+        "the lock is held between the copy of what the reads met and the read of the held copy"
+    );
+    assert_eq!(report.observed, Observed::default());
+    assert!(
+        !reader.observed_lock_is_held(),
+        "the report lets go of the lock when it ends"
+    );
+}
+
 /// KR-REQ-17.46: the file never holds a copy the reader then refuses to read. The largest reply the
 /// transport reads, made of the bytes JSON writes longest, is written and read back, so an accepted
 /// revision is not lost at the next start.

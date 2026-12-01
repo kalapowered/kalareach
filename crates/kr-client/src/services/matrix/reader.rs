@@ -310,7 +310,14 @@ impl MatrixReader {
     /// refusal of the read before beside the gate of the new copy.
     #[must_use]
     pub fn report(&self) -> Report {
+        self.report_after(|| {})
+    }
+
+    /// [`Self::report`], running `after_the_lock` once the lock on what the reads met is held and
+    /// before the held copy is read.
+    fn report_after(&self, after_the_lock: impl FnOnce()) -> Report {
         let observed = self.shared.observed();
+        after_the_lock();
         let (origin, build) = (self.shared.origin.as_str(), self.shared.build);
         Report {
             view: self.shared.held.view(origin, build),
@@ -320,6 +327,24 @@ impl MatrixReader {
                 .route_error(origin, build, self.shared.relay_only),
             observed: *observed,
         }
+    }
+
+    /// [`Self::report`], running `after_the_lock` once the lock on what the reads met is held and
+    /// before the held copy is read, for a case that looks at the lock there.
+    #[must_use]
+    #[cfg(any(test, feature = "testing"))]
+    pub fn report_pausing(&self, after_the_lock: impl FnOnce()) -> Report {
+        self.report_after(after_the_lock)
+    }
+
+    /// Whether the lock on what the reads met is held at this moment, by a report or by a read.
+    #[must_use]
+    #[cfg(any(test, feature = "testing"))]
+    pub fn observed_lock_is_held(&self) -> bool {
+        matches!(
+            self.shared.observed.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
     }
 
     /// Starts the reader on a task. It does nothing the second time, and the first read begins at
