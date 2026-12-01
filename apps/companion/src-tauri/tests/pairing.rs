@@ -3997,6 +3997,15 @@ struct Watched {
 
 impl Watched {
     async fn start(script: Step) -> Self {
+        Self::start_with(script, WATCH_RATES, || {}).await
+    }
+
+    /// As `start`, with the rates and the `changed` callback that the case names.
+    async fn start_with(
+        script: Step,
+        rates: Rates,
+        changed: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let owner_keys = DeviceKeys::generate().expect("keys");
         let host = ScriptedHost::start(&owner_keys, "a scripted host").await;
         host.script(script);
@@ -4005,8 +4014,8 @@ impl Watched {
         let watcher = Owner::with_rates(
             Arc::clone(&device),
             StubCeremony::answering(CeremonyOutcome::Confirmed),
-            WATCH_RATES,
-            || {},
+            rates,
+            changed,
         );
         watcher.start();
         Self {
@@ -4395,6 +4404,13 @@ async fn w8_a_removed_file_is_asked_for_again_within_a_recheck() {
     watched.host.stop().await;
 }
 
+/// The rates of the case that replaces a pairing: no rate is measured, and a pairing that holds a
+/// checkpoint is not looked at again within the case.
+const W6_RATES: Rates = Rates {
+    recheck_every: Duration::from_secs(60),
+    ..WATCH_RATES
+};
+
 /// The first request for `method` that the host logged on a connection authenticated as
 /// `device_id`, once there is one or once `AWAITED` has passed.
 async fn asked_as(host: &ScriptedHost, device_id: DeviceId, method: Method) -> Option<Seen> {
@@ -4416,9 +4432,18 @@ async fn asked_as(host: &ScriptedHost, device_id: DeviceId, method: Method) -> O
 /// is asked nothing on it after the replacement, the next visit is made on a new connection as the
 /// later pairing, and the earlier connection ends. The later pairing is asked for its checkpoint as
 /// itself, and the file no longer holds the earlier pairing's.
+///
+/// A gate holds a cycle after a visit that is complete and before it asks, so that the pairing is
+/// replaced while no request of the earlier pairing is under way, whatever the runner's pace. The
+/// case measures no rate, and the earlier pairing's recheck is far off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w6_a_session_of_an_earlier_pairing_serves_no_visit_of_the_pairing_that_replaced_it() {
-    let watched = Watched::start(Step::Checkpoint(a_checkpoint(1, 1))).await;
+    let gate = CycleGate::new();
+    let at_gate = Arc::clone(&gate);
+    let watched = Watched::start_with(Step::Checkpoint(a_checkpoint(1, 1)), W6_RATES, move || {
+        at_gate.pass()
+    })
+    .await;
     let (host, device) = (&watched.host, &watched.device);
     let earlier = host.record.clone();
     let first = asks(host, Method::BackupCheckpoint, 1).await;
@@ -4432,15 +4457,14 @@ async fn w6_a_session_of_an_earlier_pairing_serves_no_visit_of_the_pairing_that_
     );
     let kept = connections_with(&host.log(), Method::OwnerConfirmationPending);
     assert_eq!(kept.len(), 1, "one session carries the visits: {kept:?}");
-    // The pairing is replaced right after a visit, so that no visit is under way meanwhile.
-    let visits = host.asked(Method::OwnerConfirmationPending).len();
-    host.until("one more visit", |log| {
-        let visited = log
-            .iter()
-            .filter(|seen| seen.method() == Some(Method::OwnerConfirmationPending.entry().name));
-        visited.count() > visits
-    })
-    .await;
+    // A request that the host holds is shown by a visit, which the gate holds before the cycle's
+    // ask: the earlier pairing is not due, so the cycle asks nothing of it after the gate.
+    gate.arm();
+    host.ask_owner();
+    assert!(
+        gate.reached_within().await,
+        "a cycle shows the request that the host holds for its owner"
+    );
     let later_id = DeviceId::new(kr_ipc::new_uuid());
     let later = host.pair(&watched.owner_keys, later_id);
     device
@@ -4450,6 +4474,7 @@ async fn w6_a_session_of_an_earlier_pairing_serves_no_visit_of_the_pairing_that_
         .expect("the host is recorded under the pairing that replaces the earlier one");
     let replaced = Instant::now();
     host.script(Step::Checkpoint(a_checkpoint(1, 2)));
+    gate.open();
     let visit = asked_as(host, later_id, Method::OwnerConfirmationPending).await;
     let log = host.log();
     let stale = log
@@ -4610,17 +4635,19 @@ const HELD_CYCLE_RATES: Rates = Rates {
 };
 
 /// A barrier for a cycle of the watcher. The `changed` callback runs on the thread of the cycle,
-/// inside the visit that shows a changed list, so a callback that waits holds the cycle there. The
-/// first call waits until the case opens the gate, or until `AWAITED` has passed; every later call
-/// returns at once.
+/// inside the visit that shows a changed list, so a callback that waits holds the cycle there. Once
+/// the case has armed the gate, the first call waits until the case opens it, or until `AWAITED`
+/// has passed; every other call returns at once.
 struct CycleGate {
     state: Mutex<GateState>,
     opened: Condvar,
 }
 
-/// Whether a call has reached the gate, and whether the case has opened it.
+/// Whether the case armed the gate, whether a call has reached it, and whether the case has opened
+/// it.
 #[derive(Default)]
 struct GateState {
+    armed: bool,
     reached: bool,
     open: bool,
 }
@@ -4633,10 +4660,15 @@ impl CycleGate {
         })
     }
 
+    /// From now on the first call waits at the gate.
+    fn arm(&self) {
+        self.state.lock().expect("the gate").armed = true;
+    }
+
     /// The watcher's `changed` callback.
     fn pass(&self) {
         let mut state = self.state.lock().expect("the gate");
-        if state.reached {
+        if !state.armed || state.reached {
             return;
         }
         state.reached = true;
@@ -4708,6 +4740,7 @@ async fn a_cycle_that_took_its_list_earlier_removes_no_delay_of_a_pairing_made_s
     let data = tempfile::tempdir().expect("a directory");
     let device = support::scripted::owner_device(&host, &owner_keys, data.path());
     let gate = CycleGate::new();
+    gate.arm();
     let at_gate = Arc::clone(&gate);
     let watcher = Owner::with_rates(
         Arc::clone(&device),
