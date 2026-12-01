@@ -635,15 +635,7 @@ pub(crate) fn command(
     project: Option<&str>,
     shared: bool,
 ) -> String {
-    let mut text = String::new();
-    if !step.directory.is_empty() {
-        text.push_str(&format!("cd {} && ", plan::quote(&step.directory)));
-    }
-    for (variable, value) in &step.env {
-        if !step.placeholder_env.contains(variable) {
-            text.push_str(&format!("{variable}={} ", plan::quote(value)));
-        }
-    }
+    let mut text = step.reproduction_prefix();
     let Kept {
         mut words,
         wrapper,

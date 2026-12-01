@@ -22,6 +22,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::js::{Case, Outcome, Report};
+use crate::plan;
 
 /// The minor lines of Node whose reports the reader reads, every patch release of each: the events
 /// and the failure words it reads are those of the reports captured with these versions. A line is
@@ -93,6 +94,102 @@ pub(crate) fn refused(command: &[String]) -> Option<String> {
         }
     }
     None
+}
+
+/// Why a command whose pattern equals the whole title of two tests of one file runs both.
+const SAME_TITLES: &str =
+    "may run more than this case: another test of this file has the same titles";
+
+/// Why a command whose pattern is the name of a suite or a test, or the own title of another
+/// test, runs the tests below that name or with that title: Node selects a test when the pattern
+/// matches its title, the titles above it joined by a space, or the name of a test or suite above
+/// it.
+const OTHERS: &str = "may run more than this case: other tests of this file match its pattern \
+                      through a name of their own or of a suite or test above them";
+
+/// Why the command of a test declared inside another test is the parent's: a test that the pattern
+/// does not match is not run, and so is none inside it.
+const SUBTEST: &str = "may run more than this case: it is declared inside another test, which \
+                       runs with all the tests inside it";
+
+/// The command that runs one test of a step that reads Node: `cd <directory> && ` where the step
+/// has a directory, then the step's variables that hold no placeholder, then the step's options
+/// (every word that starts with a dash and holds no placeholder, so the reporter's two options and
+/// the step's test files stay out), the test's titles as a name pattern, and the test's file
+/// relative to the step's directory. The pattern starts and ends at the whole name and holds the
+/// titles joined by one space, which is how Node matches a test's titles above it. Node runs no
+/// test whose parent test its pattern does not select, so the command of a test inside another test
+/// is the parent's. A command that may run more than the test, since another test of the file has
+/// the same titles or a name that the pattern matches, says so in a note in front of it that every
+/// shell runs as nothing.
+pub(crate) fn command(step: &plan::Step, report: &Report, file: &str, titles: &[String]) -> String {
+    let in_file: Vec<&Case> = report
+        .cases
+        .iter()
+        .filter(|case| case.file == file)
+        .collect();
+    let depth = (1..titles.len())
+        .find(|&depth| in_file.iter().any(|case| case.titles == titles[..depth]))
+        .unwrap_or(titles.len());
+    let named = &titles[..depth];
+    let whole = named.join(" ");
+    let mut notes = Vec::new();
+    if depth < titles.len() {
+        notes.push(SUBTEST);
+    } else {
+        if in_file
+            .iter()
+            .filter(|case| case.titles.join(" ") == whole)
+            .count()
+            > 1
+        {
+            notes.push(SAME_TITLES);
+        }
+        if in_file.iter().any(|case| {
+            case.titles.join(" ") != whole
+                && (case.titles.contains(&whole)
+                    || (2..case.titles.len()).any(|above| case.titles[..above].join(" ") == whole))
+        }) {
+            notes.push(OTHERS);
+        }
+    }
+    let mut words: Vec<String> = step
+        .command
+        .iter()
+        .enumerate()
+        .filter(|(index, word)| {
+            !step.placeholder_words.contains(index) && (*index == 0 || word.starts_with('-'))
+        })
+        .map(|(_, word)| word.clone())
+        .collect();
+    words.push(format!(
+        "--test-name-pattern=^{}$",
+        named
+            .iter()
+            .map(|title| crate::report::escape_pattern(title))
+            .collect::<Vec<_>>()
+            .join(" ")
+    ));
+    words.push(
+        file.strip_prefix(&format!("{}/", step.directory))
+            .filter(|_| !step.directory.is_empty())
+            .unwrap_or(file)
+            .to_owned(),
+    );
+    let text = format!(
+        "{}{}",
+        step.reproduction_prefix(),
+        words
+            .iter()
+            .map(|word| plan::quote(word))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    if notes.is_empty() {
+        text
+    } else {
+        format!(": {} && {text}", plan::quote(&notes.join("; ")))
+    }
 }
 
 /// A test or a suite that has started and has not ended.

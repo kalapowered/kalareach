@@ -103,14 +103,15 @@ pub enum Reading {
 
 impl Reading {
     /// The package's directory and the patterns of the files whose tests the step covers, for a
-    /// reading of a package's tests by Vitest or Playwright.
+    /// reading of a package's tests by Vitest, Playwright or Node's own runner.
     #[must_use]
     pub fn package_cover(&self) -> Option<(&str, &[String])> {
         match self {
             Self::Vitest {
                 directory, covers, ..
             }
-            | Self::Playwright { directory, covers } => Some((directory, covers)),
+            | Self::Playwright { directory, covers }
+            | Self::Node { directory, covers } => Some((directory, covers)),
             _ => None,
         }
     }
@@ -179,6 +180,23 @@ pub struct Step {
 }
 
 impl Step {
+    /// The start of the command that reproduces one test of this step: `cd <directory> && ` where
+    /// the step has a directory, then the step's variables whose value holds no placeholder, each
+    /// as `NAME=value `.
+    #[must_use]
+    pub fn reproduction_prefix(&self) -> String {
+        let mut text = String::new();
+        if !self.directory.is_empty() {
+            text.push_str(&format!("cd {} && ", quote(&self.directory)));
+        }
+        for (variable, value) in &self.env {
+            if !self.placeholder_env.contains(variable) {
+                text.push_str(&format!("{variable}={} ", quote(value)));
+            }
+        }
+        text
+    }
+
     /// A `cargo` command of `group`, described as `what`, with the words as a plan file holds them:
     /// the words the loader adds to a command are not written here (see
     /// [`crate::plan_file::expand`]).

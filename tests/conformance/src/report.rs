@@ -28,6 +28,7 @@ use crate::lane::{self, Part};
 use crate::libtest::Outcome as LibtestOutcome;
 use crate::limits::Budgets;
 use crate::map::{self, Binding, Declarations, Map, Place, Reference, TypeScriptRead};
+use crate::node;
 use crate::observe::{self, Observed};
 use crate::plan::{self, ApplicationsPlan, Platform};
 use crate::plan_file::{Plan, ReadingKind, Values};
@@ -1935,7 +1936,8 @@ impl<'a> Resolver<'a> {
                 Outcome::NotRun,
                 Some(reason),
                 Vec::new(),
-                (!planned(ReadingKind::Playwright)).then(|| vitest(None, &escape_pattern(title))),
+                (!planned(ReadingKind::Playwright) && !planned(ReadingKind::Node))
+                    .then(|| vitest(None, &escape_pattern(title))),
             )];
         };
         // The cases that each step with a readable report holds at this place.
@@ -1948,8 +1950,19 @@ impl<'a> Resolver<'a> {
             })
             .collect();
         if reported.is_empty() {
-            let unreported = (!(planned(ReadingKind::Vitest) && planned(ReadingKind::Playwright)))
-                .then(|| command(first_step, None, &escape_pattern(title), true));
+            // One runner covers the file, and it is not Node, whose command needs the titles that
+            // only a report gives.
+            let runners = [
+                ReadingKind::Vitest,
+                ReadingKind::Playwright,
+                ReadingKind::Node,
+            ]
+            .into_iter()
+            .filter(|kind| planned(*kind))
+            .count();
+            let unreported = (runners < 2
+                && !matches!(first_step.step.reading, plan::Reading::Node { .. }))
+            .then(|| command(first_step, None, &escape_pattern(title), true));
             return typescript_unreported(&covering, file, title, record, unreported);
         }
         let mut records = Vec::new();
@@ -2007,12 +2020,23 @@ impl<'a> Resolver<'a> {
                 outcome,
                 reason,
                 runs,
-                Some(command(
-                    &self.executed[reporting],
-                    first.case.project.as_deref(),
-                    &pattern,
-                    shared,
-                )),
+                Some(match &self.executed[reporting] {
+                    Executed {
+                        step:
+                            plan::Step {
+                                reading: plan::Reading::Node { .. },
+                                ..
+                            },
+                        js: Some(report),
+                        ..
+                    } => node::command(
+                        &self.executed[reporting].step,
+                        report,
+                        file,
+                        &first.case.titles,
+                    ),
+                    other => command(other, first.case.project.as_deref(), &pattern, shared),
+                }),
             );
             test.identity = Identity::Script {
                 file: file.to_owned(),
@@ -2395,7 +2419,7 @@ fn filtered_reason(step: &plan::Step) -> String {
 }
 
 /// Escapes a title for a test-name pattern.
-fn escape_pattern(title: &str) -> String {
+pub(crate) fn escape_pattern(title: &str) -> String {
     let mut escaped = String::with_capacity(title.len());
     for c in title.chars() {
         if "\\^$.|?*+()[]{}".contains(c) {
