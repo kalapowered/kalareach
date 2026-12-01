@@ -534,10 +534,10 @@ fn direct_invitation() -> String {
         .to_owned()
 }
 
-/// What an attempt that failed as a release skew is sent as: the kind, the three paths the matrix
-/// names in the order it signs them in the page's words, and no wait.
+/// What an attempt that failed as a release skew is sent as: the kind's wire name, the three paths
+/// the matrix names in the order it signs them in the page's words, and no wait. The cases assert
+/// the kind itself in their own bodies.
 fn assert_a_release_skew(failure: &PairingFailure) {
-    assert_eq!(failure.kind, FailureKind::ReleaseSkew, "{failure:?}");
     let sent = serde_json::to_value(failure).expect("the failure is sent");
     assert_eq!(sent["kind"], "release_skew");
     assert_eq!(
@@ -573,6 +573,7 @@ async fn a_pairing_attempt_against_a_matrix_that_lists_no_tier_for_the_build_sen
         0,
         "a request for an admission was sent under a closed gate"
     );
+    assert_eq!(failure.kind, FailureKind::ReleaseSkew, "{failure:?}");
     assert_a_release_skew(&failure);
     assert!(
         rig.kept_file().is_file(),
@@ -602,6 +603,7 @@ async fn a_kept_skew_gates_the_first_admission_before_the_first_read_ends() {
         0,
         "a request for an admission was sent while the first read was out"
     );
+    assert_eq!(failure.kind, FailureKind::ReleaseSkew, "{failure:?}");
     assert_a_release_skew(&failure);
     // The reader's task holds the device through a read, so the read ends before the rig does.
     rig.web.release_held();
