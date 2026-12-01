@@ -5010,6 +5010,7 @@ dependencies = [
  "kr-describe",
  "kr-ipc",
  "kr-protocol",
+ "kr-shell-integration",
  "kr-worker",
  "rusqlite",
  "serde_json",

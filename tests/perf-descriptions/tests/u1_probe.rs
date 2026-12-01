@@ -36,6 +36,9 @@ use kr_protocol::method::Method;
 use kr_protocol::recovery::{EventStream, EventsSubscribeParams};
 use kr_protocol::scalars::{Bytes, CanonicalSet, Nullable};
 use kr_protocol::session::{Presentation, SessionCreateParams, SessionCreateResult, ShellMode};
+use kr_shell_integration::contract::qualification::ShellKind;
+use kr_shell_integration::host::package::PackageSet;
+use kr_shell_integration::host::startup::{ENTRY_WRITTEN, EntryRecord, HomeLayout, entry, install};
 
 #[path = "../../../crates/kr-controller/tests/teardown/mod.rs"]
 mod teardown;
@@ -146,6 +149,35 @@ fn managed_zsh() -> Result<ManagedZsh, String> {
     Ok(ManagedZsh { prefix, identity })
 }
 
+/// Records the install of zsh's startup entry for the sessions' home, as `kr shell install` leaves
+/// it: the entry in the home's `.zshrc`, which sources the package's own startup file, and that
+/// file in the installation's record. A managed create is refused without it, because a shell that
+/// never read the entry would never open its bridge to the session.
+fn install_the_startup_entry(tree: &teardown::Tree, shell_packages: &Path) {
+    let packages = PackageSet::discover_release(shell_packages).expect("the installed packages");
+    let package = packages.select(Some("zsh")).expect("the zsh package");
+    let layout = HomeLayout {
+        home: StartedEnvironment::within(tree.root()).home().to_path_buf(),
+        zdotdir: None,
+        xdg_config_home: None,
+        powershell: None,
+    };
+    let targets = layout.targets(ShellKind::Zsh);
+    let files: Vec<PathBuf> = targets.iter().map(|target| target.path.clone()).collect();
+    let record = EntryRecord::in_state_directory(tree.environment().state_root());
+    let root = tree.root();
+    let writers =
+        kr_ipc::install::hold_writers(&kr_ipc::install::Writing::in_roots(root, root), &mut || {})
+            .expect("a test outside a store holds nothing");
+    let permit = writers.permit(&ENTRY_WRITTEN).expect("permitted");
+    let held = record.hold(&permit).expect("holds the record");
+    held.add(ShellKind::Zsh, &files).expect("records the files");
+    for target in &targets {
+        let body = entry(target, &package.startup_entry(), false).expect("the path is text");
+        install(&target.path, &body, &target.placement, &record).expect("the entry goes in");
+    }
+}
+
 struct Host {
     /// The host tree, which ends every process its daemon started before it goes. Declared first,
     /// so it goes before the daemon does.
@@ -187,7 +219,7 @@ async fn host(shell_packages: PathBuf) -> Host {
         worker_program: worker,
         build_id: build(),
         release: "0".to_owned(),
-        shell_packages: Some(shell_packages),
+        shell_packages: Some(shell_packages.clone()),
         terminal: Box::new(kr_controller::supervision::NoTerminal),
     })
     .await
@@ -198,6 +230,7 @@ async fn host(shell_packages: PathBuf) -> Host {
         .expect("binds the client endpoint");
     tokio::spawn(Arc::clone(&controller).serve_rendezvous(rendezvous));
     tokio::spawn(Arc::clone(&controller).serve_clients(clients));
+    install_the_startup_entry(&temp, &shell_packages);
     Host {
         temp,
         environment_id,
