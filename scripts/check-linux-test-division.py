@@ -440,42 +440,72 @@ TARGET_EDGES = "normal,dev,no-proc-macro"
 ALL_EDGES = "normal,build,dev"
 # A line of `cargo tree -f "{p} {f}"`: the name, `v` and the version, any of `(proc-macro)` and a
 # source in parentheses, and the package's features.
-NODE = re.compile(r"^(\S+) v(\S+)(?: \([^)]*\))*(?: (\S+))?$")
+NODE = re.compile(r"^(\S+) v(\S+)((?: \([^)]*\))*)(?: (\S+))?$")
 # The leading columns of a line of the indented listing: four columns for each level, the last four of a
 # package's line being its branch; a `[build-dependencies]` or `[dev-dependencies]` line has none.
 INDENT = re.compile(r"^((?:│   |    )*)((?:├── |└── )?)(.*)$")
+# A package is its name, its version and its source, since a lock can hold one name and version from
+# two sources. The source is one word that the listing, the metadata and the lock agree on: `crates.io`,
+# `path` (a package of the workspace or of a local path), a git source's URL without its commit, or
+# `registry` (any other registry).
+CRATES_IO = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
+
+
+def source_of(spec):
+    """The source word of a `Cargo.lock` or `cargo metadata` source: None for a path package."""
+    if spec is None:
+        return "path"
+    if spec in CRATES_IO:
+        return "crates.io"
+    if spec.startswith("git+"):
+        return spec[len("git+"):].split("#")[0]
+    return "registry"
+
+
+def tree_source(text):
+    """The source word of what stands in parentheses on a `cargo tree` line: nothing for crates.io, a
+    URL for a git source, a path for a package of a path."""
+    if text is None:
+        return "crates.io"
+    if "://" in text:
+        return text.split("#")[0]
+    if text.startswith("registry"):
+        return "registry"
+    return "path"
 
 
 def read_node(text):
-    """The (name, version, features, procedural macro) of a package's line, or None."""
+    """The ((name, version, source), features, procedural macro) of a package's line, or None."""
     text = text.strip()
     while text.endswith(" (*)"):
         text = text[: -len(" (*)")]
     matched = NODE.match(text)
     if not matched:
         return None
-    name, version, features = matched.groups()
+    name, version, marks, features = matched.groups()
+    marks = re.findall(r"\(([^)]*)\)", marks)
+    source = next((mark for mark in marks if mark != "proc-macro"), None)
     found = set(features.split(",")) if features else set()
     found.discard("")
-    return name, version, found, "(proc-macro)" in text
+    return (name, version, tree_source(source)), found, "proc-macro" in marks
 
 
 def unified_features(tree):
-    """The features each package of a `cargo tree` listing has, as {(name, version): {features}}."""
+    """The features each package of a `cargo tree` listing has, as {(name, version, source): {features}}."""
     found = {}
     for line in tree.splitlines():
         node = read_node(line)
         if node:
-            found.setdefault(node[:2], set()).update(node[2])
+            found.setdefault(node[0], set()).update(node[1])
     return found
 
 
 def host_features(tree, target):
     """The features of each package's host copy in a listing made with the indented prefix, as
-    {(name, version): {features}}, with a package that has no host copy left out. A package's line is
-    a host copy when it stands below a `[build-dependencies]` line, is a procedural macro, or stands
-    below a host copy; a selected package is listed once for each copy it has, and the line that has the
-    target copy's features (`target`) is that copy, any other is the host copy."""
+    {(name, version, source): {features}}, with a package that has no host copy left out. A package's
+    line is a host copy when it stands below a `[build-dependencies]` line, is a procedural macro, or
+    stands below a host copy; a selected package is listed once for each copy it has, and the line that
+    has the target copy's features (`target`) is that copy, any other is the host copy."""
     host = {}
     host_at = {}
     edge = {}
@@ -491,11 +521,10 @@ def host_features(tree, target):
         node = read_node(text)
         if not node:
             continue
-        name, version, found, macro = node
+        key, found, macro = node
         level = len(indent) // 4 + (1 if branch else 0)
         for deeper in [known for known in edge if known > level]:
             del edge[deeper]
-        key = (name, version)
         if level == 0:
             # The first line with the target copy's features is that copy; any other line is the host copy.
             is_host = key in taken or found != target.get(key)
@@ -509,20 +538,37 @@ def host_features(tree, target):
     return host
 
 
-def versioned_names(cwd=None):
-    """The names that `Cargo.lock` holds in more than one version."""
+def read_lock(text):
+    """The (name, version, source) of each package that a `Cargo.lock` holds, as a set."""
+    found = set()
+    for block in text.split("[[package]]")[1:]:
+        name = re.search(r'^name = "([^"]+)"$', block, re.M)
+        version = re.search(r'^version = "([^"]+)"$', block, re.M)
+        source = re.search(r'^source = "([^"]+)"$', block, re.M)
+        if name and version:
+            found.add((name.group(1), version.group(1), source_of(source.group(1) if source else None)))
+    return found
+
+
+def lock_packages(cwd=None):
+    """The packages that `Cargo.lock` holds, read from the lock file in `cwd`."""
     with open(os.path.join(cwd or ".", "Cargo.lock"), encoding="utf-8") as file:
-        names = re.findall(r'^name = "([^"]+)"$', file.read(), re.M)
-    return {name for name in set(names) if names.count(name) > 1}
+        return read_lock(file.read())
 
 
-def label(key, versioned):
-    """How a table names a package: its name, and for a name that has several versions its version
-    too, as `name@version`."""
-    return f"{key[0]}@{key[1]}" if key[0] in versioned else key[0]
+def label(key, held):
+    """How a table names a package: its name; for a name that the lock holds in several versions its
+    version too, as `name@version`; and for a name and version that it holds from several sources the
+    source too, as `name@version (source)`."""
+    name, version, source = key
+    if sum(1 for other in held if other[:2] == (name, version)) > 1:
+        return f"{name}@{version} ({source})"
+    if any(other[0] == name and other[1] != version for other in held):
+        return f"{name}@{version}"
+    return name
 
 
-def feature_differences(whole, job, versioned):
+def feature_differences(whole, job, held):
     """What the job's packages have less or more than the whole workspace's, as sorted tuples of
     (package label, `less` or `more`, feature)."""
     differences = set()
@@ -530,9 +576,9 @@ def feature_differences(whole, job, versioned):
         if key not in whole:
             continue
         for feature in whole[key] - features:
-            differences.add((label(key, versioned), "less", feature))
+            differences.add((label(key, held), "less", feature))
         for feature in features - whole[key]:
-            differences.add((label(key, versioned), "more", feature))
+            differences.add((label(key, held), "more", feature))
     return sorted(differences)
 
 
@@ -560,14 +606,14 @@ def feature_faults(lists, allowed, cwd=None):
     workspace that `allowed` does not name, as (sentences, differences seen). A difference is keyed
     by package label, job, view, direction and feature."""
     cache = {}
-    versioned = versioned_names(cwd)
+    held = lock_packages(cwd)
     whole = resolve(["--workspace"], cwd, cache)
     faults = []
     seen = set()
     for job, names in lists.items():
         built = resolve(list_arguments(names), cwd, cache)
         for view in VIEWS:
-            for package, direction, feature in feature_differences(whole[view], built[view], versioned):
+            for package, direction, feature in feature_differences(whole[view], built[view], held):
                 key = (package, job, view, direction, feature)
                 seen.add(key)
                 if key not in allowed:
@@ -638,8 +684,10 @@ def missing_features(required, package, built, metadata):
     `dependency` names, by the name in its manifest (a renamed dependency by its new name), in the
     version that edge resolves to, and in the copy that edge builds: the host copy when the edge is a
     build dependency only, the target copy otherwise."""
-    identity = {entry["id"]: (entry["name"], entry["version"]) for entry in metadata["packages"]}
-    owner = next(entry["id"] for entry in metadata["packages"] if entry["name"] == package)
+    identity = {
+        entry["id"]: (entry["name"], entry["version"], source_of(entry.get("source"))) for entry in metadata["packages"]
+    }
+    owner = next(member for member in metadata["workspace_members"] if identity[member][0] == package)
     edges = {}
     for node in metadata["resolve"]["nodes"]:
         if node["id"] == owner:
@@ -1275,16 +1323,120 @@ def resolution_self_test():
     )
     read = unified_features(tree)
     reads = [
-        ("a package with a source and no features has none", read.get(("wezterm-dynamic-derive", "0.1.1")) == set()),
-        ("a package's features are read", read.get(("kr-cli", "0.1.0")) == {"testing", "default"}),
-        ("a repeated package is read once, with its features", read.get(("serde", "1.0.0")) == {"derive", "std"}),
-        ("a procedural macro's features are read", read.get(("syn", "2.0.0")) == {"full", "visit"}),
+        ("a package with a source and no features has none", read.get(("wezterm-dynamic-derive", "0.1.1", "https://example.org/wezterm?rev=ab")) == set()),
+        ("a package's features are read", read.get(("kr-cli", "0.1.0", "path")) == {"testing", "default"}),
+        ("a repeated package is read once, with its features", read.get(("serde", "1.0.0", "crates.io")) == {"derive", "std"}),
+        ("a procedural macro's features are read", read.get(("syn", "2.0.0", "crates.io")) == {"full", "visit"}),
     ]
     for what, ok in reads:
         if not ok:
             failed = True
         print(f"self-test: features: {what}: {'ok' if ok else 'WRONG'}")
-    return not failed and seam_self_test()
+    return not failed and seam_self_test() and source_self_test()
+
+
+def source_self_test():
+    """How a package's source is read, on listings, metadata and a lock that are written out here: a
+    name and version that two sources hold are two packages, in the listings, in a required
+    `dependency/feature`, in a table's label and in the lock. Returns whether every case did."""
+    crates = ("dup", "1.0.0", "crates.io")
+    git = ("dup", "1.0.0", "https://example.org/dup?rev=ab")
+    flat = (
+        "app v0.1.0 (/w/app)\n"
+        "dup v1.0.0 x\n"
+        "dup v1.0.0 (https://example.org/dup?rev=ab#cdef0123)\n"
+    )
+    indented = (
+        "app v0.1.0 (/w/app) \n"
+        "[build-dependencies]\n"
+        "├── dup v1.0.0 x\n"
+        "└── dup v1.0.0 (https://example.org/dup?rev=ab#cdef0123) \n"
+    )
+    app = ("app", "0.1.0", "path")
+
+    def metadata(edge):
+        return {
+            "workspace_members": ["path+file:///w/app#0.1.0"],
+            "packages": [
+                {"id": "path+file:///w/app#0.1.0", "name": "app", "version": "0.1.0", "source": None, "targets": []},
+                {
+                    "id": "registry+https://github.com/rust-lang/crates.io-index#dup@1.0.0",
+                    "name": "dup",
+                    "version": "1.0.0",
+                    "source": "registry+https://github.com/rust-lang/crates.io-index",
+                    "targets": [],
+                },
+                {
+                    "id": "git+https://example.org/dup?rev=abcdef#dup@1.0.0",
+                    "name": "dup",
+                    "version": "1.0.0",
+                    "source": "git+https://example.org/dup?rev=ab#cdef0123456789",
+                    "targets": [],
+                },
+            ],
+            "resolve": {
+                "nodes": [
+                    {
+                        "id": "path+file:///w/app#0.1.0",
+                        "deps": [{"name": "dup", "pkg": edge, "dep_kinds": [{"kind": None, "target": None}]}],
+                    }
+                ]
+            },
+        }
+
+    from_crates = metadata("registry+https://github.com/rust-lang/crates.io-index#dup@1.0.0")
+    from_git = metadata("git+https://example.org/dup?rev=abcdef#dup@1.0.0")
+    built = {"target": unified_features(flat), "host": host_features(indented, {app: set()})}
+    held = {crates, git}
+    whole = {crates: {"x"}, git: set()}
+    job = {crates: set(), git: {"x"}}
+    differences = feature_differences(whole, job, held)
+    cases = [
+        (
+            "two sources of one name and version are read apart in a listing",
+            unified_features(flat) == {app: set(), crates: {"x"}, git: set()},
+        ),
+        (
+            "the same in the host copies of an indented listing",
+            host_features(indented, {app: set()}) == {crates: {"x"}, git: set()},
+        ),
+        (
+            "a required feature of the dependency that only the other source has",
+            missing_features(["dup/x"], "app", built, from_git) == ["dup/x"],
+        ),
+        (
+            "a required feature of the dependency that the edge's own source has",
+            missing_features(["dup/x"], "app", built, from_crates) == [],
+        ),
+        (
+            "a difference in each of two sources, named by source",
+            differences
+            == [("dup@1.0.0 (crates.io)", "less", "x"), ("dup@1.0.0 (https://example.org/dup?rev=ab)", "more", "x")],
+        ),
+        (
+            "a name that has one version and one source is named plain",
+            feature_differences({("solo", "2.0.0", "crates.io"): {"x"}}, {("solo", "2.0.0", "crates.io"): set()}, held)
+            == [("solo", "less", "x")],
+        ),
+    ]
+    failed = False
+    for what, ok in cases:
+        failed = failed or not ok
+        print(f"self-test: sources: {what}: {'ok' if ok else 'WRONG'}")
+    lock = (
+        'version = 4\n\n[[package]]\nname = "dup"\nversion = "1.0.0"\n'
+        'source = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "ab"\n\n'
+        '[[package]]\nname = "dup"\nversion = "1.0.0"\n'
+        'source = "git+https://example.org/dup?rev=ab#cdef0123456789"\n\n'
+        '[[package]]\nname = "app"\nversion = "0.1.0"\ndependencies = [\n "dup 1.0.0",\n]\n'
+    )
+    with tempfile.TemporaryDirectory(prefix="check-linux-test-division-") as root:
+        with open(os.path.join(root, "Cargo.lock"), "w", encoding="utf-8") as file:
+            file.write(lock)
+        ok = lock_packages(root) == {app, crates, git}
+    failed = failed or not ok
+    print(f"self-test: sources: the lock holds a name and version once for each source: {'ok' if ok else 'WRONG'}")
+    return not failed
 
 
 def seam_self_test():
