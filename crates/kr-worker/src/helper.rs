@@ -21,7 +21,8 @@
 //!   its disposal have ended and any result has been taken or disposed of, never when the caller
 //!   leaves. No room free is an answer that nothing is known, at once, with nothing made. A waited
 //!   call that finds a disposal ahead of it, or a job whose caller has left, answers the same at
-//!   once and queues nothing; behind a note it waits within its own deadline.
+//!   once and queues nothing but its own job, as a disposal with its room; behind a note it waits
+//!   within its own deadline.
 //! - **The deadline decides who owns a value.** A waited call carries one absolute deadline. The
 //!   thread reads the clock and publishes the result under the slot's lock, with no input or output
 //!   under it, and only if the caller is still there and the deadline has not passed. Otherwise the
@@ -329,6 +330,55 @@ impl Shared {
         Ok(())
     }
 
+    /// Queues a waited call's job in the room a reservation held, and answers the caller's side of
+    /// the call. A job that is refused is queued as a disposal with that room instead, and the
+    /// answer is `None`: the caller never drops what the job owns. The count of reservations and
+    /// the queue change in one step, so the thread cannot end between the two.
+    fn offer_waited<T: Send + 'static>(
+        self: &Arc<Self>,
+        room: Room,
+        deadline: Instant,
+        job: impl FnOnce(Within) -> T + Send + 'static,
+    ) -> Option<Departure<T>> {
+        let mut state = locked(&self.state);
+        state.reservations -= 1;
+        if state.refuses_a_waited_call() {
+            state.queue.push_back(Entry {
+                meta: Meta {
+                    kind: Kind::Dispose,
+                    left: None,
+                },
+                run: disposal(Box::new(job), Some(room)),
+            });
+            drop(state);
+            self.wake.notify_all();
+            return None;
+        }
+        let slot = Arc::new(Slot {
+            state: Mutex::new(SlotState::Waiting),
+            room: Mutex::new(Some(room)),
+            answered: Notify::new(),
+        });
+        let left = Arc::new(AtomicBool::new(false));
+        state.unaccepted += 1;
+        let queued = Arc::clone(&slot);
+        let deadline_std = deadline.into_std();
+        state.queue.push_back(Entry {
+            meta: Meta {
+                kind: Kind::Waited,
+                left: Some(Arc::clone(&left)),
+            },
+            run: Box::new(move |shared: &Shared| run_waited(shared, &queued, deadline_std, job)),
+        });
+        drop(state);
+        self.wake.notify_all();
+        Some(Departure {
+            shared: Arc::clone(self),
+            slot,
+            left,
+        })
+    }
+
     /// Ends one waited call's claim on the thread: its result was taken or disposed of.
     fn resolve_unaccepted(&self) {
         locked(&self.state).unaccepted -= 1;
@@ -449,46 +499,26 @@ impl std::fmt::Debug for Reservation {
 impl Reservation {
     /// Runs `job` on the helper's thread and waits for its answer until `deadline`.
     ///
-    /// The answer is that nothing is known when the caller leaves first, when a job ahead of this
-    /// one refuses it, or when the job fails. The job's inputs and its value are never dropped by
-    /// the caller once the job is queued.
-    pub async fn call<T: Send + 'static>(
+    /// The job is queued when this is called, not when the answer is first polled, so a caller
+    /// that drops the answer's future leaves the job to the thread. A job that a disposal or a job
+    /// whose caller has left refuses goes to the thread as a disposal, with the room the call holds.
+    /// The answer is that nothing is known when the caller leaves first, when the job is refused, or
+    /// when the job fails. The job's inputs and its value are never dropped by the caller.
+    pub fn call<T: Send + 'static>(
         mut self,
         deadline: Instant,
         job: impl FnOnce(Within) -> T + Send + 'static,
-    ) -> Reading<T> {
-        let Some(room) = self.room.take() else {
-            return Reading::Unknown;
-        };
-        let shared = Arc::clone(&self.shared);
-        let slot = Arc::new(Slot {
-            state: Mutex::new(SlotState::Waiting),
-            room: Mutex::new(Some(room)),
-            answered: Notify::new(),
-        });
-        let left = Arc::new(AtomicBool::new(false));
-        {
-            let mut state = locked(&shared.state);
-            state.reservations -= 1;
-            if state.refuses_a_waited_call() {
-                drop(state);
-                shared.wake.notify_all();
-                return Reading::Unknown;
+    ) -> impl Future<Output = Reading<T>> {
+        let departure = self
+            .room
+            .take()
+            .and_then(|room| self.shared.offer_waited(room, deadline, job));
+        async move {
+            match departure {
+                Some(mut departure) => departure.answer(deadline).await,
+                None => Reading::Unknown,
             }
-            state.unaccepted += 1;
-            let queued = Arc::clone(&slot);
-            let deadline = deadline.into_std();
-            state.queue.push_back(Entry {
-                meta: Meta {
-                    kind: Kind::Waited,
-                    left: Some(Arc::clone(&left)),
-                },
-                run: Box::new(move |shared: &Shared| run_waited(shared, &queued, deadline, job)),
-            });
         }
-        shared.wake.notify_all();
-        let mut departure = Departure { shared, slot, left };
-        departure.answer(deadline).await
     }
 
     /// Hands `payload` to the helper's thread, which drops it. The room goes back once it is
@@ -723,18 +753,24 @@ impl Helper {
     }
 
     /// Runs `job` on the helper's thread and waits for its answer until `deadline`: the answer, or
-    /// that it is not known. A call that finds no room answers at once, and drops `job` on the
-    /// caller's thread: a caller that has an input to protect reserves first, then makes it.
+    /// that it is not known. The room is taken and the job queued when this is called. A call that
+    /// finds no room answers at once, and drops `job` on the caller's thread, because no room is
+    /// left to give it to the helper's thread with: a caller that has an input to protect reserves
+    /// first, then makes the input and calls [`Reservation::call`], whose refused job goes to the
+    /// thread.
     pub fn call<T: Send + 'static>(
         &self,
         deadline: Instant,
         job: impl FnOnce(Within) -> T + Send + 'static,
     ) -> impl Future<Output = Reading<T>> {
-        let reservation = self.reserve();
+        let call = self
+            .reserve()
+            .ok()
+            .map(|reservation| reservation.call(deadline, job));
         async move {
-            match reservation {
-                Ok(reservation) => reservation.call(deadline, job).await,
-                Err(Refused) => Reading::Unknown,
+            match call {
+                Some(call) => call.await,
+                None => Reading::Unknown,
             }
         }
     }
