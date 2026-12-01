@@ -284,9 +284,12 @@ pub fn summarize(result: &Path, out: &Path) -> Result<(), Refusal> {
                 out.display()
             ))
         })?;
+    // Nothing here removes a file: one that could not be written in full is named, for the person to
+    // delete, and it is not a summary a reader can parse.
     file.write_all(text.as_bytes()).map_err(|error| {
-        // The file is the one made just above.
-        let _ = std::fs::remove_file(out);
-        Refusal(format!("{} could not be written: {error}", out.display()))
+        Refusal(format!(
+            "{} was made and could not be written in full: {error}; delete it",
+            out.display()
+        ))
     })
 }
