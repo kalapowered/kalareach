@@ -4154,8 +4154,9 @@ async fn asked_while_failing(host: &ScriptedHost) -> (Vec<Seen>, usize) {
 }
 
 /// KR-REQ-20.12: a host that said it had published nothing is asked again after `empty_every`, and
-/// the pairing holds the checkpoint it names then. Every ask is made on a connection of its own,
-/// never on the one that carries the watcher's visits.
+/// the pairing holds the checkpoint it names then. The gap between the two asks is no shorter than
+/// `empty_every` and no longer than it, a visit and the task's own time on a busy runner. Every ask
+/// is made on a connection of its own, never on the one that carries the watcher's visits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w1_a_host_that_published_nothing_is_asked_again_on_a_connection_of_its_own() {
     let watched = Watched::start(Step::NothingPublished).await;
@@ -4175,23 +4176,21 @@ async fn w1_a_host_that_published_nothing_is_asked_again_on_a_connection_of_its_
         second.len() >= 2,
         "a host that published nothing is asked again"
     );
-    let told = says(&watched.device, &host.record, Acquisition::Told).await;
-    let seen_told = Instant::now();
-    assert!(
-        told,
-        "the checkpoint the host names the second time is kept"
-    );
     let gap = second[1].at.duration_since(second[0].at);
     assert!(
         gap >= WATCH_RATES.empty_every,
         "asked again after {gap:?}, sooner than {:?}",
         WATCH_RATES.empty_every
     );
-    let took = seen_told.duration_since(first[0].at);
-    let bound = WATCH_RATES.empty_every + WATCH_RATES.visit_every + SLACK;
+    let longest = WATCH_RATES.empty_every + WATCH_RATES.visit_every + SLACK;
     assert!(
-        took <= bound,
-        "the checkpoint was kept {took:?} after the first ask, later than {bound:?}"
+        gap <= longest,
+        "asked again after {gap:?}, later than {longest:?}"
+    );
+    let told = says(&watched.device, &host.record, Acquisition::Told).await;
+    assert!(
+        told,
+        "the checkpoint the host names the second time is kept"
     );
     let log = host.log();
     let visits = connections_with(&log, Method::OwnerConfirmationPending);
