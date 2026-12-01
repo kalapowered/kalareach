@@ -1557,9 +1557,11 @@ fn broker_grant_stopped_after_the_roots_row_and_write_leaves_every_existing_chil
 
 /// A stop of the process halfway through the grant, in a tree whose last object in the walk's order
 /// is a file that takes nothing from its parent: every object before the stopping row carries the
-/// group's entry exactly once, and the stopping row's object and every object after it, the
-/// protected file among them, is byte-equal with no row of its own. The journal holds the old list
-/// of each object that was changed.
+/// group's entry exactly once; the stopping row's object has its row and is byte-equal; every
+/// object after it, the protected file among them, is byte-equal and has no row. The journal holds
+/// the old list of each object that was changed. The protected file is the witness for a replay of
+/// the journal: it has no row, so a restore that follows the rows cannot reach it, and it must
+/// stand as it was.
 ///
 /// The stop is the child's own `std::process::exit` between two steps of the grant: it shows a stop
 /// of the process and nothing of a loss of power, so it does not show that the journal's rows are
@@ -2041,9 +2043,13 @@ fn bytes_in(directory: &Path) -> u64 {
 /// row durable, how long the journal took to read back, how long a release-shaped re-read took
 /// (every object opened by the identifier its row records and its permission list read), the
 /// journal's size and its rows. The case asserts the count that the grant returned and the refusal
-/// of the larger tree; it asserts no time. The walk counts the object over the bound after the
-/// 100,000 objects before it were granted, so the rows of the refused tree tell a refusal by the
-/// count (100,000 rows) from one by the sixty seconds (fewer).
+/// of the larger tree; it asserts no time. Both bounds refuse with the same rule,
+/// `admission-tree-too-large`, and the same words, and the number of rows does not tell them apart:
+/// the walk reads a folder's names up to the room that is left before it visits any of them, so a
+/// refusal by the count can leave fewer than 100,000 rows. The printed grant time is the only help:
+/// a refusal that comes before the grant's time reached the bound of 60 seconds cannot be a refusal
+/// by the time check, and one that comes at or after it may be either. An assertion on the rule
+/// therefore shows a refusal and not which bound made it.
 #[test]
 #[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
 fn broker_grant_figure_on_trees_of_1000_10000_and_100000_objects_and_the_refusal_of_100001() {
