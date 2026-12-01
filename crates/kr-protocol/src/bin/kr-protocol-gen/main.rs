@@ -271,8 +271,8 @@ const CENSUS_FLAGS: [&str; 7] = [
     "--strict-base",
 ];
 
-/// Reads `arguments` as a census, refuses a census flag where there is no `--census`, and leaves
-/// every other invocation to the modes that read it.
+/// Reads `arguments` as a census, refuses a census flag where there is no `--census` and any other
+/// argument beside one, and leaves every other invocation to the modes that read it.
 fn invocation(arguments: &[String]) -> Invocation {
     if !arguments.iter().any(|argument| argument == "--census") {
         return match arguments
@@ -295,11 +295,13 @@ fn invocation(arguments: &[String]) -> Invocation {
     let mut walk = arguments.iter();
     while let Some(argument) = walk.next() {
         match argument.as_str() {
+            "--census" => {}
             "--complete" => options.complete = true,
             "--content" => options.content = true,
             "--strict-base" => options.strict_base = true,
             "--base" | "--head" | "--cli-base" | "--cli-head" => {
-                let Some(value) = walk.next() else {
+                // A value never starts with `-`: a flag after a flag that takes a value is no value.
+                let Some(value) = walk.next().filter(|value| !value.starts_with('-')) else {
                     return Invocation::Refused(format!("{argument} needs a value"));
                 };
                 match argument.as_str() {
@@ -309,7 +311,8 @@ fn invocation(arguments: &[String]) -> Invocation {
                     _ => cli_head = true,
                 }
             }
-            _ => {}
+            // Another mode, or an argument no mode knows, never runs beside a census.
+            other => return Invocation::Refused(format!("{other} cannot go with --census")),
         }
     }
     if options.base.is_empty() || options.head.is_empty() {
