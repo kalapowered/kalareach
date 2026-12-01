@@ -184,7 +184,8 @@ syn.workspace = true
 # The workspace's lints, entry for entry, but for unsafe code, which is denied here and forbidden in
 # the workspace: the one module that reads a registry value in one query relaxes it
 # (`net/platform_proxy/windows/query.rs`). A case of `tests/platform_proxy.rs` fails when this table
-# differs from the workspace's in anything else, and when any other file of the crate names the lint.
+# differs from the workspace's in anything else, and when any other source input of the package (a
+# file of `src`, a test file, the build script, a file that one of them includes) names the lint.
 [lints.rust]
 missing_docs = "warn"
 unsafe_code = "deny"
