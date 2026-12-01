@@ -1605,7 +1605,10 @@ fn each_linux_test_job_checks_the_division_before_its_test_step() {
     }
 }
 
-/// Each leg of the `rust-tests` job has one Test step whose command is exactly
+/// The `rust-tests` job has exactly one Test step for each leg, and each of them runs on its leg
+/// alone (its `if` is `matrix.part == '<leg>'` and nothing else), is not disabled and lets no
+/// failure pass (`if: false` and a `continue-on-error` other than `false` are refused), names no
+/// shell (a `shell` key would change what its command does), and its command is exactly
 /// `cargo test --locked ${{ matrix.packages }}`: the leg's matrix entry is the division, and a flag
 /// after the packages (`--lib`, `--no-run`, a test name) would run fewer tests of the packages the
 /// division gives it without any list, cargo form or class of the other cases changing.
@@ -1621,14 +1624,34 @@ fn each_leg_of_the_rust_tests_job_runs_exactly_the_command_that_selects_its_pack
         .split_whitespace()
         .map(str::to_owned)
         .collect();
+    let tests = steps_called(&text, "Test");
+    assert_eq!(
+        tests.len(),
+        LINUX_PARTS.len(),
+        "the rust-tests job has not one Test step for each of its legs"
+    );
     for part in LINUX_PARTS {
-        let tests: Vec<String> = steps_called(&text, "Test")
-            .into_iter()
-            .filter(|step| runs_on_leg(step, part))
+        let own = compact(&format!("${{{{ matrix.part == '{part}' }}}}"));
+        let held: Vec<&String> = tests
+            .iter()
+            .filter(|step| step_condition(step) == Some(own.clone()))
             .collect();
-        assert_eq!(tests.len(), 1, "the {part} leg has not one Test step");
         assert_eq!(
-            run_words(&tests[0]),
+            held.len(),
+            1,
+            "the {part} leg has not one Test step whose condition is only {own}"
+        );
+        assert!(
+            !is_disabled(held[0]),
+            "the {part} leg's Test step is disabled or lets its failure pass"
+        );
+        assert_eq!(
+            value_at(held[0], 8, "shell"),
+            None,
+            "the {part} leg's Test step names a shell, which can change what its command does"
+        );
+        assert_eq!(
+            run_words(held[0]),
             expected,
             "the {part} leg's Test step does not run exactly {LINUX_TEST_TOOL}"
         );
@@ -2020,6 +2043,77 @@ fn names_variable(text: &str, variable: &str) -> bool {
     })
 }
 
+/// Every `KR_REQUIRE_*` name a text holds, whole.
+fn required_names(text: &str) -> Vec<String> {
+    const PREFIX: &str = "KR_REQUIRE_";
+    text.match_indices(PREFIX)
+        .map(|(at, _)| {
+            text[at..]
+                .chars()
+                .take_while(|next| {
+                    next.is_ascii_uppercase() || next.is_ascii_digit() || *next == '_'
+                })
+                .collect::<String>()
+        })
+        .filter(|name| name.len() > PREFIX.len())
+        .collect()
+}
+
+/// The `KR_REQUIRE_*` names that the sources of the crates, the tests and the applications hold and
+/// that no Linux job's Test step sets, each with the reason. The five that the undivided Test step
+/// set are derived in the case that reads this list, from the packages that read them; a source that
+/// names any other fails that case until the name stands here with its reason or a job sets it.
+const NOT_SET_BY_A_LINUX_TEST_STEP: [(&str, &str); 12] = [
+    (
+        "KR_REQUIRE_AGENTS",
+        "no step of the workflow and no script sets it",
+    ),
+    (
+        "KR_REQUIRE_DEPLOYED_ORIGIN",
+        "named by the end-to-end scripts, which the deployment legs of the rust job run after its Test step",
+    ),
+    (
+        "KR_REQUIRE_DESCRIBE_WEIGHTS",
+        "no step of the workflow and no script sets it",
+    ),
+    (
+        "KR_REQUIRE_LINUX_TERMINALS",
+        "no step of the workflow and no script sets it",
+    ),
+    (
+        "KR_REQUIRE_M1B",
+        "named by `scripts/e2e-m1b.sh`, which the pairing leg of the rust job runs after its Test step",
+    ),
+    (
+        "KR_REQUIRE_NO_NETWORK",
+        "no step of the workflow and no script sets it",
+    ),
+    (
+        "KR_REQUIRE_PLUGIN_FIXTURES",
+        "set by the workflow's own env for every job, not by a Test step",
+    ),
+    (
+        "KR_REQUIRE_RELEASE_PROGRAM",
+        "no step of the workflow and no script sets it",
+    ),
+    (
+        "KR_REQUIRE_SHELL_PACKAGES",
+        "named by `scripts/e2e-m1b.sh`, which the pairing leg of the rust job runs after its Test step",
+    ),
+    (
+        "KR_REQUIRE_SYMBOLIC_LINKS",
+        "set by a step of the windows job",
+    ),
+    (
+        "KR_REQUIRE_UTF8_LOCALE",
+        "set by steps of the shell-packages job and of the macOS shell jobs",
+    ),
+    (
+        "KR_REQUIRE_VIRTUAL_DISPLAY",
+        "set by the native backend step of the companion job",
+    ),
+];
+
 /// The packages of a leg of the `rust-tests` job, from the `-p` words of its matrix entry.
 fn leg_packages(job: &str, part: &str) -> Vec<String> {
     let leg = matrix_legs(job)
@@ -2029,12 +2123,17 @@ fn leg_packages(job: &str, part: &str) -> Vec<String> {
     packages_after_p(&leg.packages)
 }
 
-/// Each job sets up what its packages read and no more. The Test step of each job sets the
-/// `KR_REQUIRE_*` variables that its packages read, found by a search of the crates' and the tests'
-/// source files for each variable: a file that names one belongs to the package of the nearest
-/// manifest above it, that package is in one of the three lists, and the Test step of that list's
-/// job sets the variable, while no job sets a variable that none of its packages reads. A step
-/// installs a program for a job when a package of its list starts it: the
+/// Each job sets up what its packages read and no more. Variables: for each of the five
+/// `KR_REQUIRE_*` variables that the undivided Test step set, every `.rs` file under `apps`,
+/// `crates` and `tests` (the folders that hold the workspace's members, less this suite's own file)
+/// that names it belongs to the package of the nearest manifest above it, that package is in one of
+/// the three lists, and the Test step of that list's job sets the variable; no other job's Test step
+/// sets it. Any other `KR_REQUIRE_*` name that those files hold must be on the list of names that no
+/// Linux Test step sets, each with its reason, and nothing on that list is set by a Linux Test step
+/// or held by no file. Programs: the count of steps of the `rust` job, the `tests-2` leg and the
+/// `tests-3` leg whose text holds each needle below, which is the whole of what this reads of a
+/// step's install (the cases for the cross compiler and the level step read their conditions). A
+/// step installs a program for a job when a package of its list starts it: the
 /// command line's login-item cases start the desktop file validator and read the entry with GLib's
 /// own parser, so its leg takes the desktop packages whole, and the suite that resolves a Windows
 /// build takes the cross compiler with it; the SSH server and tmux go with the command line and the
@@ -2082,12 +2181,44 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
             leg_test("tests-3"),
         ),
     ];
-    // This suite names each variable to check the workflow and reads none of them.
+    // This suite names each variable to check the workflow and reads none of them. The workspace's
+    // members stand in these three folders (the companion's packages under `apps`).
     let mut sources = Vec::new();
-    for folder in ["crates", "tests"] {
+    for folder in ["apps", "crates", "tests"] {
         rust_sources(&repository().join(folder), &mut sources);
     }
     sources.retain(|path| !path.ends_with("tests/conformance/tests/ci_evidence.rs"));
+    // Every name the sources hold is one of the five above, or on the list of names no Linux Test
+    // step sets, and nothing on that list is set by a Linux Test step or is held by no source.
+    let mut names: Vec<String> = sources
+        .iter()
+        .flat_map(|path| required_names(&fs::read_to_string(path).unwrap_or_default()))
+        .collect();
+    names.sort();
+    names.dedup();
+    for name in &names {
+        assert!(
+            variables.contains(&name.as_str())
+                || NOT_SET_BY_A_LINUX_TEST_STEP
+                    .iter()
+                    .any(|(listed, _)| listed == name),
+            "a source names {name}, which is not one of the five variables whose job is derived and is on no list of names that no Linux Test step sets: say which job sets it, or why none does"
+        );
+    }
+    for (listed, reason) in NOT_SET_BY_A_LINUX_TEST_STEP {
+        assert!(
+            names.iter().any(|name| name == listed),
+            "{listed} is on the list of names that no Linux Test step sets and no source names it ({reason})"
+        );
+        for (label, _, step) in &jobs {
+            assert!(
+                !step
+                    .lines()
+                    .any(|line| line.trim() == format!("{listed}: \"1\"")),
+                "{label}'s Test step sets {listed}, which the list says no Linux Test step sets ({reason})"
+            );
+        }
+    }
     for variable in variables {
         let mut readers: Vec<String> = sources
             .iter()
@@ -2172,10 +2303,16 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
 /// A level is one surface: the step of that name runs the cut's own check
 /// (`scripts/check-retained-release.sh`) on a commit that moves the level, and the narrower-entries
 /// check otherwise, and both run `kr-cli`'s retained_surface suite, which reads the tree for the
-/// Windows target too. The cut's check refuses to start where a target it names is not installed,
-/// so each job that holds the step installs, in a step before it, every target the script names
-/// (read from the script's own text) and the cross compiler that the suite's Windows build needs:
-/// its package, the archives' restore and save, and the two tools it checks.
+/// Windows target too. The cut's check refuses to start where a target it names is not installed.
+/// Two jobs hold the step: the `rust` job of the landing workflow and the `release` job of the
+/// package-release workflow. Each installs, in a step before it, every target the script names
+/// (read from the script's own text): the step is not disabled, runs under no condition and has a
+/// line that starts with `rustup target add` and names the target. The `rust` job also sets up the
+/// cross compiler that the suite's Windows build needs, by the text of its steps before the level
+/// step: its package, the archives' restore and save, and the two tools it checks (the case reads
+/// that those steps are there; the other cases read how each is installed). The release job
+/// installs the target alone: its check reads the release tree and builds nothing of the workspace
+/// for Windows.
 #[test]
 fn the_job_that_runs_the_levels_check_installs_each_target_and_tool_it_needs_before_that_step() {
     let script = fs::read_to_string(repository().join("scripts/check-retained-release.sh"))
@@ -2198,44 +2335,56 @@ fn the_job_that_runs_the_levels_check_installs_each_target_and_tool_it_needs_bef
             "the cut's check does not say how to install {target}"
         );
     }
-    let workflow = landing_workflow();
-    let holders: Vec<String> = jobs_of(&workflow)
-        .into_iter()
-        .filter(|name| position_called(&job(&workflow, name), "A level is one surface").is_some())
-        .collect();
-    assert!(
-        holders.iter().any(|name| name == "rust"),
-        "the rust job of the landing workflow does not hold the step `A level is one surface`"
-    );
-    for name in holders {
-        let text = job(&workflow, &name);
-        let at = position_called(&text, "A level is one surface").expect("the step");
-        let before: Vec<String> = steps_of(&text).into_iter().take(at).collect();
-        for target in &targets {
-            let installed = before.iter().any(|step| {
-                step.lines().any(|line| {
-                    let words: Vec<&str> = line.split_whitespace().collect();
-                    words
-                        .windows(3)
-                        .any(|three| three == ["rustup", "target", "add"])
-                        && words.contains(&target.as_str())
-                })
-            });
-            assert!(
-                installed,
-                "the {name} job does not install the {target} target before `A level is one surface`"
-            );
-        }
-        for needle in [
-            "gcc-mingw-w64-x86-64",
-            "path: ~/.cache/kalareach/apt/mingw",
-            "x86_64-w64-mingw32-gcc --version",
-            "x86_64-w64-mingw32-windres --version",
-        ] {
-            assert!(
-                before.iter().any(|step| step.contains(needle)),
-                "the {name} job does not set up the Windows cross compiler (`{needle}`) before `A level is one surface`"
-            );
+    let release = fs::read_to_string(repository().join(".github/workflows/package-release.yml"))
+        .expect("the release workflow");
+    // The workflow's file, its text, the job that must hold the step, and whether the job also
+    // sets up the Windows cross compiler.
+    for (file, workflow, required, cross_compiler) in [
+        ("core-ci.yml", landing_workflow(), "rust", true),
+        ("package-release.yml", release, "release", false),
+    ] {
+        let holders: Vec<String> = jobs_of(&workflow)
+            .into_iter()
+            .filter(|name| {
+                position_called(&job(&workflow, name), "A level is one surface").is_some()
+            })
+            .collect();
+        assert!(
+            holders.iter().any(|name| name == required),
+            "the {required} job of {file} does not hold the step `A level is one surface`"
+        );
+        for name in holders {
+            let text = job(&workflow, &name);
+            let at = position_called(&text, "A level is one surface").expect("the step");
+            let before: Vec<String> = steps_of(&text).into_iter().take(at).collect();
+            for target in &targets {
+                let installed = before.iter().any(|step| {
+                    !is_disabled(step)
+                        && step_condition(step).is_none()
+                        && step.lines().any(|line| {
+                            starts(line, "rustup target add")
+                                && line.split_whitespace().any(|word| word == target.as_str())
+                        })
+                });
+                assert!(
+                    installed,
+                    "the {name} job of {file} has no step before `A level is one surface` that runs `rustup target add` for {target} and is neither disabled nor conditional"
+                );
+            }
+            if !cross_compiler {
+                continue;
+            }
+            for needle in [
+                "gcc-mingw-w64-x86-64",
+                "path: ~/.cache/kalareach/apt/mingw",
+                "x86_64-w64-mingw32-gcc --version",
+                "x86_64-w64-mingw32-windres --version",
+            ] {
+                assert!(
+                    before.iter().any(|step| step.contains(needle)),
+                    "the {name} job of {file} does not set up the Windows cross compiler (`{needle}`) before `A level is one surface`"
+                );
+            }
         }
     }
 }
