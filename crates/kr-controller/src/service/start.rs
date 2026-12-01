@@ -243,11 +243,21 @@ impl Controller {
         }
     }
 
-    /// Raises the memory reserve the description host keeps free, or lifts the raise, for this
-    /// crate's own tests.
+    /// Raises the memory reserve the description host keeps free to `reserve`, or with `None`
+    /// lifts the raise, so that the host reads the reserve the configuration document sets again.
+    ///
+    /// This is the route for this crate's own tests, and no evidence that a person can configure
+    /// the reserve or download the model by it. The rest of the settings are the ones the document
+    /// and the person's own calls put in force: descriptions on or off, inference on battery and
+    /// the owner's ceiling. Every acceptance of the configuration document applies the document's
+    /// settings again, so a raise lasts only until the next one.
     #[cfg(feature = "testing")]
     pub fn set_description_reserve(&self, reserve: Option<u64>) {
-        let _ = reserve;
+        let mut settings = self.description_settings();
+        if let Some(value) = reserve {
+            settings.owner_reserve_bytes = Some(value);
+        }
+        self.descriptions.apply_settings(settings);
     }
 
     /// Where the description process is, what it is told, which profiles it may choose from, and
