@@ -1612,8 +1612,11 @@ impl Session {
     /// # Errors
     ///
     /// Returns which of the two did not happen: the teardown, after which nothing was typed, or
-    /// the command and the reader's return after it. Where the process has ended, either begins
-    /// with how it ended.
+    /// the command and the reader's return after it. Where the process has ended, a failure of a
+    /// key of the teardown, of the keys that put the reader back, of the wait for a reader that
+    /// takes typed text, or of the return behind the line for a kept interrupt begins with how
+    /// it ended. The two paths that do not ask the process say what they saw: text that the
+    /// teardown left on the line, and a command that nothing answered after the teardown.
     pub fn serving_after_teardown(
         &mut self,
         teardown: &[&[u8]],
@@ -1624,7 +1627,7 @@ impl Session {
             self.type_bytes(bytes);
             said = Some(
                 self.reader_has_read_what_was_typed(said.as_ref())
-                    .map_err(|why| match self.how_the_shell_ended() {
+                    .map_err(|why| match self.how_the_shell_ended_soon() {
                         Some(ended) => format!("{ended}, after a key of the teardown was typed"),
                         None => {
                             format!("the teardown was typed and the reader did not read it: {why}")
@@ -1633,7 +1636,7 @@ impl Session {
             );
         }
         let said = self.recover_one_key_at_a_time(said).map_err(|why| {
-            match self.how_the_shell_ended() {
+            match self.how_the_shell_ended_soon() {
                 Some(ended) => {
                     format!("{ended}, after the keys that put the reader back were typed")
                 }
@@ -1644,7 +1647,7 @@ impl Session {
         })?;
         let typing = self
             .reader_takes_typed_text(teardown, said, REPLY)
-            .map_err(|why| match self.how_the_shell_ended() {
+            .map_err(|why| match self.how_the_shell_ended_soon() {
                 Some(ended) => format!("{ended}, so no command was typed"),
                 None => format!(
                     "the teardown did not reach a reader that takes typed text, so no command \
@@ -1901,6 +1904,21 @@ impl Session {
                 session.pump(Duration::from_millis(50));
             }
         })
+    }
+
+    /// How the shell ended, as [`Session::how_the_shell_ended`] says it, after giving the shell up
+    /// to a second to be seen to have ended, or `None` where it still runs after that.
+    ///
+    /// A wait for the reader gives up as soon as the terminal's stream ends, and the shell's
+    /// status can follow a moment later, so a failure that looked once could read a shell that
+    /// has just ended as one that runs. The look is bounded: a shell that runs costs the failure
+    /// one second.
+    pub fn how_the_shell_ended_soon(&mut self) -> Option<String> {
+        if self.ended_within(Duration::from_secs(1)) {
+            self.how_the_shell_ended()
+        } else {
+            None
+        }
     }
 
     /// Takes the next report of the reader's off this session's queue, where one has arrived.
