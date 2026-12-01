@@ -6839,11 +6839,18 @@ mod admission {
     /// call the case expects to be written and answered.
     const DEADLINE: core::time::Duration = core::time::Duration::from_secs(20);
 
+    /// The bytes of text in the event that a case hands over under a registration that has ended.
+    /// It is large beside the small event that follows it, so that a case reads whether its charge
+    /// was let go from the total alone, once the small event has been written.
+    const LARGE: usize = 8 * 1024;
+
     /// One request the client wrote.
     #[derive(Clone, Copy, Debug)]
     struct Sent {
         kind: &'static str,
         request_id: u64,
+        /// The bytes of the frame, which tell a large event from a small one.
+        size: usize,
     }
 
     /// The request and frame of one protocol, as far as a tee reads them.
@@ -6874,6 +6881,7 @@ mod admission {
             Sent {
                 kind: request.body.name(),
                 request_id: request.request_id,
+                size: 0,
             }
         }
 
@@ -6897,6 +6905,7 @@ mod admission {
             Sent {
                 kind: request.body.name(),
                 request_id: request.request_id,
+                size: 0,
             }
         }
 
@@ -6952,6 +6961,17 @@ mod admission {
                 .any(|sent| sent.kind == kind)
         }
 
+        /// Whether an event smaller than [`LARGE`] bytes has been written after the first unbind.
+        fn small_event_after_the_unbind(&self) -> bool {
+            self.written
+                .lock()
+                .expect("the tee")
+                .iter()
+                .skip_while(|sent| sent.kind != "unbind")
+                .skip(1)
+                .any(|sent| sent.kind == "event" && sent.size < LARGE)
+        }
+
         /// The kinds of request written after the first unbind, in order.
         fn after_the_unbind(&self) -> Vec<&'static str> {
             self.written
@@ -6994,7 +7014,10 @@ mod admission {
                             let request: W::Request =
                                 kr_cbor::from_canonical_slice(&payload, &limits)
                                     .expect("a request of the protocol");
-                            seen.note(W::sent(&request));
+                            seen.note(Sent {
+                                size: payload.len(),
+                                ..W::sent(&request)
+                            });
                             if to_host.write_message(&request).await.is_err() {
                                 break;
                             }
@@ -7091,13 +7114,14 @@ mod admission {
             }
         }
 
-        /// Registers the component for `request` and returns the number of the registration.
-        async fn register(
+        /// Registers the component for `request` and returns the number of the registration, or
+        /// why it was not registered.
+        async fn try_register(
             &self,
             served: &Served,
             component: &[u8],
             request: &BindingRequest,
-        ) -> RegistrationNo {
+        ) -> Result<RegistrationNo, ServiceError> {
             let (path, digest, bytes) = served.install("well-behaved", component);
             self.client
                 .register(
@@ -7112,8 +7136,19 @@ mod admission {
                     },
                 )
                 .await
+                .map(|registration| registration.number)
+        }
+
+        /// Registers the component for `request` and returns the number of the registration.
+        async fn register(
+            &self,
+            served: &Served,
+            component: &[u8],
+            request: &BindingRequest,
+        ) -> RegistrationNo {
+            self.try_register(served, component, request)
+                .await
                 .expect("the binding registers")
-                .number
         }
 
         /// Writes the removal of the binding and reads its answer.
@@ -7341,34 +7376,59 @@ mod admission {
         let handoff = session.client.offer(
             request.binding_id,
             older,
-            &components::scrape("se-older", "x"),
+            &components::scrape("se-older", &"x".repeat(LARGE)),
         );
         assert_eq!(handoff, Handoff::Accepted, "the event was not handed over");
-        let newer = session.register(&served, &component, &request).await;
+        // Nothing here is read with `expect`: a client that closed the connection for the refusal
+        // fails the assertions that follow it, which are the case's claim.
+        let newer = session.try_register(&served, &component, &request).await;
+        assert!(
+            newer.is_ok(),
+            "the connection did not stay open for a registration after the refused event: {newer:?}"
+        );
+        let newer = newer.expect("the binding registers");
+        let queued = session.client.offer(
+            request.binding_id,
+            newer,
+            &components::scrape("se-newer", "x"),
+        );
+        assert_eq!(
+            queued,
+            Handoff::Accepted,
+            "an event under the later registration was not handed over"
+        );
+        // The events are written in the order they were handed over, so once the small one has
+        // been written the large one has been written or refused.
+        assert!(
+            until(|| session.seen.small_event_after_the_unbind()
+                || session.client.offered_bytes() == 0)
+            .await,
+            "the event under the later registration was never written"
+        );
         let written = session
             .client
             .deliver(
                 request.binding_id,
                 newer,
-                &components::scrape("se-newer", "x"),
+                &components::scrape("se-deliver", "x"),
             )
             .await
             .under(newer);
 
-        assert!(
-            until(|| session.client.offered_bytes() == 0).await,
-            "the charge of the refused event was never let go: {} bytes",
-            session.client.offered_bytes()
-        );
         assert_eq!(
             session.seen.after_the_unbind(),
-            ["register_binding", "event"],
-            "the event of the ended registration reached the host, or the later one did not"
+            ["register_binding", "event", "event"],
+            "the event of the ended registration reached the host, or a later one did not"
         );
         assert!(
             written.is_ok(),
             "the connection did not stay open for a request under the later registration: \
              {written:?}"
+        );
+        assert!(
+            session.client.offered_bytes() < LARGE as u64,
+            "the charge of the refused event was not let go: {} bytes",
+            session.client.offered_bytes()
         );
     }
 
@@ -7391,7 +7451,7 @@ mod admission {
         let first = session.client.offer(
             request.binding_id,
             older,
-            &components::scrape("se-older", "x"),
+            &components::scrape("se-older", &"x".repeat(LARGE)),
         );
         assert_eq!(
             first,
@@ -7412,15 +7472,24 @@ mod admission {
         );
         writes.release();
 
+        // The events are written in the order they were queued, so once the small one has been
+        // written the large one has been written or refused. A client that closed the connection
+        // for the refusal has set the total to zero, which ends the wait too.
         assert!(
-            until(|| session.client.offered_bytes() == 0).await,
-            "the charge of the queued events was never let go: {} bytes",
-            session.client.offered_bytes()
+            until(|| session.seen.small_event_after_the_unbind()
+                || session.client.offered_bytes() == 0)
+            .await,
+            "the event under the later registration was never written"
         );
         assert_eq!(
             session.seen.after_the_unbind(),
             ["register_binding", "event"],
             "the event of the ended registration reached the host, or the later one did not"
+        );
+        assert!(
+            session.client.offered_bytes() < LARGE as u64,
+            "the charge of the refused event was not let go: {} bytes",
+            session.client.offered_bytes()
         );
     }
 }
