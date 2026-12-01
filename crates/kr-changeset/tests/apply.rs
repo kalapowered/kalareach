@@ -1403,6 +1403,9 @@ fn a_crash_after_one_file_never_yields_an_atomic_success_receipt() {
 
 /// KR-REQ-14.28 and 14.29: an external write between the recheck and the rename is the declared
 /// honest outcome, with exactly the paths that landed named.
+///
+/// KR-ACC-030, the part about an external write and a partial apply: the other writer's bytes are
+/// kept, and the apply names exactly the paths that landed and the one it found changed.
 #[cfg(not(windows))]
 #[test]
 fn an_external_write_between_the_recheck_and_the_rename_is_a_conflict_after_partial_writes() {
