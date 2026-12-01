@@ -150,7 +150,7 @@ fn a_node_step_gives_each_keyed_test_a_record_and_the_command_that_runs_it() {
     let todo = record(document, "is a to-do that fails");
     assert_eq!(todo.outcome, Outcome::Ignored);
     assert_eq!(reason_of(todo), "todo");
-    let nested = record(document, "a suite has a test");
+    let nested = record(document, "a suite > has a test");
     assert_eq!(nested.outcome, Outcome::Passed);
     assert!(
         nested
