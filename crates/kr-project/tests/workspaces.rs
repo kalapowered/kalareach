@@ -2577,9 +2577,9 @@ fn a_tree_whose_record_cannot_be_settled_is_not_removed() {
     }
 }
 
+/// KR-REQ-23.43: view and read never imply deletion.
 #[test]
 fn a_read_never_deletes() {
-    // KR-REQ-23.43: view and read never imply deletion.
     let fixture = Fixture::create();
     let project = adopted_with_changes(&fixture, "kept");
     let created = fixture
