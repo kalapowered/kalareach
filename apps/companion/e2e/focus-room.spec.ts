@@ -720,7 +720,9 @@ test.describe('keyboard focus below the sticky top bar', () => {
       await page.keyboard.press('Enter')
       const cancel = card.getByRole('button', { name: 'Cancel the download' })
       await expect(cancel).toBeFocused()
-      // The key moved focus to the button that stops the fetch: where the page leaves it is read once it stands still.
+      // The key moved focus to the button that stops the fetch: where the page leaves it is read once it
+      // has stood still for three frames. A move after the third reading is not seen, and this case
+      // asks nothing else of the button's place (its findings are always empty).
       const cancelled = await answered(page, {
         site: 'the button that stops the download, after Enter',
         read: () => focusedStop(page),
@@ -1018,7 +1020,9 @@ test.describe('keyboard focus below the sticky top bar', () => {
       }
     })
     expect(field.found, 'where the field is not below the top bar, above the foot and inside the pane, or the page moved').toEqual([])
-    // What the shell does a frame after the field takes focus has run by now: the field is still where the key left it.
+    // What the shell does a frame after the field takes focus has run by now: the field is still where
+    // the key left it. The watch is about 150 ms (a few frames and a beat) and in WebKit only: a move
+    // later than that is not seen, and in Chromium the field is held only to ending whole at the settle above.
     const resting = await restingScroll(page)
     const restingPane = await page.evaluate(() => document.querySelector('[data-testid="conversation-scroll"]')?.scrollTop ?? -1)
     if (browserName === 'webkit') {
