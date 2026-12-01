@@ -1243,7 +1243,8 @@ The database is the ncurses `xterm-256color` entry with these deliberate differe
 | Rewritten | `is2`, `rs2` | The reset strings no longer touch DEC private modes 3 or 4; neither is tracked |
 | Rewritten | `u8` | States the DA1 reply the broker actually sends |
 | Rewritten | `kbs` | The client's key encoder sends DEL (0x7f) for Backspace, not BS (0x08) |
-| Removed | `kent` | The keypad's Enter has no application-keypad spelling in the client's key encoder, which sends the ordinary Return for it, so the stock `ESC O M` would never arrive |
+| Rewritten | `smkx`, `rmkx` | The setting string selects the application cursor keys (DEC mode 1) and nothing else, and the resetting string resets exactly that; the stock strings also set and reset the application keypad, whose key forms no entry names |
+| Removed | `kent` | The stock `ESC O M` is what the keypad's Enter sends in the application keypad, which `smkx` does not select; the client's key encoder has no application-keypad spelling and sends the ordinary Return for it |
 | Added | `Tc`, `RGB`, `setrgbf`, `setrgbb` | The profile declares truecolour |
 | Added | `BE`, `BD`, `PS`, `PE` | The profile supports bracketed paste |
 
@@ -1281,8 +1282,9 @@ each pair) and whether the entry equals them, in the `class`, `owner` and `suppo
 fixture. The tests are `every_entry_of_the_database_has_a_class_and_is_examined`,
 `every_input_entry_equals_the_clients_key_spelling`, `the_report_entries_equal_the_engines_replies`
 and `the_line_drawing_entry_equals_the_engines_set`. A name that no rule knows is not examined and
-is not covered. The encoder has no application-keypad spelling of the keypad's Enter, which is why
-`kent` is not advertised.
+is not covered. The description does not select the application keypad, so an application that
+selects it by itself gets its terminal's own codes on a raw path and the numeric forms from the
+companion.
 
 Features negotiated outside terminfo, such as synchronised output through DEC mode 2026, still need
 their own profile capability. There is no terminfo capability for them, and there is no implicit
@@ -1380,6 +1382,7 @@ such as `ka1`, `kpADD` and `XM`, and a boolean `XF` for focus events. Nothing in
 on them.
 
 Other differences are deliberate: the reset strings `is2` and `rs2` leave DEC modes 3 and 4 alone,
+the keypad-transmit pair `smkx` and `rmkx` leaves the application keypad alone,
 the device-attributes report `u8` states the reply the broker sends, and the printer, memory lock
 and `Setulc` capabilities are absent because the profile has no class for them. The cursor style
 reset `Se`, the alternate screen pair `smcup` and `rmcup`, and the full reset `rs1` are what an
