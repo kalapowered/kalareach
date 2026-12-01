@@ -29,10 +29,13 @@
 //!   and are one glyph that is not the character itself.
 //!
 //! The two strings that set and reset the key modes are held to the same reading. `smkx` is
-//! supported when it selects the application cursor keys and no other mode, the keypad's included,
-//! because no entry can name an application keypad form while the encoder spells none. `rmkx` is
-//! supported when, fed after `smkx` to an engine in either state of the keypad, it leaves every mode
-//! as it was: it resets what `smkx` set and nothing an application selected by itself.
+//! supported when it sets the application cursor keys and changes nothing else: no other ANSI or DEC
+//! mode, not the keypad, because no entry can name an application keypad form while the encoder
+//! spells none, and no keyboard state, the `modifyOtherKeys` level and the Kitty flags that change
+//! the bytes of a key. `rmkx` is supported when it resets the cursor keys after `smkx` and changes
+//! nothing else. Both are held to that from the fresh engine and from the states an application can
+//! leave behind, in which every mode has a value other than its default, so a string that sets or
+//! resets another mode is seen even when that mode stands at its default in a fresh engine.
 //!
 //! A name that no rule knows is reported as not examined, never as covered.
 
@@ -44,7 +47,9 @@ use kr_keys::{
 use super::{Coverage, Direction, StringCapability, expand};
 use crate::engine::{Engine, EngineConfig};
 use crate::lane::LaneGate;
-use crate::modes::{KeyboardEncoding as Negotiated, ModeKind};
+use crate::modes::{
+    KeyboardEncoding as Negotiated, MOUSE_ENCODING_MODES, MOUSE_TRACKING_MODES, ModeKind, ModeState,
+};
 
 /// What the owner of an input, report or data entry produced, and so which kind the entry is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,8 +121,11 @@ pub(super) fn selected_modes(description: &[StringCapability]) -> Option<Selecte
 }
 
 /// Whether the mode string `name` of `description` is what the examination of the keys rests on:
-/// `smkx` selects the application cursor keys and nothing else, and `rmkx` resets exactly what
-/// `smkx` set. Any other name is not a mode string, and is not held to anything here.
+/// `smkx` sets the application cursor keys and `rmkx` resets them, and neither changes any other
+/// mode, the keypad or the keyboard protocol, whatever value those have. `smkx` is read from a fresh
+/// engine, which is what the keys are examined under, and held to the same from the states an
+/// application can leave behind; `rmkx` is held to it from both. Any other name is not a mode string,
+/// and is not held to anything here.
 pub(super) fn mode_string_supported(description: &[StringCapability], name: &str) -> bool {
     match name {
         "smkx" => {
@@ -128,28 +136,83 @@ pub(super) fn mode_string_supported(description: &[StringCapability], name: &str
                     keyboard: Negotiated::Legacy,
                     others: Vec::new(),
                 })
+                && changes_only_the_cursor_keys(description, name, &chosen_states())
         }
-        "rmkx" => resets_exactly_what_smkx_set(description),
+        "rmkx" => {
+            let mut starts = vec![Vec::new()];
+            starts.extend(chosen_states());
+            changes_only_the_cursor_keys(description, name, &starts)
+        }
         _ => true,
     }
 }
 
-/// Whether `smkx` followed by `rmkx` leaves every mode as it was, both on a fresh engine and on an
-/// engine whose application has selected the keypad by itself.
-fn resets_exactly_what_smkx_set(description: &[StringCapability]) -> bool {
-    let (Some(smkx), Some(rmkx)) = (named(description, "smkx"), named(description, "rmkx")) else {
+/// The states an application can leave the session in before a mode string runs, each as the bytes
+/// that bring a fresh engine to it: every tracked mode away from its default, with one mouse mode in
+/// force. The mouse tracking modes are one state, so are the mouse encodings, and a reset of an
+/// encoding that is not in force changes nothing, so each of the mouse modes is the one in force in
+/// one of the states.
+fn chosen_states() -> Vec<Vec<u8>> {
+    MOUSE_TRACKING_MODES
+        .iter()
+        .chain(MOUSE_ENCODING_MODES)
+        .map(|&mouse| away_from_defaults(mouse))
+        .collect()
+}
+
+/// The bytes that bring a fresh engine to the state of an application that has chosen every mode
+/// away from its default: each tracked mode has the opposite value, the `modifyOtherKeys` level is
+/// one and a Kitty flag is pushed. The switches leave 1003 and 1006 in force, as the last of each
+/// kind; `mouse`, a mouse mode, is set after them and is the one in force.
+fn away_from_defaults(mouse: u16) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for (kind, mode, default) in ModeState::new().tracked() {
+        bytes.extend(switch(kind, mode, !default));
+    }
+    bytes.extend_from_slice(b"\x1b[>4;1m\x1b[>1u");
+    bytes.extend(switch(ModeKind::Dec, mouse, true));
+    bytes
+}
+
+/// `CSI Ps h` or `CSI Ps l` for an ANSI mode, and `CSI ? Ps h` or `CSI ? Ps l` for a DEC mode.
+fn switch(kind: ModeKind, mode: u16, on: bool) -> Vec<u8> {
+    let private = if kind == ModeKind::Dec { "?" } else { "" };
+    let final_byte = if on { 'h' } else { 'l' };
+    format!("\x1b[{private}{mode}{final_byte}").into_bytes()
+}
+
+/// Whether the mode string `name`, `smkx` or `rmkx`, changes the cursor key mode and nothing else
+/// from every one of `starts`: `smkx` sets it, and `rmkx` resets it after `smkx` has run. What the
+/// string leaves has to be the start's own state with the cursor key mode set or reset, so a string
+/// that resets or sets another mode, the keypad, the `modifyOtherKeys` level or the Kitty flags
+/// fails from any start in which that changes a value.
+fn changes_only_the_cursor_keys(
+    description: &[StringCapability],
+    name: &str,
+    starts: &[Vec<u8>],
+) -> bool {
+    let (Some(smkx), Some(string)) = (named(description, "smkx"), named(description, name)) else {
         return false;
     };
-    let (set, reset) = (
-        expand(smkx.value, smkx.arguments),
-        expand(rmkx.value, rmkx.arguments),
-    );
-    [&b""[..], b"\x1b="].into_iter().all(|setup| {
-        match (engine_after(&[setup]), engine_after(&[setup, &set, &reset])) {
-            (Some(before), Some(after)) => before.modes() == after.modes(),
-            _ => false,
-        }
-    })
+    let selects = name == "smkx";
+    let set = expand(smkx.value, smkx.arguments);
+    let own = expand(string.value, string.arguments);
+    !starts.is_empty()
+        && starts.iter().all(|start| {
+            let mut inputs: Vec<&[u8]> = vec![start];
+            if !selects {
+                inputs.push(&set);
+            }
+            inputs.push(&own);
+            match (engine_after(&[start]), engine_after(&inputs)) {
+                (Some(before), Some(after)) => {
+                    let mut expected = before.modes().clone();
+                    expected.set(ModeKind::Dec, CURSOR_KEYS_MODE, selects);
+                    *after.modes() == expected
+                }
+                _ => false,
+            }
+        })
 }
 
 /// The entry of `description` called `name`.
@@ -524,8 +587,8 @@ fn drawn(designation: &[u8], sent: char) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Negotiated, Owner, SelectedModes, answer, engine_after, examine_in, is_one_drawn_glyph,
-        selected_modes,
+        Negotiated, Owner, SelectedModes, answer, away_from_defaults, chosen_states, engine_after,
+        examine_in, is_one_drawn_glyph, selected_modes,
     };
     use crate::modes::ModeKind;
     use crate::terminfo::{Coverage, Direction, StringCapability, coverage_of, strings};
@@ -977,34 +1040,9 @@ mod tests {
         assert_eq!(backtab.owner, Some(Owner::Key(b"\x1b[27;2;9~".to_vec())));
     }
 
-    /// `CSI Ps h` or `CSI Ps l` for an ANSI mode, and `CSI ? Ps h` or `CSI ? Ps l` for a DEC mode.
-    fn switch(kind: ModeKind, mode: u16, on: bool) -> Vec<u8> {
-        let private = if kind == ModeKind::Dec { "?" } else { "" };
-        let final_byte = if on { 'h' } else { 'l' };
-        format!("\x1b[{private}{mode}{final_byte}").into_bytes()
-    }
-
-    /// The bytes that bring a fresh engine to the state of an application that has chosen every
-    /// mode away from its default: each tracked mode has the opposite value, the `modifyOtherKeys`
-    /// level is one and a Kitty flag is pushed. The mouse tracking modes are one state and so are the
-    /// mouse encodings, so the switches leave 1003 and 1006 in force; `last`, a mouse mode, is set
-    /// after them and is the one in force.
-    fn away_from_defaults(last: Option<u16>) -> Vec<u8> {
-        let fresh = engine_after(&[]).expect("an engine starts");
-        let mut bytes = Vec::new();
-        for (kind, mode, default) in fresh.modes().tracked() {
-            bytes.extend(switch(kind, mode, !default));
-        }
-        bytes.extend_from_slice(b"\x1b[>4;1m\x1b[>1u");
-        if let Some(mode) = last {
-            bytes.extend(switch(ModeKind::Dec, mode, true));
-        }
-        bytes
-    }
-
     /// Whether feeding `strings` to an engine that `start` brought to a state changes the cursor key
     /// mode to `on` and no other mode, keypad or keyboard state.
-    fn changes_only_the_cursor_keys(start: &[u8], strings: &[&str], on: bool) -> bool {
+    fn only_the_cursor_keys_change(start: &[u8], strings: &[&str], on: bool) -> bool {
         let before = engine_after(&[start]).expect("an engine starts");
         let mut inputs: Vec<&[u8]> = vec![start];
         inputs.extend(strings.iter().map(|string| string.as_bytes()));
@@ -1028,14 +1066,14 @@ mod tests {
             ("\x1b[?1l\x1b[>4m", "the modifyOtherKeys level"),
             ("\x1b[?1l\x1b[<u", "the Kitty flags"),
         ];
-        let away = away_from_defaults(None);
+        let away = away_from_defaults(1003);
         for (rmkx, what) in cases {
             assert!(
-                changes_only_the_cursor_keys(b"", &[PINNED_SMKX, rmkx], false),
+                only_the_cursor_keys_change(b"", &[PINNED_SMKX, rmkx], false),
                 "{rmkx:?}: from the defaults it resets only the cursor keys"
             );
             assert!(
-                !changes_only_the_cursor_keys(&away, &[PINNED_SMKX, rmkx], false),
+                !only_the_cursor_keys_change(&away, &[PINNED_SMKX, rmkx], false),
                 "{rmkx:?}: from the chosen values it changes {what} too"
             );
             let coverage = coverage_of(&planted(PINNED_SMKX, rmkx, &[]));
@@ -1046,7 +1084,7 @@ mod tests {
         }
         for rmkx in [PINNED_RMKX, "\x1b[?1l\x1b[?1l"] {
             for start in [&b""[..], &away] {
-                assert!(changes_only_the_cursor_keys(
+                assert!(only_the_cursor_keys_change(
                     start,
                     &[PINNED_SMKX, rmkx],
                     false
@@ -1072,14 +1110,14 @@ mod tests {
             ("\x1b[?1h\x1b[>4m", "the modifyOtherKeys level"),
             ("\x1b[?1h\x1b[<u", "the Kitty flags"),
         ];
-        let away = away_from_defaults(None);
+        let away = away_from_defaults(1003);
         for (smkx, what) in cases {
             assert!(
-                changes_only_the_cursor_keys(b"", &[smkx], true),
+                only_the_cursor_keys_change(b"", &[smkx], true),
                 "{smkx:?}: from the defaults it sets only the cursor keys"
             );
             assert!(
-                !changes_only_the_cursor_keys(&away, &[smkx], true),
+                !only_the_cursor_keys_change(&away, &[smkx], true),
                 "{smkx:?}: from the chosen values it changes {what} too"
             );
             let coverage = coverage_of(&planted(smkx, PINNED_RMKX, &[]));
@@ -1102,21 +1140,47 @@ mod tests {
     fn a_resetting_string_that_resets_a_mouse_mode_is_seen_from_the_state_that_names_it() {
         let rmkx = "\x1b[?1l\x1b[?1005l";
         assert!(
-            changes_only_the_cursor_keys(&away_from_defaults(None), &[PINNED_SMKX, rmkx], false),
+            only_the_cursor_keys_change(&away_from_defaults(1003), &[PINNED_SMKX, rmkx], false),
             "1006 is in force, so resetting 1005 changes nothing"
         );
         assert!(
-            !changes_only_the_cursor_keys(
-                &away_from_defaults(Some(1005)),
-                &[PINNED_SMKX, rmkx],
-                false
-            ),
+            !only_the_cursor_keys_change(&away_from_defaults(1005), &[PINNED_SMKX, rmkx], false),
             "1005 is in force, so resetting it changes the encoding"
         );
         let coverage = coverage_of(&planted(PINNED_SMKX, rmkx, &[]));
         assert!(
             !entry(&coverage, "rmkx").supported,
             "{rmkx:?} resets the mouse encoding"
+        );
+    }
+
+    /// KR-REQ-08.11: the states that the mode strings are held from give every tracked mode a value
+    /// that is not its default in at least one of them (the mouse tracking modes are one state and so
+    /// are the mouse encodings, so each of those modes is the one in force in a state of its own), and
+    /// they put the keypad, the `modifyOtherKeys` level and the Kitty flags away from theirs too.
+    #[test]
+    fn the_states_the_mode_strings_are_held_from_put_every_tracked_mode_off_its_default() {
+        let defaults = engine_after(&[]).expect("an engine starts");
+        let mut at_default: Vec<(ModeKind, u16)> = defaults
+            .modes()
+            .tracked()
+            .into_iter()
+            .map(|(kind, mode, _)| (kind, mode))
+            .collect();
+        let states = chosen_states();
+        assert!(!states.is_empty(), "there are states to start from");
+        for state in &states {
+            let engine = engine_after(&[state]).expect("an engine starts");
+            at_default.retain(|&(kind, mode)| {
+                engine.modes().is_set(kind, mode) == defaults.modes().is_set(kind, mode)
+            });
+            assert!(engine.modes().keypad_application(), "the keypad is chosen");
+            assert_eq!(engine.modes().modify_other_keys(), 1, "a level is chosen");
+            assert_eq!(engine.modes().kitty_flags(), Some(1), "a flag is pushed");
+        }
+        assert!(
+            at_default.is_empty(),
+            "modes that no state moves off their default: {at_default:?}"
         );
     }
 

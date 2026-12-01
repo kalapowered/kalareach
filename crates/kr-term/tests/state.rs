@@ -1230,11 +1230,12 @@ fn the_line_drawing_entry_equals_the_engines_set() {
     );
 }
 
-/// KR-REQ-08.11: the pinned mode-setting string selects the application cursor keys and nothing
-/// else, and the resetting string resets exactly that. The strings are written by hand and the modes
-/// are what a fresh engine records, so the case does not use the examination. The description
-/// selects no keypad, so no entry names a keypad application form, and a keypad that an application
-/// selected by itself is the application's: both strings leave it as it was.
+/// KR-REQ-08.11: the pinned mode-setting string sets the application cursor keys and the resetting
+/// string resets them, and neither changes any other mode, the keypad or the keyboard protocol, from
+/// a fresh terminal or from one whose application has chosen every mode away from its default. The
+/// strings are written by hand and the modes are what a fresh engine records, so the case does not
+/// use the examination. The description selects no keypad, so no entry names a keypad application
+/// form, and a keypad that an application selected by itself is the application's.
 #[test]
 fn the_mode_strings_select_and_reset_only_the_cursor_keys() {
     let value = |name: &str| -> &'static str {
@@ -1246,34 +1247,41 @@ fn the_mode_strings_select_and_reset_only_the_cursor_keys() {
     };
     assert_eq!(value("smkx"), "\x1b[?1h");
     assert_eq!(value("rmkx"), "\x1b[?1l");
-    let dec = kr_term::modes::ModeKind::Dec;
-    for (label, setup, keypad) in [
-        ("a fresh terminal", &b""[..], false),
-        ("an application that selected the keypad", b"\x1b=", true),
+    use kr_term::modes::ModeKind;
+    // An application that chose every tracked mode away from its default, the keypad included, with
+    // a `modifyOtherKeys` level and a Kitty flag in force.
+    let mut away: Vec<u8> = Vec::new();
+    for (kind, mode, default) in engine().modes().tracked() {
+        let private = if kind == ModeKind::Dec { "?" } else { "" };
+        let final_byte = if default { 'l' } else { 'h' };
+        away.extend(format!("\x1b[{private}{mode}{final_byte}").into_bytes());
+    }
+    away.extend_from_slice(b"\x1b[>4;1m\x1b[>1u");
+    for (label, setup) in [
+        ("a fresh terminal", &b""[..]),
+        ("an application that chose every mode", &away[..]),
     ] {
         let mut engine = engine();
         engine.feed(setup, 0);
+        engine.quiesce(0);
+        let start = engine.modes().clone();
         engine.feed(value("smkx").as_bytes(), 0);
         engine.quiesce(0);
-        assert!(
-            engine.modes().is_set(dec, 1),
-            "{label}: smkx selects the cursor keys"
-        );
+        let mut expected = start.clone();
+        expected.set(ModeKind::Dec, 1, true);
         assert_eq!(
-            engine.modes().keypad_application(),
-            keypad,
-            "{label}: smkx leaves the keypad as it was"
+            *engine.modes(),
+            expected,
+            "{label}: smkx sets the cursor keys and leaves every other mode as it was"
         );
         engine.feed(value("rmkx").as_bytes(), 0);
         engine.quiesce(0);
-        assert!(
-            !engine.modes().is_set(dec, 1),
-            "{label}: rmkx resets the cursor keys"
-        );
+        let mut expected = start;
+        expected.set(ModeKind::Dec, 1, false);
         assert_eq!(
-            engine.modes().keypad_application(),
-            keypad,
-            "{label}: rmkx leaves the keypad as it was"
+            *engine.modes(),
+            expected,
+            "{label}: rmkx resets the cursor keys and leaves every other mode as it was"
         );
     }
 }

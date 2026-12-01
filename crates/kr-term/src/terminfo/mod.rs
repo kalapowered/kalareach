@@ -301,8 +301,9 @@ pub struct Coverage {
 /// held to the code that owns its bytes instead: the client's key encoder, the engine's reply or the
 /// engine's line-drawing set. It is covered when it equals what that owner produces, and the
 /// record carries the owner's bytes or glyphs. The key entries are held to the modes that the
-/// description's own `smkx` selects, so `smkx` is covered only when it selects the application
-/// cursor keys and nothing else, and `rmkx` only when it resets exactly that.
+/// description's own `smkx` selects, so `smkx` is covered only when it sets the application cursor
+/// keys and changes no other mode, keypad or keyboard protocol, and `rmkx` only when it resets the
+/// cursor keys and changes nothing else, from any value of the other modes.
 #[must_use]
 pub fn coverage() -> Vec<Coverage> {
     coverage_of(data::STRINGS)
