@@ -880,9 +880,12 @@ impl Broker {
                 // The turn's result is waiting to be reviewed. A turn dropped with its binding
                 // is not a completion and is not queued.
                 if let Some(notices) = self.session_notices.get() {
-                    notices.push(kr_protocol::attention::SessionEventNotice::TurnCompleted {
-                        turn_id: turn.clone(),
-                    });
+                    notices.push(
+                        kr_protocol::attention::SessionEventNotice::TurnCompleted {
+                            turn_id: turn.clone(),
+                        },
+                        None,
+                    );
                 }
                 instance.turn_id = None;
                 state.component_changes.notify_one();

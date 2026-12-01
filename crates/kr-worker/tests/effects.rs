@@ -647,12 +647,12 @@ async fn the_clipboard_writes_of_one_read_a_terminal_declines_are_all_recorded_i
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_that_ended_is_in_the_journal_when_the_closure_is() {
     let mut fixture = Fixture::new();
-    fixture
-        .session
-        .notices()
-        .push(kr_protocol::attention::SessionEventNotice::TurnCompleted {
+    fixture.session.notices().push(
+        kr_protocol::attention::SessionEventNotice::TurnCompleted {
             turn_id: kr_protocol::ids::AgentTurnId::new("turn-1").expect("an identifier"),
-        });
+        },
+        None,
+    );
     assert_eq!(fixture.host_events(), vec![], "queued, and not written yet");
 
     fixture
@@ -691,12 +691,12 @@ async fn a_turn_the_journal_refused_is_written_once_when_it_recovers() {
              BEGIN SELECT RAISE(ABORT, 'this store refused the host event'); END;",
         )
         .expect("the store will refuse the host event");
-    fixture
-        .session
-        .notices()
-        .push(kr_protocol::attention::SessionEventNotice::TurnCompleted {
+    fixture.session.notices().push(
+        kr_protocol::attention::SessionEventNotice::TurnCompleted {
             turn_id: kr_protocol::ids::AgentTurnId::new("thread-1").expect("an identifier"),
-        });
+        },
+        None,
+    );
     assert!(!fixture.session.write_session_notices(), "refused");
     assert!(!fixture.session.write_session_notices(), "refused again");
     assert_eq!(fixture.host_events(), vec![]);
@@ -742,12 +742,12 @@ async fn a_closure_that_could_not_write_the_turn_that_ended_says_it_is_volatile(
              BEGIN SELECT RAISE(ABORT, 'this store refused the host event'); END;",
         )
         .expect("the store will refuse the host event");
-    fixture
-        .session
-        .notices()
-        .push(kr_protocol::attention::SessionEventNotice::TurnCompleted {
+    fixture.session.notices().push(
+        kr_protocol::attention::SessionEventNotice::TurnCompleted {
             turn_id: kr_protocol::ids::AgentTurnId::new("turn-1").expect("an identifier"),
-        });
+        },
+        None,
+    );
 
     fixture
         .session

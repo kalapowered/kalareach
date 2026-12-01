@@ -1583,6 +1583,7 @@ fn kr_req_25_22_warn_only_keeps_a_revoked_binding_serving_and_says_so_once() {
             plugin_id: package.plugin_id.clone(),
             transition: AdapterTransition::Revoked,
             text: warning_about(&package),
+            stamp: None,
         }],
         "told once, however many snapshots say so"
     );
@@ -1626,6 +1627,7 @@ fn kr_req_25_22_warn_only_keeps_a_revoked_binding_serving_and_says_so_once() {
                 "this session holds no binding on a revoked release of {} any more",
                 package.plugin_id
             ),
+            stamp: None,
         }]
     );
 }
@@ -1775,6 +1777,7 @@ fn kr_req_25_22_a_revocation_reaches_a_binding_on_a_release_from_another_reposit
             plugin_id: old_package.plugin_id.clone(),
             transition: AdapterTransition::Revoked,
             text: warning_about(&old_package),
+            stamp: None,
         }]
     );
     assert!(

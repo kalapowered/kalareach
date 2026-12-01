@@ -3205,6 +3205,7 @@ fn rows_this_release_records_of_a_session_s_work() -> Vec<(String, String)> {
             },
             0,
             kr_protocol::scalars::TimestampMs::new(1),
+            Some(kr_worker::testing::order_stamp(3)),
         )
         .expect("the turn is recorded");
     journal
@@ -3214,6 +3215,7 @@ fn rows_this_release_records_of_a_session_s_work() -> Vec<(String, String)> {
             },
             0,
             kr_protocol::scalars::TimestampMs::new(1),
+            Some(kr_worker::testing::order_stamp(3)),
         )
         .expect("the command is recorded");
     journal

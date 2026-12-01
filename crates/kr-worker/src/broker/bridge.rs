@@ -914,7 +914,10 @@ impl crate::broker::Broker {
             && let Some(turn_id) = completed_turn(instance, reporter, observation)
             && let Some(notices) = self.session_notices.get()
         {
-            notices.push(kr_protocol::attention::SessionEventNotice::TurnCompleted { turn_id });
+            notices.push(
+                kr_protocol::attention::SessionEventNotice::TurnCompleted { turn_id },
+                None,
+            );
         }
         // Said to the description facts while the decision is still held, so an older report can
         // never overwrite what a newer one decided: the facts name the thread the broker vouches
@@ -1683,7 +1686,11 @@ mod tests {
         let id = instance(1);
         let (broker, notices) = broker_noticing(&[id]);
         apply(&broker, id, 10, &start("t1"));
-        assert_eq!(notices.front(), None, "a thread starting completes no turn");
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            None,
+            "a thread starting completes no turn"
+        );
         apply(
             &broker,
             id,
@@ -1691,12 +1698,15 @@ mod tests {
             &observed(ObservedEvent::ToolFinished, "t1"),
         );
         assert_eq!(
-            notices.front(),
+            notices.front().map(|(notice, _)| notice),
             None,
             "a finished tool is no completed turn"
         );
         assert_eq!(apply(&broker, id, 20, &ended), ThreadChange::Unchanged);
-        assert_eq!(notices.front(), Some(completed("t1")));
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            Some(completed("t1"))
+        );
         notices.taken();
         assert!(notices.is_empty(), "one end, one notice");
     }
@@ -1722,11 +1732,11 @@ mod tests {
                 apply_as(&broker, id, &hook, &turn_end("t1")),
                 ThreadChange::Unchanged
             );
-            assert_eq!(notices.front(), None, "{hook:?}");
+            assert_eq!(notices.front().map(|(notice, _)| notice), None, "{hook:?}");
         }
         apply(&broker, id, 22, &turn_end("t1"));
         assert_eq!(
-            notices.front(),
+            notices.front().map(|(notice, _)| notice),
             Some(completed("t1")),
             "the application's own"
         );
@@ -1741,14 +1751,18 @@ mod tests {
         apply(&broker, id, 10, &start("t1"));
         apply(&broker, id, 20, &turn_end("t2"));
         assert_eq!(
-            notices.front(),
+            notices.front().map(|(notice, _)| notice),
             None,
             "another thread than the selected one"
         );
         apply(&broker, id, 30, &end("t1"));
         assert_eq!(selected(&broker, id), None);
         apply(&broker, id, 40, &turn_end("t1"));
-        assert_eq!(notices.front(), None, "the thread has ended");
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            None,
+            "the thread has ended"
+        );
 
         let other = instance(3);
         let (broker, notices) = broker_noticing(&[other]);
@@ -1760,7 +1774,11 @@ mod tests {
         );
         apply(&broker, other, 30, &turn_end("t1"));
         apply(&broker, other, 31, &turn_end("t2"));
-        assert_eq!(notices.front(), None, "no thread is vouched for");
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            None,
+            "no thread is vouched for"
+        );
     }
 
     /// KR-REQ-18.01: a turn's end from a hook that started before the report that began the
@@ -1774,12 +1792,15 @@ mod tests {
         apply(&broker, id, 30, &start("t1"));
         apply(&broker, id, 25, &turn_end("t1"));
         assert_eq!(
-            notices.front(),
+            notices.front().map(|(notice, _)| notice),
             None,
             "the hook started before the selection that is current"
         );
         apply(&broker, id, 31, &turn_end("t1"));
-        assert_eq!(notices.front(), Some(completed("t1")));
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            Some(completed("t1"))
+        );
     }
 
     /// KR-REQ-18.01: a turn's end whose hook started in the tick of the report that began the
@@ -1791,16 +1812,28 @@ mod tests {
         let (broker, notices) = broker_noticing(&[id]);
         apply(&broker, id, 10, &start("t1"));
         apply(&broker, id, 10, &turn_end("t1"));
-        assert_eq!(notices.front(), None, "the same tick");
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            None,
+            "the same tick"
+        );
         apply_as(&broker, id, &unrecorded(id, 900), &turn_end("t1"));
-        assert_eq!(notices.front(), None, "no record of the hook's start");
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            None,
+            "no record of the hook's start"
+        );
 
         let unplaced = instance(4);
         let (broker, notices) = broker_noticing(&[unplaced]);
         apply_as(&broker, unplaced, &unrecorded(unplaced, 900), &start("t1"));
         assert_eq!(selected(&broker, unplaced).as_deref(), Some("t1"));
         apply(&broker, unplaced, 50, &turn_end("t1"));
-        assert_eq!(notices.front(), None, "no record of the binding's start");
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            None,
+            "no record of the binding's start"
+        );
     }
 
     /// KR-REQ-18.01: a thread's identifier of the longest length a thread has names a turn, and two
@@ -1818,7 +1851,11 @@ mod tests {
         apply(&broker, id, 30, &ended);
         apply(&broker, id, 30, &ended);
         for round in 0..3 {
-            assert_eq!(notices.front(), Some(completed(&thread)), "{round}");
+            assert_eq!(
+                notices.front().map(|(notice, _)| notice),
+                Some(completed(&thread)),
+                "{round}"
+            );
             notices.taken();
         }
         assert!(notices.is_empty());

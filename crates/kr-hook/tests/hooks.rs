@@ -169,7 +169,7 @@ async fn kr_req_12_18_each_registered_hook_observes_and_answers_neutrally() {
         }
         // The end of a turn from the real forwarder, which the kernel recorded starting after the
         // session's start, is the one report that completes a turn.
-        let queued = notices.front();
+        let queued = notices.front().map(|(notice, _)| notice);
         if event == ObservedEvent::TurnEnded {
             assert_eq!(
                 queued,
@@ -180,7 +180,11 @@ async fn kr_req_12_18_each_registered_hook_observes_and_answers_neutrally() {
             );
             notices.taken();
         }
-        assert_eq!(notices.front(), None, "{event:?} queues no further notice");
+        assert_eq!(
+            notices.front().map(|(notice, _)| notice),
+            None,
+            "{event:?} queues no further notice"
+        );
         cursors.push(report.cursor);
     }
     assert!(

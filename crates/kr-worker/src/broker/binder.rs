@@ -256,6 +256,9 @@ pub struct AdapterNotice {
     pub transition: AdapterTransition,
     /// What a person reads.
     pub text: String,
+    /// Where in the order of the boot the transition was decided, where the broker had an order
+    /// clock to read: the journal writes it with the transition and never reads another.
+    pub stamp: Option<crate::production::OrderStamp>,
 }
 
 /// The program a binding is made for: where it is and the digest its bytes hashed to.
@@ -988,6 +991,7 @@ impl BrokerState {
                 plugin_id,
                 transition: AdapterTransition::Revoked,
                 text: reason,
+                stamp: None,
             });
         }
     }
@@ -1179,6 +1183,7 @@ impl BrokerState {
             text: format!(
                 "this session holds no binding on a revoked release of {plugin_id} any more"
             ),
+            stamp: None,
         });
     }
 }

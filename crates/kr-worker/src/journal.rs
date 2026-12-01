@@ -286,6 +286,10 @@ pub struct Journal {
     /// every shipped build.
     #[cfg(feature = "testing")]
     host_event_stall: crate::testing::Stall,
+    /// Where this host's own tests stop the writer of a turn, a command or a package's revocation
+    /// once its row is committed. Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    event_write_stall: crate::testing::Stall,
     /// Where this host's own tests stop the read of a retained result, as a call that blocks its
     /// thread. Compiled away in every shipped build.
     #[cfg(feature = "testing")]
@@ -563,6 +567,8 @@ impl Journal {
             prune_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             host_event_stall: crate::testing::Stall::default(),
+            #[cfg(feature = "testing")]
+            event_write_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             result_read_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
@@ -1294,6 +1300,7 @@ impl Journal {
         text: &str,
         output_cursor: u64,
         now_ms: TimestampMs,
+        _stamp: Option<crate::production::OrderStamp>,
     ) -> Result<()> {
         let kind = match transition {
             kr_protocol::attention::AdapterTransition::Revoked => ADAPTER_REVOKED,
@@ -1311,6 +1318,8 @@ impl Journal {
                 ],
             )
             .map_err(|error| faulted(&self.health, error))?;
+        #[cfg(feature = "testing")]
+        self.event_write_stall.stand();
         self.attention_changes.notify_waiters();
         Ok(())
     }
@@ -1334,6 +1343,7 @@ impl Journal {
         notice: &kr_protocol::attention::SessionEventNotice,
         output_cursor: u64,
         now_ms: TimestampMs,
+        _stamp: Option<crate::production::OrderStamp>,
     ) -> Result<()> {
         let (kind, detail) = match notice {
             kr_protocol::attention::SessionEventNotice::TurnCompleted { turn_id } => (
@@ -1361,6 +1371,8 @@ impl Journal {
                 ],
             )
             .map_err(|error| faulted(&self.health, error))?;
+        #[cfg(feature = "testing")]
+        self.event_write_stall.stand();
         self.attention_changes.notify_waiters();
         Ok(())
     }
@@ -4254,6 +4266,22 @@ impl Journal {
         self.host_event_stall.arm()
     }
 
+    /// Stops the writer of the next turn, command or package revocation once its row is
+    /// committed, for this host's own tests.
+    ///
+    /// Returns the end that says the writer has arrived, and the end that lets it go. The stop
+    /// fires once.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn stall_after_event_write(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.event_write_stall.arm()
+    }
+
     /// Stops the commit of the next batch of host events as a call that blocks its thread, for
     /// this host's own tests: the thread the commit runs on is not handed back to its runtime.
     #[cfg(feature = "testing")]
@@ -4426,6 +4454,8 @@ impl Journal {
             prune_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             host_event_stall: crate::testing::Stall::default(),
+            #[cfg(feature = "testing")]
+            event_write_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             result_read_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]

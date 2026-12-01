@@ -1889,6 +1889,7 @@ impl WorkerService {
                         &notice.text,
                         cursor,
                         now,
+                        notice.stamp,
                     )
                     .is_err()
                 {

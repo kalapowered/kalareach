@@ -1268,6 +1268,11 @@ impl Broker {
         let _ = self.session_notices.set(notices);
     }
 
+    /// Hands the broker the order clock the notices it decides are stamped from, once.
+    pub fn set_order_clock(&self, clock: crate::production::OrderClock) {
+        let _ = clock;
+    }
+
     /// Holds the broker's state lock, as a commit to a store that has stopped does while it waits,
     /// until the returned end lets it go, for this host's own tests. Every call that needs the
     /// broker's state waits meanwhile.

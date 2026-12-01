@@ -560,19 +560,98 @@ impl Stall {
 #[cfg(feature = "testing")]
 pub const ORDER_STAMP_BOOT_EPOCH: u64 = 0x0102_0304_0506_0708;
 
+/// The order clock a test hands a broker or a session, reading `clock` in the boot
+/// [`ORDER_STAMP_BOOT_EPOCH`] names. This is the one way a test makes the clock the worker's
+/// notices are stamped from.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn order_clock(
+    clock: std::sync::Arc<dyn kr_ipc::clock::SharedClock>,
+) -> crate::production::OrderClock {
+    crate::production::OrderClock::new(
+        clock,
+        kr_protocol::ids::BootEpoch::new(ORDER_STAMP_BOOT_EPOCH),
+    )
+}
+
 /// A stamp of the order counter at `reading_ms` milliseconds into the boot
 /// [`ORDER_STAMP_BOOT_EPOCH`] names, made as the worker makes one: by reading a clock that stands
-/// there. This is the one way a test makes the stamp a question is created with.
+/// there. This is the one way a test makes the stamp a record is stored with.
 #[cfg(feature = "testing")]
 #[must_use]
 pub fn order_stamp(reading_ms: u64) -> crate::production::OrderStamp {
     let clock = kr_ipc::clock::ManualSharedClock::new();
     clock.advance(std::time::Duration::from_millis(reading_ms));
-    crate::production::OrderClock::new(
-        std::sync::Arc::new(clock),
-        kr_protocol::ids::BootEpoch::new(ORDER_STAMP_BOOT_EPOCH),
-    )
-    .stamp()
+    order_clock(std::sync::Arc::new(clock)).stamp()
+}
+
+/// One read of a [`WatchedClock`]'s order counter: what it returned, and whether the queue the
+/// clock watches was empty at that moment, where it watches one.
+#[cfg(feature = "testing")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrderRead {
+    /// What the read returned.
+    pub reading: u64,
+    /// Whether the watched queue held nothing when the read was made.
+    pub queue_was_empty: Option<bool>,
+}
+
+/// A clock that gives each read of its order counter a reading of its own, and records the read
+/// with whether a queue of notices was empty at that moment. A notice's stamp is read before the
+/// notice is in the queue, so a read that finds the queue empty is one that came first.
+#[cfg(feature = "testing")]
+#[derive(Debug, Default)]
+pub struct WatchedClock {
+    queue: Option<std::sync::Arc<crate::notices::SessionNotices>>,
+    reads: std::sync::Mutex<Vec<OrderRead>>,
+}
+
+#[cfg(feature = "testing")]
+impl WatchedClock {
+    /// The readings it gives start here and grow by one at each read.
+    pub const FIRST_READING: u64 = 40_000;
+
+    /// A clock that watches `queue`, where there is one.
+    #[must_use]
+    pub fn new(
+        queue: Option<std::sync::Arc<crate::notices::SessionNotices>>,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            queue,
+            reads: std::sync::Mutex::default(),
+        })
+    }
+
+    /// Every read of the order counter, in the order they were made.
+    #[must_use]
+    pub fn reads(&self) -> Vec<OrderRead> {
+        self.reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[cfg(feature = "testing")]
+impl kr_ipc::clock::SharedClock for WatchedClock {
+    fn boot_elapsed_ms(&self) -> u64 {
+        0
+    }
+
+    fn order_elapsed_ms(&self) -> u64 {
+        // The queue is read before the log is taken: its lock is a leaf and holds no other.
+        let queue_was_empty = self.queue.as_ref().map(|queue| queue.is_empty());
+        let mut reads = self
+            .reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let reading = Self::FIRST_READING + reads.len() as u64;
+        reads.push(OrderRead {
+            reading,
+            queue_was_empty,
+        });
+        reading
+    }
 }
 
 /// Where this crate's own unit tests hold an opener of a store inside the guarded add of the two

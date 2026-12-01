@@ -1441,9 +1441,23 @@ impl Session {
 
     /// Queues a command that failed and has the journal take what is queued.
     fn command_failed(&mut self, exit_status: U64) {
-        self.notices
-            .push(kr_protocol::attention::SessionEventNotice::CommandCompleted { exit_status });
+        self.notices.push(
+            kr_protocol::attention::SessionEventNotice::CommandCompleted { exit_status },
+            None,
+        );
         self.write_session_notices();
+    }
+
+    /// Hands the session the order clock a command that failed is stamped from, once.
+    pub fn set_order_clock(&mut self, clock: crate::production::OrderClock) {
+        let _ = clock;
+    }
+
+    /// Takes a command block as the shell's hook reports it, for this host's own tests. Compiled
+    /// away in every shipped build.
+    #[cfg(feature = "testing")]
+    pub fn feed_command_block(&mut self, block: kr_protocol::root::RootCommandBlockParams) {
+        self.record_command_block(block);
     }
 
     /// Returns the queue of this session's own work that its journal is to take.
@@ -1463,8 +1477,11 @@ impl Session {
             self.notices.clear();
             return true;
         };
-        while let Some(notice) = self.notices.front() {
-            if journal.record_session_event(&notice, cursor, now).is_err() {
+        while let Some((notice, stamp)) = self.notices.front() {
+            if journal
+                .record_session_event(&notice, cursor, now, stamp)
+                .is_err()
+            {
                 return false;
             }
             self.notices.taken();
