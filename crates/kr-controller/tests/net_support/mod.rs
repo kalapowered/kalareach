@@ -1715,9 +1715,12 @@ impl Host {
         drop(self.stop_keeping_the_tree().await);
     }
 
-    /// Stops the daemon as [`Self::stop`] does, and hands back the environment tree it ran on, which
-    /// is removed when the caller drops it. A suite that looks at what a task of the stopped daemon
-    /// still writes holds the tree until it has looked.
+    /// Stops the daemon as [`Self::stop`] does, and hands back the environment tree it ran on,
+    /// which is removed when the caller drops it. A suite that looks at what a task of the stopped
+    /// daemon still writes holds the tree until it has looked.
+    ///
+    /// The suite's handles on the daemon go first and the tree goes last, so a task that still
+    /// holds the daemon writes into a tree that stands until the caller drops it.
     pub async fn stop_keeping_the_tree(self) -> kr_ipc::testing::TempHost {
         let Self {
             clients,

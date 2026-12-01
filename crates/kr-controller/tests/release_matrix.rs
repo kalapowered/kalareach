@@ -1137,9 +1137,17 @@ async fn until_gone<T>(daemon: &std::sync::Weak<T>) {
 /// is then in the state directory, and the daemon goes once nothing holds it. The wait for the
 /// daemon to go ends at the harness's own deadline.
 ///
+/// The transport gives the service 10 s to answer and 20 s in all, so the stop, the publish and the
+/// release of the held answer must fit in that window. A read that outlives it ends without the new
+/// copy, and the case fails at the revision it reads back.
+///
 /// The case counts no holder: the daemon's other tasks take holds of their own at their ticks, so a
 /// count read here can be wrong in both directions. That a read holds the daemon is shown by the
-/// unit case of the source that makes the hold, in the daemon's `release_matrix` module.
+/// unit case of the source that makes the hold, in the daemon's `release_matrix` module. That case
+/// covers the source and not the one call in `run` that gives it the daemon. A strong clone of the
+/// daemon taken beside that call passes every case except this one, which it fails only at the
+/// wait's deadline, as a daemon that never goes. No case fails sooner, so that call is a limit of
+/// coverage.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_read_in_flight_when_the_daemon_stops_writes_its_copy_and_the_daemon_then_goes() {
     let rig = Rig::start(Some(&supporting("2"))).await;
