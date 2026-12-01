@@ -32,20 +32,32 @@ and fails when
 A new crate therefore has to be put in one of the lists before any job passes.
 
 A job builds its tests with the features of its own packages' dependency graph, and the one step
-that ran the whole workspace built with the features all its packages asked for together. Two more
-commands compare the two with Cargo, in two views of the graph (the host and target copies merged,
-and the target build alone):
+that ran the whole workspace built with the features all its packages asked for together. A package
+that Cargo builds twice (for a build script's dependency, or as a procedural macro and what it uses)
+has two copies, each with the features of its own: the target copy, which a case runs against, and
+the host copy, which a build script or a macro runs with. Two more commands compare each job's
+copies with the whole workspace's, each copy apart from the other:
 
-  * `features` fails on a feature that a job builds a package without, against the whole workspace,
-    that `FEATURE_DIFFERENCES` does not name, keyed by package, job, direction and feature, with its
-    reason;
+  * `features` fails on a feature that a job builds a package without, in either copy, against the
+    whole workspace, that `FEATURE_DIFFERENCES` does not name, keyed by package (its name, with its
+    version where the lock holds several, and its source where one version comes from several
+    sources), job, view (`target` or `host`), direction and feature, with its reason. It also holds
+    the premises that a reason rests on beyond the listing (`SEAM_PREMISES`): the packages that the
+    job builds that depend on a crate, and the modules of it that the one package uses;
   * `targets` fails on a test target that has `required-features`, in a package of a job, that the
     job's own build lacks, so that Cargo skips it with no failure, unless `TARGETS_NOT_BUILT` names
     it for that job with the job that runs it instead. A target moved into another job's list is
-    read against that job's build.
+    read against that job's build. A `dependency/feature` is read in the copy and the version that
+    the package's own dependency edge builds.
 
-Each asks `cargo tree` about the lists, in each view (`features` also about the whole workspace),
-and `targets` asks `cargo metadata` once, with the packages already fetched.
+Each asks Cargo for the lists' resolution, with colour off: `cargo tree` for the target view (the
+build alone, without build dependencies and procedural macros) and for the host view (the full
+listing, in which a package is a host copy below a build dependency or a procedural macro, and a
+selected package has a line for each copy it has), and `cargo metadata` once for the packages, their
+edges and their targets (`features` also reads `Cargo.lock` and `rustc -vV`; `targets` uses the
+packages already fetched). Build scripts and macros are built for the machine's own platform, so the
+host view is the runner's only where the machine is x86_64 Linux: elsewhere `features` says so and
+judges no host entry stale.
 
     python3 scripts/check-linux-test-division.py check [--locked]
     python3 scripts/check-linux-test-division.py features
@@ -60,14 +72,21 @@ is missing, a leg twice, a third leg (also quoted, in another case, or with a co
 `part` key in quotes with or without an escape, in capitals, spaced or complex), a part in a form
 not read, and a leg's `Test` step with a flag after its packages, with a command that is not the
 matrix one, missing, written twice, or naming no leg. It then writes a workspace of path packages
-into a temporary folder and puts `features` and `targets` through Cargo on it: the division that
-holds, a feature that only the whole workspace unifies (named for its job, and for another job), a
-target that no build gives its feature (with and without its entry), a target moved into a job
-whose build lacks its feature (with an entry for the job it left, which does not hold, and for the
-job it moved to), a target whose feature only the host copy of its package has, a target that needs
-a feature of a dependency, an example that is no test target, and the reading of a listing of the
-graph. Each fault must be refused and named, and the division
-that holds must pass.
+into a temporary folder and puts `features` and `targets` through Cargo on it, also with colour asked
+for in the environment: the division that holds; a feature that only the whole workspace unifies
+(named for its job, and for another job); a feature that the host copy or the target copy of a package
+lacks while the other has it (named for each copy); a host copy built for a build dependency or a
+procedural macro; a selected package that has two copies with the same features; a name in two
+versions, named with and without its version; a target that no build gives its feature (with and
+without its entry); a target moved into a job whose build lacks its feature; a target whose feature
+only the host copy of its package has; a target that needs a feature of a dependency, through the
+dependency's own edge (another version, a renamed dependency, a build dependency, a procedural macro);
+a program with a test harness; an example that is no test target. On listings, metadata and a lock
+written out in the script it reads a package with its source (two sources of one name and version
+are two packages), and it puts the seam premises through the workspace (a second package that depends
+on the crate, a package built only as a dependency, a use under a renamed dependency's name, a use of
+another module or by an absolute path). Each fault must be refused and named, and the division that
+holds must pass.
 """
 
 import argparse
