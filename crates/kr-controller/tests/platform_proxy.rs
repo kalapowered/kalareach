@@ -2179,6 +2179,12 @@ fn proxy_port(proxy: &ConnectProxy) -> u16 {
         .expect("the proxy's port")
 }
 
+/// A file that the compiler reads as source of a package, by its path from the package's root.
+struct Input {
+    path: std::path::PathBuf,
+    text: String,
+}
+
 /// The Rust files below `folder`, each with its path and its text.
 fn sources_below(folder: &Path, found: &mut Vec<(std::path::PathBuf, String)>) {
     for entry in std::fs::read_dir(folder).expect("reads a source folder") {
@@ -2192,18 +2198,30 @@ fn sources_below(folder: &Path, found: &mut Vec<(std::path::PathBuf, String)>) {
     }
 }
 
-/// Every Rust file of this crate's `src`, by its path from the crate's root, with its text.
-fn crate_sources() -> Vec<(std::path::PathBuf, String)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+/// Every source input of the package at `root`, or the reason that the scan cannot cover one.
+fn inputs(root: &Path) -> Result<Vec<Input>, String> {
     let mut found = Vec::new();
     sources_below(&root.join("src"), &mut found);
-    found
+    Ok(found
         .into_iter()
         .map(|(path, text)| {
-            let relative = path.strip_prefix(root).expect("below the crate's root");
-            (relative.to_owned(), text)
+            let relative = path.strip_prefix(root).expect("below the package's root");
+            Input {
+                path: relative.to_owned(),
+                text,
+            }
         })
-        .collect()
+        .collect())
+}
+
+/// The files of the package at `root` that name the lint for unsafe code, by their paths from the
+/// root, or the reason that the scan cannot cover an input.
+fn unsafe_code_holders(root: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+    Ok(inputs(root)?
+        .into_iter()
+        .filter(|input| input.text.contains("unsafe_code"))
+        .map(|input| input.path)
+        .collect())
 }
 
 /// The module that holds the one query of a registry value, by its path from the crate's root.
@@ -2213,20 +2231,179 @@ fn query_module() -> std::path::PathBuf {
         .collect()
 }
 
+/// The scan's own assertion: the package at `root` holds one file that names the lint for unsafe
+/// code, the module of the one query, and every input of the package is covered by the scan.
+fn assert_sole_exemption(root: &Path) {
+    assert_eq!(
+        unsafe_code_holders(root),
+        Ok(vec![query_module()]),
+        "the files of the package that name the lint for unsafe code"
+    );
+}
+
+/// A small package in a scratch folder: a manifest, an empty library and the one module that
+/// relaxes the rule, with the `planted` files beside them (a path that starts with `../` lands
+/// beside the package). The scan takes the package's root, so a case plants in a copy and never
+/// in the real tree.
+fn scratch_package(planted: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let root = folder.path().join("package");
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("makes the folders");
+        std::fs::write(path, text).expect("writes a file");
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\n",
+    );
+    write("src/lib.rs", "");
+    write(
+        &query_module().to_string_lossy(),
+        "#![expect(unsafe_code, reason = \"the one query\")]\n",
+    );
+    for (path, text) in planted {
+        write(path, text);
+    }
+    (folder, root)
+}
+
+/// The message that the scan's own assertion fails with on a scratch package with the `planted`
+/// files. When the assertion holds, the message says so, and a case that looks for the planted
+/// file's name in it fails in its own body.
+fn failure_of_the_assertion(planted: &[(&str, &str)]) -> String {
+    let (_folder, root) = scratch_package(planted);
+    let caught = std::panic::catch_unwind(|| assert_sole_exemption(&root));
+    let Err(payload) = caught else {
+        return "the assertion held for a package with a planted exemption".to_owned();
+    };
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .unwrap_or_default()
+}
+
 /// KR-REQ-10.02: the crate denies unsafe code, and exactly one module of it relaxes the rule: the
-/// one that holds the single query of a registry value. No other file of the crate names the lint.
+/// one that holds the single query of a registry value. No other source input of the package
+/// names the lint: not a file of `src`, not a test file, not the build script.
 #[test]
 fn only_the_registry_query_module_relaxes_the_crates_unsafe_code_rule() {
-    let holders: Vec<_> = crate_sources()
-        .into_iter()
-        .filter(|(_, text)| text.contains("unsafe_code"))
-        .map(|(path, _)| path)
-        .collect();
-    assert_eq!(
-        holders,
-        [query_module()],
-        "the files of the crate that name the lint for unsafe code"
-    );
+    assert_sole_exemption(Path::new(env!("CARGO_MANIFEST_DIR")));
+}
+
+/// KR-REQ-10.02: the scan's baseline. The scratch package passes the assertion, and so does one
+/// with files that only mention the lint in a comment, in a string and in the middle of a name.
+#[test]
+fn a_file_that_only_mentions_the_lint_in_text_is_no_exemption() {
+    let (_folder, root) = scratch_package(&[]);
+    assert_sole_exemption(&root);
+    let (_folder, root) = scratch_package(&[(
+        "src/decoys.rs",
+        "//! unsafe_code\n/// unsafe_code\nconst A: &str = \"unsafe_code\";\n\
+         fn the_unsafe_code_case() {}\n/* #![allow(unsafe_code)] */\n",
+    )]);
+    assert_sole_exemption(&root);
+}
+
+/// KR-REQ-10.02: an inner attribute in another file fails the scan's assertion.
+#[test]
+fn an_inner_attribute_in_another_file_fails_the_assertion() {
+    let message = failure_of_the_assertion(&[("src/inner.rs", "#![allow(unsafe_code)]\n")]);
+    assert!(message.contains("inner.rs"), "{message}");
+}
+
+/// KR-REQ-10.02: a conditional attribute fails it.
+#[test]
+fn a_conditional_attribute_fails_the_assertion() {
+    let message = failure_of_the_assertion(&[(
+        "src/conditional.rs",
+        "#![cfg_attr(test, allow(unsafe_code))]\n",
+    )]);
+    assert!(message.contains("conditional.rs"), "{message}");
+}
+
+/// KR-REQ-10.02: an expectation fails it.
+#[test]
+fn an_expectation_fails_the_assertion() {
+    let message = failure_of_the_assertion(&[("src/expecting.rs", "#![expect(unsafe_code)]\n")]);
+    assert!(message.contains("expecting.rs"), "{message}");
+}
+
+/// KR-REQ-10.02: an attribute inside a macro fails it.
+#[test]
+fn an_attribute_inside_a_macro_fails_the_assertion() {
+    let message = failure_of_the_assertion(&[(
+        "src/in_a_macro.rs",
+        "macro_rules! relaxed { () => { #[allow(unsafe_code)] fn relaxed() {} }; }\n",
+    )]);
+    assert!(message.contains("in_a_macro.rs"), "{message}");
+}
+
+/// KR-REQ-10.02: a file that another file includes fails it, whatever its name ends in.
+#[test]
+fn an_included_file_fails_the_assertion() {
+    let message = failure_of_the_assertion(&[
+        ("src/lib.rs", "include!(\"included.inc\");\n"),
+        ("src/included.inc", "#![allow(unsafe_code)]\n"),
+    ]);
+    assert!(message.contains("included.inc"), "{message}");
+}
+
+/// KR-REQ-10.02: a test file fails it. The path is one of the two test files that the library
+/// itself compiles.
+#[test]
+fn a_test_file_fails_the_assertion() {
+    let message = failure_of_the_assertion(&[(
+        "tests/net_support/pooled_origin.rs",
+        "#![allow(unsafe_code)]\n",
+    )]);
+    assert!(message.contains("pooled_origin.rs"), "{message}");
+}
+
+/// KR-REQ-10.02: a build script fails it.
+#[test]
+fn a_build_script_fails_the_assertion() {
+    let message = failure_of_the_assertion(&[("build.rs", "#![allow(unsafe_code)]\n")]);
+    assert!(message.contains("build.rs"), "{message}");
+}
+
+/// KR-REQ-10.02: an input that the scan cannot cover fails the assertion and says so: an include
+/// that names its file by anything but a string, an include or a path module outside the package,
+/// and a target of the manifest outside the package.
+#[test]
+fn an_input_the_scan_cannot_cover_fails_the_assertion() {
+    for planted in [
+        &[(
+            "src/lib.rs",
+            "include!(concat!(env!(\"OUT_DIR\"), \"/generated.rs\"));\n",
+        )][..],
+        &[
+            ("src/lib.rs", "include!(\"../../outside.rs\");\n"),
+            ("../outside.rs", "#![allow(unsafe_code)]\n"),
+        ],
+        &[
+            (
+                "src/lib.rs",
+                "#[path = \"../../outside.rs\"]\nmod outside;\n",
+            ),
+            ("../outside.rs", "#![allow(unsafe_code)]\n"),
+        ],
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\n[lib]\npath = \"../outside.rs\"\n",
+            ),
+            ("../outside.rs", "#![allow(unsafe_code)]\n"),
+        ],
+    ] {
+        let message = failure_of_the_assertion(planted);
+        assert!(message.contains("cannot cover"), "{planted:?}: {message}");
+    }
 }
 
 /// KR-REQ-10.02: the crate's own lint table holds every lint of the workspace's table, each at the
@@ -2262,7 +2439,7 @@ fn the_crates_lints_are_the_workspaces_but_for_unsafe_code_denied_in_place_of_fo
             .as_table()
             .unwrap_or_else(|| panic!("the group {group} is a table"))
             .iter()
-            .filter(|(lint, _)| *lint != "unsafe_code")
+            .filter(|(lint, _)| !(group == "rust" && *lint == "unsafe_code"))
             .map(|(lint, level)| {
                 let level: String = level.to_string().split_whitespace().collect();
                 (lint.to_owned(), level)
@@ -2276,7 +2453,21 @@ fn the_crates_lints_are_the_workspaces_but_for_unsafe_code_denied_in_place_of_fo
             "[lints.{group}] against [workspace.lints.{group}]"
         );
     }
-    assert_eq!(own["rust"]["unsafe_code"].as_str(), Some("deny"));
+    // The one difference, each value by itself: a removal or a change of either fails here.
+    assert_eq!(
+        workspace["rust"]
+            .get("unsafe_code")
+            .and_then(toml_edit::Item::as_str),
+        Some("forbid"),
+        "the workspace's level for unsafe code"
+    );
+    assert_eq!(
+        own["rust"]
+            .get("unsafe_code")
+            .and_then(toml_edit::Item::as_str),
+        Some("deny"),
+        "the crate's level for unsafe code"
+    );
 }
 
 /// KR-REQ-10.02: the reader takes no size from the registry. None of the calls of the registry
@@ -2290,12 +2481,13 @@ fn the_reader_names_no_call_that_takes_its_size_from_the_registry() {
         folder.join("windows.rs"),
         folder.join("windows").join("query.rs"),
     ];
-    let sources = crate_sources();
+    let sources = inputs(Path::new(env!("CARGO_MANIFEST_DIR"))).expect("the package's inputs");
     for path in &reader {
-        let (_, text) = sources
+        let text = &sources
             .iter()
-            .find(|(found, _)| found == path)
-            .expect("a file of the reader");
+            .find(|found| &found.path == path)
+            .expect("a file of the reader")
+            .text;
         // The cases below the reader's code read scratch keys through the crate's own calls.
         let code = text.split("#[cfg(test)]").next().expect("the code");
         for call in [
@@ -2318,15 +2510,43 @@ fn the_reader_names_no_call_that_takes_its_size_from_the_registry() {
             }
         }
     }
-    let raw: Vec<_> = sources
-        .iter()
-        .map(|(path, text)| (path.clone(), text.matches(".raw_get_bytes(").count()))
-        .filter(|(_, named)| *named > 0)
-        .collect();
     assert_eq!(
-        raw,
-        [(query_module(), 1)],
+        raw_queries(Path::new(env!("CARGO_MANIFEST_DIR"))),
+        Ok(vec![(query_module(), 1)]),
         "the files that name the raw query, and how often"
+    );
+}
+
+/// The files of the package at `root` that name the raw query of the registry crate, each with
+/// the number of times, or the reason that the scan cannot cover an input.
+fn raw_queries(root: &Path) -> Result<Vec<(std::path::PathBuf, usize)>, String> {
+    Ok(inputs(root)?
+        .into_iter()
+        .map(|input| (input.path, input.text.matches(".raw_get_bytes(").count()))
+        .filter(|(_, named)| *named > 0)
+        .collect())
+}
+
+/// KR-REQ-10.02: the count of the raw query reads every source input of the package: a call in a
+/// test file or in the build script is counted beside the one of the query module, and a mention
+/// in a comment or a string is not.
+#[test]
+fn a_raw_query_in_another_input_is_counted() {
+    let call = "fn call(key: &Key) { key.raw_get_bytes(name, slot); }\n";
+    let (_folder, root) = scratch_package(&[
+        ("tests/other.rs", call),
+        ("build.rs", call),
+        (
+            "src/mentions.rs",
+            "// key.raw_get_bytes(name, slot)\nconst A: &str = \".raw_get_bytes(\";\n",
+        ),
+    ]);
+    assert_eq!(
+        raw_queries(&root),
+        Ok(vec![
+            (std::path::PathBuf::from("build.rs"), 1),
+            (["tests", "other.rs"].iter().collect(), 1),
+        ])
     );
 }
 
