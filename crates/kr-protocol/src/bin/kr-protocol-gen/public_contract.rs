@@ -136,7 +136,7 @@ fn accepted(old: &Value, new: &Value, difference: &Difference) -> bool {
 }
 
 /// Every difference between one release's schema and the head's, with every definition a root.
-fn all_differences(old: &Value, new: &Value) -> Result<Vec<Difference>, String> {
+pub(crate) fn all_differences(old: &Value, new: &Value) -> Result<Vec<Difference>, String> {
     let names = |schema: &Value| -> BTreeSet<String> {
         schema["$defs"]
             .as_object()
