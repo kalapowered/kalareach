@@ -459,3 +459,11 @@ fn a_shell_that_ends_on_the_line_for_a_kept_interrupt_is_named_as_ended() {
 fn a_shell_that_a_key_ends_is_named_as_ended_by_the_serving_check() {
     shellpkg::a_shell_that_a_key_ends_is_named_as_ended_by_the_serving_check(ZSH);
 }
+
+/// Dropping a session whose shell runs ends the shell within the clean-up window.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "drives this tree's built Zsh package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]
+fn dropping_a_session_whose_shell_runs_ends_the_shell_within_the_clean_up_window() {
+    shellpkg::dropping_a_session_whose_shell_runs_ends_the_shell_within_the_clean_up_window(ZSH);
+}
