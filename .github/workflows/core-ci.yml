@@ -1036,17 +1036,23 @@ jobs:
       # The worker's terminfo suite runs tmux inside a managed session and reads back what tmux took
       # from the private database. The runner image lists no tmux, so it is installed when the
       # runner does not have one, and the step fails if there is still none, so the Test step below
-      # can require it. The install's deadline is 5 minutes.
-      - name: Install tmux
+      # can require it. The command line's terminal-profile cases read the profile command with
+      # each of `/bin/sh`, `/bin/bash` and `/bin/zsh` that the host has and print nothing for a
+      # zsh that is missing, so the same step installs zsh, which the runner image lists no more
+      # than tmux, and fails if there is still none. One install call serves both programs, and its
+      # deadline is 5 minutes.
+      - name: Install tmux and zsh
         if: ${{ matrix.part == 'tests-3' }}
         timeout-minutes: 6
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          if ! command -v tmux > /dev/null; then
-            bash scripts/apt-install.sh --deadline 300 tmux
+          if ! command -v tmux > /dev/null || ! command -v zsh > /dev/null; then
+            bash scripts/apt-install.sh --deadline 300 tmux zsh
           fi
           tmux -V
+          zsh --version
+          test -x /usr/bin/zsh
 
       # Cases of the controller mount a user-space filesystem on a directory and look at it from
       # the code under test. The mount is made through the setuid helper the distribution
