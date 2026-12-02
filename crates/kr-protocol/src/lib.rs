@@ -131,6 +131,7 @@ pub mod backup_checkpoint;
 pub mod backup_read;
 pub mod backup_setup;
 pub mod broker;
+pub mod capability;
 pub mod catalogue;
 pub mod changeset;
 pub mod collection_keys;
