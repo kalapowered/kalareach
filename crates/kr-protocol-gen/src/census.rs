@@ -57,11 +57,20 @@
 //! one line and then its unified diff as lines that begin `# `, which are no line of the census. The
 //! plugin host names and the table of public majors are read from the source at each commit.
 //!
-//! The census exits 2 when an input is absent at either commit or cannot be read, when two lines
-//! share an identity or a key cannot be printed unambiguously, when the base is no release tag or is
-//! above the head's level, and when this checkout's release tags are not origin's (the census never
-//! fetches). It then prints no line of any input. `--complete` also exits 2 for an input the census
-//! does not read yet, and `--strict-base` for a base that is not the release the head names.
+//! The census exits 2 when an input is absent at either commit, does not parse as the kind of file it
+//! is, or cannot be read; when the head's record of the release below its level does not parse; when
+//! two lines share an identity or a key cannot be printed unambiguously; when the base is no release
+//! tag or is above the head's level; and when this checkout's release tags are not origin's (the
+//! census never fetches). It then prints no line of any input. `--complete` also exits 2 for an
+//! input the census does not read yet, and `--strict-base` for a base that is not the release the
+//! head names.
+//!
+//! The `== base` line says whether the base is the release the head names. `agree yes` means that
+//! the base is the release before the head and the head's record of that release names it, or, for
+//! a base at the head's own level, that the releases kept for that level list it. That is a question
+//! of which releases are kept and not of where they lie in history: a base at the head's own level
+//! that lies after the head reads `agree yes` as well, and a release of the head's own commit is not
+//! kept for the head, so it reads `agree no`. A flag that is given twice is refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -92,7 +101,7 @@ const NOT_SEEN: [&str; 6] = [
     "the frames that the plugin host protocols name",
     "the order of the rows of a keyed list and of the names of a list of names",
     "a keyed list, a list of names or a root properties object that is absent on one side and empty on the other",
-    "the layout of a JSON file: its white space, the order of its members and a member it repeats",
+    "the layout of a JSON file: its white space, the order of its members, a member it repeats, the escapes of a string and the spelling of a number that reads as the same number",
 ];
 
 /// What a census is asked to read and how.
@@ -994,14 +1003,9 @@ fn base_check(
         }
         ("not-applied".to_owned(), "not-applied".to_owned())
     } else {
-        let before = predecessor::before(repository, head).and_then(|releases| {
-            releases
-                .last()
-                .cloned()
-                .ok_or_else(|| "no release below the head's level is listed".to_owned())
-        });
-        let before = match before {
-            Ok(before) => before,
+        // `before` lists at least one release, or says why it cannot.
+        let before = match predecessor::before(repository, head) {
+            Ok(mut releases) => releases.pop().expect("a list of releases that has one"),
             Err(reason) => {
                 notes.push(format!(
                     "the release before the head cannot be named: {}",

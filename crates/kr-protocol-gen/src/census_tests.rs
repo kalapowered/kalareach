@@ -1645,6 +1645,25 @@ fn census_checks_a_same_level_base_against_the_kept_releases() {
 }
 
 #[test]
+fn census_reads_agree_yes_for_a_same_level_base_that_lies_after_the_head() {
+    // Whether the base agrees is a question of the kept releases, not of history.
+    let repo = Repo::new("base-after-head");
+    let head = repo.commit(&Tree::at("0.78.0"), "the head");
+    let later = repo.commit(&Tree::at("0.78.0"), "a release after the head");
+    let tag = repo.release("0.78.0", &later);
+    let report = strict(&repo, &tag, &head);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|found| found.starts_with("== base ") && found.ends_with(" agree yes")),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
 fn census_exits_2_when_the_base_is_above_the_head_level() {
     let repo = Repo::new("above-level");
     let lower = repo.commit(&Tree::at("0.78.0"), "the lower level");
