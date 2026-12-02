@@ -2877,6 +2877,7 @@ async fn the_console_spells_its_keys_while_bracketed_paste_is_on_and_is_given_ba
         )
         .await;
     probe_reports(&report, "kr-probe:spelled-again:", &mut typist, &mut probe).await;
+    println!("kr-markers: {:?}", typist.markers());
     let closed = host.kr(&["close", &session_id.to_string()], &[]).await;
     assert!(
         closed.status.success(),
