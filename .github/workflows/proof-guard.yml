@@ -1,0 +1,54 @@
+# Builds the release checks, fetches the release tags and runs the guard at the pushed commit, as the
+# core-ci step "A landing is compared with every release of its level" does. A push to a `proof/**`
+# branch starts only the job below. At a level with no release tag besides the commit the guard prints
+# its note and exits 0: the run shows that the step builds, fetches and runs on a hosted runner, and it
+# compares the commit with no release.
+name: proof-guard
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  guard:
+    name: the guard at the pushed commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        timeout-minutes: 10
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 10
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Build the release checks
+        timeout-minutes: 30
+        run: cargo build --locked -p kr-protocol-gen
+
+      - name: A landing is compared with every release of its level
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          git fetch --force --prune origin '+refs/tags/packages/v*:refs/tags/packages/v*'
+          start=$(date +%s)
+          rc=0
+          target/debug/kr-protocol-gen --guard --head HEAD || rc=$?
+          echo "== guard exit $rc after $(( $(date +%s) - start )) seconds"
+          exit "$rc"
