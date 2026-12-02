@@ -83,6 +83,8 @@ struct Tree {
     majors: Option<Vec<Major>>,
     /// The source of a file of the wire crate that holds limit constants; none where it is empty.
     limits: &'static str,
+    /// Further files of the wire crate: each one's path below `crates/kr-protocol/src` and its source.
+    wire_files: &'static [(&'static str, &'static str)],
     /// The source of a file of another crate; none where it is empty.
     elsewhere: &'static str,
     record: Record,
@@ -168,6 +170,7 @@ impl Tree {
             host: Some("fixture-host/3"),
             majors: Some(vec![Major::first()]),
             limits: "",
+            wire_files: &[],
             elsewhere: "",
             record: Record::Absent,
         }
@@ -253,6 +256,8 @@ impl Repo {
 
     /// A commit holding `tree`; its full hash.
     fn commit(&self, tree: &Tree, note: &str) -> String {
+        // The wire crate's files of the commit before are not the files of this one.
+        let _ = std::fs::remove_dir_all(self.directory.join("crates/kr-protocol/src"));
         let pretty = |value: &Option<Value>| {
             value
                 .as_ref()
@@ -316,6 +321,9 @@ impl Repo {
             "crates/kr-protocol/src/wire_limits.rs",
             (!tree.limits.is_empty()).then(|| tree.limits.to_owned()),
         );
+        for (path, source) in tree.wire_files {
+            self.write(&format!("crates/kr-protocol/src/{path}"), source);
+        }
         self.put(
             "crates/kr-other/src/lib.rs",
             (!tree.elsewhere.is_empty()).then(|| tree.elsewhere.to_owned()),
@@ -1952,6 +1960,40 @@ fn census_prints_each_limit_of_the_wire_crate_that_one_side_lacks_or_has_differe
         digest_of(&report, "limits", "MAX_GONE", "removed"),
         Some(digest12(
             r#"{"after":null,"before":"pub const MAX_GONE : u32 = 1 ;","kind":"removed"}"#
+        ))
+    );
+}
+
+#[test]
+fn census_prints_a_change_to_an_earlier_definition_of_a_limit_name() {
+    // The retained record keeps the later definition of a name that two files define; a change to
+    // the earlier one is still a change of the wire crate.
+    let base = Tree {
+        wire_files: &[
+            ("a_first.rs", "pub const MAX_TWICE: usize = 1;\n"),
+            ("z_last.rs", "pub const MAX_TWICE: usize = 2;\n"),
+        ],
+        ..Tree::at("0.78.0")
+    };
+    let head = Tree {
+        wire_files: &[
+            ("a_first.rs", "pub const MAX_TWICE: usize = 3;\n"),
+            ("z_last.rs", "pub const MAX_TWICE: usize = 2;\n"),
+        ],
+        ..Tree::at("0.79.0")
+    };
+    let report = run_pair(&pair("limits-defined-twice", &base, &head));
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    let printed: Vec<(&str, &str)> = lines_of(&report, "limits")
+        .into_iter()
+        .map(|(key, kind, _)| (key, kind))
+        .collect();
+    assert_eq!(printed, vec![("MAX_TWICE", "changed")], "{}", report.text);
+    // The value of the line is the text of each definition, in path order, one on each line.
+    assert_eq!(
+        digest_of(&report, "limits", "MAX_TWICE", "changed"),
+        Some(digest12(
+            r#"{"after":"pub const MAX_TWICE : usize = 3 ;\npub const MAX_TWICE : usize = 2 ;","before":"pub const MAX_TWICE : usize = 1 ;\npub const MAX_TWICE : usize = 2 ;","kind":"changed"}"#
         ))
     );
 }

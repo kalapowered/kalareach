@@ -32,12 +32,12 @@ fn the_text_of_the_head_equals_the_retained_record_for_every_limit() {
         .keys()
         .filter(|name| !record.contains_key(*name))
         .collect();
+    // The record keeps the last definition of a name that is defined twice.
     let different: Vec<(&String, &String, &String)> = record
         .iter()
         .filter_map(|(name, text)| {
-            read.get(name)
-                .filter(|got| *got != text)
-                .map(|got| (name, text, got))
+            let got = read.get(name).and_then(|texts| texts.last());
+            got.filter(|got| *got != text).map(|got| (name, text, got))
         })
         .collect();
     assert!(missing.is_empty(), "missing {missing:?}");

@@ -5,9 +5,10 @@
 //! name says it is a limit is recorded by name with the text of the whole item as `proc_macro2`
 //! prints it, with the doc attributes taken out, so `pub const MAX_X : usize = 8 * 1024 ;`. The text
 //! is the record: values are never evaluated or compared as numbers. A name is a limit when it
-//! starts with `MAX_`, ends with `_MAX` or contains `LIMIT`. A name that a later file in path order
-//! defines again keeps the later text, as the retained record does. Code under `#[cfg(test)]` is not
-//! read, and a constant of any other crate is not in this input.
+//! starts with `MAX_`, ends with `_MAX` or contains `LIMIT`. A name that more than one item defines
+//! has the text of each definition, in path order and then source order: the retained record keeps
+//! the last of them, and a change to any of them is a change of the name's value. Code under
+//! `#[cfg(test)]` is not read, and a constant of any other crate is not in this input.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -78,7 +79,7 @@ fn attributes_of(item: &syn::Item) -> &[syn::Attribute] {
 }
 
 /// The limit constants of `items`, and of the inline modules in them, added to `found`.
-fn collect(items: &[syn::Item], found: &mut BTreeMap<String, String>) {
+fn collect(items: &[syn::Item], found: &mut BTreeMap<String, Vec<String>>) {
     for item in items {
         if is_test_only(attributes_of(item)) {
             continue;
@@ -93,7 +94,7 @@ fn collect(items: &[syn::Item], found: &mut BTreeMap<String, String>) {
                 let name = constant.ident.unraw().to_string();
                 let text = without_docs(constant.to_token_stream()).to_string();
                 if is_limit(&name) && text.starts_with("pub const") {
-                    found.insert(name, text);
+                    found.entry(name).or_default().push(text);
                 }
             }
             _ => {}
@@ -101,12 +102,13 @@ fn collect(items: &[syn::Item], found: &mut BTreeMap<String, String>) {
     }
 }
 
-/// The limit constants of the wire crate at `commit`, by name, each with its token text.
+/// The limit constants of the wire crate at `commit`, by name, each with the token text of every
+/// definition of the name, in path order.
 ///
 /// # Errors
 ///
 /// When git cannot be asked, the crate has no source file at `commit`, or a file does not parse.
-pub fn limits_at(repository: &Path, commit: &str) -> Result<BTreeMap<String, String>, String> {
+pub fn limits_at(repository: &Path, commit: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
     let listing = git_in(
         repository,
         &[
