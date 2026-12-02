@@ -7,6 +7,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use crate::census::{CensusOptions, CensusReport, census, check_identities};
+use crate::command_line::Crawls;
 use crate::public_contract::DIALECT;
 use crate::{Invocation, invocation};
 
@@ -449,6 +450,7 @@ fn options(base: &str, head: &str) -> CensusOptions {
         complete: false,
         content: false,
         strict_base: false,
+        command_line: None,
     }
 }
 
@@ -1415,19 +1417,327 @@ fn census_prints_a_renamed_event_of_the_worker_table() {
     assert_eq!(lines_of(&report, "worker-table").len(), 2);
 }
 
+/// A crawl file for `commit`: its first line, the line of the command `kr`, and `rows`. The digest
+/// of the binary follows the commit, as two builds of two commits give two binaries.
+fn crawl_text(commit: &str, rows: &[&str]) -> String {
+    let mut text = format!(
+        "== crawl commit {commit} binary-sha256 {commit:0<64} platform x86_64-unknown-linux-gnu profile release width none\n\
+         command\tkr\t-\n"
+    );
+    for row in rows {
+        text.push_str(row);
+        text.push('\n');
+    }
+    text
+}
+
+/// The census of `fixture` with the crawl files that hold `base` and `head`.
+fn crawled(fixture: &Pair, base: &str, head: &str) -> CensusReport {
+    let root = fixture.repo.directory.parent().expect("a root");
+    let (base_file, head_file) = (root.join("crawl-base.txt"), root.join("crawl-head.txt"));
+    std::fs::write(&base_file, base).expect("a crawl file");
+    std::fs::write(&head_file, head).expect("a crawl file");
+    crawled_files(fixture, base_file, head_file)
+}
+
+fn crawled_files(fixture: &Pair, base: PathBuf, head: PathBuf) -> CensusReport {
+    census(
+        &fixture.repo.directory,
+        &CensusOptions {
+            command_line: Some(Crawls { base, head }),
+            ..options(&fixture.tag, &fixture.head)
+        },
+    )
+}
+
+const LIST_FLAG: &str = "option\tkr list --include-closed\t-\t-\t-";
+const EXPORT_FORMAT: &str = "option\tkr export --format\t-\t<FORMAT>\tjson";
+
 #[test]
-fn census_complete_exits_2_while_an_input_is_not_implemented() {
-    let fixture = pair("complete", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
-    let report = run_pair(&fixture);
+fn census_prints_a_planted_flag_of_the_command_line() {
+    let fixture = pair("cli-planted", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let planted = "option\tkr list --planted\t-\t<WHAT>\t-";
+    let report = crawled(
+        &fixture,
+        &crawl_text(&fixture.base, &[LIST_FLAG]),
+        &crawl_text(&fixture.head, &[LIST_FLAG, planted]),
+    );
     assert_eq!(report.exit, 0, "{:?}", report.errors);
-    for input in ["command-line"] {
-        let line = format!("== input {input} not implemented");
+    assert_eq!(
+        lines_of(&report, "command-line"),
+        [(
+            "option kr list --planted",
+            "added",
+            digest12(r#"{"after":"-\t<WHAT>\t-","before":null,"kind":"added"}"#).as_str()
+        )],
+        "{}",
+        report.text
+    );
+    let detail = format!(
+        "== input command-line read the crawls of kr at {} and {} (2 and 3 lines; platforms \
+         x86_64-unknown-linux-gnu and x86_64-unknown-linux-gnu; profiles release and release)",
+        &fixture.base[..12],
+        &fixture.head[..12]
+    );
+    assert!(
+        report.text.lines().any(|line| line == detail),
+        "{}",
+        report.text
+    );
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|line| line == "== count command-line added 1"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_a_changed_default_of_the_command_line() {
+    let fixture = pair("cli-default", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let report = crawled(
+        &fixture,
+        &crawl_text(&fixture.base, &[LIST_FLAG, EXPORT_FORMAT]),
+        &crawl_text(
+            &fixture.head,
+            &[
+                LIST_FLAG,
+                "option\tkr export --format\t-\t<FORMAT>\tasciicast",
+            ],
+        ),
+    );
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert_eq!(
+        lines_of(&report, "command-line"),
+        [(
+            "option kr export --format",
+            "changed",
+            digest12(
+                r#"{"after":"-\t<FORMAT>\tasciicast","before":"-\t<FORMAT>\tjson","kind":"changed"}"#
+            )
+            .as_str()
+        )],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_a_removed_flag_of_the_command_line() {
+    let fixture = pair("cli-removed", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let report = crawled(
+        &fixture,
+        &crawl_text(&fixture.base, &[LIST_FLAG, EXPORT_FORMAT]),
+        &crawl_text(&fixture.head, &[EXPORT_FORMAT]),
+    );
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert_eq!(
+        lines_of(&report, "command-line"),
+        [(
+            "option kr list --include-closed",
+            "removed",
+            digest12(r#"{"after":null,"before":"-\t-\t-","kind":"removed"}"#).as_str()
+        )],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_exits_2_when_a_crawl_names_another_commit() {
+    let fixture = pair("cli-commit", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let other = "f".repeat(40);
+    // Each file is right for the other side of the pair, or for neither.
+    for (base, head) in [
+        (&fixture.head, &fixture.head),
+        (&fixture.base, &fixture.base),
+        (&fixture.base, &other),
+        (&other, &fixture.head),
+    ] {
+        let report = crawled(
+            &fixture,
+            &crawl_text(base, &[LIST_FLAG]),
+            &crawl_text(head, &[LIST_FLAG, EXPORT_FORMAT]),
+        );
+        assert_eq!(report.exit, 2, "{base} {head}: {}", report.text);
         assert!(
-            report.text.lines().any(|found| found == line),
+            names_an_input(&report, "command-line"),
+            "{:?}",
+            report.errors
+        );
+        assert!(
+            lines_of(&report, "command-line").is_empty(),
             "{}",
             report.text
         );
     }
+    let right = crawled(
+        &fixture,
+        &crawl_text(&fixture.base, &[LIST_FLAG]),
+        &crawl_text(&fixture.head, &[LIST_FLAG]),
+    );
+    assert_eq!(right.exit, 0, "{:?}", right.errors);
+}
+
+/// The census of the fixture's two crawls, each header rewritten by the function for its side.
+fn crawled_as(
+    fixture: &Pair,
+    base: impl FnOnce(String) -> String,
+    head: impl FnOnce(String) -> String,
+) -> CensusReport {
+    crawled(
+        fixture,
+        &base(crawl_text(&fixture.base, &[LIST_FLAG])),
+        &head(crawl_text(&fixture.head, &[LIST_FLAG, EXPORT_FORMAT])),
+    )
+}
+
+fn is_refused_for(report: &CensusReport, word: &str) -> bool {
+    report.exit == 2
+        && names_an_input(report, "command-line")
+        && report.errors.iter().any(|error| error.contains(word))
+        && lines_of(report, "command-line").is_empty()
+}
+
+/// The census of two crawls that both carry `other` in place of the usual value of the header's
+/// `word`, then of a pair where only the head does, then of a pair where only the base does.
+fn header_word_reports(name: &str, word: &str, usual: &str, other: &str) -> [CensusReport; 3] {
+    let fixture = pair(name, &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let set =
+        |text: String| text.replacen(&format!("{word} {usual}"), &format!("{word} {other}"), 1);
+    [
+        crawled_as(&fixture, set, set),
+        crawled_as(&fixture, |text| text, set),
+        crawled_as(&fixture, set, |text| text),
+    ]
+}
+
+#[test]
+fn census_exits_2_when_two_crawls_differ_in_platform() {
+    let [alike, head_differs, base_differs] = header_word_reports(
+        "cli-platform",
+        "platform",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+    );
+    assert_eq!(alike.exit, 0, "{:?}", alike.errors);
+    assert!(
+        is_refused_for(&head_differs, "platform"),
+        "{}",
+        head_differs.text
+    );
+    assert!(
+        is_refused_for(&base_differs, "platform"),
+        "{}",
+        base_differs.text
+    );
+}
+
+#[test]
+fn census_exits_2_when_two_crawls_differ_in_profile() {
+    let [alike, head_differs, base_differs] =
+        header_word_reports("cli-profile", "profile", "release", "debug");
+    assert_eq!(alike.exit, 0, "{:?}", alike.errors);
+    assert!(
+        is_refused_for(&head_differs, "profile"),
+        "{}",
+        head_differs.text
+    );
+    assert!(
+        is_refused_for(&base_differs, "profile"),
+        "{}",
+        base_differs.text
+    );
+}
+
+#[test]
+fn census_exits_2_when_two_crawls_differ_in_width() {
+    let [alike, head_differs, base_differs] =
+        header_word_reports("cli-width", "width", "none", "80");
+    assert_eq!(alike.exit, 0, "{:?}", alike.errors);
+    assert!(
+        is_refused_for(&head_differs, "width"),
+        "{}",
+        head_differs.text
+    );
+    assert!(
+        is_refused_for(&base_differs, "width"),
+        "{}",
+        base_differs.text
+    );
+}
+
+#[test]
+fn census_exits_2_when_two_commits_have_one_binary() {
+    let fixture = pair("cli-binary", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let one = "1".repeat(64);
+    let with_digest = |text: String| {
+        let at = text.find("binary-sha256 ").expect("a digest") + "binary-sha256 ".len();
+        format!("{}{one}{}", &text[..at], &text[at + 64..])
+    };
+    // The control: two binaries of two commits are read.
+    let right = crawled_as(&fixture, |text| text, |text| text);
+    assert_eq!(right.exit, 0, "{:?}", right.errors);
+    let same = crawled_as(&fixture, with_digest, with_digest);
+    assert!(is_refused_for(&same, "binary"), "{}", same.text);
+}
+
+#[test]
+fn census_exits_2_for_a_crawl_it_cannot_read() {
+    let fixture = pair("cli-unreadable", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let good = crawl_text(&fixture.head, &[LIST_FLAG]);
+    let base = crawl_text(&fixture.base, &[LIST_FLAG]);
+    let unreadable = [
+        // The first line lacks the width.
+        good.replacen(" width none", "", 1),
+        // A commit that is not a full hash.
+        good.replacen(&fixture.head, &fixture.head[..12], 1),
+        // A line that is not a command, an option or an argument.
+        format!("{good}flag\tkr list --x\t-\n"),
+        // A flag without its three cells.
+        format!("{good}option\tkr list --x\t-\n"),
+        // Two lines of one key.
+        format!("{good}{LIST_FLAG}\n"),
+        // No line for the command kr.
+        good.replacen("command\tkr\t-\n", "", 1),
+        String::new(),
+    ];
+    for head in unreadable {
+        let report = crawled(&fixture, &base, &head);
+        assert_eq!(report.exit, 2, "{head:?}: {}", report.text);
+        assert!(
+            names_an_input(&report, "command-line"),
+            "{:?}",
+            report.errors
+        );
+    }
+    let root = fixture.repo.directory.parent().expect("a root");
+    let missing = crawled_files(&fixture, root.join("no-base.txt"), root.join("no-head.txt"));
+    assert_eq!(missing.exit, 2, "{}", missing.text);
+    assert!(
+        names_an_input(&missing, "command-line"),
+        "{:?}",
+        missing.errors
+    );
+}
+
+#[test]
+fn census_without_crawls_does_not_see_the_command_line() {
+    let fixture = pair("cli-not-seen", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|line| line == "== input command-line not seen"),
+        "{}",
+        report.text
+    );
+    assert!(lines_of(&report, "command-line").is_empty());
+    // A complete census does not fail on this input.
     let complete = census(
         &fixture.repo.directory,
         &CensusOptions {
@@ -1435,14 +1745,11 @@ fn census_complete_exits_2_while_an_input_is_not_implemented() {
             ..options(&fixture.tag, &fixture.head)
         },
     );
-    assert_eq!(complete.exit, 2, "{}", complete.text);
-    for input in ["command-line"] {
-        assert!(
-            names_an_input(&complete, input),
-            "{input}: {:?}",
-            complete.errors
-        );
-    }
+    assert!(
+        !names_an_input(&complete, "command-line"),
+        "{:?}",
+        complete.errors
+    );
 }
 
 #[test]
@@ -2346,6 +2653,18 @@ fn census_names_what_it_does_not_see() {
     assert!(says(&["limit constant", "not plain pub"]), "{unseen:?}");
     assert!(says(&["pub limit constant", "attribute"]), "{unseen:?}");
     assert!(says(&["names another constant"]), "{unseen:?}");
+    // What the help shows and the crawl does not keep, and what help does not show at all.
+    for words in [
+        &["aliases"][..],
+        &["possible", "values"],
+        &["required"],
+        &["exit", "codes"],
+        &["--json", "output"],
+        &["standard", "input"],
+        &["hidden", "arguments"],
+    ] {
+        assert!(says(words), "{words:?}: {unseen:?}");
+    }
 }
 
 #[test]
@@ -2468,6 +2787,11 @@ fn census_refuses_a_flag_where_a_value_is_required() {
     };
     assert!(options.complete && options.strict_base && !options.content);
     assert_eq!(options.head, "HEAD");
+    let crawls = options.command_line.expect("two crawl files");
+    assert_eq!(
+        (crawls.base, crawls.head),
+        (PathBuf::from("base.txt"), PathBuf::from("head.txt"))
+    );
 }
 
 #[test]
