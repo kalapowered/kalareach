@@ -6375,6 +6375,8 @@ mod tests {
     /// queued, and the queued notice holds that reading. A journal that refuses the row leaves the
     /// notice queued with its own stamp through every write that is refused, and takes it with that
     /// stamp when it recovers, and the moment the row records is the recovery's, which is later.
+    /// The row holds that stamp in both cells as written, after a replay of the feed, and from a
+    /// journal opened anew once the session has closed.
     #[test]
     fn a_failed_command_is_stamped_before_it_is_queued_and_keeps_its_stamp_until_the_journal_takes_it()
      {
@@ -6465,12 +6467,54 @@ mod tests {
                 .expect("the journal reads the row")
                 .map(|evidence| (evidence.boot_epoch(), evidence.boot_ms()))
         };
+        // Whether the file's own cells of the row are SQL NULL, read through a connection that is
+        // not the session's.
+        let null_cells = |store: &rusqlite::Connection| -> (bool, bool) {
+            store
+                .query_row(
+                    "SELECT produced_boot_epoch IS NULL, produced_boot_ms IS NULL
+                     FROM host_events WHERE sequence = 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .expect("the row is in the feed")
+        };
         let expected = Some((ORDER_STAMP_BOOT_EPOCH, WatchedClock::FIRST_READING));
+        // As the session's own journal reads the row, with the session still open.
+        assert_eq!(
+            stored(&*session.journal_mut().expect("the session has a journal")),
+            expected,
+            "the row holds the stamp of the decision, and not one read at the write"
+        );
+        // After the feed is replayed.
+        let replayed = session
+            .journal_mut()
+            .expect("the session has a journal")
+            .host_events()
+            .expect("the feed replays");
+        assert_eq!(replayed.len(), 1, "the feed holds the failed command once");
+        assert_eq!(
+            stored(&*session.journal_mut().expect("the session has a journal")),
+            expected,
+            "a replay of the feed leaves the stamp as it was"
+        );
+        assert_eq!(
+            null_cells(&store),
+            (false, false),
+            "both cells of the row are filled in the file"
+        );
+        // After the writer is gone, from a journal opened anew.
+        drop(session);
         let reopened = crate::journal::Journal::open_existing(&journal).expect("opens again");
         assert_eq!(
             stored(&reopened),
             expected,
-            "the row holds the stamp of the decision, and not one read at the write"
+            "the journal opened anew after the writer closed holds the stamp of the decision"
+        );
+        assert_eq!(
+            null_cells(&store),
+            (false, false),
+            "both cells of the row are still filled after the writer closed"
         );
     }
 
