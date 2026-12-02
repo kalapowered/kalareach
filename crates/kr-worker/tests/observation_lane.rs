@@ -386,13 +386,8 @@ fn kr_req_24_24_a_baseline_comes_after_the_older_entries_and_before_the_first_ne
         due(Some(0)).is_empty() && due(Some(1)).is_empty(),
         "before the older entries are taken"
     );
-    let connection = lane.connection();
-    assert_eq!(due(Some(2)), vec![(ticket, connection)]);
-    assert_eq!(
-        due(None),
-        vec![(ticket, connection)],
-        "where no entry waits"
-    );
+    assert_eq!(due(Some(2)), vec![ticket]);
+    assert_eq!(due(None), vec![ticket], "where no entry waits");
     lane.go_silent(&ticket, now);
     assert!(
         due(Some(2)).is_empty(),
@@ -410,17 +405,16 @@ fn kr_req_24_24_a_baseline_ends_once_and_hands_the_outage_back() {
     lane.set_ready(binding, lane.connection(), registration(1));
     lane.all_not_ready();
     lane.began_connection();
-    let connection = lane.connection();
-    lane.set_ready_for_rebuild(binding, connection, registration(2), 2, 0);
+    let ticket = lane.set_ready_for_rebuild(binding, lane.connection(), registration(2), 2, 0);
     let outage = lane
-        .finish_rebuild(binding, 17, connection)
+        .finish_rebuild(&ticket, ticket.number(), 17)
         .expect("a baseline was owed");
     assert_eq!(outage.decode_queued, 2);
     let view = lane.view(binding).expect("the view stays");
     assert!(!view.rebuild_owed);
     assert_eq!(view.recorded_from, 17);
     assert_eq!(view.outage, Outage::default());
-    assert_eq!(lane.finish_rebuild(binding, 99, connection), None);
+    assert_eq!(lane.finish_rebuild(&ticket, ticket.number(), 99), None);
     assert!(
         lane.rebuilds_due(None, tokio::time::Instant::now())
             .is_empty()
@@ -438,31 +432,29 @@ fn kr_req_24_24_a_baseline_ends_only_for_the_registration_it_began_on() {
     lane.set_ready(binding, lane.connection(), registration(1));
     lane.all_not_ready();
     lane.began_connection();
-    let first = lane.connection();
-    lane.set_ready_for_rebuild(binding, first, registration(2), 0, 0);
-    assert!(lane.rebuild_owed_on(binding, first));
+    let first = lane.set_ready_for_rebuild(binding, lane.connection(), registration(2), 0, 0);
+    assert!(lane.rebuild_owed_on(&first));
 
     // The runtime is lost and the component registered again on the next connection.
     lane.all_not_ready();
     assert!(
-        !lane.rebuild_owed_on(binding, first) && lane.finish_rebuild(binding, 5, first).is_none(),
+        !lane.rebuild_owed_on(&first) && lane.finish_rebuild(&first, first.number(), 5).is_none(),
         "a component that is gone is owed nothing, and the end of its baseline changes nothing"
     );
     lane.began_connection();
-    let second = lane.connection();
-    lane.set_ready_for_rebuild(binding, second, registration(3), 0, 0);
+    let second = lane.set_ready_for_rebuild(binding, lane.connection(), registration(3), 0, 0);
     assert!(
-        !lane.rebuild_owed_on(binding, first),
+        !lane.rebuild_owed_on(&first),
         "the first registration's baseline is not the second's"
     );
     assert_eq!(
-        lane.finish_rebuild(binding, 5, first),
+        lane.finish_rebuild(&first, first.number(), 5),
         None,
         "the end of the first baseline leaves the second owed"
     );
-    assert!(lane.rebuild_owed_on(binding, second));
-    assert!(lane.finish_rebuild(binding, 6, second).is_some());
-    assert!(!lane.rebuild_owed_on(binding, second));
+    assert!(lane.rebuild_owed_on(&second));
+    assert!(lane.finish_rebuild(&second, second.number(), 6).is_some());
+    assert!(!lane.rebuild_owed_on(&second));
 }
 
 /// KR-REQ-24.24: a binding that is registered again on the same connection is owed a baseline of its
@@ -476,12 +468,12 @@ fn kr_req_24_24_a_baseline_given_to_an_older_registration_does_not_end_a_newer_o
     lane.all_not_ready();
     lane.began_connection();
     let connection = lane.connection();
-    lane.set_ready_for_rebuild(binding, connection, registration(2), 0, 0);
+    let first = lane.set_ready_for_rebuild(binding, connection, registration(2), 0, 0);
     // A reset: the binding is registered again, on the same connection.
     lane.set_ready_for_rebuild(binding, connection, registration(3), 0, 0);
 
     assert_eq!(
-        lane.finish_rebuild(binding, 5, connection),
+        lane.finish_rebuild(&first, first.number(), 5),
         None,
         "the baseline given to the first registration ended the second one's"
     );

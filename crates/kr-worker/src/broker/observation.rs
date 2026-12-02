@@ -1272,58 +1272,58 @@ impl ObservationLane {
     }
 
     /// Returns the bindings that are ready, owed their baseline and not passed over for a while, each
-    /// with its ticket and the connection its registration was made on, when the pump holds `entry`
-    /// (the sequence number of the entry it took, where it took one): a baseline is read only after
-    /// every entry older than the component's view has been taken and counted, and before the first
-    /// entry at or after it is offered.
+    /// as the ticket of the registration it is owed to, when the pump holds `entry` (the sequence
+    /// number of the entry it took, where it took one): a baseline is read only after every entry
+    /// older than the component's view has been taken and counted, and before the first entry at or
+    /// after it is offered.
     #[must_use]
-    pub fn rebuilds_due(&self, entry: Option<u64>, now: Instant) -> Vec<(Ticket, u64)> {
+    pub fn rebuilds_due(&self, entry: Option<u64>, now: Instant) -> Vec<Ticket> {
         self.inner()
             .views
             .iter()
             .filter(|(_, view)| view.ready && view.rebuild_owed && !view.is_silent(now))
             .filter(|(_, view)| entry.is_none_or(|seq| seq >= view.ready_from))
-            .map(|(binding, view)| {
-                (
-                    Ticket {
-                        binding: *binding,
-                        number: view.number,
-                    },
-                    view.connection,
-                )
+            .map(|(binding, view)| Ticket {
+                binding: *binding,
+                number: view.number,
             })
             .collect()
     }
 
-    /// Returns true while a binding's baseline is owed to the registration made on `connection`: the
-    /// binding is ready, still owed it, and has not been registered again since. A baseline that
-    /// began on one registration is given to that registration's component and to no other.
+    /// Returns true while a baseline is owed to the registration the ticket names: the registration
+    /// is the current one and still owed it. A baseline that began on one registration is given to
+    /// that registration's component and to no other.
     #[must_use]
-    pub fn rebuild_owed_on(&self, binding: BrokerBindingId, connection: u64) -> bool {
-        self.inner()
-            .views
-            .get(&binding)
-            .is_some_and(|view| view.ready && view.rebuild_owed && view.connection == connection)
+    pub fn rebuild_owed_on(&self, ticket: &Ticket) -> bool {
+        self.with_current(ticket, |section| {
+            let view = section.view()?;
+            Some(view.ready && view.rebuild_owed)
+        })
+        .unwrap_or(false)
     }
 
-    /// Ends a binding's baseline: it is offered what is recorded from `boundary` on, and the outage
-    /// is handed back to be told. Returns nothing where the baseline is not owed to the registration
-    /// made on `connection`: the component the baseline was given to is gone, and its replacement
-    /// is still owed its own.
+    /// Ends the baseline owed to the registration the ticket names: it is offered what is recorded
+    /// from `boundary` on, and the outage is handed back to be told. `number` is the registration
+    /// number of the baseline's last call to the client, or the ticket's where it made none. Returns
+    /// nothing where the baseline is not owed to that registration: the component the baseline was
+    /// given to is gone, and its replacement is still owed its own.
     pub fn finish_rebuild(
         &self,
-        binding: BrokerBindingId,
+        ticket: &Ticket,
+        number: RegistrationNo,
         boundary: u64,
-        connection: u64,
     ) -> Option<Outage> {
-        let mut inner = self.inner();
-        let view = inner
-            .views
-            .get_mut(&binding)
-            .filter(|view| view.ready && view.rebuild_owed && view.connection == connection)?;
-        view.rebuild_owed = false;
-        view.recorded_from = boundary;
-        Some(std::mem::take(&mut view.outage))
+        if number != ticket.number {
+            return None;
+        }
+        self.with_current(ticket, |section| {
+            let view = section
+                .view()
+                .filter(|view| view.ready && view.rebuild_owed)?;
+            view.rebuild_owed = false;
+            view.recorded_from = boundary;
+            Some(std::mem::take(&mut view.outage))
+        })
     }
 
     /// Returns true when the binding may be offered something now.

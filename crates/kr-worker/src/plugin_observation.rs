@@ -185,8 +185,8 @@ pub async fn pump(broker: Weak<Broker>) {
         // A baseline is read after every entry older than the component's view has been taken and
         // counted, and before the first entry at or after it is offered.
         let at = taken.entry.as_ref().map(Entry::seq);
-        for (ticket, connection) in lane.rebuilds_due(at, Instant::now()) {
-            rebuild(&strong, &lane, ticket, connection).await;
+        for ticket in lane.rebuilds_due(at, Instant::now()) {
+            rebuild(&strong, &lane, ticket).await;
         }
         // One step of each replay in each turn, so that one binding's replay does not starve the
         // others after the runtime was lost.
@@ -486,19 +486,22 @@ fn offerable(
 /// Gives a binding's component, which started again, the requests the broker holds for it, and puts
 /// in its report what it was given and what it was not.
 ///
-/// The baseline is given to one registration: the one made on `connection`, which the pump read when
-/// it found the baseline due. The client is taken here, once, before the first request is handed
-/// over, and every request goes through it. The two are read at different times: a runtime lost
-/// and replaced after `connection` was read, and before the client is taken here, is the new
-/// runtime's client with the old registration's connection. So each request is checked against
-/// both, the client for a runtime replaced since it was taken and the connection for a binding
-/// registered again since it was read. Everything else is read again before each request is handed
-/// over, and no wait is made while the broker's lock is held. A runtime that cannot be reached, or
-/// that was replaced while a request was handed over, leaves the baseline owed to the registration
-/// that follows; any other answer ends it, and what was not given is counted: the request the
-/// runtime refused or did not answer about under its own cause, and those after it as not offered.
-async fn rebuild(broker: &Broker, lane: &ObservationLane, ticket: Ticket, connection: u64) {
+/// The baseline is given to one registration: the one the ticket names, which the lane found owed
+/// it when the pump found the baseline due. The client is taken here, once, before the first
+/// request is handed over, and every request goes through it. The two are read at different times:
+/// a runtime lost and replaced after the ticket was issued, and before the client is taken here, is
+/// the new runtime's client with the old registration's ticket. So each request is checked against
+/// both, the client for a runtime replaced since it was taken and the lane for a binding
+/// registered again since the ticket was issued. Everything else is read again before each request
+/// is handed over, and no wait is made while the broker's lock is held. A runtime that cannot be
+/// reached, or that was replaced while a request was handed over, leaves the baseline owed to the
+/// registration that follows; any other answer ends it, and what was not given is counted: the
+/// request the runtime refused or did not answer about under its own cause, and those after it as
+/// not offered.
+async fn rebuild(broker: &Broker, lane: &ObservationLane, ticket: Ticket) {
     let binding = ticket.binding();
+    // The registration number of the baseline's last call, which is the ticket's where it made none.
+    let mut under = ticket.number();
     let Some(client) = broker.component_calls().client() else {
         return;
     };
@@ -516,7 +519,7 @@ async fn rebuild(broker: &Broker, lane: &ObservationLane, ticket: Ticket, connec
         };
         let mut offers = read.offers.into_iter();
         while let Some(given) = offers.next() {
-            if !(current(broker, &client) && lane.rebuild_owed_on(binding, connection))
+            if !(current(broker, &client) && lane.rebuild_owed_on(&ticket))
                 || !broker.observing(audience).contains(&binding)
             {
                 return;
@@ -528,12 +531,11 @@ async fn rebuild(broker: &Broker, lane: &ObservationLane, ticket: Ticket, connec
             // The connection's words are withheld before the hand-over, not after the answer, and
             // for the privacy state the request was recorded in.
             lane.expose(binding, given.private);
-            let answer = held_under(
-                client
-                    .deliver(service_id(binding), ticket.number(), &given.event)
-                    .await,
-                ticket.number(),
-            );
+            let result = client
+                .deliver(service_id(binding), ticket.number(), &given.event)
+                .await;
+            under = under_of(&result);
+            let answer = held_under(result, ticket.number());
             if !current(broker, &client) {
                 return;
             }
@@ -571,7 +573,7 @@ async fn rebuild(broker: &Broker, lane: &ObservationLane, ticket: Ticket, connec
             }
         }
     }
-    let Some(outage) = lane.finish_rebuild(binding, boundary, connection) else {
+    let Some(outage) = lane.finish_rebuild(&ticket, under, boundary) else {
         return;
     };
     let told = Recovery {
