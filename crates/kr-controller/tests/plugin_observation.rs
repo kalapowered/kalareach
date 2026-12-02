@@ -2879,6 +2879,94 @@ async fn kr_req_24_24_a_component_restored_twice_is_given_each_event_once_and_in
     assert_eq!(account.binds, 1, "{account:?}");
 }
 
+/// KR-REQ-24.24: a replay step that outlived its runtime leaves the replay of the next restore whole.
+///
+/// A component is restored from its state and the pump stops once the replay has given its first
+/// event. The runtime is killed, and its replacement is registered and restored from the state that
+/// stayed held: the lane holds a newer registration with a replay of its own. The pump goes on with
+/// the step it was in, which was made for the runtime that has ended, and writes what that step
+/// sent back to the lane. The newer replay is not moved by it, so the component the replacement
+/// holds is given every event above its state, the first one included, once and in order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_24_24_a_replay_step_that_outlived_its_connection_leaves_the_next_restore_whole() {
+    let Some(world) = Observing::start(Options {
+        runtime: Runtime::WriterOpen,
+        ..Options::with(vec![Spec::semantic_only(1)])
+    })
+    .await
+    else {
+        return;
+    };
+    world.until_ready(1).await;
+    let lane = world.broker().observation();
+    for name in ["one", "two", "!decline"] {
+        world.send(&notification(name));
+    }
+    world
+        .until_account(
+            1,
+            "the component to have observed three events",
+            |account| account.observes >= 3,
+        )
+        .await;
+    assert!(
+        until_a_state_covers_the_window(&world, 1).await,
+        "the lane never held a state that covers what the component observed"
+    );
+    world.send(&notification("three"));
+    world.send(&notification("four"));
+    lose_the_runtime(&world).await;
+    world.send(&notification("five"));
+
+    // The replay stops after its first event. The runtime it runs on is killed there, and the
+    // replacement's registration is the newer one once the lane owes it a replay of its own.
+    let stop = lane.pause_at(Pause::ReplayGiven(1));
+    world.let_the_compiles_go();
+    let parked = until_the_work_stops(|| (stop.parked().then_some(()), 0)).await;
+    let first = lane
+        .replaying()
+        .into_iter()
+        .find(|ticket| ticket.binding() == binding(1));
+    let second = world.hosted.published().expect("the runtime is published");
+    plugin_world::kill(&second);
+    let newer = until_the_work_stops(|| {
+        let found = lane.replaying().into_iter().any(|ticket| {
+            ticket.binding() == binding(1)
+                && first.is_some_and(|first| first.number() != ticket.number())
+        });
+        (found.then_some(()), 0)
+    })
+    .await;
+    stop.release();
+
+    // The component settles on the events it was given, in the bounded time the work takes.
+    world.send(&notification("six"));
+    let settled = account_when(&world, 1, |account| account.observes >= 7).await;
+
+    assert!(parked.is_some(), "the replay never gave its first event");
+    assert!(first.is_some(), "the lane owed no replay at the stop");
+    assert!(
+        newer.is_some(),
+        "the lane never owed the replacement's registration a replay"
+    );
+    let account = match settled {
+        Some(account) => account,
+        None => world.account(1).await.expect("the component answers"),
+    };
+    let names = ["one", "two", "!decline", "three", "four", "five", "six"];
+    let seen: Vec<u64> = account.seen.iter().map(|seen| seen.digest).collect();
+    let expected: Vec<u64> = names.iter().map(|name| digest_of(name)).collect();
+    assert_eq!(
+        seen, expected,
+        "each event was observed once and in order: {account:?}"
+    );
+    assert_eq!(
+        account.restores, 1,
+        "the replacement's component was restored once, from the state kept: {account:?}"
+    );
+    assert_eq!(account.binds, 1, "{account:?}");
+}
+
 /// Starts a world whose runtime has its writer open, sends the frames given and waits until the
 /// component of binding 1 has observed them and the lane holds a state that covers them.
 async fn with_a_state_held(specs: Vec<Spec>, frames: &[serde_json::Value]) -> Option<Observing> {

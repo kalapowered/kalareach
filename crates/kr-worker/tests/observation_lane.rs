@@ -465,6 +465,34 @@ fn kr_req_24_24_a_baseline_ends_only_for_the_registration_it_began_on() {
     assert!(!lane.rebuild_owed_on(binding, second));
 }
 
+/// KR-REQ-24.24: a binding that is registered again on the same connection is owed a baseline of its
+/// own, and the end of the baseline that was given to the registration before it does not end it.
+#[test]
+fn kr_req_24_24_a_baseline_given_to_an_older_registration_does_not_end_a_newer_ones() {
+    let lane = ObservationLane::new();
+    let binding = binding_of(28);
+    lane.began_connection();
+    lane.set_ready(binding, lane.connection(), registration(1));
+    lane.all_not_ready();
+    lane.began_connection();
+    let connection = lane.connection();
+    lane.set_ready_for_rebuild(binding, connection, registration(2), 0, 0);
+    // A reset: the binding is registered again, on the same connection.
+    lane.set_ready_for_rebuild(binding, connection, registration(3), 0, 0);
+
+    assert_eq!(
+        lane.finish_rebuild(binding, 5, connection),
+        None,
+        "the baseline given to the first registration ended the second one's"
+    );
+    let view = lane.view(binding).expect("the view stays");
+    assert!(
+        view.rebuild_owed,
+        "the second registration is still owed its baseline"
+    );
+    assert_eq!(view.recorded_from, 0, "the place of the second baseline");
+}
+
 // -- the window ------------------------------------------------------------------------------
 
 const MEBIBYTE: usize = 1024 * 1024;
@@ -1481,6 +1509,31 @@ fn send_all(lane: &ObservationLane, binding: BrokerBindingId, sent: Sent) {
         replay.sent = sent;
         replay.done_at = Some(now);
     });
+}
+
+/// KR-REQ-24.24: a step that was made for a registration whose replay has since been replaced does
+/// not move the replay that replaced it.
+#[test]
+fn kr_req_24_24_a_stale_update_does_not_move_a_newer_replay() {
+    let binding = binding_of(73);
+    let (lane, ..) = restored(binding);
+    // The runtime is lost again and the component restored once more, under a new registration.
+    lane.all_not_ready();
+    lane.set_ready_for_replay(binding, lane.connection(), registration(3), 2, 1);
+    let start = lane.replay_start(binding);
+    let mut far = start;
+    lane.replay_step(binding, &mut far, u64::MAX)
+        .expect("the window holds everything above the state");
+    assert_ne!(far, start, "the step moves");
+
+    // The step that the first registration's replay made is written back late.
+    lane.update_replay(binding, |replay| replay.progress = far);
+
+    let replay = lane.replay_of(binding).expect("the newer replay stands");
+    assert_eq!(
+        replay.progress, start,
+        "the newer replay's progress is its start"
+    );
 }
 
 /// KR-REQ-24.24 (a restored component's losses): a component restored from its state owes no
