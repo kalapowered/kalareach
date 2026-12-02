@@ -503,7 +503,7 @@ pub fn check(repository: &Path, head: &Head, inventory: &[Release]) -> Result<Ou
 }
 
 /// What differs between one release and the head: each as a line.
-fn compare(
+pub(crate) fn compare(
     repository: &Path,
     head: &Head,
     release: &Release,

@@ -9,8 +9,9 @@ use kr_protocol::update::CompatibilityLevel;
 use serde_json::{Value, json};
 
 use crate::guard::{GuardReport, run};
-use crate::in_level::{Head, WorkerSurface};
+use crate::in_level::{Head, Outcome, WorkerSurface, check};
 use crate::public_contract::{DIALECT, SdkContract};
+use crate::releases::inventory;
 use crate::retained::{expected_public_majors_in, plugin_host_in};
 
 /// What one commit of the fixture repository holds: the files the guard reads.
@@ -81,10 +82,12 @@ impl Tree {
             schema: protocol(json!({
                 "ControlFrame": {
                     "type": "object",
-                    "properties": {
-                        "method": { "$ref": "#/$defs/Method" },
-                        "mutation": { "$ref": "#/$defs/ForwardedMutation" },
-                    },
+                    "properties": { "mutation": { "$ref": "#/$defs/ForwardedMutation" } },
+                    "required": ["mutation"],
+                },
+                "Request": {
+                    "type": "object",
+                    "properties": { "method": { "$ref": "#/$defs/Method" } },
                     "required": ["method"],
                 },
                 "Method": { "oneOf": [{ "const": "session.read", "type": "string" }] },
@@ -1051,4 +1054,131 @@ fn a_base_that_the_level_does_not_keep_is_refused_and_one_it_keeps_passes() {
         "{}",
         report.text
     );
+}
+
+impl Tree {
+    /// The tree with a definition that uses `Method` under `keyword`, which a wider `Method` can
+    /// narrow.
+    fn with_selector(mut self, keyword: &str) -> Self {
+        self.schema["$defs"]["Selector"] = match keyword {
+            "oneOf" => json!({ "oneOf": [{ "$ref": "#/$defs/Method" }, { "type": "null" }] }),
+            "not" => json!({ "not": { "$ref": "#/$defs/Method" } }),
+            _ => json!({ "if": { "$ref": "#/$defs/Method" }, "then": { "type": "string" } }),
+        };
+        self.schema["$defs"]["Request"]["properties"]["selector"] =
+            json!({ "$ref": "#/$defs/Selector" });
+        self
+    }
+}
+
+#[test]
+fn a_new_method_where_method_stands_in_a_one_of_a_not_or_an_if_fails() {
+    for keyword in ["oneOf", "not", "if"] {
+        let release = Tree::level().with_selector(keyword);
+        let head = release.clone().with_method("session.write");
+        let report = level(&format!("selector-{keyword}"), &[release], &head).run();
+        assert_eq!(report.exit, 1, "{keyword}: {}", report.text);
+        assert!(
+            failures(&report)
+                .iter()
+                .any(|line| line.starts_with("fail level ")
+                    && line.contains("Method#const:session.write")),
+            "{keyword}: {}",
+            report.text
+        );
+        assert!(
+            failures(&report)
+                .iter()
+                .all(|line| line.starts_with("fail level ")),
+            "the census lines of a new method pass; only the level rule refuses ({keyword}): {}",
+            report.text
+        );
+    }
+}
+
+#[test]
+fn an_optional_member_of_a_metadata_object_that_a_peer_root_reaches_fails_in_the_guard_and_the_check()
+ {
+    let mut release = Tree::level();
+    release.schema["$defs"]["PeerParams"] = json!({
+        "x-kalareach-read-only-metadata": true,
+        "type": "object",
+        "properties": { "member": { "type": "string" } },
+        "required": ["member"],
+    });
+    let mut head = release.clone();
+    head.schema["$defs"]["PeerParams"]["properties"]["extra"] = json!({ "type": "string" });
+    let level = level("peer-metadata", &[release], &head);
+    let report = level.run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        failures(&report)
+            .iter()
+            .any(|line| line.starts_with("fail level ")),
+        "{}",
+        report.text
+    );
+    assert!(check_of(&level).is_err(), "the check refuses it too");
+}
+
+/// What `--in-level` says about the level's head.
+fn check_of(level: &Level) -> Result<Outcome, String> {
+    let directory = &level.repo.directory;
+    check(
+        directory,
+        &level.head(),
+        &inventory(directory).expect("an inventory"),
+    )
+}
+
+#[test]
+fn where_the_guard_passes_the_check_of_the_level_holds() {
+    let trees = [
+        ("agree-method", Tree::level().with_method("session.write")),
+        ("agree-section", Tree::level().with_section("updates", 10)),
+        ("agree-arrival", Tree::level().with_arrival("added")),
+        ("agree-metadata", Tree::level().with_metadata_member("note")),
+        ("agree-host", Tree::level().with_host("fixture-host/4")),
+        (
+            "agree-several",
+            Tree::level()
+                .with_method("session.write")
+                .with_section("updates", 10)
+                .with_metadata_member("note")
+                .with_arrival("added"),
+        ),
+    ];
+    for (name, tree) in trees {
+        let level = landing(name, &tree);
+        passes(&level.run());
+        assert!(
+            matches!(check_of(&level), Ok(Outcome::Held { .. })),
+            "{name}: the check holds where the guard passes"
+        );
+    }
+}
+
+#[test]
+fn a_moved_reference_and_a_reorder_fail_the_guard_and_pass_the_check() {
+    let mut moved = Tree::level();
+    moved.schema["$defs"]["ForwardedCopy"] = moved.schema["$defs"]["ForwardedMutation"].clone();
+    let release = moved.clone();
+    moved.schema["$defs"]["ControlFrame"]["properties"]["mutation"]["$ref"] =
+        json!("#/$defs/ForwardedCopy");
+    let level_moved = level("agree-moved", &[release], &moved);
+    assert_eq!(level_moved.run().exit, 1);
+    assert!(matches!(check_of(&level_moved), Ok(Outcome::Held { .. })));
+
+    let release = Tree::level().with_method("session.write");
+    let mut reordered = release.clone();
+    reordered.schema["$defs"]["Method"]["oneOf"]
+        .as_array_mut()
+        .expect("a list")
+        .reverse();
+    let level_reordered = level("agree-reorder", &[release], &reordered);
+    assert_eq!(level_reordered.run().exit, 1);
+    assert!(matches!(
+        check_of(&level_reordered),
+        Ok(Outcome::Held { .. })
+    ));
 }

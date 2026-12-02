@@ -34,9 +34,10 @@ use serde_json::{Map, Value};
 
 use crate::census::{AUTHORITY_PATH, CensusOptions, census, strip};
 use crate::in_level::{
-    Head, LOCK_PATH, SCHEMA_PATH, SDK_CONTRACT_PATH, SDK_SCHEMA_PATH, WORKER_SURFACE_PATH,
+    Head, LOCK_PATH, SCHEMA_PATH, SDK_CONTRACT_PATH, SDK_SCHEMA_PATH, WORKER_SURFACE_PATH, compare,
     configuration_level_at,
 };
+use crate::public_contract::PassedMember;
 use crate::releases::{Release, file_at, git_in, inventory, kept};
 
 /// The annotation of a definition that says its objects are read-only metadata.
@@ -145,7 +146,24 @@ pub(crate) fn against(
                 .find(|line| line.starts_with("== input command-line "))
                 .map(str::to_owned)
         });
-        let (found, said) = judge(repository, head, release, &parse(&report.text))?;
+        let (mut found, mut said) = judge(repository, head, release, &parse(&report.text))?;
+        // The level's own rule: the comparison that `--in-level` makes returns no line and no error.
+        let mut compared = Vec::new();
+        let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut arrivals: Vec<(String, PassedMember)> = Vec::new();
+        found.extend(
+            compare(
+                repository,
+                head,
+                release,
+                &mut compared,
+                &mut sections,
+                &mut arrivals,
+            )?
+            .into_iter()
+            .map(|line| format!("fail level {line}")),
+        );
+        said.extend(compared.into_iter().map(|note| format!("note {note}")));
         for refusal in found {
             if !refusals.contains(&refusal) {
                 refusals.push(refusal);
