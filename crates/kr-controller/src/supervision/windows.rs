@@ -1717,6 +1717,9 @@ const UNREAD_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
 const UNREAD_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// How many times such a process is read again: with [`UNREAD_PAUSE`], [`UNREAD_BOUND`] in all.
+/// A reading takes time and a pause lasts at least as long as it is told to, so the bound ends
+/// the readings first and a daemon reads a process at most 40 times in all; the 41 of the first
+/// reading and these 40 are reached only by a clock that stands still while a reading is made.
 #[cfg(any(windows, test))]
 const UNREAD_PAUSES: u32 = 40;
 
@@ -1728,7 +1731,8 @@ struct Settled {
     elsewhere: Vec<String>,
     /// The processes still running, or not established as ended, whose session could not be read.
     unread: Vec<String>,
-    /// One line for each process that a reading after the first decided, for the daemon's log.
+    /// One line, for the daemon's log, for each process that a reading after the first decided,
+    /// and for each that was read more than once and is still unresolved.
     decided: Vec<String>,
 }
 
@@ -1746,13 +1750,17 @@ fn recorded_pid(identity: &kr_protocol::identity::ProcessStartIdentity) -> u32 {
 /// for as long as it runs; one reading cannot tell the two apart. So a process that is running
 /// and unreadable is read again, and only that process, [`UNREAD_PAUSE`] apart, at most
 /// [`UNREAD_PAUSES`] times and within [`UNREAD_BOUND`] of the start, by the clock `now`: each
-/// pause is cut to the time left, and no reading begins after it. A process stops counting only
-/// when the kernel says that it ended or its session is read: one that read as running and then
-/// cannot be read or established stays unresolved, and so does one the time ran out on. Each is
-/// returned as unread, as a single reading returns a process that is running and unreadable.
-/// Work that is readable in another session ends the readings at once: it is refused whatever
-/// else is unread. `read` answers `None` for a process that has ended, and `pause` waits for at
-/// most the time it is given.
+/// pause is cut to the time left, and no later reading begins after it. The first pass is not
+/// bounded: it reads every identity once, however long that takes. So a start waits for that
+/// pass, or for the bound and the one reading that began before it, whichever is longer, and if
+/// the first pass alone takes the bound or more, no process is read again.
+///
+/// A process stops counting only when the kernel says that it ended or its session is read: one
+/// that read as running and then cannot be read or established stays unresolved, and so does one
+/// the time ran out on. Each is returned as unread, as a single reading returns a process that is
+/// running and unreadable. Work that is readable in another session ends the readings at once: it
+/// is refused whatever else is unread. `read` answers `None` for a process that has ended, and
+/// `pause` waits for the time it is given.
 #[cfg(any(windows, test))]
 fn settle_unread(
     left: &[kr_protocol::identity::ProcessStartIdentity],
@@ -3124,7 +3132,9 @@ mod tests {
             (41, 40),
             "one reading and then each of the readings again, a pause before each"
         );
-        // The waiting is 40 pauses of 50 ms, which are the two seconds the daemon is given.
+        // The waiting is 40 pauses of 50 ms, which are the two seconds the daemon is given. The
+        // clock here stands still while a reading is made, so all 41 readings are made; a real
+        // clock moves during each reading and reaches the bound at 40 readings or fewer.
         assert!(
             run.pauses
                 .iter()
@@ -3206,8 +3216,9 @@ mod tests {
     }
 
     /// KR-REQ-07.58: the readings are bounded by the clock as well as by their number. Each pause
-    /// is cut to the time left, and no reading begins after the bound, so that slow readings, or
-    /// many processes, cannot hold the start for longer; what was not resolved is refused.
+    /// is cut to the time left, and no later reading begins after the bound, so that slow
+    /// readings, or many processes, cannot hold the start for longer than the first pass or the
+    /// bound and one reading; what was not resolved is refused.
     #[test]
     fn slow_readings_end_at_the_bound_with_the_process_unresolved() {
         let run = settling(&[recorded(10)], Duration::from_millis(700), |_, _| {
