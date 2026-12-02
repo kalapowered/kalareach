@@ -770,6 +770,20 @@ pub fn walk(
     Ok(report)
 }
 
+/// Walks the tree below `start` as [`walk`] does.
+///
+/// # Errors
+///
+/// Returns the errors of [`walk`].
+pub fn walk_handing_over(
+    start: &DirHandle,
+    bounds: Bounds,
+    visit: &mut dyn FnMut(&Entry<'_>) -> Result<Verdict>,
+    _left: &mut dyn FnMut(DirHandle),
+) -> std::result::Result<Report, WalkError> {
+    walk(start, bounds, visit)
+}
+
 fn walk_directory(
     dir: &DirHandle,
     depth: usize,
