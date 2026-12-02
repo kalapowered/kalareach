@@ -408,19 +408,33 @@ impl Run {
         let deadline = Instant::now() + LIVENESS;
         let deadline = guard_ends.map_or(deadline, |ends| ends.min(deadline));
         loop {
-            let open: Vec<SessionId> = within_for(
+            if guard_met() {
+                refused.push(format!(
+                    "the closes' guard of {:?} was met before the daemon's session list was read, so the sessions still open are not known",
+                    guard.unwrap_or_default()
+                ));
+                break;
+            }
+            let list = within_for(
                 allowed(),
                 "the daemon's session list",
                 listed(&endpoint, true),
             )
-            .await
-            .map_err(&met)?
-            .into_iter()
-            .filter(|(session_id, state)| {
-                self.sessions.contains(session_id) && *state != SessionState::Closed
-            })
-            .map(|(session_id, _)| session_id)
-            .collect();
+            .await;
+            let open: Vec<SessionId> = match list {
+                Ok(list) => list
+                    .into_iter()
+                    .filter(|(session_id, state)| {
+                        self.sessions.contains(session_id) && *state != SessionState::Closed
+                    })
+                    .map(|(session_id, _)| session_id)
+                    .collect(),
+                // The refusals already gathered stay in the answer.
+                Err(failure) => {
+                    refused.push(met(failure));
+                    break;
+                }
+            };
             if open.is_empty() {
                 break;
             }
