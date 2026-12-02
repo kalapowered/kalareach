@@ -1,0 +1,188 @@
+name: Proof of the case of the terminal that the worker projects, before the words name its reason
+# Runs, on the runner image and toolchain that core-ci's windows job uses, the `kr-cli` case
+# `a_terminal_the_worker_projects_is_told_why_when_it_stops_waiting_for_output` in
+# `attach_windows`, on a tree whose words of a stalled terminal do not carry the attachment's
+# presentation reason, with a terminal narrower than the session. It changes nothing in the
+# product. It sets up as the windows job does, builds the programs the suites find beside them,
+# builds the `attach_windows` test program once, and then runs the case once, with `--nocapture`.
+# The case is expected to fail by its own assertion that the words of the stall name the reason
+# `size_mismatch`.
+# A run that passes its first minute without ending is watched: once libtest says a case has run
+# over 60 seconds, the process table (cmd, conhost, powershell, the test programs and `kr`) is
+# printed with each process's start, CPU time and command line length, and again 45 seconds later,
+# so a red shows whether the application's command line ever reached the shell. A run that has not
+# ended within its limit is stopped with its process tree. It runs only on a push to a proof branch.
+on:
+  push:
+    branches: ["proof/attach-console-8r"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  attach-windows:
+    name: attach_windows on windows-2025
+    runs-on: windows-2025
+    timeout-minutes: 170
+    steps:
+      - name: Choose where the tests keep their artefacts
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV
+
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Place libsodium's archives
+        id: libsodium
+        uses: ./.github/actions/libsodium-archive
+
+      - name: Restore the cargo cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows
+
+      - name: What this runner is
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          $PSVersionTable.PSVersion.ToString()
+          "image $env:ImageOS $env:ImageVersion"
+          "logical processors: $([System.Environment]::ProcessorCount)"
+          $os = Get-CimInstance Win32_OperatingSystem
+          "memory: $([int]($os.TotalVisibleMemorySize / 1024)) MB, free $([int]($os.FreePhysicalMemory / 1024)) MB"
+          whoami /priv
+
+      - name: Build the control daemon, the worker and the forwarder the suites run
+        run: cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
+
+      - name: Build the Codex stand-in the forwarder's suite finds
+        run: cargo build --locked -p kr-codex-stand-in
+
+      - name: Build the control daemon the suites start
+        run: cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+
+      - name: Build the description process the update suite assembles into releases
+        run: cargo build --locked -p kr-describe-model --bin kr-describe-inference
+
+      - name: Build the attach_windows test program once
+        run: cargo test --locked -p kr-cli --test attach_windows --no-run
+
+      # One run of the test program, written to a file for the later steps to call. The run goes
+      # to a file through cmd, a notice that a case has run over a minute is waited for in that
+      # file, and the process table is printed twice while it holds. The run's whole output, and
+      # the table, are printed when it ends, with one line that names its exit code and its time.
+      - name: Write the helper that runs and watches one run
+        run: |
+          $helper = @'
+          param(
+            [Parameter(Mandatory = $true)][string]$Label,
+            [string]$TestArgs = '',
+            [int]$LimitSeconds = 900
+          )
+          $ErrorActionPreference = 'Continue'
+          $out = Join-Path $env:RUNNER_TEMP "proof-out-$Label.txt"
+          $snaps = Join-Path $env:RUNNER_TEMP "proof-snap-$Label.txt"
+          Remove-Item -LiteralPath $out, $snaps -ErrorAction SilentlyContinue
+
+          function Save-Table([string]$Why) {
+            $lines = @("--- process table, $Why, at $(Get-Date -Format 'HH:mm:ss') ---")
+            try {
+              $os = Get-CimInstance Win32_OperatingSystem
+              $lines += ('free memory {0} MB of {1} MB' -f [int]($os.FreePhysicalMemory / 1024), [int]($os.TotalVisibleMemorySize / 1024))
+              $load = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+              $lines += "processor load $load%"
+              $wanted = '^(cmd|conhost|OpenConsole|powershell|pwsh|cargo|attach_windows-.*|kr|kr-.*)\.exe$'
+              $table = Get-CimInstance Win32_Process | Where-Object { $_.Name -match $wanted } | Sort-Object ProcessId
+              foreach ($p in $table) {
+                $command = [string]$p.CommandLine
+                $head = $command
+                $tail = ''
+                if ($command.Length -gt 200) {
+                  $head = $command.Substring(0, 200)
+                  $tail = ' ... ' + $command.Substring($command.Length - 60)
+                }
+                $cpu = ([double]$p.KernelModeTime + [double]$p.UserModeTime) / 1e7
+                $lines += ('pid {0} ppid {1} {2} started {3:HH:mm:ss} cpu {4:N1}s threads {5} handles {6}; command line of {7} chars: {8}{9}' -f `
+                  $p.ProcessId, $p.ParentProcessId, $p.Name, $p.CreationDate, $cpu, $p.ThreadCount, $p.HandleCount, $command.Length, $head, $tail)
+              }
+            } catch {
+              $lines += "the process table could not be read: $($_.Exception.Message)"
+            }
+            Add-Content -LiteralPath $snaps -Value $lines
+          }
+
+          function Has-Notice([string]$Path) {
+            try {
+              $stream = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+              try {
+                $text = (New-Object System.IO.StreamReader($stream)).ReadToEnd()
+              } finally {
+                $stream.Dispose()
+              }
+              return $text.Contains('has been running for over 60 seconds')
+            } catch {
+              return $false
+            }
+          }
+
+          $command = 'cargo test --locked -p kr-cli --test attach_windows ' + $TestArgs + ' > "' + $out + '" 2>&1'
+          $started = Get-Date
+          $process = Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', $command) -PassThru -NoNewWindow
+          $null = $process.Handle
+          $noticeAt = $null
+          $tables = 0
+          $stopped = $false
+          while (-not $process.WaitForExit(2000)) {
+            $now = Get-Date
+            if ($null -eq $noticeAt) {
+              if (Has-Notice $out) {
+                $noticeAt = $now
+                Save-Table 'a case has run over 60 seconds'
+                $tables++
+              }
+            } elseif ($tables -eq 1 -and ($now - $noticeAt).TotalSeconds -ge 45) {
+              Save-Table '45 seconds after the notice'
+              $tables++
+            }
+            if (($now - $started).TotalSeconds -gt $LimitSeconds) {
+              Save-Table "the run is over its limit of $LimitSeconds seconds and is stopped"
+              taskkill /T /F /PID $process.Id | Out-Null
+              $stopped = $true
+              break
+            }
+          }
+          $null = $process.WaitForExit(30000)
+          $code = if ($stopped) { 124 } else { $process.ExitCode }
+          if ($code -ne 0) {
+            Save-Table 'after the run, which did not pass'
+          }
+          $seconds = [int](((Get-Date) - $started).TotalSeconds)
+          Write-Host "::group::run $Label, whole output (exit $code, $seconds seconds)"
+          Get-Content -LiteralPath $out
+          if (Test-Path -LiteralPath $snaps) {
+            Get-Content -LiteralPath $snaps
+          }
+          Write-Host '::endgroup::'
+          Write-Host "== proof-run $Label exit $code seconds $seconds"
+          exit $code
+          '@
+          Set-Content -LiteralPath "$env:RUNNER_TEMP\proof-run.ps1" -Value $helper
+
+      - name: The case of the terminal that the worker projects, once
+        run: |
+          & "$env:RUNNER_TEMP\proof-run.ps1" -Label 'projected' -TestArgs '-- --exact a_terminal_the_worker_projects_is_told_why_when_it_stops_waiting_for_output --nocapture' -LimitSeconds 600
+          if ($LASTEXITCODE -ne 0) { exit 1 }
