@@ -687,6 +687,10 @@ pub struct ObservationLane {
     /// it, so nothing else says whether one arrived.
     #[cfg(feature = "testing")]
     documents_read: Mutex<BTreeMap<BrokerBindingId, u64>>,
+    /// How many states [`Self::hold`] has held, for this host's own tests: a refused hold leaves
+    /// it as it was.
+    #[cfg(feature = "testing")]
+    holds: AtomicU64,
     #[cfg(feature = "testing")]
     hold: Mutex<Option<Arc<HoldState>>>,
     #[cfg(feature = "testing")]
@@ -839,6 +843,8 @@ impl ObservationLane {
             runtime_told: std::sync::atomic::AtomicU8::new(0),
             #[cfg(feature = "testing")]
             documents_read: Mutex::new(BTreeMap::new()),
+            #[cfg(feature = "testing")]
+            holds: AtomicU64::new(0),
             #[cfg(feature = "testing")]
             hold: Mutex::new(None),
             #[cfg(feature = "testing")]
@@ -1678,7 +1684,19 @@ impl ObservationLane {
         {
             return false;
         }
-        self.window_table().hold(binding, held)
+        let held = self.window_table().hold(binding, held);
+        #[cfg(feature = "testing")]
+        if held {
+            self.holds.fetch_add(1, Ordering::AcqRel);
+        }
+        held
+    }
+
+    /// Returns how many states [`Self::hold`] has held. For this host's own tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn holds(&self) -> u64 {
+        self.holds.load(Ordering::Acquire)
     }
 
     /// Returns the state held for a binding and where it is restored at, where it was taken under
