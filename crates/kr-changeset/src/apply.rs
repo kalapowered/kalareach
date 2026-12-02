@@ -1325,48 +1325,39 @@ fn read_reference(
 /// directory made there is an effective entry of the destination and is not carried by the copy,
 /// so a rename would publish the file without it, which neither comparison of the carried
 /// protection could see. The directory is refused instead, by the class of the entry and not by its
-/// account. Both parts of the directory's list are classified, its own entries and the ones it is
-/// marked to have inherited: the platform never hands such an entry on, but a descriptor already on
-/// disk may hold one that is marked as inherited all the same.
+/// account. The directory's own entries and the ones it is marked to have inherited are classified
+/// together: the platform never hands such an entry on, but a descriptor already on disk may hold
+/// one that is marked as inherited all the same.
 ///
 /// Only the directory a file would be published into is read, once, through its own handle and
 /// without creating anything: a directory that is not there carries no entry of its own, and the
 /// platform clears the inherit flags of an entry marked not to propagate in a directory that
-/// receives it, so one this apply creates carries no such entry either. A path that is not
-/// installed (a removal) stages nothing and is not read.
+/// receives it, so one this apply creates carries no such entry either. An apply reads the
+/// directories of the paths its version holds; a revert reads the directories of every path it
+/// names, because which of them are installed is settled later, at the install, so a revert may be
+/// refused for a path it would have left alone.
 ///
 /// A directory that cannot be read is refused, because it cannot be said that the copy would carry
-/// what a file made there does: one the descent cannot open for any reason but that it is not there
-/// (a link, a mount, another program holding it open), the work tree itself when its handle cannot
-/// be cloned, one whose list cannot be read and one that holds an entry of a kind this host does
-/// not read. The reason is named so that a person knows what to clear, and a failure that is only
-/// a program holding the directory may clear by itself.
+/// what a file made there does: one that cannot be opened for any reason but that it is not there
+/// (a link, a mount, another program holding it), the work tree itself when its handle cannot be
+/// cloned, one whose list cannot be read and one that holds an entry of a kind this host does not
+/// read. The reason is named so that a person knows what to clear, and a failure that is only a
+/// program holding the directory may clear by itself.
 ///
-/// The directory is read once, here. A list that gains such an entry after this read, and a
-/// directory that is not there now and is made by another writer before the install opens it, are
-/// the window this single read leaves: the install reads no list again.
+/// The reading is `kr_transfer::read_destination_directory`; this function maps its answer to the
+/// refusal. The directory is read once, here, and no list of that directory is read again: a list
+/// that gains such an entry after this read, and a directory that is not there now and is made by
+/// another writer before the install opens it, are the two windows this single read leaves.
 #[cfg(windows)]
 fn refuse_a_destination_the_copy_would_not_match(
     repository: &OpenedRepository,
     order: &ApplyOrder<'_>,
     carried: &[Requested],
 ) -> Result<()> {
-    use std::os::windows::io::AsHandle as _;
-
-    /// What reading one directory said.
-    enum Read {
-        /// A file published there carries what a file made there does.
-        Matches,
-        /// The directory holds an entry that does not propagate.
-        DoesNotPropagate,
-        /// The directory could not be opened, for this reason.
-        Unreachable(String),
-        /// The directory's list could not be read, for this reason.
-        Unreadable(String),
-    }
+    use kr_transfer::DestinationDirectory;
 
     let root = clone_handle(repository.work_tree());
-    let mut read: BTreeMap<String, Option<Read>> = BTreeMap::new();
+    let mut read: BTreeMap<String, DestinationDirectory> = BTreeMap::new();
     for requested in carried {
         // An apply installs the paths the version holds; a revert may put back any path it names.
         if !(order.revert || requested.holds.is_some()) {
@@ -1379,63 +1370,30 @@ fn refuse_a_destination_the_copy_would_not_match(
         let Some((_, parents)) = components.split_last() else {
             continue;
         };
-        let answer = read.entry(parents.join("/")).or_insert_with(|| {
-            let root = match &root {
-                Ok(root) => root,
-                Err(error) => return Some(Read::Unreachable(error.to_string())),
-            };
-            let mut opened: Option<AuthorisedDirectory> = None;
-            for component in parents {
-                let component = match RelativeName::parse(component) {
-                    Ok(component) => component,
-                    Err(error) => return Some(Read::Unreachable(error.to_string())),
-                };
-                match opened.as_ref().unwrap_or(root).subdirectory(&component) {
-                    Ok(directory) => opened = Some(directory),
-                    // A directory that is not there carries no entry of its own.
-                    Err(kr_transfer::Escape::NotFound { .. }) => return None,
-                    Err(error) => return Some(Read::Unreachable(error.to_string())),
-                }
-            }
-            let directory = opened.as_ref().unwrap_or(root);
-            Some(
-                match kr_transfer::read_access_control(directory.handle().as_handle()) {
-                    Ok(list) => {
-                        let flags: Vec<u8> = list
-                            .explicit()
-                            .iter()
-                            .chain(list.inherited())
-                            .map(kr_transfer::AclEntry::flags)
-                            .collect();
-                        if kr_transfer::non_propagating_entries(&flags).is_empty() {
-                            Read::Matches
-                        } else {
-                            Read::DoesNotPropagate
-                        }
-                    }
-                    Err(error) => Read::Unreadable(error.to_string()),
-                },
-            )
-        });
+        let answer = read
+            .entry(parents.join("/"))
+            .or_insert_with(|| kr_transfer::read_destination_directory(root.as_ref(), parents));
         let reason = match answer {
-            None | Some(Read::Matches) => continue,
-            Some(Read::DoesNotPropagate) => {
+            DestinationDirectory::Absent | DestinationDirectory::Matches => continue,
+            DestinationDirectory::DoesNotPropagate => {
                 "the directory it would be published into holds an entry that reaches a file made \
                  directly in the directory and does not reach a file made inside a directory made \
                  there, which is the copy this host stages, so the copy would not carry that entry \
                  and neither would the published file"
                     .to_owned()
             }
-            Some(Read::Unreachable(error)) => format!(
+            DestinationDirectory::Unopenable(error) => format!(
                 "this host could not open the directory it would be published into, or one above \
-                 it ({error}), so it cannot read the access-control list that directory holds and \
+                 it ({}), so it cannot read the access-control list that directory holds and \
                  cannot say the copy it stages would carry what a file made there does; clear \
-                 what holds the directory and apply again, because a retry may succeed"
+                 what holds the directory and apply again, because a retry may succeed",
+                kr_project::git::redact(error)
             ),
-            Some(Read::Unreadable(error)) => format!(
+            DestinationDirectory::Unreadable(error) => format!(
                 "this host could not read the access-control list of the directory it would be \
                  published into, so it cannot say the copy it stages would carry what a file made \
-                 there does: {error}"
+                 there does: {}",
+                kr_project::git::redact(error)
             ),
         };
         return Err(ChangeSetError::Unsupported {
@@ -3178,8 +3136,10 @@ fn carry_permissions(
 /// destination's directory gives only to the objects directly inside it, one marked not to
 /// propagate, would reach the destination and not the copy, and neither comparison would see that
 /// it is missing: the preflight refuses a directory that holds one, so this function meets one only
-/// when a list gains it after that read, which is the window the preflight's single read leaves. No
-/// apply reaches this function while this host runs no repository tool here.
+/// in the two windows the preflight's single read leaves, a list that gains the entry after that
+/// read and a directory that was not there at that read and is made by another writer, with the
+/// entry, before the install opens it. No apply reaches this function while this host runs no
+/// repository tool here.
 ///
 /// Returns nothing where the destination is there and its protection cannot be read, cannot be put
 /// on the copy, or is not on the copy afterwards. The path is then left exactly as it was.
