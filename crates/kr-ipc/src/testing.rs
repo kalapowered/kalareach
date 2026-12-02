@@ -1647,6 +1647,57 @@ mod tests {
         assert_eq!(tries, 1, "the removal was tried again");
     }
 
+    /// A removal that does not find a name while the root of the tree is still there has not
+    /// removed the tree, as the removal of a sealed tree says when a directory that it listed goes
+    /// before it is reached: it is tried again, and the tree goes.
+    #[test]
+    fn a_removal_that_misses_a_name_while_the_root_stays_is_tried_again_and_the_tree_goes() {
+        let directory = PrivateTempDir::create();
+        let root = directory.path().to_path_buf();
+        std::fs::write(root.join("kept"), b"the tree's own file").expect("a file");
+        let mut tries = 0;
+
+        let removed = super::remove_tree_by(&root, WATCHDOG, |root| {
+            tries += 1;
+            if tries == 1 {
+                Err(ErrorKind::NotFound.into())
+            } else {
+                std::fs::remove_dir_all(root)
+            }
+        });
+
+        removed.expect("the removal that was tried again succeeds");
+        assert_eq!(
+            tries, 2,
+            "a name that was not found while the root stayed was read as the root gone"
+        );
+        assert!(!root.exists(), "{} is left", root.display());
+    }
+
+    /// A root that is not there is removed already: the refusal that names it is final at once, and
+    /// no line is said.
+    #[test]
+    fn a_removal_of_a_root_that_is_not_there_is_not_tried_again_and_says_nothing() {
+        let directory = PrivateTempDir::create();
+        let root = directory.path().to_path_buf();
+        std::fs::remove_dir_all(&root).expect("a guard of the case removes the directory");
+        let mut tries = 0;
+        let mut said = Vec::new();
+
+        super::remove_tree_or_say(
+            &root,
+            WATCHDOG,
+            |_| {
+                tries += 1;
+                Err(ErrorKind::NotFound.into())
+            },
+            |line| said.push(line),
+        );
+
+        assert_eq!(tries, 1, "a root that is gone was tried again");
+        assert!(said.is_empty(), "a line was said for a tree that is gone");
+    }
+
     /// A removal that stays refused ends at its bound and leaves the directory: the drop does not
     /// wait for a holder that is not ending. The holder here lets go when the drop has returned, or
     /// after twenty seconds, which the drop would only reach by waiting for it, and then the
