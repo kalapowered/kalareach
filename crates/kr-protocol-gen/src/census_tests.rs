@@ -2448,6 +2448,90 @@ fn census_prints_a_change_to_an_earlier_definition_of_a_limit_name() {
 }
 
 #[test]
+fn census_does_not_read_test_code_in_any_form_of_file() {
+    // Each file below holds test code that no product build reads, in one of the ways a file can:
+    // an out-of-line module under `cfg(test)`, in the two layouts of a module's folder, and under
+    // `cfg(all(.., test, ..))`; a file whose own attributes say `cfg(test)`; and the folders under
+    // those. Each names a limit, and the same name as the product's where it can.
+    const PRODUCT: &str = "\
+pub const MAX_PRODUCT: usize = 1;
+#[cfg(any(test, unix))]
+mod any_configuration {
+    pub const MAX_ANY_CONFIGURATION: usize = 7;
+}
+#[cfg(not(test))]
+mod not_test {
+    pub const MAX_NOT_TEST: usize = 8;
+}
+#[cfg(all(unix, test))]
+mod all_inline {
+    pub const MAX_ALL_INLINE: usize = 9;
+}
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod checks;
+#[cfg(all(test, unix))]
+mod all_checks;
+";
+    let base = Tree {
+        wire_files: &[("product.rs", "pub const MAX_PRODUCT: usize = 1;\n")],
+        ..Tree::at("0.78.0")
+    };
+    let head = Tree {
+        wire_files: &[
+            ("product.rs", PRODUCT),
+            (
+                "product/tests.rs",
+                "pub const MAX_PRODUCT: usize = 2;\nmod deeper;\n",
+            ),
+            (
+                "product/tests/deeper.rs",
+                "pub const MAX_DEEPER_THAN_TESTS: usize = 3;\n",
+            ),
+            (
+                "product/checks/mod.rs",
+                "pub const MAX_CHECKS_MOD: usize = 4;\nmod more;\n",
+            ),
+            (
+                "product/checks/more.rs",
+                "pub const MAX_BELOW_CHECKS_MOD: usize = 5;\n",
+            ),
+            (
+                "product/all_checks.rs",
+                "pub const MAX_ALL_MODULE: usize = 6;\n",
+            ),
+            (
+                "attribute_only.rs",
+                "#![cfg(test)]\nmod inside;\npub const MAX_FILE_ATTRIBUTE: usize = 10;\n",
+            ),
+            (
+                "attribute_only/inside.rs",
+                "pub const MAX_BELOW_FILE_ATTRIBUTE: usize = 11;\n",
+            ),
+        ],
+        ..Tree::at("0.79.0")
+    };
+    let report = run_pair(&pair("limits-test-code-files", &base, &head));
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    // The two constants whose `cfg` is not test-only are product code: they are the control that
+    // the case does not skip every constant under a `cfg`.
+    let printed: Vec<(&str, &str)> = lines_of(&report, "limits")
+        .into_iter()
+        .map(|(key, kind, _)| (key, kind))
+        .collect();
+    assert_eq!(
+        printed,
+        vec![
+            ("MAX_ANY_CONFIGURATION", "added"),
+            ("MAX_NOT_TEST", "added")
+        ],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
 fn census_does_not_read_a_limit_of_another_crate() {
     let head = Tree {
         elsewhere: "pub const MAX_OTHER_BYTES: usize = 9;\n",
