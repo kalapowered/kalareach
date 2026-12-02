@@ -84,6 +84,12 @@ fn rooms() -> Rooms {
     Rooms::new(HELPER_ROOM)
 }
 
+/// The starts of processes in this file take turns. The start lock's busy count is the whole test
+/// program's, so a case that reads it must see no start of another case, and a case that creates
+/// a process holds this for its start (a case that reads the count, or that holds a creation at a
+/// seam, for its whole body). Other test programs are other processes and count apart.
+static START_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn presented(variants: &str, command: &str) -> Vec<(OsString, OsString)> {
     [
         ("STAND_IN", variants),
@@ -98,6 +104,7 @@ fn presented(variants: &str, command: &str) -> Vec<(OsString, OsString)> {
 
 async fn start(stand_in: &StandIn, variants: &str, command: &str) -> Server {
     let environment = presented(variants, command);
+    let _turn = START_TURN.lock().await;
     Server::start(
         &ServerSpec {
             executable: &stand_in.executable,
@@ -932,6 +939,7 @@ async fn kr_req_07_60_a_server_is_started_as_a_session_runs_it() {
         "--listen".to_owned(),
         "stdio://".to_owned(),
     ];
+    let turn = START_TURN.lock().await;
     let server = Server::start(
         &ServerSpec {
             executable: &stand_in.executable,
@@ -945,6 +953,7 @@ async fn kr_req_07_60_a_server_is_started_as_a_session_runs_it() {
     )
     .await
     .expect("the server starts");
+    drop(turn);
     // The stand-in says its directory and each variable it was given, and then that it is done.
     assert!(
         says(&server, "stand-in: environment reported").await,
@@ -1048,6 +1057,7 @@ async fn kr_req_07_60_a_write_that_waits_on_the_servers_input_ends_when_the_inpu
     let sleep = Path::new("/bin/sleep");
     let digest = Digest256::from_bytes(Sha256::digest(std::fs::read(sleep).expect("sleep")).into());
     let environment = presented("", PLAIN);
+    let turn = START_TURN.lock().await;
     let server = Server::start(
         &ServerSpec {
             executable: sleep,
@@ -1061,6 +1071,7 @@ async fn kr_req_07_60_a_write_that_waits_on_the_servers_input_ends_when_the_inpu
     )
     .await
     .expect("sleep starts");
+    drop(turn);
     let (_output, input) = server.take_pipes().expect("the pipes");
     let mut writer = input.clone();
     let mut closer = input;
@@ -1129,6 +1140,7 @@ mod late_child {
     use kr_worker::broker::server::{Server, ServerSpec};
     use kr_worker::testing::{
         CreationSeams, HELPER_ROOM, PAUSE_MAX, Pause, Releasing, Rooms, install_creation_seams,
+        start_lock_busy,
     };
     use sha2::{Digest as _, Sha256};
 
@@ -1141,10 +1153,6 @@ mod late_child {
 
     /// The program: writes its number to the file the environment names, and then waits a minute.
     const PROGRAM: &str = "echo $$ > \"$KR_PID_FILE\"; exec /bin/sleep 60";
-
-    /// The seams of a creation are keyed by the program's path, and these cases share one: they
-    /// take turns.
-    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Waits until `condition` holds, and says by `what` that it did not within `bound`.
     async fn until(mut condition: impl FnMut() -> bool, bound: Duration, what: &str) {
@@ -1234,9 +1242,9 @@ mod late_child {
     /// asks says it in its own words when it is not.
     async fn is_gone(pid_file: &Path) -> bool {
         let pid = written(pid_file).expect("the number");
-        // A program that is already gone has no identity to read, and is what the case wants.
+        // A question the system does not answer is not an end.
         let Ok(identity) = started_process_identity(pid) else {
-            return true;
+            return false;
         };
         let end = std::time::Instant::now() + GONE_WITHIN;
         while process_state(&identity) != ProcessState::Ended {
@@ -1246,6 +1254,19 @@ mod late_child {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         true
+    }
+
+    /// Whether the program that wrote `pid_file` is gone now: asked once, with no wait. A process
+    /// that has ended gives an identity that reads as ended, and a question the system does not
+    /// answer is not an end.
+    fn is_gone_now(pid_file: &Path) -> bool {
+        let Some(pid) = written(pid_file) else {
+            return false;
+        };
+        match started_process_identity(pid) {
+            Ok(identity) => process_state(&identity) == ProcessState::Ended,
+            Err(_) => false,
+        }
     }
 
     /// A waker that says whether it was woken.
@@ -1290,7 +1311,7 @@ mod late_child {
     /// gone once the start has answered and been let go, whichever it answered.
     ///
     /// The answer is kept until the program has written its number: a server that is dropped ends
-    /// its program, and a shell that is ended at once never reaches the line that writes.
+    /// its program, and a shell that is ended at once writes its number in only some runs.
     async fn a_start_nothing_holds_up(program: &Program, rooms: &Rooms) {
         let good = program.pid_file("good.pid");
         let answer = program
@@ -1317,7 +1338,7 @@ mod late_child {
     /// runs in its caller's own future holds the caller with it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn kr_req_11_26_a_child_made_after_its_callers_deadline_is_ended_by_the_creation() {
-        let _turn = TURN.lock().await;
+        let _turn = super::START_TURN.lock().await;
         let program = Program::new();
         let rooms = Rooms::new(HELPER_ROOM);
         a_start_nothing_holds_up(&program, &rooms).await;
@@ -1355,8 +1376,16 @@ mod late_child {
         )
         .await;
         held.before_identity.release();
+        // The room goes back only after the thread has ended and dropped what the job made, so
+        // once it is back the child is asked about once, with no wait.
+        until(
+            || rooms.free() == HELPER_ROOM,
+            BOUND,
+            "the creation, let go, finished with the program it made",
+        )
+        .await;
         assert!(
-            is_gone(&late).await,
+            is_gone_now(&late),
             "a child made after its caller's deadline was not ended by the creation that made it"
         );
     }
@@ -1368,7 +1397,7 @@ mod late_child {
     /// runs in its caller's own future holds the caller with it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn kr_req_11_26_a_child_made_after_its_caller_was_dropped_is_ended_by_the_creation() {
-        let _turn = TURN.lock().await;
+        let _turn = super::START_TURN.lock().await;
         let program = Program::new();
         let rooms = Rooms::new(HELPER_ROOM);
         a_start_nothing_holds_up(&program, &rooms).await;
@@ -1398,8 +1427,14 @@ mod late_child {
         )
         .await;
         held.before_identity.release();
+        until(
+            || rooms.free() == HELPER_ROOM,
+            BOUND,
+            "the creation, let go, finished with the program it made",
+        )
+        .await;
         assert!(
-            is_gone(&dropped).await,
+            is_gone_now(&dropped),
             "a child made after its caller was dropped was not ended by the creation that made it"
         );
     }
@@ -1413,7 +1448,7 @@ mod late_child {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn kr_req_11_26_a_second_start_goes_on_while_an_identity_is_read_and_a_published_child_nobody_took_is_ended()
      {
-        let _turn = TURN.lock().await;
+        let _turn = super::START_TURN.lock().await;
         let program = Program::new();
         let rooms = Rooms::new(HELPER_ROOM);
         let held = Pause::new();
@@ -1450,17 +1485,27 @@ mod late_child {
         // The lock was let go when the process was created: a second start goes through its own
         // creation while the first one's identity read is held.
         let second = program.pid_file("second.pid");
+        let busy_before = start_lock_busy();
         let second_start = tokio::spawn(program.start(
             &second,
             tokio::time::Instant::now() + BOUND,
             rooms.clone(),
         ));
         until(
-            || written(&second).is_some(),
+            || written(&second).is_some() || start_lock_busy() != busy_before,
             BOUND,
-            "a second start went on while the first one's identity was read",
+            "the second start was neither seen creating its process nor seen waiting for the lock",
         )
         .await;
+        assert_eq!(
+            start_lock_busy(),
+            busy_before,
+            "the second start waited for the start lock while the first one's identity was read"
+        );
+        assert!(
+            written(&second).is_some(),
+            "the second start did not create its process while the first one's identity was read"
+        );
 
         // The first creation publishes its process, and its caller is dropped before it takes it.
         held.release();
@@ -1472,8 +1517,14 @@ mod late_child {
         .await;
         drop(start);
         ran(&first, "a published child that nobody took").await;
+        until(
+            || rooms.free() == HELPER_ROOM,
+            BOUND,
+            "the creation and the second start finished with their programs",
+        )
+        .await;
         assert!(
-            is_gone(&first).await,
+            is_gone_now(&first),
             "a published child that nobody took was not ended"
         );
         let _ = second_start.await;
