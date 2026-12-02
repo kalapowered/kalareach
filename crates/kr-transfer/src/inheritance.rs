@@ -35,9 +35,11 @@
 //! walk's answer. A directory that is not there carries no entry of its own, so it is
 //! [`DestinationDirectory::Absent`]. A directory that cannot be opened for any other reason, a link,
 //! a mount or a program holding it, is [`DestinationDirectory::Unopenable`], never taken for one that
-//! is not there. On Windows, `read_destination_directory` reads the list of the directory it
-//! reaches, through the directory's own handle, and classifies the entries it holds and the entries
-//! it inherits together.
+//! is not there. [`classify_destination_list`] turns the result of reading a directory's list into
+//! the answer, on every host: a failed read is [`DestinationDirectory::Unreadable`], and the
+//! entries the directory holds and the entries it inherits are classified together. On Windows,
+//! `read_destination_directory` reads the list of the directory it reaches, through the directory's
+//! own handle, and gives the result to it.
 
 use crate::authority::{AuthorisedDirectory, Escape, RelativeName};
 
@@ -87,12 +89,31 @@ pub enum DestinationDirectory {
     Unreadable(String),
 }
 
-/// Answers for a directory from the list read from it. Not built yet: every list answers
-/// [`DestinationDirectory::Matches`].
+/// Answers for a directory from the result of reading its list.
+///
+/// `list` holds the inheritance flags of the entries the directory carries itself and the flags of
+/// the entries it inherits, each in the order they were read. An entry that does not propagate
+/// decides in either: the platform never hands such an entry on, but a descriptor already on disk
+/// may hold one that is marked as inherited all the same. A list with none answers
+/// [`DestinationDirectory::Matches`]. A read that failed answers
+/// [`DestinationDirectory::Unreadable`] with its reason, never `Matches`.
 pub fn classify_destination_list<E: std::fmt::Display>(
-    _list: Result<(&[u8], &[u8]), E>,
+    list: Result<(&[u8], &[u8]), E>,
 ) -> DestinationDirectory {
-    DestinationDirectory::Matches
+    match list {
+        Ok((own, inherited)) => {
+            if own
+                .iter()
+                .chain(inherited)
+                .any(|flags| does_not_propagate(*flags))
+            {
+                DestinationDirectory::DoesNotPropagate
+            } else {
+                DestinationDirectory::Matches
+            }
+        }
+        Err(error) => DestinationDirectory::Unreadable(error.to_string()),
+    }
 }
 
 /// Walks `parents` below `root`, creating no directory, and answers for the directory it reaches.
@@ -130,10 +151,10 @@ pub fn classify_destination_directory<E: std::fmt::Display>(
 /// Reads the list of the directory a file would be published into, on Windows.
 ///
 /// The directory is reached as [`classify_destination_directory`] reaches it and its list is read
-/// through its own handle. The entries it holds and the entries it inherits are classified
-/// together, by [`non_propagating_entries`]: a descriptor on disk may hold an entry marked as
-/// inherited that does not propagate, though the platform never hands one on. A list that cannot be
-/// read, or holds an entry of a kind this host does not read, is
+/// through its own handle. The flags of the entries it holds and of the entries it inherits are
+/// classified together, by [`classify_destination_list`]: a descriptor on disk may hold an entry
+/// marked as inherited that does not propagate, though the platform never hands one on. A list that
+/// cannot be read, or holds an entry of a kind this host does not read, is
 /// [`DestinationDirectory::Unreadable`] with the reason.
 #[cfg(windows)]
 pub fn read_destination_directory<E: std::fmt::Display>(
@@ -143,10 +164,11 @@ pub fn read_destination_directory<E: std::fmt::Display>(
     use std::os::windows::io::AsHandle as _;
 
     classify_destination_directory(root, parents, |directory| {
-        match crate::windows::read_access_control(directory.handle().as_handle()) {
-            Ok(list) if list.non_propagating_entries().is_empty() => DestinationDirectory::Matches,
-            Ok(_) => DestinationDirectory::DoesNotPropagate,
-            Err(error) => DestinationDirectory::Unreadable(error.to_string()),
-        }
+        let list = crate::windows::read_access_control(directory.handle().as_handle())
+            .map(|list| list.inheritance_flags());
+        classify_destination_list(
+            list.as_ref()
+                .map(|(own, inherited)| (own.as_slice(), inherited.as_slice())),
+        )
     })
 }
