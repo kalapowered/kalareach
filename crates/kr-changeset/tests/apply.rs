@@ -1006,6 +1006,11 @@ const OBJECT_INHERIT: u8 = 0x01;
 /// directly inside a directory and goes no further.
 #[cfg(windows)]
 const NO_PROPAGATE_INHERIT: u8 = 0x04;
+/// Words that only the refusal of a directory holding such an entry carries: the refusals of a
+/// directory this host could not open or could not read say something else.
+#[cfg(windows)]
+const DOES_NOT_PROPAGATE_TEXT: &str =
+    "holds an entry that reaches a file made directly in the directory";
 
 /// Puts a protected access-control list on one file through a handle on that file.
 ///
@@ -2781,6 +2786,11 @@ fn an_apply_to_a_directory_with_non_propagating_entries_is_refused_before_any_wr
         said.contains("README.md"),
         "the refusal names the path it would have written: {said}"
     );
+    assert!(
+        said.contains(DOES_NOT_PROPAGATE_TEXT),
+        "it is the refusal of an entry that does not propagate, not of a directory that could not \
+         be read: {said}"
+    );
     let account_text = account.to_string();
     assert!(
         !account_text.is_empty(),
@@ -2848,7 +2858,11 @@ fn an_apply_to_a_directory_with_non_propagating_entries_is_refused_before_any_wr
 /// An entry marked not to propagate on the work tree's root reaches the files made directly in the
 /// root and nothing inside a directory made there, so a file published into `src` does not miss
 /// it and the apply goes ahead. The same entry on `src` itself is the one a file published there
-/// would miss, and the apply is refused by the path it would have written.
+/// would miss, and the apply is refused by the path it would have written. The same holds two
+/// levels down, for `a/b/c.txt` and the entry on `a/b`. A path whose directory is not there yet is
+/// not refused, though the root holds such an entry: a directory the apply makes carries none.
+///
+/// This case was added for coverage of the descent and was never red at a commit of its own.
 #[cfg(windows)]
 #[test]
 #[ignore = "needs a repository tool, which the repository boundary on Windows refuses to run, so no host runs it yet; run it with --ignored on a Windows host whose boundary runs one"]
@@ -2859,6 +2873,12 @@ fn the_refusal_reads_the_directory_a_file_is_published_into_and_no_other() {
     }
     let source = ordinary_repository(fixture.work(), "nested-source");
     write_bytes(&source, "src/lib.rs", b"pub fn answer() -> u32 { 43 }\n");
+    write_bytes(&source, "a/b/c.txt", b"two levels down\n");
+    write_bytes(
+        &source,
+        "fresh/inner/new.txt",
+        b"a directory that is not there yet\n",
+    );
     let source_project = fixture
         .try_adopt("nested-source")
         .unwrap_or_else(|refusal| no_repository_tool_here(&refusal));
@@ -2866,6 +2886,7 @@ fn the_refusal_reads_the_directory_a_file_is_published_into_and_no_other() {
     let record = fixture.capture(source_workspace, &include_everything());
 
     let destination = ordinary_repository(fixture.work(), "nested-destination");
+    write_bytes(&destination, "a/b/c.txt", b"held two levels down\n");
     let account = account_of(
         fixture.service().environment_id(),
         &destination.join("README.md"),
@@ -2917,6 +2938,11 @@ fn the_refusal_reads_the_directory_a_file_is_published_into_and_no_other() {
         failure.to_string().contains("src/lib.rs"),
         "the refusal names the path it would have written: {failure}"
     );
+    assert!(
+        failure.to_string().contains(DOES_NOT_PROPAGATE_TEXT),
+        "it is the refusal of an entry that does not propagate, not of a directory that could not \
+         be read: {failure}"
+    );
     assert!(!claim.taken(), "a refused apply never asks for the claim");
     assert_eq!(
         support::read_bytes(&destination, "src/lib.rs"),
@@ -2949,6 +2975,80 @@ fn the_refusal_reads_the_directory_a_file_is_published_into_and_no_other() {
         support::read_bytes(&destination, "src/lib.rs"),
         b"pub fn answer() -> u32 { 43 }\n",
         "an entry on the root does not stand in the way of a file published into `src`"
+    );
+
+    // Two levels down: the entry on `a/b` is the one a file published into `a/b` would miss, and
+    // the refusal names that file's path.
+    let apply_path = |path: &str, claim: &RecordingClaim| {
+        let affected = expectations(&destination, &[path]);
+        let order = support::apply_order(
+            reference(&record),
+            DestinationClass::SharedExisting,
+            workspace,
+            &affected,
+            &limitations,
+        );
+        let order = ApplyOrder {
+            claim: Some(claim),
+            ..order
+        };
+        apply::apply(fixture.service(), &order)
+    };
+    write_a_list(&destination.join("a/b"), Some(&entry_with(not_propagating)))
+        .expect("the directory two levels down takes an entry that does not propagate");
+    let claim = RecordingClaim::default();
+    let failure = apply_path("a/b/c.txt", &claim)
+        .expect_err("an apply into a directory two levels down that holds such an entry");
+    assert_eq!(
+        failure.code(),
+        ErrorCode::UnsupportedCapability,
+        "{failure}"
+    );
+    let said = failure.to_string();
+    assert!(
+        said.contains("a/b/c.txt") && said.contains(DOES_NOT_PROPAGATE_TEXT),
+        "the refusal names the path and the class of the entry two levels down: {said}"
+    );
+    assert!(!claim.taken(), "a refused apply never asks for the claim");
+    assert_eq!(
+        support::read_bytes(&destination, "a/b/c.txt"),
+        b"held two levels down\n",
+        "the destination holds the bytes it held"
+    );
+    // The control: with the entry taken off `a/b` the same apply publishes.
+    write_a_list(&destination.join("a/b"), None).expect("the directory's own entry is taken off");
+    let claim = RecordingClaim::default();
+    let result = apply_path("a/b/c.txt", &claim).expect("the control apply runs");
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::Applied)),
+        "{}: {:?}",
+        result.detail,
+        result.progress
+    );
+    assert!(claim.taken(), "an apply that goes ahead asks for the claim");
+    assert_eq!(
+        support::read_bytes(&destination, "a/b/c.txt"),
+        b"two levels down\n",
+        "the file two levels down is published once its directory holds no such entry"
+    );
+
+    // A path whose directory is not there yet: the root still holds the entry that does not
+    // propagate, and the directories this apply makes carry none, so nothing is refused.
+    let claim = RecordingClaim::default();
+    let result = apply_path("fresh/inner/new.txt", &claim)
+        .expect("an apply into directories that are not there yet runs");
+    assert_eq!(
+        result.outcome,
+        Nullable(Some(ApplyOutcomeClass::Applied)),
+        "{}: {:?}",
+        result.detail,
+        result.progress
+    );
+    assert_eq!(
+        support::read_bytes(&destination, "fresh/inner/new.txt"),
+        b"a directory that is not there yet\n",
+        "a directory that is not there is made and the file is published into it"
     );
 }
 
