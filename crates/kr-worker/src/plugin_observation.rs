@@ -154,6 +154,15 @@ pub(crate) fn held_under<T>(
     }
 }
 
+/// Returns the registration number the client made the result of a call under, read before
+/// [`held_under`] takes the result.
+fn under_of<T>(result: &Result<Under<T>, Under<ServiceError>>) -> RegistrationNo {
+    match result {
+        Ok(answer) => answer.registration(),
+        Err(failure) => failure.registration(),
+    }
+}
+
 /// Runs for as long as the broker lives.
 pub async fn pump(broker: Weak<Broker>) {
     let Some(lane) = broker.upgrade().map(|broker| broker.observation()) else {
@@ -302,20 +311,20 @@ async fn snapshots(broker: &Broker, lane: &ObservationLane) {
         // written them all is asked again after a wait that grows, and the binding is passed over
         // until then.
         if !written(&client).await {
+            // No call was made, so the failure is under the ticket's own number.
             if current(broker, &client) {
-                lane.snapshot_failed(binding, Instant::now());
+                lane.snapshot_failed(&ticket, ticket.number(), Instant::now());
             }
             continue;
         }
         if !lane.snapshot_due(&ticket, through) {
             continue;
         }
-        let answer = held_under(
-            client
-                .snapshot(service_id(binding), ticket.number(), CALL_WAIT)
-                .await,
-            ticket.number(),
-        );
+        let result = client
+            .snapshot(service_id(binding), ticket.number(), CALL_WAIT)
+            .await;
+        let under = under_of(&result);
+        let answer = held_under(result, ticket.number());
         if !current(broker, &client) {
             continue;
         }
@@ -328,7 +337,7 @@ async fn snapshots(broker: &Broker, lane: &ObservationLane) {
             Err(ServiceError::RegistrationEnded) => {}
             Ok(called) => {
                 lane.answered(&ticket);
-                if let Some(what) = lane.snapshot_answered(binding, through) {
+                if let Some(what) = lane.snapshot_answered(&ticket, under, through) {
                     let said = if called.answered() {
                         "a fresh snapshot was taken"
                     } else {
@@ -338,7 +347,7 @@ async fn snapshots(broker: &Broker, lane: &ObservationLane) {
                 }
             }
             Err(ServiceError::Disabled { .. }) => lane.forget_for(&ticket),
-            Err(_) => lane.snapshot_failed(binding, Instant::now()),
+            Err(_) => lane.snapshot_failed(&ticket, under, Instant::now()),
         }
         #[cfg(feature = "testing")]
         lane.paused_at(Pause::SnapshotGiven(binding)).await;

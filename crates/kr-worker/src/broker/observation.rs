@@ -1397,24 +1397,41 @@ impl ObservationLane {
     }
 
     /// Records that a snapshot requested for loss number `through` has been answered, and returns
-    /// what the component last missed, for the note a person reads.
-    pub fn snapshot_answered(&self, binding: BrokerBindingId, through: u64) -> Option<String> {
-        let mut inner = self.inner();
-        let view = inner.views.get_mut(&binding)?;
-        view.snapshot_through = view.snapshot_through.max(through);
-        view.snapshot_retry = None;
-        view.loss_note.clone()
+    /// what the component last missed, for the note a person reads. `number` is the registration
+    /// number the client answered under: nothing is recorded, and nothing is returned, where it is
+    /// not the ticket's, or the ticket's registration is not the current one.
+    pub fn snapshot_answered(
+        &self,
+        ticket: &Ticket,
+        number: RegistrationNo,
+        through: u64,
+    ) -> Option<String> {
+        if number != ticket.number {
+            return None;
+        }
+        self.with_current(ticket, |section| {
+            let view = section.view()?;
+            view.snapshot_through = view.snapshot_through.max(through);
+            view.snapshot_retry = None;
+            view.loss_note.clone()
+        })
     }
 
     /// Records that a snapshot could not be asked for, and leaves the binding alone for a while
-    /// that grows with each failure.
-    pub fn snapshot_failed(&self, binding: BrokerBindingId, now: Instant) {
-        let mut inner = self.inner();
-        if let Some(view) = inner.views.get_mut(&binding) {
+    /// that grows with each failure. `number` is the registration number the client failed under,
+    /// or the ticket's where no call was made: nothing is recorded where it is not the ticket's, or
+    /// the ticket's registration is not the current one.
+    pub fn snapshot_failed(&self, ticket: &Ticket, number: RegistrationNo, now: Instant) {
+        if number != ticket.number {
+            return;
+        }
+        self.with_current(ticket, |section| {
+            let view = section.view()?;
             let wait = view.snapshot_retry.unwrap_or(SNAPSHOT_RETRY);
             view.silent_until = Some(now + wait);
             view.snapshot_retry = Some(wait.saturating_mul(2).min(LONGEST_SNAPSHOT_RETRY));
-        }
+            Some(())
+        });
     }
 
     /// Records that a call to the plugin runtime for the registration the ticket names ran out its
