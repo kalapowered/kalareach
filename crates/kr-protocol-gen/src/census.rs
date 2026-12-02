@@ -90,13 +90,15 @@ const MAJORS_PATH: &str = "crates/kr-protocol/src/hello.rs";
 const NOT_IMPLEMENTED: [&str; 2] = ["lock", "command-line"];
 
 /// What the census does not see, in the words the output prints.
-const NOT_SEEN: [&str; 6] = [
+const NOT_SEEN: [&str; 8] = [
     "the title and the description of a schema's own root, inside its keywords and inside the entries of its properties",
     "the structure of the component interface beyond its text and its diff",
     "the frames that the plugin host protocols name",
     "the order of the rows of a keyed list and of the names of a list of names",
     "a keyed list, a list of names or a root properties object that is absent on one side and empty on the other",
     "the layout of a JSON file: its white space, the order of its members and a member it repeats",
+    "a constant of the wire crate whose name no pattern of the limit rule matches (MAX_ first, _MAX last, LIMIT inside)",
+    "a limit constant of another crate, of the wire crate's #[cfg(test)] code, or inside an impl block, a function or a macro",
 ];
 
 /// What a census is asked to read and how.

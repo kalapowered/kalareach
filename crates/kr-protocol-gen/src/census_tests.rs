@@ -1957,6 +1957,25 @@ fn census_prints_each_limit_of_the_wire_crate_that_one_side_lacks_or_has_differe
 }
 
 #[test]
+fn census_does_not_read_a_limit_of_another_crate() {
+    let head = Tree {
+        elsewhere: "pub const MAX_OTHER_BYTES: usize = 9;\n",
+        ..Tree::at("0.79.0")
+    };
+    let report = run_pair(&pair("limits-elsewhere", &Tree::at("0.78.0"), &head));
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(lines_of(&report, "limits").is_empty(), "{}", report.text);
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|line| line.starts_with("== not seen ") && line.contains("another crate")),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
 fn census_names_what_it_does_not_see() {
     // None of these changes prints a record, and the lines of `== not seen` say so.
     let base = Tree {
@@ -2014,6 +2033,8 @@ fn census_names_what_it_does_not_see() {
     assert!(says(&["absent", "empty"]), "{unseen:?}");
     assert!(says(&["layout"]), "{unseen:?}");
     assert!(says(&["keyword"]), "{unseen:?}");
+    assert!(says(&["wire crate", "no pattern"]), "{unseen:?}");
+    assert!(says(&["another crate"]), "{unseen:?}");
 }
 
 #[test]
