@@ -375,6 +375,14 @@ fn remove_tree_or_say(
 impl Drop for PrivateTempDir {
     /// Removes the directory and what is in it.
     ///
+    /// The tree is removed as a store removes a sealed release, with
+    /// [`remove_sealed_tree`](crate::install::remove_sealed_tree): a tree that holds a release a
+    /// store installed holds files and directories that were sealed, and a plain recursive removal
+    /// stops at the first of them that it is refused, on Windows the manifest, which is read-only
+    /// and whose list denies its owner the right to change attributes, and leaves everything it had
+    /// not reached. The removal here gives each sealed directory and file back to its owner before it
+    /// deletes it, and goes on past what a running program holds.
+    ///
     /// The removal is refused when another thread makes a file in the tree while it is removed, as
     /// the drop of a listener does when a task that was aborted is cancelled on another thread
     /// beside the removal, and on Windows when a thread or a process still holds a file open
@@ -395,7 +403,7 @@ impl Drop for PrivateTempDir {
         remove_tree_or_say(
             &self.root,
             REMOVAL_PATIENCE,
-            |root| std::fs::remove_dir_all(root),
+            crate::install::remove_sealed_tree,
             say_on_the_standard_error,
         );
     }
