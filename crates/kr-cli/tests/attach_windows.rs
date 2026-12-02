@@ -3047,12 +3047,12 @@ async fn a_terminal_is_given_the_sessions_output_after_the_worker_asks_it_to_res
         ))
         .await;
     typist.type_line("echo kr-aft^er").await;
-    typist
-        .shown(
-            "kr-after",
-            "the shell answers after the session's size changed",
-        )
-        .await;
+    let after = typist.written("kr-after").await;
+    assert!(
+        after.is_ok(),
+        "the terminal was given nothing of the shell's answer after the session's size changed: {}",
+        after.as_ref().err().map_or("", String::as_str)
+    );
     assert!(
         !typist.markers().is_empty(),
         "the worker did not ask the terminal to resynchronise when the session's size changed"
