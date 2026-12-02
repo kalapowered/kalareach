@@ -40,9 +40,11 @@
 //!   on the thread, and the next job runs with no new offer. So is a drop that panics, of a job's
 //!   input or of a late value: the call's claim on the thread and its room end once, whatever a
 //!   destructor does and whatever the failure it raised carries. One limit: the catch around a
-//!   whole job on the thread, and the catch around each note, drop the payload of the failure they
-//!   receive outside any catch. A payload whose own drop panics there ends the thread, or the rest
-//!   of a batch of notes with no line in the diagnostics. A later reservation starts a thread
+//!   whole job on the thread drops the payload of the failure it receives outside any catch, so a
+//!   payload whose own drop panics there ends the thread. The catch around each note sits inside a
+//!   job and drops its payload there, so a payload whose own drop panics there is stopped by the
+//!   thread's catch and ends the rest of a batch of notes with no line in the diagnostics. A later
+//!   reservation starts a thread
 //!   again and what was queued runs then; if the helper is dropped first, what was queued is
 //!   forgotten with its room. Queued disposals belong to the shared state and only the thread runs
 //!   them: where no thread can run the queue, the shared state forgets what is queued when it
@@ -65,6 +67,11 @@ use tokio::time::Instant;
 
 /// How many jobs, in all the helpers of one worker together, may be unfinished.
 pub const HELPER_ROOM: usize = Bounds::DEFAULT.helper_room;
+
+/// How long the helper's thread, or a job that ends a process it made late, waits for the kernel
+/// to let go of a process it has ended.
+#[cfg(unix)]
+pub(crate) const COLLECT_WAIT: Duration = Bounds::DEFAULT.collect_wait;
 
 /// What a caller learns of a call that can wait: the answer, or that it does not know.
 #[derive(Debug, PartialEq, Eq)]
@@ -142,6 +149,18 @@ pub trait Ends: Send + 'static {
     fn end(&mut self);
 }
 
+/// A value of a job that ends it when it is dropped untaken. The call hands its caller the value
+/// itself, out of this wrapper, so that what the caller takes is never ended.
+struct Ending<T: Ends>(Option<T>);
+
+impl<T: Ends> Drop for Ending<T> {
+    fn drop(&mut self) {
+        if let Some(value) = &mut self.0 {
+            value.end();
+        }
+    }
+}
+
 /// A call that failed made nothing, so there is nothing to end.
 impl<T: Ends, E: Send + 'static> Ends for Result<T, E> {
     fn end(&mut self) {
@@ -158,6 +177,13 @@ pub struct Within {
 }
 
 impl Within {
+    /// The caller's deadline.
+    #[cfg(unix)]
+    #[must_use]
+    pub(crate) const fn deadline(&self) -> std::time::Instant {
+        self.deadline
+    }
+
     /// Whether the deadline has passed.
     #[must_use]
     pub fn passed(&self) -> bool {
@@ -590,7 +616,15 @@ impl Reservation {
         deadline: Instant,
         job: impl FnOnce(Within) -> T + Send + 'static,
     ) -> impl Future<Output = Reading<T>> {
-        self.call(deadline, job)
+        let call = self.call(deadline, move |within| Ending(Some(job(within))));
+        async move {
+            match call.await {
+                Reading::Known(mut taken) => {
+                    taken.0.take().map_or(Reading::Unknown, Reading::Known)
+                }
+                Reading::Unknown => Reading::Unknown,
+            }
+        }
     }
 
     /// Hands `payload` to the helper's thread, which drops it. The room goes back once it is

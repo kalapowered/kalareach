@@ -10,8 +10,13 @@
 //! A job here answers whether its deadline had not passed when it began.
 
 #[cfg(unix)]
-use crate::helper::Ends;
+use std::time::{Duration, Instant};
+
 use crate::helper::Within;
+#[cfg(unix)]
+use crate::helper::{COLLECT_WAIT, Ends};
+#[cfg(unix)]
+use crate::inheriting::{START_LOCK_WAIT, inheriting_by};
 
 /// Makes the private folder of an admission, writes its files and reads the launcher's identity.
 /// It can wait on the file system. What it makes late is removed by its recorded path.
@@ -92,10 +97,6 @@ pub(crate) fn retired() -> impl FnOnce(Within) -> bool + Send + 'static {
 
 /// A process that a creation started, with the identity the kernel gave it.
 #[cfg(unix)]
-#[expect(
-    dead_code,
-    reason = "a creation starts its process through its own helper"
-)]
 pub(crate) struct Started {
     pub(crate) child: tokio::process::Child,
     pub(crate) identity: kr_protocol::identity::ProcessStartIdentity,
@@ -103,24 +104,63 @@ pub(crate) struct Started {
 
 #[cfg(unix)]
 impl Ends for Started {
-    fn end(&mut self) {}
+    fn end(&mut self) {
+        end_and_collect(&mut self.child);
+    }
+}
+
+/// Ends `child` by its handle and waits for the kernel to let go of it, no longer than
+/// [`COLLECT_WAIT`].
+#[cfg(unix)]
+fn end_and_collect(child: &mut tokio::process::Child) {
+    // A process that is gone already is not a failure.
+    let _ = child.start_kill();
+    let by = Instant::now() + COLLECT_WAIT;
+    loop {
+        match child.try_wait() {
+            Ok(None) if Instant::now() < by => std::thread::sleep(Duration::from_millis(20)),
+            _ => break,
+        }
+    }
 }
 
 /// Starts the agent's process under the lock that keeps a start from inheriting a descriptor, and
 /// reads its identity. The exec can wait. The child it makes late is ended by its handle and
 /// collected by the closure that made it.
 #[cfg(unix)]
-#[expect(
-    dead_code,
-    reason = "a creation starts its process through its own helper"
-)]
 pub(crate) fn create(
-    command: tokio::process::Command,
+    mut command: tokio::process::Command,
     runtime: tokio::runtime::Handle,
 ) -> impl FnOnce(Within) -> Result<Started, String> + Send + 'static {
     move |within| {
-        drop((command, runtime, within));
-        Err(String::new())
+        // Tokio's command registers its child with the runtime, so the runtime is entered first.
+        let _entered = runtime.enter();
+        let program = command.as_std().get_program().to_owned();
+        let shown = program.to_string_lossy().into_owned();
+        let by = within.deadline().min(Instant::now() + START_LOCK_WAIT);
+        let guard = inheriting_by(by).map_err(|_| {
+            format!("{shown} could not be started: no start could be made before the deadline")
+        })?;
+        #[cfg(feature = "testing")]
+        seams::before_spawn(&program);
+        let spawned = command.spawn();
+        // The lock goes with the call that created the process, not with the read of its identity.
+        drop(guard);
+        #[cfg(feature = "testing")]
+        seams::before_identity(&program);
+        let mut child =
+            spawned.map_err(|error| format!("{shown} could not be started: {error}"))?;
+        let identity = match child.id().map(kr_ipc::identity::started_process_identity) {
+            Some(Ok(identity)) => identity,
+            Some(Err(error)) => {
+                end_and_collect(&mut child);
+                return Err(format!(
+                    "the server started cannot be read, so it was ended: {error}"
+                ));
+            }
+            None => return Err("the server ended as it started".to_owned()),
+        };
+        Ok(Started { child, identity })
     }
 }
 

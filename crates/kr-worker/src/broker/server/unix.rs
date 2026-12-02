@@ -42,9 +42,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use kr_ipc::identity::{
-    ProcessState, Stop, Stopped, process_state, started_process_identity, stop_process,
-};
+use kr_ipc::identity::{ProcessState, Stop, Stopped, process_state, stop_process};
 use kr_protocol::identity::ProcessStartIdentity;
 use tokio::io::AsyncReadExt as _;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -53,9 +51,9 @@ use super::{
     Emptiness, Ended, FORCE_WAIT, GRACE_WINDOW, INPUT_GRACE, Input, Owned, Retirement, ServerSpec,
     Tail, WITHHELD_VARIABLES,
 };
+use crate::acp::ops::Started;
 use crate::broker::image::{ExecutableIdentity, HashedFiles, VerifiedFiles};
-use crate::helper::Rooms;
-use crate::inheriting::{START_LOCK_WAIT, inheriting_by};
+use crate::helper::{Helper, Reading, Rooms};
 
 /// What the server's input is made of: the pipe of the process the worker started.
 pub type InputPipe = ChildStdin;
@@ -110,15 +108,20 @@ impl Server {
     /// before it awaits [`Server::show`] leaves no moment in which the server runs and nothing
     /// would end it and what it starts.
     ///
+    /// The process is made by a job that takes one of the worker's `rooms`, and this stops waiting
+    /// for it at `deadline`. A process that the job makes after this has stopped waiting, or after
+    /// its caller dropped this, is ended and collected by the job and never reaches a caller.
+    ///
     /// # Errors
     ///
     /// Returns why nothing was started: the executable could not be read or is not the one the
-    /// record names, or the process could not be started or read once started.
+    /// record names, no room was free for the job, the process was not made by `deadline`, or it
+    /// could not be started or read once started.
     pub(crate) async fn spawn(
         spec: &ServerSpec<'_>,
         cache: Arc<HashedFiles>,
         deadline: tokio::time::Instant,
-        _rooms: &Rooms,
+        rooms: &Rooms,
     ) -> Result<(Self, Unshown), String> {
         if !spec.executable.is_absolute() {
             return Err(format!(
@@ -168,40 +171,33 @@ impl Server {
         }
         #[cfg(feature = "testing")]
         kr_ipc::testing::created::note_here("backend", command.as_std());
-        // The start lock is held for the call that creates the process and no longer, and nothing
-        // is awaited while it is held.
-        let spawned = {
-            let by = deadline
-                .into_std()
-                .min(std::time::Instant::now() + START_LOCK_WAIT);
-            let _guard = inheriting_by(by).map_err(|_| {
-                format!(
-                    "{} could not be started: no start could be made before the deadline",
-                    spec.executable.display()
-                )
-            })?;
-            #[cfg(feature = "testing")]
-            crate::acp::ops::seams::before_spawn(spec.executable.as_os_str());
-            command.spawn()
-        };
-        #[cfg(feature = "testing")]
-        crate::acp::ops::seams::before_identity(spec.executable.as_os_str());
-        let mut child = spawned.map_err(|error| {
+        // The process is made by a job of a helper of its own, which owns it if it arrives after
+        // this caller has left, and which ends it then.
+        let helper = Helper::new(rooms);
+        let reservation = helper.reserve().map_err(|_| {
             format!(
-                "{} could not be started: {error}",
+                "{} could not be started: the worker has no room for another start",
                 spec.executable.display()
             )
         })?;
-        let identity = match child.id().map(started_process_identity) {
-            Some(Ok(identity)) => identity,
-            Some(Err(error)) => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
+        let Started {
+            mut child,
+            identity,
+        } = match reservation
+            .call_ending(
+                deadline,
+                crate::acp::ops::create(command, tokio::runtime::Handle::current()),
+            )
+            .await
+        {
+            Reading::Known(Ok(started)) => started,
+            Reading::Known(Err(why)) => return Err(why),
+            Reading::Unknown => {
                 return Err(format!(
-                    "the server started cannot be read, so it was ended: {error}"
+                    "{} could not be started before its deadline",
+                    spec.executable.display()
                 ));
             }
-            None => return Err("the server ended as it started".to_owned()),
         };
         let errors = Arc::new(Tail::default());
         let output = child.stdout.take();
