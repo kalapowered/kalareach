@@ -285,6 +285,17 @@ fn the_sdk_validate_reports_the_first_broken_rule_in_its_own_order() {
         EvidenceError::DeclaredQualification,
     ));
 
+    // A package declaration that claims a qualified version and names the profile trigger with no
+    // profile digest: the declaration comes first.
+    let mut record = evidence();
+    record.state = CapabilityState::VersionQualified;
+    record.invalidated_by = CanonicalSet::from_iter([InvalidationTrigger::ProfileChanged]);
+    cases.push((
+        "declaration before the profile",
+        record,
+        EvidenceError::DeclaredQualification,
+    ));
+
     // A signed version with no trigger, no profile and no reason: the profile comes first.
     let mut record = evidence();
     record.state = CapabilityState::VersionQualified;
