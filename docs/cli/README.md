@@ -249,10 +249,24 @@ past 1 MiB is emptied when the next start begins. The command does not end a dae
 come up, such as one waiting for somebody to allow it into a credential store: it may still come up,
 and the lock keeps a second one from serving beside it.
 
-A daemon that refuses to start writes one line to `controller.log` that gives its reason, and ends.
-`kr new` stops waiting as soon as it finds that line among the lines written since this start began,
-and ends with `ENVIRONMENT_UNAVAILABLE`, saying the daemon's reason in the daemon's own words. A
-refusal that an earlier start left in the log does not stop a later one.
+A daemon that refuses to start writes its whole reason to `controller.log` as a line of its own,
+then one line of a fixed form that names its process and gives the reason again, cut at 1,024 bytes
+and marked `[...]` where it was cut, and ends. `kr new` stops waiting as soon as it finds that line
+among the lines written since this start began, and ends with `ENVIRONMENT_UNAVAILABLE`, saying the
+daemon's reason in the daemon's own words. A refusal that an earlier start left in the log does not
+stop a later one, and neither does one that another process wrote: the command takes only the
+refusal of the process it knows it started, which is the process it ran itself or the one the
+service manager names for the service it started. Where it knows none, as when the Windows
+scheduled task's starter runs the daemon or a service manager names no process, it waits out the 30
+seconds, and the reason is in `controller.log`.
+
+The refusals that write the line are a release that is being removed, a manifest that names a
+compatibility level the daemon does not retain, a start in a login session other than the one the
+environment's work still runs in (Windows), a configuration document in the registry that this
+build cannot read, and `KR_SHELL_PACKAGES` set for a daemon of an installed release. Two refusals
+write only free text: `--worker` given to a daemon of an installed release, and the check of a
+release that is being removed when the command line does not parse. A daemon that finds another daemon serving the environment writes no refusal
+line, because that daemon may come up.
 
 Something that is listening on the endpoint and does not answer within 10 seconds is reported the
 same way, `ENVIRONMENT_UNAVAILABLE`, and nothing is started beside it.

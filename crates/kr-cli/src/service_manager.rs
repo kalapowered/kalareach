@@ -2177,6 +2177,9 @@ mod platform {
         /// it; a property that lists no command prints no line.
         pub(super) commands: Vec<(String, String)>,
         pub(super) pid: Option<u32>,
+        /// The process of the unit's last run, which the manager keeps after the process has
+        /// ended: none where it printed none or a zero.
+        pub(super) last_pid: Option<u32>,
         /// The `Restart` the manager holds for the unit, with every drop-in applied: none where it
         /// printed no such line.
         pub(super) restart: Option<String>,
@@ -2205,6 +2208,7 @@ mod platform {
                     "NeedDaemonReload" => unit.need_reload = value == "yes",
                     "Type" => value.clone_into(&mut unit.start_type),
                     "MainPID" => unit.pid = value.parse().ok().filter(|pid| *pid != 0),
+                    "ExecMainPID" => unit.last_pid = value.parse().ok().filter(|pid| *pid != 0),
                     "Restart" => unit.restart = Some(value.to_owned()),
                     "RestartForceExitStatus" => unit.restart_forced = Some(value.to_owned()),
                     _ if key.starts_with("Exec") && key.ends_with("Ex") => {
@@ -2221,6 +2225,14 @@ mod platform {
         /// otherwise, or did not print it, says nothing of the kind.
         pub(super) fn restarts_no_more(&self) -> bool {
             self.restart.as_deref() == Some("no") && self.restart_forced.as_deref() == Some("")
+        }
+
+        /// The process a start of the unit made, as the manager names it when the start returns:
+        /// the main process while it runs, else the one of the unit's last run. A daemon that
+        /// refused to start has ended by then, and the manager holds no main process for it, but it
+        /// still names the process of the last run.
+        pub(super) fn started_pid(&self) -> Option<u32> {
+            self.pid.or(self.last_pid)
         }
 
         /// Why the user manager would not run the definition kr wrote as kr wrote it, when it
@@ -2602,6 +2614,7 @@ mod platform {
             &[
                 "show",
                 "--property=MainPID",
+                "--property=ExecMainPID",
                 "--property=Restart",
                 "--property=RestartForceExitStatus",
                 name,
@@ -2692,7 +2705,7 @@ mod platform {
         let found = started(&name, &said).ok();
         Ok(Asked {
             manager: Manager::Systemd,
-            pid: found.as_ref().and_then(|found| found.pid),
+            pid: found.as_ref().and_then(Unit::started_pid),
             no_restart: found.as_ref().is_some_and(Unit::restarts_no_more),
         })
     }
@@ -3713,6 +3726,28 @@ mod tests {
         assert_eq!(unit.target(), format!("{LABEL}.service"));
         assert_eq!(unit.program, "/opt/k r$HOME/kr-controller");
         assert_eq!(unit.arguments, arguments);
+    }
+
+    /// A start names the process the manager holds as the unit's main process, and, once that
+    /// process has ended and the manager holds none, the process of the unit's last run: a daemon
+    /// that refused to start has ended before the start is read back, and its refusal names it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_start_names_the_main_process_or_else_the_process_of_the_last_run() {
+        let printed = |main: &str, last: &str| {
+            platform::Unit::read(&format!(
+                "Type=exec\nMainPID={main}\nExecMainPID={last}\nLoadState=loaded\n"
+            ))
+        };
+        assert_eq!(printed("4242", "4242").started_pid(), Some(4242));
+        assert_eq!(printed("4243", "4242").started_pid(), Some(4243));
+        assert_eq!(
+            printed("0", "4242").started_pid(),
+            Some(4242),
+            "the main process has ended"
+        );
+        assert_eq!(printed("0", "0").started_pid(), None, "no run was made");
+        assert_eq!(platform::Unit::read("").started_pid(), None);
     }
 
     /// The user manager's word that it does not start the unit again is `Restart=no` with an empty

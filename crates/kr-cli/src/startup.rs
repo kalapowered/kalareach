@@ -91,9 +91,23 @@ const LOG_LIMIT: u64 = 1024 * 1024;
 /// The most of the log a failure reads back.
 const LOG_TAIL: u64 = 4096;
 
-/// The most of this start's part of the log that is searched for a daemon's refusal to start,
-/// which can be followed by lines of its own.
+/// The most of the log that one read looks at for a daemon's refusal to start; the reads follow one
+/// another until the end of what this start's daemon wrote.
 const LOG_SCAN: u64 = 64 * 1024;
+
+/// The longest line that can be a daemon's refusal to start, with room to spare: its fixed words, a
+/// process number and a reason of at most the bound. A longer line is read past.
+const LOG_LINE: usize = 2048;
+
+/// How many refusals to start a start keeps of the log it reads: a daemon writes one, and ends.
+const LOG_REFUSALS: usize = 64;
+
+const _: () = assert!(
+    kr_ipc::start_refusal::START_REFUSAL_PREFIX.len()
+        + 64
+        + kr_ipc::start_refusal::START_REFUSAL_REASON_BOUND
+        <= LOG_LINE
+);
 
 /// What this environment's configuration document chooses about starting its control daemon.
 #[derive(Clone, PartialEq, Eq)]
@@ -1468,12 +1482,12 @@ impl Expect<'_> {
         .then_some(listen)
     }
 
-    /// The record `line` holds when it is a refusal to start exactly and, where there is a
-    /// process, written by it. A daemon's refusal names no endpoint, so the line is as much this
-    /// start's as the process is, and where there is none it is whichever start's daemon wrote it.
-    fn start_refusal(self, line: &str) -> Option<StartRefusalLine> {
-        StartRefusalLine::parse(line)
-            .filter(|refusal| self.daemon.is_none_or(|daemon| daemon == refusal.daemon()))
+    /// Whether `refusal` is this start's: written by the process this start knows. A daemon's
+    /// refusal names no endpoint and the log is shared by every start of the environment, so the
+    /// process is all that ties a refusal to this start, and a start that knows none takes none:
+    /// its wait ends at its bound, as it does for a daemon that says nothing.
+    fn takes_refusal(self, refusal: &StartRefusalLine) -> bool {
+        self.daemon == Some(refusal.daemon())
     }
 }
 
@@ -1515,8 +1529,8 @@ fn endpoint_of(environment: &EnvironmentPaths, role: ListenRole) -> Option<Endpo
 }
 
 /// Stops a wait when the log holds, since the start began, a refusal to start `expect` takes on any
-/// line, or a listen line `expect` takes as its last: a daemon that gets that far has ended, and
-/// another start's daemon would end the same way.
+/// line, or a listen line `expect` takes as its last: a daemon that gets that far has ended, and,
+/// for a listen line, another start's daemon would end the same way.
 fn stop_on_refusal(log: &Log, expect: Expect<'_>) -> Step<Refused> {
     log.refusal(expect).map_or(Step::Continue, Step::Stop)
 }
@@ -2208,6 +2222,85 @@ struct Log {
     path: PathBuf,
     /// Where this start's part of it begins.
     from: u64,
+    /// What has been read of this start's part of it for refusals to start.
+    scan: Mutex<Scan>,
+}
+
+/// The refusals to start that this start's part of the log holds, found by reading it once from
+/// where the start began to where it ends, in reads of at most [`LOG_SCAN`] bytes. A read goes on
+/// from where the one before ended, so no part of what the daemon wrote is left unread however much
+/// it wrote, and a line is judged whole: one that a read ends inside is held until it is complete,
+/// and one too long to be a refusal is read past.
+#[derive(Default)]
+struct Scan {
+    /// Where the next read begins, or `None` before the first, which begins where the start did.
+    next: Option<u64>,
+    /// The start of the line the last read ended inside.
+    partial: Vec<u8>,
+    /// Whether the line being read is longer than a refusal can be.
+    overlong: bool,
+    /// The refusals found, oldest first, the latest [`LOG_REFUSALS`] of them.
+    found: std::collections::VecDeque<StartRefusalLine>,
+}
+
+impl Scan {
+    /// Reads what `file` holds past what was read, where `from` is where this start's part of it
+    /// begins.
+    fn read(&mut self, file: &std::fs::File, from: u64) -> std::io::Result<()> {
+        let length = file.metadata()?.len();
+        let mut at = self.next.unwrap_or(from).max(from);
+        let mut chunk = Vec::new();
+        while at < length {
+            let wanted =
+                usize::try_from((length - at).min(LOG_SCAN)).map_err(std::io::Error::other)?;
+            chunk.resize(wanted, 0);
+            let count = match read_at(file, &mut chunk, at) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            self.take(&chunk[..count]);
+            at += count as u64;
+            self.next = Some(at);
+        }
+        Ok(())
+    }
+
+    /// Takes the bytes that follow what was taken before: each line they end is judged, and what
+    /// follows the last line end is held.
+    fn take(&mut self, bytes: &[u8]) {
+        let mut rest = bytes;
+        while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+            self.line_ended(&rest[..end]);
+            rest = &rest[end + 1..];
+        }
+        if self.overlong || self.partial.len() + rest.len() > LOG_LINE {
+            self.overlong = true;
+            self.partial.clear();
+        } else {
+            self.partial.extend_from_slice(rest);
+        }
+    }
+
+    /// Judges a line whose last part, before its end, is `last`.
+    fn line_ended(&mut self, last: &[u8]) {
+        let overlong = std::mem::take(&mut self.overlong);
+        let first = std::mem::take(&mut self.partial);
+        if overlong || first.len() + last.len() > LOG_LINE {
+            return;
+        }
+        let whole = [first.as_slice(), last].concat();
+        let text = String::from_utf8_lossy(&whole);
+        // Judged as it stands: the grammar holds a line to its exact form, so nothing is trimmed
+        // before it is asked.
+        if let Some(refusal) = StartRefusalLine::parse(text.strip_suffix('\r').unwrap_or(&text)) {
+            if self.found.len() == LOG_REFUSALS {
+                self.found.pop_front();
+            }
+            self.found.push_back(refusal);
+        }
+    }
 }
 
 impl Log {
@@ -2223,6 +2316,7 @@ impl Log {
             file,
             path: path.to_path_buf(),
             from,
+            scan: Mutex::default(),
         })
     }
 
@@ -2258,12 +2352,15 @@ impl Log {
 
     /// The latest refusal to start that `expect` takes among the lines written since this start
     /// began, wherever it stands: a daemon can write a line of its own after it. What came before
-    /// the start began is never read.
+    /// the start began is never read, and all of what came after it is.
     fn start_refusal(&self, expect: Expect<'_>) -> Option<StartRefusalLine> {
-        let text = self.written_since_start(LOG_SCAN).ok()?;
-        text.lines()
+        let mut scan = self.scan.lock().unwrap_or_else(PoisonError::into_inner);
+        scan.read(&self.file, self.from).ok()?;
+        scan.found
+            .iter()
             .rev()
-            .find_map(|line| expect.start_refusal(line.trim()))
+            .find(|refusal| expect.takes_refusal(refusal))
+            .cloned()
     }
 
     /// The last line written since this start began, read through the handle that was checked.
@@ -3272,7 +3369,12 @@ mod windows {
                         line.role.word(),
                         super::listen_said(line, environment)
                     ),
-                    super::Refused::Start(line) => super::start_refusal_report(line),
+                    // No starter took the request, so no daemon was started for it: the refusal is
+                    // a daemon's of this environment, from another start.
+                    super::Refused::Start(line) => shown!(
+                        "a daemon for this environment wrote this reason in the log: {}",
+                        Shown::start_refusal(line)
+                    ),
                 };
                 super::unanswered(shown!(
                     "{}, and its starter did not take the request to start the control daemon, so \
@@ -3788,6 +3890,7 @@ mod tests {
             file: options.open(&path).expect("opens the log"),
             path: path.clone(),
             from: 0,
+            scan: Mutex::default(),
         };
         let host = kr_ipc::testing::TempHost::create();
         let environment = host.environment();
@@ -4233,8 +4336,9 @@ mod tests {
 
     /// A daemon refuses to start: the wait stops on the refusal this start's own daemon wrote, with
     /// the daemon's reason, and not on one that stood in the log before the start began or that
-    /// another process wrote. The refusal stops it wherever it stands among the lines written since
-    /// the start began, so a line the daemon writes after it does not hide it.
+    /// another process wrote, and a start that knows no process takes none. The refusal stops it
+    /// wherever it stands among the lines written since the start began, so a line the daemon
+    /// writes after it does not hide it.
     #[cfg(unix)]
     #[test]
     fn the_wait_stops_at_this_starts_refusal_to_start_wherever_it_stands() {
@@ -4269,10 +4373,10 @@ mod tests {
             matches!(stop_on_refusal(&log, mine), Step::Continue),
             "another process's refusal does not stop this start"
         );
-        assert!(matches!(
-            stop_on_refusal(&log, anyones),
-            Step::Stop(Refused::Start(line)) if line.daemon() == 4243
-        ));
+        assert!(
+            matches!(stop_on_refusal(&log, anyones), Step::Continue),
+            "a start that knows no process takes no refusal, whoever wrote it"
+        );
 
         append(&refusal(4242));
         let Step::Stop(Refused::Start(line)) = stop_on_refusal(&log, mine) else {
@@ -4281,6 +4385,10 @@ mod tests {
         assert_eq!(
             (line.daemon(), line.reason()),
             (4242, "this daemon did not start: why")
+        );
+        assert!(
+            matches!(stop_on_refusal(&log, anyones), Step::Continue),
+            "and it is still no start's that knows no process"
         );
         append("kr-controller: a line the daemon wrote after it");
         append("");
@@ -4292,11 +4400,156 @@ mod tests {
             ),
             "a line after the refusal does not hide it"
         );
-        let said = log.said("nothing", mine);
-        assert_eq!(
-            said.as_str(),
-            "the daemon wrote this reason in its log: this daemon did not start: why"
+        assert!(
+            log.said("nothing", mine)
+                .as_str()
+                .contains("this daemon did not start: why"),
+            "a failure says the reason"
         );
+        assert!(
+            !log.said("nothing", anyones)
+                .as_str()
+                .contains("this daemon did not start: why"),
+            "and says none to a start that knows no process"
+        );
+    }
+
+    /// Appends `text` to the log at `path`, as a daemon writes to it.
+    #[cfg(unix)]
+    fn append_raw(path: &std::path::Path, text: &str) {
+        use std::io::Write as _;
+
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("opens the log to append")
+            .write_all(text.as_bytes())
+            .expect("appends text");
+    }
+
+    /// Whether the wait of a start for `daemon` stops on a refusal to start whose reason is
+    /// `the reason`, the reason the refusals of these cases give.
+    #[cfg(unix)]
+    fn stops_at_the_reason(log: &Log, environment: &EnvironmentPaths, daemon: u32) -> bool {
+        let expect = Expect {
+            environment,
+            daemon: Some(daemon),
+        };
+        matches!(
+            stop_on_refusal(log, expect),
+            Step::Stop(Refused::Start(line)) if line.daemon() == daemon && line.reason() == "the reason"
+        )
+    }
+
+    /// The whole of what the daemon wrote since the start began is read, in successive bounded
+    /// reads: a refusal that later output pushed further from the end of the log than one read
+    /// reaches is found, so is one that a read ends inside.
+    #[cfg(unix)]
+    #[test]
+    fn a_refusal_to_start_is_found_however_much_the_daemon_wrote_after_it() {
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let path = environment.state_dir().join(LOG_FILE);
+        let refusal = StartRefusalLine::new(4242, "the reason").written();
+        let (log, _) = log_after(&host, &[]);
+        let one_read = usize::try_from(LOG_SCAN).expect("a size");
+
+        // Before the first look the refusal is followed by more lines than four reads hold.
+        append_raw(&path, &format!("{refusal}\n"));
+        for _ in 0..4 * one_read / 100 {
+            append_raw(&path, &format!("{}\n", "a library's line ".repeat(5)));
+        }
+        assert!(
+            stops_at_the_reason(&log, &environment, 4242),
+            "a refusal that later output pushed out of a read's reach is found"
+        );
+
+        // A read ends inside the refusal: the first read's last byte is half way through it.
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let path = environment.state_dir().join(LOG_FILE);
+        let (log, _) = log_after(&host, &[]);
+        let before = one_read - refusal.len() / 2;
+        for _ in 0..before / 100 {
+            append_raw(&path, &format!("{}\n", "b".repeat(99)));
+        }
+        append_raw(&path, &format!("{}\n", "b".repeat(before % 100 - 1)));
+        append_raw(&path, &format!("{refusal}\n"));
+        assert!(
+            stops_at_the_reason(&log, &environment, 4242),
+            "a refusal that a read ends inside is found"
+        );
+    }
+
+    /// A line is judged whole and as it stands: half a line that is written is not yet a refusal and
+    /// is judged when its end comes, a line too long to be a refusal is read past, a line with
+    /// anything before or after the grammar is none, and what a reason holds is not a second
+    /// refusal.
+    #[cfg(unix)]
+    #[test]
+    fn a_line_is_judged_whole_and_exactly_as_the_grammar_holds_it() {
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let path = environment.state_dir().join(LOG_FILE);
+        let refusal = StartRefusalLine::new(4242, "the reason").written();
+        let (log, _) = log_after(&host, &[]);
+
+        let half = refusal.len() / 2;
+        append_raw(&path, &refusal[..half]);
+        assert!(
+            !stops_at_the_reason(&log, &environment, 4242),
+            "half a line"
+        );
+        append_raw(&path, &refusal[half..]);
+        assert!(
+            !stops_at_the_reason(&log, &environment, 4242),
+            "a line that has not ended"
+        );
+        append_raw(&path, "\n");
+        assert!(
+            stops_at_the_reason(&log, &environment, 4242),
+            "a line judged when it ends"
+        );
+
+        for (name, text) in [
+            ("leading space", format!(" {refusal}\n")),
+            ("trailing tab", format!("{refusal}\t\n")),
+            (
+                "a process number written otherwise",
+                format!("{}\n", refusal.replace("=4242", "=04242")),
+            ),
+            ("text before it", format!("a library: {refusal}\n")),
+            (
+                "a line too long to be one, read past, and the one after it read",
+                format!("{} {refusal}\n", "x".repeat(LOG_LINE)),
+            ),
+        ] {
+            let host = kr_ipc::testing::TempHost::create();
+            let environment = host.environment();
+            let path = environment.state_dir().join(LOG_FILE);
+            let (log, _) = log_after(&host, &[]);
+            append_raw(&path, &text);
+            assert!(!stops_at_the_reason(&log, &environment, 4242), "{name}");
+            if name.starts_with("a line too long") {
+                append_raw(&path, &format!("{refusal}\n"));
+                assert!(stops_at_the_reason(&log, &environment, 4242), "{name}");
+            }
+        }
+
+        // A reason that holds the words of another daemon's refusal is the one line of the daemon
+        // that wrote it, and a line the daemon ended with a carriage return is still its own.
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let path = environment.state_dir().join(LOG_FILE);
+        let (log, _) = log_after(&host, &[]);
+        let outer = StartRefusalLine::new(4243, &format!("see {refusal}")).written();
+        append_raw(&path, &format!("{outer}\n"));
+        assert!(
+            !stops_at_the_reason(&log, &environment, 4242),
+            "what a reason holds is no refusal of the process it names"
+        );
+        append_raw(&path, &format!("{refusal}\r\n"));
+        assert!(stops_at_the_reason(&log, &environment, 4242));
     }
 
     /// KR-REQ-07.12: a wait's one attempt is kept across the ticks that ask whether to go on: a
@@ -4723,27 +4976,40 @@ mod tests {
         }
     }
 
-    /// KR-REQ-07.12: a Windows start that stopped on a refused bind says what became of its
-    /// request, each of the three ways it can have ended: the request was withdrawn before a
-    /// starter took it, a starter took it first, and neither could be told.
+    /// KR-REQ-07.12: a Windows start that stopped on a refused bind or on a refusal to start says
+    /// what became of its request, each of the three ways it can have ended: the request was
+    /// withdrawn before a starter took it, a starter took it first, and neither could be told. The
+    /// daemon's reason is said in each.
     #[cfg(windows)]
     #[test]
-    fn a_windows_start_that_stopped_on_a_refused_bind_says_what_became_of_its_request() {
+    fn a_windows_start_that_stopped_on_a_refusal_says_what_became_of_its_request() {
         let host = kr_ipc::testing::TempHost::create();
         let environment = host.environment();
         environment.create().expect("the environment's folders");
-        let line = Refused::Listen(ListenLine {
-            role: ListenRole::Control,
-            refusal: ListenRefusal::Held { pid: None },
-            path: endpoint_of(&environment, ListenRole::Control)
-                .expect("an endpoint")
-                .as_text(),
-            daemon: 4242,
-        });
+        let reason = "this daemon did not start: the work is elsewhere";
+        // What each refusal says of the daemon, in the words of the outcome that names no daemon
+        // of this start: the bind that was refused, and the reason the daemon gave.
+        let refusals = || {
+            [
+                (
+                    Refused::Listen(ListenLine {
+                        role: ListenRole::Control,
+                        refusal: ListenRefusal::Held { pid: None },
+                        path: endpoint_of(&environment, ListenRole::Control)
+                            .expect("an endpoint")
+                            .as_text(),
+                        daemon: 4242,
+                    }),
+                    "could not listen on its control endpoint",
+                ),
+                (Refused::Start(StartRefusalLine::new(4242, reason)), reason),
+            ]
+        };
         let log = Log {
             file: std::fs::File::create(host.root().join("daemon.log")).expect("a log"),
             path: host.root().join("daemon.log"),
             from: 0,
+            scan: Mutex::default(),
         };
         let asked = || windows::Asked {
             request: kr_ipc::new_uuid(),
@@ -4755,66 +5021,77 @@ mod tests {
             launched.start_made(THE_TASK_START);
             launched
         };
-        let said = |asked: &windows::Asked, launched: &Launching| match windows::stopped(
-            &environment,
-            asked,
-            &line,
-            &log,
-            launched,
-        ) {
-            CliError::Unfinished { message, .. } => message.as_str().to_owned(),
-            other => panic!("an unanswered start, not {other:?}"),
+        let said = |asked: &windows::Asked, refused: &Refused, launched: &Launching| {
+            match windows::stopped(&environment, asked, refused, &log, launched) {
+                CliError::Unfinished { message, .. } => message.as_str().to_owned(),
+                other => panic!("an unanswered start, not {other:?}"),
+            }
         };
 
         // No folder for the claims: the marker can be neither made nor read.
-        let launched = launching();
-        let untold = said(&asked(), &launched);
-        assert!(
-            untold.contains("whether its starter took the request cannot be told")
-                && untold.contains("could not listen on its control endpoint"),
-            "{untold}"
-        );
-        assert!(
-            launched.made().is_some() && launched.may_still_start(),
-            "a request whose taking cannot be told may have started a daemon"
-        );
+        for (refused, says) in refusals() {
+            let launched = launching();
+            let untold = said(&asked(), &refused, &launched);
+            assert!(
+                untold.contains("whether its starter took the request cannot be told")
+                    && untold.contains(says),
+                "{untold}"
+            );
+            assert!(
+                launched.made().is_some() && launched.may_still_start(),
+                "a request whose taking cannot be told may have started a daemon"
+            );
+        }
 
-        // The claims folder is there and nobody took the request: it is withdrawn.
+        // The claims folder is there and nobody took the request: it is withdrawn, so no daemon
+        // was started for it and the one that wrote the reason is another start's.
         let claims = environment.start_claims_dir();
         kr_ipc::paths::create_private_tree(environment.runtime_root(), &claims)
             .expect("the claims folder");
-        let launched = launching();
-        let withdrawn = said(&asked(), &launched);
-        assert!(
-            withdrawn.contains(
-                "did not take the request to start the control daemon, so the request was withdrawn"
-            ) && withdrawn.contains("could not listen on its control endpoint"),
-            "{withdrawn}"
-        );
-        assert!(
-            launched.made().is_none() && !launched.may_still_start(),
-            "no start was made, and no requested daemon may still start"
-        );
+        for (refused, says) in refusals() {
+            let launched = launching();
+            let withdrawn = said(&asked(), &refused, &launched);
+            assert!(
+                withdrawn.contains(
+                    "did not take the request to start the control daemon, so the request was \
+                     withdrawn"
+                ) && withdrawn.contains(says),
+                "{withdrawn}"
+            );
+            if matches!(refused, Refused::Start(_)) {
+                assert!(
+                    withdrawn.contains("a daemon for this environment wrote this reason"),
+                    "{withdrawn}"
+                );
+            }
+            assert!(
+                launched.made().is_none() && !launched.may_still_start(),
+                "no start was made, and no requested daemon may still start"
+            );
+        }
 
         // A starter took the request first: its marker holds nothing of a withdrawal.
-        let taken = asked();
-        kr_ipc::paths::create_new_owner_only_file(
-            &claims.join(format!("{}.taken", taken.request)),
-            b"",
-        )
-        .expect("a starter's marker");
-        let launched = launching();
-        let took = said(&taken, &launched);
-        assert!(
-            took.contains("took the request to start the control daemon for environment")
-                && took.contains("the daemon did not answer")
-                && !took.contains("withdrawn"),
-            "{took}"
-        );
-        assert!(
-            launched.made().is_some() && launched.may_still_start(),
-            "a request a starter took may have started the daemon"
-        );
+        for (refused, says) in refusals() {
+            let taken = asked();
+            kr_ipc::paths::create_new_owner_only_file(
+                &claims.join(format!("{}.taken", taken.request)),
+                b"",
+            )
+            .expect("a starter's marker");
+            let launched = launching();
+            let took = said(&taken, &refused, &launched);
+            assert!(
+                took.contains("took the request to start the control daemon for environment")
+                    && took.contains("the daemon did not answer")
+                    && took.contains(says)
+                    && !took.contains("withdrawn"),
+                "{took}"
+            );
+            assert!(
+                launched.made().is_some() && launched.may_still_start(),
+                "a request a starter took may have started the daemon"
+            );
+        }
     }
 
     /// KR-REQ-07.12: a failure after a run the Task Scheduler confirmed says it was asked to run
