@@ -67,8 +67,9 @@ const WRITER_RATE: u64 = 1024;
 /// Two of the host's debounce periods, which the sessions are left for before they are read again.
 const DEBOUNCE_TWICE: Duration = Duration::from_secs(5);
 
-/// How long setup is given.
-const SETUP_GUARD: Duration = Duration::from_secs(180);
+/// How long setup is given: the larger of 60 s and three times the 0.3 s that the placing, the
+/// links and the daemon's start took when it was measured.
+const SETUP_GUARD: Duration = Duration::from_secs(60);
 
 /// How long the host is given to settle before the reserve is raised.
 const SETTLE_GUARD: Duration = Duration::from_secs(30);
