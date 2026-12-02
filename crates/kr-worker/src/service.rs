@@ -345,23 +345,25 @@ struct Owed {
 }
 
 /// The reading connection the control daemon's attention link reads the session's journal through,
-/// and the last page it read that carried nothing.
+/// and the last page it read that may be answered again.
 struct AttentionReader {
     journal: crate::journal::Journal,
-    empty: Option<EmptyPage>,
+    kept: Option<KeptPage>,
 }
 
-/// A page that carried no record, and what it was read under.
-struct EmptyPage {
+/// A page that carried no question, approval or host-event record, and what it was read under. A
+/// receipt record holds no text, so a page that carries only receipt records is kept like an empty
+/// one.
+struct KeptPage {
     /// The journal file's data version when the page was read.
     version: i64,
     asked: AskedPage,
     page: kr_protocol::attention::AttentionSourcePage,
 }
 
-/// What a request for a page asks, other than which request it is: everything an empty page is
-/// made from besides the journal. The key the request names for fingerprints is not among them: it
-/// is applied to records, and a page kept has none, so the reader keeps no copy of it.
+/// What a request for a page asks, other than which request it is: everything a kept page is made
+/// from besides the journal. The key the request names for fingerprints is not among them: it
+/// applies only to host-event records, and a page kept has none, so the reader keeps no copy of it.
 #[derive(PartialEq, Eq)]
 struct AskedPage {
     questions_after: u64,
@@ -6111,7 +6113,7 @@ impl WorkerService {
             };
             *reader = Some(AttentionReader {
                 journal: crate::journal::Journal::open_read_only(path)?,
-                empty: None,
+                kept: None,
             });
         }
         let answer = read(reader.as_mut().expect("the reader was opened a moment ago"));
@@ -6123,12 +6125,15 @@ impl WorkerService {
 
     /// Reads one page of the attention sources past the cursors `request` names.
     ///
-    /// A page that carries no record is a statement about the journal as it stood, so while no
-    /// other connection has committed to the file since, the same request is answered with it
-    /// again and the journal is not read. An idle session's journal is not written, and the
-    /// daemon's request for it is the same each time: reading it again is a dozen statements for
-    /// the answer it gave a moment ago. A page that carries a record is never kept, since it holds
-    /// text that privacy mode may take away; the next read of the journal is the one that knows.
+    /// A page that carries no question, approval or host-event record is a statement about the
+    /// journal as it stood, so while no other connection has committed to the file since, the same
+    /// request is answered with it again and the journal is not read. A receipt record holds no
+    /// text, so a page that carries only receipt records is kept like an empty page. An idle
+    /// session's journal is not written, and the daemon's request for it is the same each time:
+    /// reading it again is a dozen statements for the answer it gave a moment ago. A page that
+    /// carries a question, approval or host-event record is never kept: a question and a host event
+    /// hold text that privacy mode may take away, and the next read of the journal is the one that
+    /// knows; an approval ends the wait of a held request, and its page is read each time.
     fn read_attention_page(
         &self,
         request: &kr_protocol::attention::AttentionSourcesRequest,
@@ -6143,8 +6148,7 @@ impl WorkerService {
             // acknowledgement, so a request whose acknowledgement failed never takes it and never
             // leaves one: its page has no receipts slice, and the next request tries again.
             let version = reader.journal.data_version().ok();
-            if let (true, Some(version), Some(kept)) =
-                (acknowledged, version, reader.empty.as_ref())
+            if let (true, Some(version), Some(kept)) = (acknowledged, version, reader.kept.as_ref())
                 && kept.version == version
                 && kept.asked == asked
             {
@@ -6163,19 +6167,14 @@ impl WorkerService {
                 max_bytes,
                 acknowledged,
             )?;
-            reader.empty = version
+            reader.kept = version
                 .filter(|_| {
                     acknowledged
                         && page.questions.records.is_empty()
                         && page.approvals.records.is_empty()
                         && page.host_events.records.is_empty()
-                        && page
-                            .receipts
-                            .0
-                            .as_ref()
-                            .is_some_and(|slice| slice.records.is_empty())
                 })
-                .map(|version| EmptyPage {
+                .map(|version| KeptPage {
                     version,
                     asked,
                     page: page.clone(),

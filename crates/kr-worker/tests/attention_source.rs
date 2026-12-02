@@ -1041,8 +1041,8 @@ async fn kr_perf_003_an_empty_page_is_not_read_again_while_nothing_is_committed(
     assert_eq!(after.questions.records[0].question_id, question.question_id);
     assert_eq!(host.service.attention_pages_read(), read_once + 1);
 
-    // A page that carries a record is read each time it is asked for: it holds text that privacy
-    // mode may take away.
+    // A page that carries a question record is read each time it is asked for: it holds text that
+    // privacy mode may take away.
     let carried = page(&mut link, sources(0, 0, 0)).await;
     assert_eq!(carried.questions.records.len(), 1);
     assert_eq!(host.service.attention_pages_read(), read_once + 2);
