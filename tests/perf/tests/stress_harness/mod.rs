@@ -72,7 +72,12 @@ pub async fn within<T>(
 
 /// Finds one of the release build's programs beside this test.
 fn built(name: &str) -> Result<PathBuf, Failure> {
-    let mut directory = std::env::current_exe().expect("this test's own path");
+    let mut directory = std::env::current_exe().map_err(|error| {
+        failed(
+            "finding the programs",
+            format!("this test's own path: {error}"),
+        )
+    })?;
     directory.pop();
     if directory.file_name().is_some_and(|last| last == "deps") {
         directory.pop();
