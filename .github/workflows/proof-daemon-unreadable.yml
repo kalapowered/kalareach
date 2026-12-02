@@ -1,0 +1,79 @@
+# Runs the control daemon's Windows supervision cases on a hosted Windows runner, and nothing else: the
+# `supervision::windows` library cases (the readings of a recorded process whose login session cannot
+# be read, and what a daemon that starts in another session makes of what an earlier daemon left) and
+# the `task_supervisor` suite (a daemon refused in a login session other than the one its work runs in,
+# one that starts for what has ended, for what runs in its own session and for a number the kernel will
+# not describe). A push to a `proof/**` branch starts only the job below. Its set-up steps are the steps
+# of the same names in the Windows job of core-ci.yml, on the same image, with the same toolchain, the
+# same environment and the same libsodium archives; the daemon and the worker are built before the
+# suites, as that job builds them, and the controller's lint runs with every warning an error.
+name: proof-daemon-unreadable
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-daemon-unreadable-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # As core-ci's Windows job has them.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  daemon-unreadable:
+    name: the daemon's refusal for work it cannot read, on Windows
+    runs-on: windows-2025
+    timeout-minutes: 150
+    steps:
+      - name: Choose where the tests keep their artefacts
+        timeout-minutes: 2
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV
+
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Place libsodium's archives
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        uses: ./.github/actions/libsodium-archive
+
+      - name: What this runner is
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          whoami /priv
+
+      - name: Build the control daemon and the worker the suites run
+        timeout-minutes: 90
+        run: cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
+
+      - name: Lint the controller with every warning an error
+        timeout-minutes: 60
+        run: cargo clippy --locked -p kr-controller --all-targets -- -D warnings
+
+      - name: Test the supervision of the environment's scheduled task and the login session of its work
+        timeout-minutes: 30
+        run: cargo test --locked -p kr-controller --lib supervision::windows
+
+      - name: Test a daemon started through the environment's scheduled task
+        timeout-minutes: 30
+        run: cargo test --locked -p kr-controller --test task_supervisor
