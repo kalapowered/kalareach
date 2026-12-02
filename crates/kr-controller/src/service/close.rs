@@ -1943,12 +1943,17 @@ fn unplaced_notice(
     places: &std::collections::BTreeMap<Option<String>, kr_project::holds::SessionPlace>,
     budget: std::time::Duration,
 ) -> Option<String> {
-    let unanswered = directories.len() - places.len();
-    (unanswered > 0).then(|| {
+    let placed = places
+        .values()
+        .filter(|place| matches!(place, kr_project::holds::SessionPlace::Chain(_)))
+        .count();
+    let unplaced = directories.len() - placed;
+    (unplaced > 0).then(|| {
         format!(
-            "kr-controller: {unanswered} of {} directories that live sessions started in did \
-             not answer within {} seconds, so the sessions that started in them count against \
-             every capture until they close or a later start places them",
+            "kr-controller: {unplaced} of {} directories that live sessions started in were not \
+             placed, because they did not answer within {} seconds or answered with no place, so \
+             the sessions that started in them count against every capture until they close or a \
+             later start places them",
             directories.len(),
             budget.as_secs()
         )
