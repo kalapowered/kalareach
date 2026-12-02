@@ -1279,14 +1279,22 @@ mod late_child {
     }
 
     /// A start that nothing holds up reaches the phase before the cases': its program runs, and is
-    /// gone once the start has answered, whichever it answered.
+    /// gone once the start has answered and been let go, whichever it answered.
+    ///
+    /// The answer is kept until the program has written its number: a server that is dropped ends
+    /// its program, and a shell that is ended at once never reaches the line that writes.
     async fn a_start_nothing_holds_up(program: &Program, rooms: &Rooms) {
         let good = program.pid_file("good.pid");
-        drop(
-            program
-                .start(&good, tokio::time::Instant::now() + BOUND, rooms.clone())
-                .await,
-        );
+        let answer = program
+            .start(&good, tokio::time::Instant::now() + BOUND, rooms.clone())
+            .await;
+        until(
+            || written(&good).is_some(),
+            BOUND,
+            "a start that nothing holds up: the program was started",
+        )
+        .await;
+        drop(answer);
         ran_and_is_gone(&good, "a start that nothing holds up").await;
     }
 
