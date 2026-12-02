@@ -572,7 +572,7 @@ fn census_prints_the_fixed_list_of_kinds() {
             == "== kinds added, removed, changed, definition added, definition removed, \
                 definition changed, root-entry added, root-entry removed, root-entry changed, \
                 root-keywords changed, walker added, walker removed, walker changed, required, text, \
-                member, reach, update, not listed"),
+                member, reach, update, not listed, absent"),
         "{}",
         report.text
     );
@@ -846,6 +846,13 @@ fn census_exits_2_for_an_input_absent_at_the_head() {
                 ..whole.clone()
             },
         ),
+        (
+            "host-record",
+            Tree {
+                frames: None,
+                ..whole.clone()
+            },
+        ),
     ];
     let repo = Repo::new("absent-head");
     let base_commit = repo.commit(&Tree::at("0.78.0"), "the release");
@@ -947,6 +954,96 @@ fn census_exits_2_for_a_base_input_absent() {
             report.errors
         );
         assert!(records(&report).is_empty(), "{input}: {}", report.text);
+    }
+}
+
+#[test]
+fn census_prints_one_absent_line_for_a_file_that_a_release_below_the_first_level_lacks() {
+    let base = Tree {
+        frames: None,
+        ..Tree::at("0.78.0")
+    };
+    let fixture = pair("absent-line", &base, &Tree::at("0.79.0"));
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    let digest =
+        digest12(r#"{"after":{"present":true},"before":{"present":false},"kind":"absent"}"#);
+    assert_eq!(
+        lines_of(&report, "host-record"),
+        vec![(FRAMES_PATH, "absent", digest.as_str())],
+        "{}",
+        report.text
+    );
+    let wanted = format!(
+        "== input host-record read {FRAMES_PATH} at {} only (absent at the base)",
+        &fixture.head[..12]
+    );
+    assert!(
+        report.text.lines().any(|line| line == wanted),
+        "{}",
+        report.text
+    );
+    for count in [
+        "== count host-record absent 1",
+        "== count host-record total 1",
+    ] {
+        assert!(
+            report.text.lines().any(|line| line == count),
+            "{count}: {}",
+            report.text
+        );
+    }
+    // The other inputs are read as before.
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|line| line.starts_with("== input lock read ")),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_exits_2_for_a_file_that_a_release_at_the_first_level_lacks() {
+    let base = Tree {
+        frames: None,
+        ..Tree::at("0.79.0")
+    };
+    let fixture = pair("absent-first-level", &base, &Tree::at("0.80.0"));
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 2, "{}", report.text);
+    assert!(
+        names_an_input(&report, "host-record"),
+        "{:?}",
+        report.errors
+    );
+    assert!(records(&report).is_empty(), "{}", report.text);
+}
+
+#[test]
+fn census_exits_2_for_a_file_absent_at_the_head_whatever_the_base() {
+    let without = |version: &'static str| Tree {
+        frames: None,
+        ..Tree::at(version)
+    };
+    for (name, base) in [
+        ("base-has-it", Tree::at("0.78.0")),
+        ("base-lacks-it", without("0.78.0")),
+    ] {
+        let fixture = pair(&format!("absent-head-{name}"), &base, &without("0.79.0"));
+        let report = run_pair(&fixture);
+        assert_eq!(report.exit, 2, "{name}: {}", report.text);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.starts_with("host-record")
+                    && error.contains("absent at the head")),
+            "{name}: {:?}",
+            report.errors
+        );
+        assert!(records(&report).is_empty(), "{name}: {}", report.text);
     }
 }
 
@@ -2279,6 +2376,7 @@ fn census_exits_2_for_an_input_that_does_not_parse() {
             "crates/kr-protocol/src/wire_limits.rs",
             "pub const MAX_FRAME_BYTES: usize = ;\n",
         ),
+        ("host-record", FRAMES_PATH, json),
     ];
     // At the head.
     let repo = Repo::new("unparseable-head");
@@ -2902,4 +3000,5 @@ fn census_refuses_a_census_flag_without_the_census() {
     ]));
 }
 
+mod host_record;
 mod lock;

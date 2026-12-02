@@ -109,6 +109,7 @@ use crate::releases::{
 };
 use crate::{predecessor, retained};
 
+mod host_record;
 mod lock;
 
 pub use lock::lock_range;
@@ -192,10 +193,11 @@ enum CensusKind {
     Reach,
     Update,
     NotListed,
+    Absent,
 }
 
 impl CensusKind {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::Added,
         Self::Removed,
         Self::Changed,
@@ -215,6 +217,7 @@ impl CensusKind {
         Self::Reach,
         Self::Update,
         Self::NotListed,
+        Self::Absent,
     ];
 
     fn word(self) -> &'static str {
@@ -238,6 +241,7 @@ impl CensusKind {
             Self::Reach => "reach",
             Self::Update => "update",
             Self::NotListed => "not listed",
+            Self::Absent => "absent",
         }
     }
 }
@@ -860,22 +864,70 @@ fn report_of(name: &'static str, read: Result<ReadInput, String>) -> InputReport
     }
 }
 
+/// What an input reads of a file that a release below the input's first level may lack.
+enum Sides {
+    /// The file at the base and at the head.
+    Both(String, String),
+    /// The file at the head alone: the base has none and its level is below the first one.
+    HeadOnly(String),
+}
+
 impl Commits<'_> {
+    /// The text of `path` at `commit`, which is the `side` of the census; none where it is absent.
+    fn text_at(&self, path: &str, commit: &str, side: &str) -> Result<Option<String>, String> {
+        file_at(self.repository, commit, path).map_err(|error| {
+            format!(
+                "{path} cannot be read at the {side} {}: {error}",
+                short(commit)
+            )
+        })
+    }
+
+    /// The text of `path` at the head, which has to be there.
+    fn at_head(&self, path: &str) -> Result<String, String> {
+        self.text_at(path, self.head, "head")?
+            .ok_or_else(|| format!("{path} is absent at the head {}", short(self.head)))
+    }
+
     /// The text of `path` at the base and at the head.
     fn both(&self, path: &str) -> Result<(String, String), String> {
-        let at = |commit: &str, side: &str| -> Result<Option<String>, String> {
-            file_at(self.repository, commit, path).map_err(|error| {
-                format!(
-                    "{path} cannot be read at the {side} {}: {error}",
-                    short(commit)
-                )
-            })
-        };
-        let old = at(self.base, "base")?
+        let old = self
+            .text_at(path, self.base, "base")?
             .ok_or_else(|| format!("{path} is absent at the base {}", short(self.base)))?;
-        let new = at(self.head, "head")?
-            .ok_or_else(|| format!("{path} is absent at the head {}", short(self.head)))?;
-        Ok((old, new))
+        Ok((old, self.at_head(path)?))
+    }
+
+    /// The text of `path` for an input marked `historical-from <first>`: a base whose level is
+    /// below `first` need not have the file, and every other base has to.
+    fn both_from(
+        &self,
+        path: &str,
+        first: CompatibilityLevel,
+        base_level: CompatibilityLevel,
+    ) -> Result<Sides, String> {
+        match self.text_at(path, self.base, "base")? {
+            Some(old) => Ok(Sides::Both(old, self.at_head(path)?)),
+            None if base_level < first => Ok(Sides::HeadOnly(self.at_head(path)?)),
+            None => Err(format!("{path} is absent at the base {}", short(self.base))),
+        }
+    }
+
+    /// What an input prints for a file that only the head has: one line of kind `absent` and none
+    /// of the file's own.
+    fn head_only(&self, input: &'static str, path: &str) -> ReadInput {
+        let (before, after) = (json!({ "present": false }), json!({ "present": true }));
+        ReadInput {
+            detail: format!("{path} at {} only (absent at the base)", short(self.head)),
+            lines: vec![CensusLine::new(
+                input,
+                path.to_owned(),
+                CensusKind::Absent,
+                Some(&before),
+                Some(&after),
+            )],
+            comments: Vec::new(),
+            headers: Vec::new(),
+        }
     }
 
     fn detail(&self, path: &str, old: &str, new: &str) -> String {
@@ -1075,8 +1127,8 @@ impl Commits<'_> {
         })
     }
 
-    /// Every input, in the order of the output.
-    fn inputs(&self) -> Vec<InputReport> {
+    /// Every input, in the order of the output; `base_level` is the base's level.
+    fn inputs(&self, base_level: CompatibilityLevel) -> Vec<InputReport> {
         let mut inputs = vec![
             report_of("protocol", self.schema("protocol", SCHEMA_PATH)),
             report_of(
@@ -1098,6 +1150,7 @@ impl Commits<'_> {
             report_of("lock", self.lock()),
             report_of("reach", self.reach()),
             report_of("limits", self.limits()),
+            report_of("host-record", self.host_record(base_level)),
         ];
         inputs.extend(NOT_IMPLEMENTED.map(|name| InputReport {
             name,
@@ -1306,7 +1359,7 @@ fn gather(repository: &Path, options: &CensusOptions) -> Result<Gathered, String
         releases: &level_releases,
         command_line: options.command_line.as_ref(),
     }
-    .inputs();
+    .inputs(release.level());
     Ok(Gathered {
         release,
         head,
