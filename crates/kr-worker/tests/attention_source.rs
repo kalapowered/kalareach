@@ -1134,6 +1134,17 @@ async fn kr_perf_003_a_page_with_only_receipt_records_is_not_read_again_while_no
         "another cursor is another read"
     );
 
+    // Step b again: the first cursor once more, with nothing committed since. A cursor below the
+    // one the journal has recorded commits nothing, so only the cursor in what a page is kept for
+    // makes this a read, and the page carries the record that the cursor at the head had passed.
+    let lower = page(&mut link, sources(0, 0, 0)).await;
+    assert_eq!(slice_of(&lower).records[..], carried.records[..1]);
+    assert_eq!(
+        host.service.attention_pages_read(),
+        read_once + 3,
+        "the receipts cursor is part of what a page is kept for"
+    );
+
     // Step c: a question committed since is on the page, and a page that carries it is read each
     // time it is asked for.
     let question = ask(&host, "a request", "which of the two?");
@@ -1146,7 +1157,7 @@ async fn kr_perf_003_a_page_with_only_receipt_records_is_not_read_again_while_no
         );
         assert_eq!(
             host.service.attention_pages_read(),
-            read_once + 3 + round,
+            read_once + 4 + round,
             "a page that carries a question is read each time"
         );
     }
