@@ -34,7 +34,8 @@ use serde_json::{Map, Value};
 
 use crate::census::{AUTHORITY_PATH, CensusOptions, census, strip};
 use crate::in_level::{
-    Head, LOCK_PATH, SCHEMA_PATH, SDK_CONTRACT_PATH, SDK_SCHEMA_PATH, configuration_level_at,
+    Head, LOCK_PATH, SCHEMA_PATH, SDK_CONTRACT_PATH, SDK_SCHEMA_PATH, WORKER_SURFACE_PATH,
+    configuration_level_at,
 };
 use crate::releases::{Release, file_at, git_in, inventory, kept};
 
@@ -88,7 +89,19 @@ fn unread(error: String) -> GuardReport {
 }
 
 fn guard(repository: &Path, head: &Head) -> Result<GuardReport, String> {
-    let releases = kept(&inventory(repository)?, head.level, &head.commit);
+    let inventory = inventory(repository)?;
+    let releases = kept(&inventory, head.level, &head.commit);
+    against(repository, head, &inventory, &releases)
+}
+
+/// The guard for `head` against `releases`, each of which has to be one that the level keeps.
+pub(crate) fn against(
+    repository: &Path,
+    head: &Head,
+    inventory: &[Release],
+    releases: &[Release],
+) -> Result<GuardReport, String> {
+    let keeps = kept(inventory, head.level, &head.commit);
     let mut lines = Vec::new();
     if releases.is_empty() {
         lines.push(format!(
@@ -98,7 +111,15 @@ fn guard(repository: &Path, head: &Head) -> Result<GuardReport, String> {
     }
     let mut crawl: Option<String> = None;
     let mut refusals: Vec<String> = Vec::new();
-    for release in &releases {
+    let mut notes: Vec<String> = Vec::new();
+    for release in releases {
+        if !keeps.contains(release) {
+            refusals.push(format!(
+                "fail level {} is not a release that level {} keeps for this commit",
+                release.tag, head.level
+            ));
+            continue;
+        }
         let report = census(
             repository,
             &CensusOptions {
@@ -124,13 +145,20 @@ fn guard(repository: &Path, head: &Head) -> Result<GuardReport, String> {
                 .find(|line| line.starts_with("== input command-line "))
                 .map(str::to_owned)
         });
-        for refusal in judge(repository, head, release, &parse(&report.text))? {
+        let (found, said) = judge(repository, head, release, &parse(&report.text))?;
+        for refusal in found {
             if !refusals.contains(&refusal) {
                 refusals.push(refusal);
             }
         }
+        for note in said {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
     }
     lines.extend(crawl);
+    lines.extend(notes);
     let passed = refusals.is_empty();
     lines.extend(refusals);
     lines.push(format!(
@@ -176,6 +204,7 @@ struct Side {
     sdk: Value,
     contract: Value,
     authority: Value,
+    worker: Value,
     lock: Value,
 }
 
@@ -186,6 +215,7 @@ impl Side {
             sdk: json_at(repository, commit, SDK_SCHEMA_PATH)?,
             contract: json_at(repository, commit, SDK_CONTRACT_PATH)?,
             authority: json_at(repository, commit, AUTHORITY_PATH)?,
+            worker: json_at(repository, commit, WORKER_SURFACE_PATH)?,
             lock: json_at(repository, commit, LOCK_PATH)?,
         })
     }
@@ -215,8 +245,12 @@ enum Class {
     One,
     Two,
     Three,
+    Four,
+    Five,
     Six,
     Seven,
+    Eight,
+    Ten,
 }
 
 impl Class {
@@ -226,8 +260,12 @@ impl Class {
             Self::One => "1",
             Self::Two => "2",
             Self::Three => "3",
+            Self::Four => "4",
+            Self::Five => "5",
             Self::Six => "6",
             Self::Seven => "7",
+            Self::Eight => "8",
+            Self::Ten => "10",
         }
     }
 }
@@ -278,6 +316,8 @@ struct Judge<'a> {
     members: Vec<Member>,
     /// The `members` rows of the configuration store that the lines add.
     section_rows: BTreeSet<String>,
+    /// What a person has to decide, which the guard cannot.
+    notes: Vec<String>,
     refused: Vec<(Class, String)>,
 }
 
@@ -287,7 +327,7 @@ fn judge(
     head: &Head,
     release: &Release,
     lines: &[Line],
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Vec<String>), String> {
     let (old, new) = (
         Side::at(repository, &release.commit)?,
         Side::at(repository, &head.commit)?,
@@ -301,6 +341,7 @@ fn judge(
         rows: BTreeSet::new(),
         members: Vec::new(),
         section_rows: BTreeSet::new(),
+        notes: Vec::new(),
         refused: Vec::new(),
     };
     // The lines of the two schemas say which members and methods the classes add, and the other
@@ -318,11 +359,12 @@ fn judge(
             judge.removal(line);
         }
     }
-    Ok(judge
+    let refusals = judge
         .refused
         .into_iter()
         .map(|(class, line)| format!("fail {} {line}", class.word()))
-        .collect())
+        .collect();
+    Ok((refusals, judge.notes))
 }
 
 impl Judge<'_> {
@@ -346,8 +388,14 @@ impl Judge<'_> {
             ("method-authority", "added") => self.new_row(&line.key),
             ("method-authority", "changed") if line.key == "method_count" => Ok(()),
             ("package-contract", "added" | "changed") => self.contract(&line.key),
-            ("lock", "changed") if line.key.ends_with("#level") => self.section_level(&line.key),
-            ("lock", "added") => self.section_row(&line.key),
+            ("lock", "added" | "changed") if line.key.starts_with("store:") => self.store(line),
+            ("lock", "added" | "removed" | "changed") if line.key.starts_with("named:") => {
+                self.named(line)
+            }
+            ("reach", "not listed") => self.unread_store(&line.key),
+            // Class 9: a limit that the release lacks; a changed or removed limit has no class.
+            ("limits", "added") => Ok(()),
+            ("plugin-host", "added") => self.plugin_host(),
             _ => Err(Class::None),
         };
         if let Err(class) = verdict {
@@ -498,34 +546,128 @@ impl Judge<'_> {
         }
     }
 
-    /// The configuration store's `level` line: the release's level rises. The section the new level
-    /// belongs to is read with the other lines of the class once every line is in.
-    fn section_level(&self, key: &str) -> Result<(), Class> {
-        if self.is_the_configuration_store(key) {
-            Ok(())
-        } else {
-            Err(Class::None)
+    /// A line of a store of the lock. A store that the release lacks is class 5; for one it has, the
+    /// raise of `reads_through` is class 4, and the `level` and the `members` rows of the
+    /// configuration store belong to class 6, which reads them once every line is in. Every other
+    /// member, and every pin line, is refused.
+    fn store(&mut self, line: &Line) -> Result<(), Class> {
+        let (store, member) = line.key.split_once('#').ok_or(Class::None)?;
+        let (scope, name) = store
+            .strip_prefix("store:")
+            .and_then(|entry| entry.split_once('/'))
+            .ok_or(Class::None)?;
+        let Some(before) = find_store(&self.old.lock, scope, name) else {
+            return self.new_store(line, scope, name);
+        };
+        match member {
+            "reads_through" => {
+                let after = find_store(&self.new.lock, scope, name).ok_or(Class::Four)?;
+                let through = |store: &Value| {
+                    store["entry"]["reads_through"]
+                        .as_u64()
+                        .or_else(|| store["entry"]["version"].as_u64())
+                };
+                if through(after) > through(before) {
+                    Ok(())
+                } else {
+                    Err(Class::Four)
+                }
+            }
+            "level" if name == CONFIGURATION_STORE => Ok(()),
+            _ if name == CONFIGURATION_STORE => match member.strip_prefix("members:") {
+                Some(row) if line.kind == "added" => {
+                    self.section_rows.insert(row.to_owned());
+                    Ok(())
+                }
+                _ => Err(Class::None),
+            },
+            _ => Err(Class::None),
         }
     }
 
-    /// A row of the configuration store's `members` that a new section adds.
-    fn section_row(&mut self, key: &str) -> Result<(), Class> {
-        let Some((store, row)) = key.split_once("#members:") else {
+    /// Class 5: a store that the release lacks, at version 1 and migrating from 0, with a scope and a
+    /// way of recording its version.
+    fn new_store(&mut self, line: &Line, scope: &str, name: &str) -> Result<(), Class> {
+        let entry = find_store(&self.new.lock, scope, name).map(|store| &store["entry"]);
+        let stated = entry.is_some_and(|entry| {
+            entry["version"] == 1
+                && entry["migrates_from"] == 0
+                && entry["scope"]
+                    .as_str()
+                    .is_some_and(|scope| !scope.is_empty())
+                && entry["recording"].is_object()
+        });
+        if line.kind == "added" && stated {
+            self.said_new_store(scope, name);
+            Ok(())
+        } else {
+            Err(Class::Five)
+        }
+    }
+
+    /// The note for a store that arrived after the release: the register of what a host loses when
+    /// it returns to an earlier release is not in the repository, so a person reads it.
+    fn said_new_store(&mut self, scope: &str, name: &str) {
+        let note = format!(
+            "note new store {scope}/{name} at version 1: a store of its own that an earlier release of the level ignores; the register of what a host loses on a return has to name it"
+        );
+        if !self.notes.contains(&note) {
+            self.notes.push(note);
+        }
+    }
+
+    /// Class 5: the reach input says that a release lacks a store of the head's, which is a new
+    /// store where the head has it at version 1.
+    fn unread_store(&mut self, key: &str) -> Result<(), Class> {
+        let (scope, name) = key
+            .split_once(" group ")
+            .and_then(|(store, _)| store.split_once('/'))
+            .ok_or(Class::None)?;
+        let entry = find_store(&self.new.lock, scope, name).map(|store| &store["entry"]);
+        if entry.is_some_and(|entry| entry["version"] == 1 && entry["migrates_from"] == 0) {
+            self.said_new_store(scope, name);
+            Ok(())
+        } else {
+            Err(Class::Five)
+        }
+    }
+
+    /// Class 8: a line of a `named` entry that the release lacks.
+    fn named(&self, line: &Line) -> Result<(), Class> {
+        let entry = line
+            .key
+            .strip_prefix("named:")
+            .and_then(|rest| rest.rsplit_once('#'))
+            .and_then(|(entry, _)| entry.split_once('/'));
+        let Some((scope, path)) = entry else {
             return Err(Class::None);
         };
-        if self.is_the_configuration_store(&format!("{store}#")) {
-            self.section_rows.insert(row.to_owned());
-            Ok(())
+        let listed = self.old.lock["named"].as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry["scope"] == scope && entry["path"] == path)
+        });
+        if listed || line.kind != "added" {
+            Err(Class::Eight)
         } else {
-            Err(Class::None)
+            Ok(())
         }
     }
 
-    fn is_the_configuration_store(&self, key: &str) -> bool {
-        let name = key.split('#').next().unwrap_or("");
-        name.strip_prefix("store:")
-            .and_then(|entry| entry.split_once('/'))
-            .is_some_and(|(_, store)| store == CONFIGURATION_STORE)
+    /// Class 10: a plugin host name that the release lacks, where neither revision's worker table
+    /// differs in its root lists.
+    fn plugin_host(&self) -> Result<(), Class> {
+        let roots = |side: &Side| {
+            (
+                side.worker["surface_roots"].clone(),
+                side.worker["peer_roots"].clone(),
+            )
+        };
+        if roots(self.old) == roots(self.new) {
+            Ok(())
+        } else {
+            Err(Class::Ten)
+        }
     }
 
     /// What several lines say together: every added method has its row and the count that fits,
@@ -667,4 +809,12 @@ impl Judge<'_> {
 /// The arrivals that a package contract lists.
 fn arrivals(contract: &Value) -> Vec<Value> {
     contract["arrivals"].as_array().cloned().unwrap_or_default()
+}
+
+/// The store of the lock that has this scope and name.
+fn find_store<'a>(lock: &'a Value, scope: &str, name: &str) -> Option<&'a Value> {
+    lock["stores"]
+        .as_array()?
+        .iter()
+        .find(|store| store["entry"]["scope"] == scope && store["entry"]["store"] == name)
 }

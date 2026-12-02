@@ -24,6 +24,10 @@ struct Tree {
     lock: Value,
     /// The sections of the configuration document that the build lists, each with its level.
     sections: Vec<(&'static str, u64)>,
+    /// The plugin host protocol names the source declares.
+    hosts: Vec<&'static str>,
+    /// The source of the wire crate's file that holds limits.
+    limits: &'static str,
 }
 
 fn protocol(definitions: Value) -> Value {
@@ -42,6 +46,18 @@ fn store(name: &str, scope: &str, version: u64) -> Value {
         },
         "digest": "229a74397c636e7453e591bc3c9bd0df702823e8e6d8b67f7e8b27363cbfe672",
         "kept": ["Record"],
+    })
+}
+
+/// A named entry of the lock.
+fn named(scope: &str, path: &str, reason: &str) -> Value {
+    json!({
+        "scope": scope,
+        "path": path,
+        "reason": reason,
+        "children": [],
+        "opaque": false,
+        "databases": false,
     })
 }
 
@@ -130,9 +146,11 @@ impl Tree {
                     configuration(9, &[("authority", 2), ("own_voice", 9)]),
                     store("agent-tools", "environment", 1),
                 ],
-                "named": [],
+                "named": [named("environment", "*.partial", "a temporary file")],
             }),
             sections: vec![("authority", 2), ("own_voice", 9)],
+            hosts: vec!["fixture-host/3"],
+            limits: "pub const MAX_FRAME_BYTES: u32 = 1_048_576;\n",
         }
     }
 
@@ -176,6 +194,39 @@ impl Tree {
             .as_array_mut()
             .expect("a list")
             .push(json!({ "definition": "Manifest", "member": name, "sdk_version": "0.1.7" }));
+        self
+    }
+}
+
+impl Tree {
+    /// The store `name` of the lock, mutable.
+    fn store_mut(&mut self, name: &str) -> &mut Value {
+        self.lock["stores"]
+            .as_array_mut()
+            .expect("a list")
+            .iter_mut()
+            .find(|store| store["entry"]["store"] == name)
+            .expect("the store")
+    }
+
+    /// The tree with a store of its own added to the lock.
+    fn with_store(mut self, name: &str, version: u64) -> Self {
+        self.lock["stores"]
+            .as_array_mut()
+            .expect("a list")
+            .push(store(name, "environment", version));
+        self
+    }
+
+    /// The tree with the store `name` reading through to `version` without writing it.
+    fn with_reads_through(mut self, name: &str, version: u64) -> Self {
+        self.store_mut(name)["entry"]["reads_through"] = json!(version);
+        self
+    }
+
+    /// The tree with a plugin host name added.
+    fn with_host(mut self, name: &'static str) -> Self {
+        self.hosts.push(name);
         self
     }
 }
@@ -270,9 +321,12 @@ impl Repo {
         );
         self.write(
             "crates/kr-protocol/src/retained.rs",
-            "pub const PLUGIN_HOST_PROTOCOL: &str = \"fixture-host/3\";\n\
-             pub const SURFACE_ROOTS: &[&str] = &[\n    \"ControlFrame\",\n];\n",
+            &format!(
+                "{}pub const SURFACE_ROOTS: &[&str] = &[\n    \"ControlFrame\",\n];\n",
+                host_source(&tree.hosts)
+            ),
         );
+        self.write("crates/kr-protocol/src/wire_limits.rs", tree.limits);
         self.write(
             "crates/kr-protocol/src/hello.rs",
             "pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(1, 0);\n\n\
@@ -299,6 +353,17 @@ impl Repo {
 impl Drop for Repo {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(self.directory.parent().expect("a root"));
+    }
+}
+
+/// One name is stated as a name, as every release before the list does; more are a list.
+fn host_source(hosts: &[&str]) -> String {
+    match hosts {
+        [one] => format!("pub const PLUGIN_HOST_PROTOCOL: &str = \"{one}\";\n"),
+        _ => {
+            let names: String = hosts.iter().map(|name| format!("\"{name}\", ")).collect();
+            format!("pub const PLUGIN_HOST_PROTOCOLS: &[&str] = &[{names}];\n")
+        }
     }
 }
 
@@ -702,6 +767,287 @@ fn the_baseline_is_read_from_git_and_a_working_copy_cannot_move_it() {
             "ForwardedMutation",
             "definition changed"
         ),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_read_through_raise_passes_and_a_lowered_one_fails() {
+    let release = Tree::level()
+        .with_store("delivery", 2)
+        .with_reads_through("delivery", 3);
+    let raised = release.clone().with_reads_through("delivery", 4);
+    passes(&level("raise", std::slice::from_ref(&release), &raised).run());
+
+    let lowered = release.clone().with_reads_through("delivery", 2);
+    let report = level("lowered", &[release], &lowered).run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        refuses(
+            &report,
+            "4",
+            "lock",
+            "store:environment/delivery#reads_through",
+            "changed"
+        ),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_store_that_starts_reading_through_passes() {
+    let tree = Tree::level().with_reads_through("agent-tools", 2);
+    passes(&landing("added-raise", &tree).run());
+}
+
+#[test]
+fn a_read_through_raise_beside_a_permitted_section_passes() {
+    let tree = Tree::level()
+        .with_reads_through("configuration", 6)
+        .with_section("updates", 10);
+    passes(&landing("raise-and-section", &tree).run());
+}
+
+#[test]
+fn a_read_through_raise_beside_a_section_and_an_altered_existing_section_fails() {
+    let mut tree = Tree::level()
+        .with_reads_through("configuration", 6)
+        .with_section("updates", 10);
+    tree.schema["$defs"]["ConfigurationDocument"]["properties"]["authority"] =
+        json!({ "type": "integer" });
+    let report = landing("altered-section", &tree).run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        refuses(
+            &report,
+            "6",
+            "protocol",
+            "ConfigurationDocument",
+            "definition changed"
+        ),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_pin_line_inside_a_level_fails_and_only_the_raise_line_passes() {
+    let mut tree = Tree::level().with_reads_through("agent-tools", 2);
+    tree.store_mut("agent-tools")["promise"] = json!({ "kept:Record": "00" });
+    tree.store_mut("agent-tools")["permitted"] = json!({ "item": "kept:Record" });
+    let report = landing("pin", &tree).run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        refuses(
+            &report,
+            "none",
+            "lock",
+            "store:environment/agent-tools#promise/kept:Record",
+            "added"
+        ),
+        "{}",
+        report.text
+    );
+    assert!(
+        refuses(
+            &report,
+            "none",
+            "lock",
+            "store:environment/agent-tools#permitted",
+            "added"
+        ),
+        "{}",
+        report.text
+    );
+    assert!(
+        !refuses(
+            &report,
+            "4",
+            "lock",
+            "store:environment/agent-tools#reads_through",
+            "added"
+        ),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_new_store_at_version_1_passes_with_a_note() {
+    let tree = Tree::level().with_store("tokens", 1);
+    let report = landing("new-store", &tree).run();
+    passes(&report);
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|line| line.starts_with("note new store environment/tokens ")),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_new_store_at_version_2_fails() {
+    let tree = Tree::level().with_store("tokens", 2);
+    let report = landing("new-store-two", &tree).run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        failures(&report)
+            .iter()
+            .any(|line| line.starts_with("fail 5 lock\tstore:environment/tokens#version\t")),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_member_of_an_existing_store_fails() {
+    let mut tree = Tree::level();
+    tree.store_mut("agent-tools")["entry"]["path"] = json!("agent-tools/*.cbor");
+    let report = landing("existing-store", &tree).run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        refuses(
+            &report,
+            "none",
+            "lock",
+            "store:environment/agent-tools#path",
+            "changed"
+        ),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_new_named_entry_passes_and_a_changed_one_fails() {
+    let mut tree = Tree::level();
+    tree.lock["named"]
+        .as_array_mut()
+        .expect("a list")
+        .push(named("environment", "*.lock", "a lock file"));
+    passes(&landing("named-new", &tree).run());
+
+    let mut changed = Tree::level();
+    changed.lock["named"][0]["children"] = json!(["*.part"]);
+    let report = landing("named-changed", &changed).run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        refuses(
+            &report,
+            "8",
+            "lock",
+            "named:environment/*.partial#children",
+            "changed"
+        ),
+        "{}",
+        report.text
+    );
+
+    let mut removed = Tree::level();
+    removed.lock["named"] = json!([]);
+    let report = landing("named-removed", &removed).run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+}
+
+#[test]
+fn a_change_to_the_reason_of_a_named_entry_alone_passes() {
+    let mut tree = Tree::level();
+    tree.lock["named"][0]["reason"] = json!("a file an interrupted write left");
+    passes(&landing("named-reason", &tree).run());
+}
+
+#[test]
+fn a_new_limit_passes_and_a_changed_one_fails() {
+    let mut added = Tree::level();
+    added.limits =
+        "pub const MAX_FRAME_BYTES: u32 = 1_048_576;\npub const MAX_NAME_BYTES: u32 = 255;\n";
+    passes(&landing("limit-new", &added).run());
+
+    let mut changed = Tree::level();
+    changed.limits = "pub const MAX_FRAME_BYTES: u32 = 2_097_152;\n";
+    let report = landing("limit-changed", &changed).run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        refuses(&report, "none", "limits", "MAX_FRAME_BYTES", "changed"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn an_added_plugin_host_name_passes() {
+    let tree = Tree::level().with_host("fixture-host/4");
+    passes(&landing("host-added", &tree).run());
+}
+
+#[test]
+fn a_removed_plugin_host_name_fails() {
+    let release = Tree::level().with_host("fixture-host/4");
+    let report = level("host-removed", &[release], &Tree::level()).run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        refuses(&report, "none", "plugin-host", "fixture-host/4", "removed"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_worker_root_list_change_alone_fails() {
+    let mut tree = Tree::level();
+    tree.worker["peer_roots"] = json!(["PeerParams", "PeerResult", "ForwardedMutation"]);
+    let report = landing("roots-alone", &tree).run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        refuses(
+            &report,
+            "none",
+            "worker-table",
+            "peer_roots:ForwardedMutation",
+            "added"
+        ),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn an_added_plugin_host_name_beside_a_changed_worker_root_list_fails() {
+    let mut tree = Tree::level().with_host("fixture-host/4");
+    tree.worker["peer_roots"] = json!(["PeerParams", "PeerResult", "ForwardedMutation"]);
+    let report = landing("host-and-roots", &tree).run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        refuses(&report, "10", "plugin-host", "fixture-host/4", "added"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_base_that_the_level_does_not_keep_is_refused_and_one_it_keeps_passes() {
+    let level = level("bases", &[Tree::level()], &Tree::level());
+    let directory = &level.repo.directory;
+    let head = level.head();
+    let inventory = crate::releases::inventory(directory).expect("an inventory");
+    let kept = crate::releases::kept(&inventory, head.level, &head.commit);
+    let report = crate::guard::against(directory, &head, &inventory, &kept).expect("a report");
+    assert_eq!(report.exit, 0, "{}", report.text);
+
+    // A release at the commit under test is not one that the level keeps for it.
+    let own = level.repo.release(&level.head);
+    let everything = crate::releases::inventory(directory).expect("an inventory");
+    let report =
+        crate::guard::against(directory, &head, &everything, &everything).expect("a report");
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains(&format!("fail level {own} is not a release")),
         "{}",
         report.text
     );
