@@ -576,6 +576,7 @@ pub fn lock_range(repository: &Path, base: &str, head: &str) -> CensusReport {
         base: &base,
         head: &head,
         releases: &[],
+        command_line: None,
     };
     let mut out = vec![format!("== lock-range base {base} head {head}")];
     let found = commits.lock_difference().and_then(|(read, old, new)| {

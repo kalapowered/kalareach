@@ -1073,6 +1073,7 @@ impl Commits<'_> {
             ),
             lines,
             comments: Vec::new(),
+            headers: Vec::new(),
         })
     }
 
