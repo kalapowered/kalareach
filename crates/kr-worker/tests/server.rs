@@ -1163,12 +1163,17 @@ mod late_child {
 
     impl Program {
         fn new() -> Self {
-            let executable = std::fs::canonicalize("/bin/sh").expect("the shell's path");
+            let shell = std::fs::canonicalize("/bin/sh").expect("the shell's path");
             let digest = Digest256::from_bytes(
-                Sha256::digest(std::fs::read(&executable).expect("the shell is read")).into(),
+                Sha256::digest(std::fs::read(&shell).expect("the shell is read")).into(),
             );
+            let directory = tempfile::tempdir().expect("a directory");
+            // A path of its own: the seams of a creation are keyed by the program's path, so the
+            // cases, which run side by side, never meet one another's.
+            let executable = directory.path().join("sh");
+            std::os::unix::fs::symlink(&shell, &executable).expect("a link to the shell");
             Self {
-                directory: tempfile::tempdir().expect("a directory"),
+                directory,
                 executable,
                 digest,
             }
@@ -1399,9 +1404,11 @@ mod late_child {
         let mut context = Context::from_waker(&waker);
         let mut start: Pin<Box<dyn Future<Output = Result<Server, String>>>> =
             Box::pin(program.start(&first, tokio::time::Instant::now() + BOUND, rooms.clone()));
-        // The start is polled until its creation is held, as a caller that is woken would.
+        // The start is polled until its creation is held, as a caller that is woken would. What
+        // woke it before the creation was held is not the publication, so each poll clears the mark.
         until(
             || {
+                woken.0.store(false, Ordering::SeqCst);
                 assert!(
                     start.as_mut().poll(&mut context).is_pending(),
                     "a start whose creation is held answered"
@@ -1429,8 +1436,6 @@ mod late_child {
         .await;
 
         // The first creation publishes its process, and its caller is dropped before it takes it.
-        // What woke the caller before the creation was held is not the publication.
-        woken.0.store(false, Ordering::SeqCst);
         held.release();
         until(
             || woken.0.load(Ordering::SeqCst),
