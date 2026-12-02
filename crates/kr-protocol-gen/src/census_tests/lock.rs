@@ -1453,3 +1453,81 @@ fn census_prints_the_pin_of_a_store_on_its_own_lines() {
     assert_eq!(report.exit, 2, "{}", report.text);
     assert!(names_an_input(&report, "lock"), "{:?}", report.errors);
 }
+
+#[test]
+fn lock_range_refuses_a_store_name_that_cannot_stand_in_a_line() {
+    let repo = Repo::new("lock-range-store-name");
+    let first = repo.commit(
+        &Tree {
+            lock: Some(lock(vec![], vec![])),
+            ..Tree::at("0.78.0")
+        },
+        "the first",
+    );
+    // The name is refused before any value of the store: a space would split the line's words,
+    // and a tab or a newline would end them.
+    for (label, name) in [("space", "a b"), ("tab", "a\tb"), ("newline", "a\nb")] {
+        let second = repo.commit(
+            &Tree {
+                lock: Some(lock(vec![store("environment", name, 1, 0, None)], vec![])),
+                ..Tree::at("0.78.0")
+            },
+            label,
+        );
+        let report = lock_range(&repo.directory, &first, &second);
+        assert_eq!(report.exit, 2, "{label}: {}", report.text);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.contains("cannot stand in a line of the range")),
+            "{label}: {:?}",
+            report.errors
+        );
+        assert!(records(&report).is_empty(), "{label}: {}", report.text);
+        assert!(
+            report.text.lines().all(|line| !line.starts_with("# store")),
+            "{label}: {}",
+            report.text
+        );
+        assert_eq!(
+            report.text.lines().last(),
+            Some("== lock-range end exit 2"),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn census_keeps_a_literal_percent_apart_from_an_escaped_separator() {
+    // A member named `a/b` is written `a%2Fb`; a member named `a%2Fb` holds a percent sign of its own,
+    // which is written `%25`, so the two are two places.
+    let with = |slash: i64, escape: i64| {
+        let mut lock = lock(vec![], vec![]);
+        lock["a/b"] = json!(slash);
+        lock["a%2Fb"] = json!(escape);
+        lock
+    };
+    let base = with(1, 2);
+    for (label, head, location) in [
+        ("slash", with(3, 2), "/a%2Fb"),
+        ("escape", with(1, 3), "/a%252Fb"),
+    ] {
+        let report = census_of(&format!("percent-{label}"), base.clone(), head);
+        assert_eq!(
+            keyed(&report),
+            vec![(location, "member")],
+            "{label}: {}",
+            report.text
+        );
+    }
+    let report = census_of("percent-both", base, with(3, 3));
+    let mut found = keyed(&report);
+    found.sort();
+    assert_eq!(
+        found,
+        vec![("/a%252Fb", "member"), ("/a%2Fb", "member")],
+        "{}",
+        report.text
+    );
+}
