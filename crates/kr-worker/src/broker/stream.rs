@@ -846,6 +846,8 @@ impl Broker {
             .instances
             .get(&application_instance_id)
             .and_then(|instance| instance.thread_id.as_ref().map(ToString::to_string));
+        // A clone shares the clock and reads no counter: the instance below borrows the state.
+        let clock = state.order_clock.clone();
         // The conversations this notification names that the terminal is not bound to, and the one
         // it ends.
         let mut mentioned: Vec<String> = Vec::new();
@@ -875,6 +877,8 @@ impl Broker {
                 state.component_changes.notify_one();
                 state.application_changed();
             } else if instance.turn_id.as_ref() == Some(&turn) {
+                // Read first, before the entry and the notice name the turn.
+                let stamp = clock.as_ref().map(crate::production::OrderClock::stamp);
                 // Recorded while the turn is still the one running, so the entry names it.
                 instance.note("turn.ended", turn.as_str(), now);
                 // The turn's result is waiting to be reviewed. A turn dropped with its binding
@@ -884,7 +888,7 @@ impl Broker {
                         kr_protocol::attention::SessionEventNotice::TurnCompleted {
                             turn_id: turn.clone(),
                         },
-                        None,
+                        stamp,
                     );
                 }
                 instance.turn_id = None;

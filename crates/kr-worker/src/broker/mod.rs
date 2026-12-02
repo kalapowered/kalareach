@@ -957,8 +957,13 @@ struct BrokerState {
     /// The bindings whose rows the store owes: a live binding's record a write could not bring to
     /// what it holds, and a forgotten binding's removal.
     owed_rows: std::collections::BTreeSet<BrokerBindingId>,
-    /// The adapter notices still to be written to the session's journal.
+    /// The adapter notices still to be written to the session's journal, each with the stamp it
+    /// was decided at.
     notices: Vec<binder::AdapterNotice>,
+    /// The order clock a revocation and its clearance are stamped from, and the turns that end
+    /// are, once the worker's service has handed it over. A broker that no service owns has none,
+    /// and what it decides holds no stamp.
+    order_clock: Option<crate::production::OrderClock>,
     /// Each package with a binding on one of its revoked releases, with those bindings.
     revoked: BTreeMap<PluginId, std::collections::BTreeSet<BrokerBindingId>>,
     /// Why each admitted package's declared actions were refused, by package hash.
@@ -1193,6 +1198,7 @@ impl Broker {
                 admitted: binder::Admitted::default(),
                 owed_rows: std::collections::BTreeSet::new(),
                 notices: Vec::new(),
+                order_clock: None,
                 revoked: BTreeMap::new(),
                 action_refusals: BTreeMap::new(),
                 component_states: BTreeMap::new(),
@@ -1268,9 +1274,10 @@ impl Broker {
         let _ = self.session_notices.set(notices);
     }
 
-    /// Hands the broker the order clock the notices it decides are stamped from, once.
+    /// Hands the broker the order clock the notices it decides are stamped from, once: a second
+    /// call changes nothing.
     pub fn set_order_clock(&self, clock: crate::production::OrderClock) {
-        let _ = clock;
+        self.state().order_clock.get_or_insert(clock);
     }
 
     /// Holds the broker's state lock, as a commit to a store that has stopped does while it waits,

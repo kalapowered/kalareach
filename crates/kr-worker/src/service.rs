@@ -1481,6 +1481,10 @@ impl WorkerService {
         // same clock for the second to be a continuation of the first.
         let shared_clock = runtime.shared_clock();
         let order_clock = crate::production::OrderClock::new(Arc::clone(&shared_clock), boot_epoch);
+        // The broker and the session stamp what they decide from this one clock: a revocation and
+        // its clearance, a turn that ends, and a command that fails.
+        broker.set_order_clock(order_clock.clone());
+        runtime.session().set_order_clock(order_clock.clone());
         let time = Arc::clone(runtime.session().time());
         let gate = Arc::new(crate::local_gate::LocalGate::open(
             Arc::clone(&shared_clock),

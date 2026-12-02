@@ -873,6 +873,8 @@ impl crate::broker::Broker {
         admitted: crate::broker::observation::PrivacyMark,
     ) -> Result<(ThreadChange, StreamCursor)> {
         let mut state = self.state();
+        // A clone shares the clock and reads no counter: the instance below borrows the state.
+        let clock = state.order_clock.clone();
         if instance_of(&mut state, application_instance_id)?
             .semantic
             .is_exhausted()
@@ -910,14 +912,17 @@ impl crate::broker::Broker {
             admitted,
         )?;
         // The turn's result is waiting to be reviewed, queued while the decision is still held.
-        if observation.event == ObservedEvent::TurnEnded
-            && let Some(turn_id) = completed_turn(instance, reporter, observation)
-            && let Some(notices) = self.session_notices.get()
-        {
-            notices.push(
-                kr_protocol::attention::SessionEventNotice::TurnCompleted { turn_id },
-                None,
-            );
+        if observation.event == ObservedEvent::TurnEnded {
+            // Read first, before the broker chooses the turn the notice names.
+            let stamp = clock.as_ref().map(crate::production::OrderClock::stamp);
+            if let Some(turn_id) = completed_turn(instance, reporter, observation)
+                && let Some(notices) = self.session_notices.get()
+            {
+                notices.push(
+                    kr_protocol::attention::SessionEventNotice::TurnCompleted { turn_id },
+                    stamp,
+                );
+            }
         }
         // Said to the description facts while the decision is still held, so an older report can
         // never overwrite what a newer one decided: the facts name the thread the broker vouches

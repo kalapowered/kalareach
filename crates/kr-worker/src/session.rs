@@ -460,6 +460,9 @@ pub struct Session {
     /// The agent turns that ended and the commands that failed, waiting for the journal to take
     /// them.
     notices: Arc<crate::notices::SessionNotices>,
+    /// The order clock a command that failed is stamped from, once the worker's service has handed
+    /// it over. A session that no service owns has none, and what it queues holds no stamp.
+    order_clock: Option<crate::production::OrderClock>,
     /// The bypass each executable was answered with in the latest prompt generation that asked.
     ///
     /// A program the integrated route did not launch is adopted with the reason the shell ran it
@@ -813,6 +816,7 @@ impl Session {
             root_integration: None,
             command_blocks: std::collections::VecDeque::new(),
             notices: Arc::new(crate::notices::SessionNotices::default()),
+            order_clock: None,
             answered: Answered::default(),
             activity: crate::lifecycle::Activity::new(),
             idle_sweep: crate::lifecycle::IDLE_SWEEP_INTERVAL,
@@ -1441,16 +1445,22 @@ impl Session {
 
     /// Queues a command that failed and has the journal take what is queued.
     fn command_failed(&mut self, exit_status: U64) {
+        // Read first, before the notice is made or queued.
+        let stamp = self
+            .order_clock
+            .as_ref()
+            .map(crate::production::OrderClock::stamp);
         self.notices.push(
             kr_protocol::attention::SessionEventNotice::CommandCompleted { exit_status },
-            None,
+            stamp,
         );
         self.write_session_notices();
     }
 
-    /// Hands the session the order clock a command that failed is stamped from, once.
+    /// Hands the session the order clock a command that failed is stamped from, once: a second
+    /// call changes nothing.
     pub fn set_order_clock(&mut self, clock: crate::production::OrderClock) {
-        let _ = clock;
+        self.order_clock.get_or_insert(clock);
     }
 
     /// Takes a command block as the shell's hook reports it, for this host's own tests. Compiled

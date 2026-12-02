@@ -366,6 +366,15 @@ impl StoredEvidence {
     }
 }
 
+/// The two cells a row's stamp is written to, both NULL where the row has none: a row is stamped
+/// whole or not at all, in the statement that makes it.
+fn stamp_cells(stamp: Option<crate::production::OrderStamp>) -> (Option<Vec<u8>>, Option<i64>) {
+    match stamp.map(|stamp| stamp.columns()) {
+        Some((epoch, reading)) => (Some(epoch), Some(reading)),
+        None => (None, None),
+    }
+}
+
 /// The two columns that say where in the order of a boot a row was decided, each with its type.
 const PRODUCTION_EVIDENCE_COLUMNS: [(&str, &str); 2] = [
     ("produced_boot_epoch", "BLOB"),
@@ -1300,21 +1309,25 @@ impl Journal {
         text: &str,
         output_cursor: u64,
         now_ms: TimestampMs,
-        _stamp: Option<crate::production::OrderStamp>,
+        stamp: Option<crate::production::OrderStamp>,
     ) -> Result<()> {
         let kind = match transition {
             kr_protocol::attention::AdapterTransition::Revoked => ADAPTER_REVOKED,
             kr_protocol::attention::AdapterTransition::Cleared => ADAPTER_CLEARED,
         };
+        let (epoch, reading) = stamp_cells(stamp);
         self.connection
             .execute(
-                "INSERT INTO host_events (kind, detail, output_cursor, recorded_at_ms)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO host_events (kind, detail, output_cursor, recorded_at_ms,
+                                          produced_boot_epoch, produced_boot_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     kind,
                     format!("{plugin_id}\n{text}"),
                     i64::try_from(output_cursor).unwrap_or(i64::MAX),
-                    i64::try_from(now_ms.get()).unwrap_or(i64::MAX)
+                    i64::try_from(now_ms.get()).unwrap_or(i64::MAX),
+                    epoch,
+                    reading
                 ],
             )
             .map_err(|error| faulted(&self.health, error))?;
@@ -1343,7 +1356,7 @@ impl Journal {
         notice: &kr_protocol::attention::SessionEventNotice,
         output_cursor: u64,
         now_ms: TimestampMs,
-        _stamp: Option<crate::production::OrderStamp>,
+        stamp: Option<crate::production::OrderStamp>,
     ) -> Result<()> {
         let (kind, detail) = match notice {
             kr_protocol::attention::SessionEventNotice::TurnCompleted { turn_id } => (
@@ -1359,15 +1372,19 @@ impl Journal {
             ),
         };
         crate::input_domain::assert_not_held("a journal commit");
+        let (epoch, reading) = stamp_cells(stamp);
         self.connection
             .execute(
-                "INSERT INTO host_events (kind, detail, output_cursor, recorded_at_ms)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO host_events (kind, detail, output_cursor, recorded_at_ms,
+                                          produced_boot_epoch, produced_boot_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     kind,
                     detail,
                     i64::try_from(output_cursor).unwrap_or(i64::MAX),
-                    i64::try_from(now_ms.get()).unwrap_or(i64::MAX)
+                    i64::try_from(now_ms.get()).unwrap_or(i64::MAX),
+                    epoch,
+                    reading
                 ],
             )
             .map_err(|error| faulted(&self.health, error))?;
