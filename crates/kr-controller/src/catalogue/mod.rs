@@ -49,6 +49,7 @@ use kr_plugin_sdk::capability::PluginCapability;
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::version::PackageVersion;
 use kr_protocol::actor::ActorIngress;
+use kr_protocol::capability::{Identity, Reason, Record, Source, State, Subject, Trigger, Version};
 use kr_protocol::catalogue as wire;
 use kr_protocol::envelope::{
     ControlFrame, MutationRequest, Outcome, ParamsValue, Request, Response,
@@ -2703,30 +2704,41 @@ fn fallback_evidence(
         .requested
         .iter()
         .map(|request| {
-            Ok(wire::PluginCapabilityEvidence {
-                capability: capability_id(request.capability)?,
-                capability_version: installation.version.to_string(),
-                revision,
-                subject: wire::PluginEvidenceSubject {
-                    environment_id: installation.environment_id,
-                    application: Nullable::null(),
-                    terminal: Nullable::null(),
-                    desktop_generation: Nullable::null(),
+            wire_record(&Record {
+                capability_id: capability_id(request.capability)?,
+                capability_version: Version::Text(installation.version.to_string()),
+                subject: Subject {
+                    environment_id: Some(installation.environment_id),
+                    ..Subject::default()
                 },
-                state: wire::PluginCapabilityState::NotTested,
-                source: wire::PluginEvidenceSource::PackageDeclaration,
-                package_digest: installation.package_digest.to_string(),
-                profile_digest: Nullable::null(),
+                revision,
+                state: State::NotTested,
+                source: Source::PackageDeclaration,
+                identity: Identity {
+                    package_digest: Some(record_digest(&installation.package_digest)),
+                    ..Identity::default()
+                },
                 invalidated_by: Vec::new(),
-                disabled_reason: Nullable(Some(
+                disabled_reason: Some(Reason::Plain(
                     "the package is installed offline and the catalogue has no qualification \
                      data for it"
                         .to_owned(),
                 )),
-                observed_at_ms: now,
+                observed_at: now,
             })
         })
         .collect()
+}
+
+/// Renders a capability record as the evidence `plugin.capabilities` answers with.
+fn wire_record(record: &Record) -> Answer<wire::PluginCapabilityEvidence> {
+    wire::PluginCapabilityEvidence::try_from(record)
+        .map_err(|refusal| ProtocolError::new(ErrorCode::InvalidArgument, refusal.to_string()))
+}
+
+/// A package or profile digest as the record holds it.
+fn record_digest(digest: &kr_plugin_sdk::digest::PayloadDigest) -> Digest256 {
+    Digest256::from_bytes(*digest.as_bytes())
 }
 
 fn grants(
@@ -2776,26 +2788,28 @@ fn evidence(
             // A qualification this host will not read is reported as refused rather than left
             // out. Dropping it would make a publisher's rejected claim look the same as no claim
             // at all, and the person deciding whether to trust this package would not be told.
-            Err(refusal) => records.push(wire::PluginCapabilityEvidence {
-                capability: qualification.capability_id.clone(),
-                capability_version: qualification.capability_version.to_string(),
-                revision,
-                subject: wire::PluginEvidenceSubject {
-                    environment_id: installation.environment_id,
-                    application: Nullable(Some(qualification.subject.to_string())),
-                    terminal: Nullable(None),
-                    desktop_generation: Nullable(None),
+            Err(refusal) => records.push(wire_record(&Record {
+                capability_id: qualification.capability_id.clone(),
+                capability_version: Version::Text(qualification.capability_version.to_string()),
+                subject: Subject {
+                    environment_id: Some(installation.environment_id),
+                    application: Some(qualification.subject.to_string()),
+                    ..Subject::default()
                 },
-                state: wire::PluginCapabilityState::NotTested,
-                source: wire::PluginEvidenceSource::SignedRecord,
-                package_digest: installation.package_digest.to_string(),
-                profile_digest: Nullable(Some(qualification.profile_digest.to_string())),
-                invalidated_by: vec![wire::PluginInvalidationTrigger::ProfileChanged],
-                disabled_reason: Nullable(Some(format!(
+                revision,
+                state: State::NotTested,
+                source: Source::SignedRecord,
+                identity: Identity {
+                    package_digest: Some(record_digest(&installation.package_digest)),
+                    profile_digest: Some(record_digest(&qualification.profile_digest)),
+                    ..Identity::default()
+                },
+                invalidated_by: vec![Trigger::ProfileChanged],
+                disabled_reason: Some(Reason::Plain(format!(
                     "this host refused the publisher's qualification: {refusal}"
                 ))),
-                observed_at_ms: now,
-            }),
+                observed_at: now,
+            })?),
         }
     }
     // What the installed package asks for is what its own manifest declared. The current entry is
@@ -2820,103 +2834,7 @@ fn evidence(
 fn wire_evidence(
     record: &kr_plugin_sdk::capability::CapabilityEvidence,
 ) -> Answer<wire::PluginCapabilityEvidence> {
-    use kr_plugin_sdk::capability::{CapabilityState, EvidenceSource, InvalidationTrigger};
-    Ok(wire::PluginCapabilityEvidence {
-        capability: record.capability_id.clone(),
-        capability_version: record.capability_version.to_string(),
-        revision: record.revision,
-        subject: wire::PluginEvidenceSubject {
-            environment_id: record.subject.environment_id,
-            application: Nullable(
-                record
-                    .subject
-                    .application
-                    .0
-                    .as_ref()
-                    .map(|label| label.as_str().to_owned()),
-            ),
-            terminal: Nullable(
-                record
-                    .subject
-                    .terminal
-                    .0
-                    .as_ref()
-                    .map(|label| label.as_str().to_owned()),
-            ),
-            desktop_generation: Nullable(
-                record
-                    .subject
-                    .desktop_generation
-                    .0
-                    .as_ref()
-                    .map(|label| label.as_str().to_owned()),
-            ),
-        },
-        state: match record.state {
-            CapabilityState::QualifiedAvailable => wire::PluginCapabilityState::QualifiedAvailable,
-            CapabilityState::VersionQualified => wire::PluginCapabilityState::VersionQualified,
-            CapabilityState::MissingInstallation => {
-                wire::PluginCapabilityState::MissingInstallation
-            }
-            CapabilityState::PermissionRequired => wire::PluginCapabilityState::PermissionRequired,
-            CapabilityState::Incompatible => wire::PluginCapabilityState::Incompatible,
-            CapabilityState::TemporarilyUnavailable => {
-                wire::PluginCapabilityState::TemporarilyUnavailable
-            }
-            CapabilityState::NotTested => wire::PluginCapabilityState::NotTested,
-        },
-        source: match record.source {
-            EvidenceSource::HostProbe => wire::PluginEvidenceSource::HostProbe,
-            EvidenceSource::LiveBinding => wire::PluginEvidenceSource::LiveBinding,
-            EvidenceSource::SignedRecord => wire::PluginEvidenceSource::SignedRecord,
-            EvidenceSource::PackageDeclaration => wire::PluginEvidenceSource::PackageDeclaration,
-        },
-        package_digest: record
-            .identity
-            .package_digest
-            .0
-            .map(|digest| digest.to_string())
-            .unwrap_or_default(),
-        profile_digest: Nullable(
-            record
-                .identity
-                .profile_digest
-                .0
-                .map(|digest| digest.to_string()),
-        ),
-        invalidated_by: record
-            .invalidated_by
-            .iter()
-            .map(|trigger| match trigger {
-                InvalidationTrigger::BinaryChanged => {
-                    wire::PluginInvalidationTrigger::BinaryChanged
-                }
-                InvalidationTrigger::BindingChanged => {
-                    wire::PluginInvalidationTrigger::BindingChanged
-                }
-                InvalidationTrigger::SchemaChanged => {
-                    wire::PluginInvalidationTrigger::SchemaChanged
-                }
-                InvalidationTrigger::OsPermissionChanged => {
-                    wire::PluginInvalidationTrigger::OsPermissionChanged
-                }
-                InvalidationTrigger::DesktopGenerationChanged => {
-                    wire::PluginInvalidationTrigger::DesktopGenerationChanged
-                }
-                InvalidationTrigger::ProfileChanged => {
-                    wire::PluginInvalidationTrigger::ProfileChanged
-                }
-            })
-            .collect(),
-        disabled_reason: Nullable(
-            record
-                .disabled_reason
-                .0
-                .as_ref()
-                .map(|reason| reason.as_str().to_owned()),
-        ),
-        observed_at_ms: record.observed_at,
-    })
+    wire_record(&Record::from(record))
 }
 
 fn capability_id(capability: PluginCapability) -> Answer<kr_protocol::ids::CapabilityId> {
