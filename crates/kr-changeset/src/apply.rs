@@ -1318,13 +1318,51 @@ fn read_reference(
 }
 
 /// Maps what reading the directory a file would be published into said to the refusal of the apply,
-/// or to `None` when the apply goes on. Not built yet: every answer goes on.
-#[cfg(test)]
+/// or to `None` when the apply goes on.
+///
+/// A directory that is not there, and one whose entries all reach the copy, go on. The others are
+/// refused as an unsupported capability, by the path the apply would have written, and say in their
+/// own words what could not be done. The cause of a failure to open or read the directory is passed
+/// through `kr_project::git::redact` on its own, so that a cause holding a path or any character
+/// this host does not repeat shows as the stand-in for that text alone and the rest of the refusal
+/// stays, where the rule applied to the whole refusal would replace all of it.
+#[cfg(any(windows, test))]
 fn refusal_for_destination(
-    _answer: &kr_transfer::DestinationDirectory,
-    _path: &str,
+    answer: &kr_transfer::DestinationDirectory,
+    path: &str,
 ) -> Option<ChangeSetError> {
-    None
+    use kr_transfer::DestinationDirectory;
+
+    let reason = match answer {
+        DestinationDirectory::Absent | DestinationDirectory::Matches => return None,
+        DestinationDirectory::DoesNotPropagate => {
+            "the directory it would be published into holds an entry that reaches a file made \
+             directly in the directory and does not reach a file made inside a directory made \
+             there, which is the copy this host stages, so the copy would not carry that entry \
+             and neither would the published file"
+                .to_owned()
+        }
+        DestinationDirectory::Unopenable(error) => format!(
+            "this host could not open the directory it would be published into, or one above \
+             it ({}), so it cannot read the access-control list that directory holds and \
+             cannot say the copy it stages would carry what a file made there does; clear \
+             what holds the directory and apply again, because a retry may succeed",
+            kr_project::git::redact(error)
+        ),
+        DestinationDirectory::Unreadable(error) => format!(
+            "this host could not read the access-control list of the directory it would be \
+             published into, so it cannot say the copy it stages would carry what a file made \
+             there does: {}",
+            kr_project::git::redact(error)
+        ),
+    };
+    Some(ChangeSetError::Unsupported {
+        detail: format!(
+            "this host did not apply {}: {reason}; nothing was written",
+            kr_project::git::redact(path)
+        )
+        .into(),
+    })
 }
 
 /// Refuses, before anything is written, an apply that would publish a file into a directory that
@@ -1351,13 +1389,17 @@ fn refusal_for_destination(
 /// what a file made there does: one that cannot be opened for any reason but that it is not there
 /// (a link, a mount, another program holding it), the work tree itself when its handle cannot be
 /// cloned, one whose list cannot be read and one that holds an entry of a kind this host does not
-/// read. The reason is named so that a person knows what to clear, and a failure that is only a
-/// program holding the directory may clear by itself.
+/// read. The refusal says in its own words what could not be done and gives the cause as far as
+/// this host repeats it: a cause that holds a path, a backslash or any other character the rule of
+/// `kr_project::git::redact` does not repeat shows as the length and the fingerprint that replace
+/// that text, and the rest of the refusal stays. A failure that is only a program holding the
+/// directory may clear by itself.
 ///
-/// The reading is `kr_transfer::read_destination_directory`; this function maps its answer to the
-/// refusal. The directory is read once, here, and no list of that directory is read again: a list
-/// that gains such an entry after this read, and a directory that is not there now and is made by
-/// another writer before the install opens it, are the two windows this single read leaves.
+/// The reading is `kr_transfer::read_destination_directory`, and `refusal_for_destination` maps
+/// its answer to the refusal. The directory is read once, here, and no list of that directory is
+/// read again: a list that gains such an entry after this read, and a directory that is not there
+/// now and is made by another writer before the install opens it, are the two windows this single
+/// read leaves.
 #[cfg(windows)]
 fn refuse_a_destination_the_copy_would_not_match(
     repository: &OpenedRepository,
@@ -1383,36 +1425,9 @@ fn refuse_a_destination_the_copy_would_not_match(
         let answer = read
             .entry(parents.join("/"))
             .or_insert_with(|| kr_transfer::read_destination_directory(root.as_ref(), parents));
-        let reason = match answer {
-            DestinationDirectory::Absent | DestinationDirectory::Matches => continue,
-            DestinationDirectory::DoesNotPropagate => {
-                "the directory it would be published into holds an entry that reaches a file made \
-                 directly in the directory and does not reach a file made inside a directory made \
-                 there, which is the copy this host stages, so the copy would not carry that entry \
-                 and neither would the published file"
-                    .to_owned()
-            }
-            DestinationDirectory::Unopenable(error) => format!(
-                "this host could not open the directory it would be published into, or one above \
-                 it ({}), so it cannot read the access-control list that directory holds and \
-                 cannot say the copy it stages would carry what a file made there does; clear \
-                 what holds the directory and apply again, because a retry may succeed",
-                kr_project::git::redact(error)
-            ),
-            DestinationDirectory::Unreadable(error) => format!(
-                "this host could not read the access-control list of the directory it would be \
-                 published into, so it cannot say the copy it stages would carry what a file made \
-                 there does: {}",
-                kr_project::git::redact(error)
-            ),
-        };
-        return Err(ChangeSetError::Unsupported {
-            detail: format!(
-                "this host did not apply {}: {reason}; nothing was written",
-                kr_project::git::redact(&requested.path)
-            )
-            .into(),
-        });
+        if let Some(refusal) = refusal_for_destination(answer, &requested.path) {
+            return Err(refusal);
+        }
     }
     Ok(())
 }
