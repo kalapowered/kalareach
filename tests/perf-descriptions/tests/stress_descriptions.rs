@@ -880,9 +880,10 @@ fn tree_end(kept: bool, held: bool, ended: Dropped) -> TreeEnd {
     } else if held {
         TreeEnd::Held
     } else {
-        // A stand-in: a drop that panicked reads as a quiet end of no time.
-        let _unread = (ended.panic, ended.took);
-        TreeEnd::Dropped(Duration::ZERO)
+        match ended.panic {
+            Some(text) => TreeEnd::Panicked(text),
+            None => TreeEnd::Dropped(ended.took),
+        }
     }
 }
 
@@ -1107,11 +1108,6 @@ fn closes_verdict(closes: &ClosesFigures, sessions: usize) -> Judgement {
     )
 }
 
-/// A stand-in that reads every recorded phase as met.
-fn always_met((words, figure, _): Judgement) -> Judgement {
-    (words, figure, Ok(()))
-}
-
 /// Judges every phase from what it recorded, at `sessions` managed sessions. A phase with no
 /// figures did not run, and reads as not run because of the first phase that stops the later ones
 /// (W1, W3a or W3) and failed.
@@ -1120,18 +1116,12 @@ fn judge(recorded: &Recorded, sessions: usize) -> Verdicts {
         (
             "W1",
             Section::SetupAndEnd,
-            recorded
-                .setup
-                .as_ref()
-                .map(|figures| always_met(setup_verdict(figures))),
+            recorded.setup.as_ref().map(setup_verdict),
         ),
         (
             "W2",
             Section::SetupAndEnd,
-            recorded
-                .settle
-                .as_ref()
-                .map(|figures| always_met(settle_verdict(figures))),
+            recorded.settle.as_ref().map(settle_verdict),
         ),
         (
             "W3a",
@@ -1139,36 +1129,23 @@ fn judge(recorded: &Recorded, sessions: usize) -> Verdicts {
             recorded
                 .creates
                 .as_ref()
-                .map(|creates| always_met(creates_verdict(creates, sessions))),
+                .map(|creates| creates_verdict(creates, sessions)),
         ),
         (
             "W3",
             Section::SetupAndEnd,
-            recorded
-                .queued
-                .as_ref()
-                .map(|figures| always_met(queued_verdict(figures))),
+            recorded.queued.as_ref().map(queued_verdict),
         ),
         (
             "W4",
             Section::Pause,
-            recorded
-                .window
-                .as_ref()
-                .map(|figures| always_met(window_verdict(figures))),
+            recorded.window.as_ref().map(window_verdict),
         ),
-        (
-            "G4",
-            Section::Pause,
-            pause_verdict(recorded, sessions).map(always_met),
-        ),
+        ("G4", Section::Pause, pause_verdict(recorded, sessions)),
         (
             "W6",
             Section::SetupAndEnd,
-            recorded
-                .end
-                .as_ref()
-                .map(|figures| always_met(end_verdict(figures))),
+            recorded.end.as_ref().map(end_verdict),
         ),
         (
             "W6a",
@@ -1176,15 +1153,12 @@ fn judge(recorded: &Recorded, sessions: usize) -> Verdicts {
             recorded
                 .closes
                 .as_ref()
-                .map(|closes| always_met(closes_verdict(closes, sessions))),
+                .map(|closes| closes_verdict(closes, sessions)),
         ),
         (
             "W6b",
             Section::SetupAndEnd,
-            recorded
-                .tree
-                .as_ref()
-                .map(|figures| always_met(tree_verdict(figures))),
+            recorded.tree.as_ref().map(tree_verdict),
         ),
     ];
     let mut stopper: Option<&'static str> = None;
