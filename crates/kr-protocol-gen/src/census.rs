@@ -2,12 +2,14 @@
 //!
 //! ```text
 //! kr-protocol-gen --census --base TAG --head COMMIT [--complete] [--content] [--strict-base]
+//! kr-protocol-gen --lock-range BASE HEAD
 //! ```
 //!
-//! The base is a release tag (`packages/v<version>+<commit>`) and the head is any commit. Eight
-//! inputs are read as text from git at both commits, so the census needs no build of either and
-//! writes nothing. Each one prints `== input <name> read <path> at <commit> and <commit> ...` and then
-//! one line for each difference:
+//! The base is a release tag (`packages/v<version>+<commit>`) and the head is any commit. Ten
+//! inputs are read as text from git at both commits, and the reach of the stored formats also at
+//! every release of the base's level, so the census needs no build of either and writes nothing.
+//! Each one prints `== input <name> read <path> at <commit> and <commit> ...` and then one line for
+//! each difference:
 //!
 //! ```text
 //! <input> TAB <key> TAB <kind> TAB <digest>
@@ -57,6 +59,9 @@
 //! one line and then its unified diff as lines that begin `# `, which are no line of the census. The
 //! plugin host names and the table of public majors are read from the source at each commit.
 //!
+//! The inputs `lock` and `reach` read `stored-formats.lock`: the module `lock` says how they print,
+//! and what `--lock-range` prints.
+//!
 //! The census exits 2 when an input is absent at either commit, does not parse as the kind of file it
 //! is, or cannot be read; when the head's record of the release below its level does not parse; when
 //! two lines share an identity or a key cannot be printed unambiguously; when the base is no release
@@ -86,19 +91,24 @@ use crate::releases::{
 };
 use crate::{predecessor, retained};
 
+mod lock;
+
+pub use lock::lock_range;
+
 const WORKER_PATH: &str = "crates/kr-protocol/worker-surface.json";
 const AUTHORITY_PATH: &str = "packages/protocol/schema/method-authority.json";
 const WIT_PATH: &str = "packages/plugin-sdk/wit/kalareach-plugin.wit";
 const MAJORS_PATH: &str = "crates/kr-protocol/src/hello.rs";
 
 /// The inputs the census does not read.
-const NOT_IMPLEMENTED: [&str; 3] = ["lock", "limits", "command-line"];
+const NOT_IMPLEMENTED: [&str; 2] = ["limits", "command-line"];
 
 /// What the census does not see, in the words the output prints.
-const NOT_SEEN: [&str; 6] = [
+const NOT_SEEN: [&str; 7] = [
     "the title and the description of a schema's own root, inside its keywords and inside the entries of its properties",
     "the structure of the component interface beyond its text and its diff",
     "the frames that the plugin host protocols name",
+    "more than numerical reach: the paths a target keeps, the way a store records its version and the policies of an organisation, which an update or a return also checks",
     "the order of the rows of a keyed list and of the names of a list of names",
     "a keyed list, a list of names or a root properties object that is absent on one side and empty on the other",
     "the layout of a JSON file: its white space, the order of its members, a member it repeats, the escapes of a string and the spelling of a number that reads as the same number",
@@ -146,10 +156,14 @@ enum CensusKind {
     WalkerChanged,
     Required,
     Text,
+    Member,
+    Reach,
+    Update,
+    NotListed,
 }
 
 impl CensusKind {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 19] = [
         Self::Added,
         Self::Removed,
         Self::Changed,
@@ -165,6 +179,10 @@ impl CensusKind {
         Self::WalkerChanged,
         Self::Required,
         Self::Text,
+        Self::Member,
+        Self::Reach,
+        Self::Update,
+        Self::NotListed,
     ];
 
     fn word(self) -> &'static str {
@@ -184,6 +202,10 @@ impl CensusKind {
             Self::WalkerChanged => "walker changed",
             Self::Required => "required",
             Self::Text => "text",
+            Self::Member => "member",
+            Self::Reach => "reach",
+            Self::Update => "update",
+            Self::NotListed => "not listed",
         }
     }
 }
@@ -739,6 +761,8 @@ struct Commits<'a> {
     repository: &'a Path,
     base: &'a str,
     head: &'a str,
+    /// The releases of the base's level, which the reach reads.
+    releases: &'a [Release],
 }
 
 /// What reading one input gave.
@@ -748,6 +772,8 @@ struct ReadInput {
     lines: Vec<CensusLine>,
     /// Lines that are no line of the census, printed after it.
     comments: Vec<String>,
+    /// Lines that head the input's lines, printed before them.
+    headers: Vec<String>,
 }
 
 enum InputState {
@@ -823,6 +849,7 @@ impl Commits<'_> {
             detail,
             lines: schema_lines(input, &old, &new)?,
             comments: Vec::new(),
+            headers: Vec::new(),
         })
     }
 
@@ -832,6 +859,7 @@ impl Commits<'_> {
             detail,
             lines: table_lines(input, &old, &new, shape)?,
             comments: Vec::new(),
+            headers: Vec::new(),
         })
     }
 
@@ -843,6 +871,7 @@ impl Commits<'_> {
                 detail,
                 lines: Vec::new(),
                 comments: Vec::new(),
+                headers: Vec::new(),
             });
         }
         let line = CensusLine::new(
@@ -873,6 +902,7 @@ impl Commits<'_> {
             detail,
             lines: vec![line],
             comments: diff.lines().map(|line| format!("# {line}")).collect(),
+            headers: Vec::new(),
         })
     }
 
@@ -889,6 +919,7 @@ impl Commits<'_> {
             ),
             lines: host_lines(&old, &new),
             comments: Vec::new(),
+            headers: Vec::new(),
         })
     }
 
@@ -905,6 +936,7 @@ impl Commits<'_> {
             ),
             lines: majors_lines(&old, &new)?,
             comments: Vec::new(),
+            headers: Vec::new(),
         })
     }
 
@@ -928,6 +960,8 @@ impl Commits<'_> {
             report_of("wit", self.wit()),
             report_of("plugin-host", self.plugin_host()),
             report_of("public-majors", self.public_majors()),
+            report_of("lock", self.lock()),
+            report_of("reach", self.reach()),
         ];
         inputs.extend(NOT_IMPLEMENTED.map(|name| InputReport {
             name,
@@ -1121,10 +1155,12 @@ fn gather(repository: &Path, options: &CensusOptions) -> Result<Gathered, String
         .filter(|other| other.level() == release.level())
         .count();
     let base = base_check(repository, &release, &head, head_level, &releases)?;
+    let level_releases = kept(&releases, release.level(), &head);
     let inputs = Commits {
         repository,
         base: &release.commit,
         head: &head,
+        releases: &level_releases,
     }
     .inputs();
     Ok(Gathered {
@@ -1155,21 +1191,25 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text)
 }
 
-/// The lock alone over two commits that need be no release.
-pub fn lock_range(_repository: &Path, _base: &str, _head: &str) -> CensusReport {
-    CensusReport {
-        exit: 2,
-        text: String::new(),
-        errors: vec!["the lock range is not read yet".to_owned()],
-    }
-}
-
 /// The census of `options` over the repository at `repository`.
 pub fn census(repository: &Path, options: &CensusOptions) -> CensusReport {
     match gather(repository, options) {
         Ok(gathered) => finish(options, gathered),
         Err(error) => refused(options, error),
     }
+}
+
+/// The `== count` lines of an input: one for each kind of line it has, and the total.
+fn count_lines(name: &str, lines: &[CensusLine]) -> Vec<String> {
+    let mut counts = Vec::new();
+    for kind in CensusKind::ALL {
+        let count = lines.iter().filter(|line| line.kind == kind).count();
+        if count > 0 {
+            counts.push(format!("== count {name} {} {count}", kind.word()));
+        }
+    }
+    counts.push(format!("== count {name} total {}", lines.len()));
+    counts
 }
 
 fn finish(options: &CensusOptions, gathered: Gathered) -> CensusReport {
@@ -1233,6 +1273,7 @@ fn finish(options: &CensusOptions, gathered: Gathered) -> CensusReport {
                 InputState::Read(read) => {
                     out.push(format!("== input {} read {}", input.name, read.detail));
                     if exit == 0 {
+                        out.extend(read.headers.iter().cloned());
                         out.extend(read.lines.iter().map(CensusLine::render));
                         out.extend(read.comments.iter().cloned());
                     }
@@ -1242,17 +1283,7 @@ fn finish(options: &CensusOptions, gathered: Gathered) -> CensusReport {
         if exit == 0 {
             for input in &inputs {
                 if let InputState::Read(read) = &input.state {
-                    for kind in CensusKind::ALL {
-                        let count = read.lines.iter().filter(|line| line.kind == kind).count();
-                        if count > 0 {
-                            out.push(format!("== count {} {} {count}", input.name, kind.word()));
-                        }
-                    }
-                    out.push(format!(
-                        "== count {} total {}",
-                        input.name,
-                        read.lines.len()
-                    ));
+                    out.extend(count_lines(input.name, &read.lines));
                 }
             }
             out.extend(NOT_SEEN.map(|kind| format!("== not seen {kind}")));

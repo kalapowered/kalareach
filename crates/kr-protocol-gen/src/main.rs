@@ -19,6 +19,7 @@
 //! kr-protocol-gen --public-contract               report what a client of an earlier release cannot read of this commit's schema, and fail on it once public 1.0 is frozen
 //! kr-protocol-gen --census --base TAG --head COMMIT [--complete] [--content] [--strict-base] [--cli-base FILE --cli-head FILE]
 //!                                                 print one keyed line for every difference between the release TAG and COMMIT, and fail when an input cannot be read or two lines share an identity; --complete also fails on an input the census does not read yet, --content prints the lines alone, --strict-base also fails when TAG is not the release the head's record names
+//! kr-protocol-gen --lock-range BASE HEAD         print the lock's lines and one line for each store that differs between the two commits, which need be no release; fail when a commit or the lock cannot be read
 //! ```
 
 #[cfg(test)]
@@ -202,7 +203,8 @@ fn main() -> ExitCode {
                      [--docs-dir <path>] | --retain <level> --commit <commit> | \
                      --release-commit <level> <commit> | --predecessor | --in-level [--without-the-cut] | \
                      --level-releases | --public-contract | --census --base <tag> --head <commit> \
-                     [--complete] [--content] [--strict-base] [--cli-base <file> --cli-head <file>]"
+                     [--complete] [--content] [--strict-base] [--cli-base <file> --cli-head <file>] | \
+                     --lock-range <base> <head>"
                 );
                 return ExitCode::SUCCESS;
             }
@@ -278,6 +280,24 @@ const CENSUS_FLAGS: [&str; 7] = [
 /// Reads `arguments` as a census, refuses a census flag where there is no `--census` and any other
 /// argument beside one, and leaves every other invocation to the modes that read it.
 fn invocation(arguments: &[String]) -> Invocation {
+    if arguments.iter().any(|argument| argument == "--lock-range") {
+        // A mode of its own: the flag, a base commit and a head commit, and nothing else. A value
+        // never starts with `-`, so a flag after the flag is no commit.
+        return match arguments {
+            [flag, base, head]
+                if flag == "--lock-range" && !base.starts_with('-') && !head.starts_with('-') =>
+            {
+                Invocation::LockRange {
+                    base: base.clone(),
+                    head: head.clone(),
+                }
+            }
+            _ => Invocation::Refused(
+                "--lock-range takes a base commit and a head commit and no other argument"
+                    .to_owned(),
+            ),
+        };
+    }
     if !arguments.iter().any(|argument| argument == "--census") {
         return match arguments
             .iter()

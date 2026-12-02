@@ -849,13 +849,6 @@ fn census_exits_2_for_a_base_input_absent() {
             },
         ),
         (
-            "lock",
-            Tree {
-                lock: None,
-                ..whole.clone()
-            },
-        ),
-        (
             "plugin-host",
             Tree {
                 host: None,
