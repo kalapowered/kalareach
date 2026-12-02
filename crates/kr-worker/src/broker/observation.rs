@@ -628,6 +628,32 @@ impl Inner {
             None => self.tail_loss.absorb(carried),
         }
     }
+
+    /// Returns true when the lane holds a view of the ticket's binding. The registration that the
+    /// ticket names is not compared yet.
+    fn current(&self, ticket: &Ticket) -> bool {
+        self.views.contains_key(&ticket.binding)
+    }
+}
+
+/// What a writer sees of the lane inside [`ObservationLane::with_current`]: the state, with the
+/// binding of the ticket that found the registration current. It is made there and nowhere else,
+/// and it does not leave the closure.
+struct Section<'a> {
+    inner: &'a mut Inner,
+    binding: BrokerBindingId,
+}
+
+impl Section<'_> {
+    /// The view of the binding, which the registration was found current on.
+    fn view(&mut self) -> Option<&mut View> {
+        self.inner.views.get_mut(&self.binding)
+    }
+
+    /// Forgets the binding's view.
+    fn forget(&mut self) {
+        self.inner.views.remove(&self.binding);
+    }
 }
 
 /// Where privacy mode stood at one moment: whether it was on, and how many times it had been turned
@@ -858,6 +884,25 @@ impl ObservationLane {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Runs `write` in one section of the lane, where the registration the ticket names is current,
+    /// and returns what it returns; where it is not, `write` is not run and nothing is written.
+    /// The decision and the write are never two sections. The windows' lock may be taken inside
+    /// `write`, and no other lock of the broker, no wait and no send.
+    fn with_current<T>(
+        &self,
+        ticket: &Ticket,
+        write: impl FnOnce(&mut Section<'_>) -> Option<T>,
+    ) -> Option<T> {
+        let mut inner = self.inner();
+        if !inner.current(ticket) {
+            return None;
+        }
+        write(&mut Section {
+            inner: &mut inner,
+            binding: ticket.binding,
+        })
     }
 
     // -- producers ----------------------------------------------------------------------------
@@ -1305,6 +1350,17 @@ impl ObservationLane {
         self.window_table().forget(binding);
     }
 
+    /// Forgets a binding's view, its window and the state held for it, where the registration the
+    /// ticket names is the current one: the runtime disabled its component, and a newer registration
+    /// of the binding is not forgotten for it.
+    pub fn forget_for(&self, ticket: &Ticket) {
+        self.with_current(ticket, |section| {
+            section.forget();
+            self.window_table().forget(ticket.binding);
+            Some(())
+        });
+    }
+
     /// Forgets the view, the window and the held state of every binding that is not in `wanted`: a
     /// binding that ended while the plugin runtime was lost is not unbound by anything else.
     ///
@@ -1361,23 +1417,26 @@ impl ObservationLane {
         }
     }
 
-    /// Records that a call to the plugin runtime for this binding ran out its deadline, and
-    /// passes the binding over for a while that grows with each failure.
-    pub fn go_silent(&self, binding: BrokerBindingId, now: Instant) {
-        let mut inner = self.inner();
-        if let Some(view) = inner.views.get_mut(&binding) {
+    /// Records that a call to the plugin runtime for the registration the ticket names ran out its
+    /// deadline, and passes the binding over for a while that grows with each failure. Nothing is
+    /// recorded where that registration is not the current one.
+    pub fn go_silent(&self, ticket: &Ticket, now: Instant) {
+        self.with_current(ticket, |section| {
+            let view = section.view()?;
             let wait = view.silence.unwrap_or(SILENCE);
             view.silent_until = Some(now + wait);
             view.silence = Some(wait.saturating_mul(2).min(LONGEST_SILENCE));
-        }
+            Some(())
+        });
     }
 
-    /// Records that a call to the binding was answered, which ends a silence.
-    pub fn answered(&self, binding: BrokerBindingId) {
-        let mut inner = self.inner();
-        if let Some(view) = inner.views.get_mut(&binding) {
-            view.silence = None;
-        }
+    /// Records that a call for the registration the ticket names was answered, which ends a
+    /// silence. Nothing is recorded where that registration is not the current one.
+    pub fn answered(&self, ticket: &Ticket) {
+        self.with_current(ticket, |section| {
+            section.view()?.silence = None;
+            Some(())
+        });
     }
 
     /// Returns the bindings that are ready and owed a snapshot now, each with its ticket and the
@@ -1398,6 +1457,25 @@ impl ObservationLane {
                 })
             })
             .collect()
+    }
+
+    /// Returns true while the registration the ticket names is the current one and is owed a
+    /// snapshot for loss number `through`: it has no replay and owes no baseline, the loss number
+    /// the snapshot is owed for is `through` still, and it is not passed over for a time. The pump
+    /// asks before it waits for the client's writes and again right before it asks for the snapshot.
+    #[must_use]
+    pub fn snapshot_due(&self, ticket: &Ticket, through: u64) -> bool {
+        let now = Instant::now();
+        self.with_current(ticket, |section| {
+            let view = section.view()?;
+            Some(
+                view.replay.is_none()
+                    && !view.rebuild_owed
+                    && view.owes() == Some(through)
+                    && !view.is_silent(now),
+            )
+        })
+        .unwrap_or(false)
     }
 
     /// Returns how long until the soonest ready binding that owes a snapshot, or is passed over for
@@ -1792,19 +1870,19 @@ impl ObservationLane {
 
     // -- checkpoints and replays --------------------------------------------------------------
 
-    /// Records that something was offered to the binding, which is one more thing its state holds
-    /// that has not been taken. Whether it was made in privacy mode is marked before the
-    /// hand-over ([`Self::expose`]), not here.
-    pub fn offered(&self, binding: BrokerBindingId, now: Instant) {
-        let mut inner = self.inner();
-        let Some(view) = inner.views.get_mut(&binding) else {
-            return;
-        };
-        let first = view.offered_since_checkpoint == 0;
-        view.offered_since_checkpoint = view.offered_since_checkpoint.saturating_add(1);
-        view.last_offer = Some(now);
-        drop(inner);
-        if first {
+    /// Records that something was offered to the registration the ticket names, which is one more
+    /// thing its state holds that has not been taken. Whether it was made in privacy mode is marked
+    /// before the hand-over ([`Self::expose`]), not here. Nothing is recorded where that
+    /// registration is not the current one.
+    pub fn offered(&self, ticket: &Ticket, now: Instant) {
+        let first = self.with_current(ticket, |section| {
+            let view = section.view()?;
+            let first = view.offered_since_checkpoint == 0;
+            view.offered_since_checkpoint = view.offered_since_checkpoint.saturating_add(1);
+            view.last_offer = Some(now);
+            Some(first)
+        });
+        if first == Some(true) {
             self.link_wake.notify_one();
         }
     }

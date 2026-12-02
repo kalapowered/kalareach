@@ -293,6 +293,10 @@ async fn snapshots(broker: &Broker, lane: &ObservationLane) {
         let Some(client) = broker.component_calls().client() else {
             return;
         };
+        // The lane is asked again after each wait: what the list says was true when it was made.
+        if !lane.snapshot_due(&ticket, through) {
+            continue;
+        }
         // A snapshot is asked for after what the client already holds has been written, so that the
         // request reaches the runtime after the events handed over before it. A client that has not
         // written them all is asked again after a wait that grows, and the binding is passed over
@@ -301,6 +305,9 @@ async fn snapshots(broker: &Broker, lane: &ObservationLane) {
             if current(broker, &client) {
                 lane.snapshot_failed(binding, Instant::now());
             }
+            continue;
+        }
+        if !lane.snapshot_due(&ticket, through) {
             continue;
         }
         let answer = held_under(
@@ -320,7 +327,7 @@ async fn snapshots(broker: &Broker, lane: &ObservationLane) {
             // ready. The lane's own loss of an entry ends no registration: the view stays ready.
             Err(ServiceError::RegistrationEnded) => {}
             Ok(called) => {
-                lane.answered(binding);
+                lane.answered(&ticket);
                 if let Some(what) = lane.snapshot_answered(binding, through) {
                     let said = if called.answered() {
                         "a fresh snapshot was taken"
@@ -330,7 +337,7 @@ async fn snapshots(broker: &Broker, lane: &ObservationLane) {
                     broker.note_component(binding, ComponentNote::Loss(format!("{what}; {said}")));
                 }
             }
-            Err(ServiceError::Disabled { .. }) => lane.forget(binding),
+            Err(ServiceError::Disabled { .. }) => lane.forget_for(&ticket),
             Err(_) => lane.snapshot_failed(binding, Instant::now()),
         }
         #[cfg(feature = "testing")]
@@ -529,8 +536,8 @@ async fn rebuild(broker: &Broker, lane: &ObservationLane, ticket: Ticket, connec
                 Ok(Admission::Queued | Admission::QueuedWithGap { .. }) => {
                     recovery.given += 1;
                     recovery.approvals += u64::from(given.approval);
-                    lane.offered(binding, Instant::now());
-                    lane.answered(binding);
+                    lane.offered(&ticket, Instant::now());
+                    lane.answered(&ticket);
                     #[cfg(feature = "testing")]
                     lane.paused_at(Pause::BaselineGiven(recovery.given)).await;
                 }
@@ -540,12 +547,12 @@ async fn rebuild(broker: &Broker, lane: &ObservationLane, ticket: Ticket, connec
                 }
                 Err(ServiceError::CallerDeadline { .. }) => {
                     recovery.stop(Stop::Unanswered, left);
-                    lane.go_silent(binding, Instant::now());
+                    lane.go_silent(&ticket, Instant::now());
                     break;
                 }
                 Err(ServiceError::Unavailable { .. }) => return,
                 Err(ServiceError::Disabled { .. }) => {
-                    lane.forget(binding);
+                    lane.forget_for(&ticket);
                     return;
                 }
                 Err(_) => {
@@ -743,8 +750,8 @@ async fn replay(broker: &Broker, lane: &ObservationLane, ticket: Ticket) -> bool
                 progress.set(piece.stream, place);
                 last.set(piece.stream, place);
                 free = free_bytes.unwrap_or_else(|| free.saturating_sub(cost));
-                lane.offered(binding, Instant::now());
-                lane.answered(binding);
+                lane.offered(&ticket, Instant::now());
+                lane.answered(&ticket);
                 moved = true;
                 #[cfg(feature = "testing")]
                 lane.paused_at(Pause::ReplayGiven(sent.frames + sent.pieces))
@@ -762,7 +769,7 @@ async fn replay(broker: &Broker, lane: &ObservationLane, ticket: Ticket) -> bool
                 break;
             }
             Err(ServiceError::Disabled { .. }) => {
-                lane.forget(binding);
+                lane.forget_for(&ticket);
                 return true;
             }
             Err(_) => {
@@ -847,8 +854,8 @@ async fn deliver_frame(
     }
     match answer {
         Ok(Admission::Queued | Admission::QueuedWithGap { .. }) => {
-            lane.offered(binding, Instant::now());
-            lane.answered(binding);
+            lane.offered(&ticket, Instant::now());
+            lane.answered(&ticket);
         }
         // The registration the entry was offered under has ended and nothing was written for it:
         // the entry was not handed to a component that does not hold it, and the registration that
@@ -867,9 +874,9 @@ async fn deliver_frame(
                 binding,
                 format!("the plugin runtime did not answer when {named} was offered"),
             );
-            lane.go_silent(binding, Instant::now());
+            lane.go_silent(&ticket, Instant::now());
         }
-        Err(ServiceError::Disabled { .. }) => lane.forget(binding),
+        Err(ServiceError::Disabled { .. }) => lane.forget_for(&ticket),
         Err(_) => lost(
             broker,
             lane,
@@ -907,7 +914,7 @@ fn offer_terminal(
             piece.to_vec(),
         );
         match client.offer(service_id(binding), ticket.number(), &event) {
-            Handoff::Accepted => lane.offered(binding, Instant::now()),
+            Handoff::Accepted => lane.offered(&ticket, Instant::now()),
             Handoff::Refused { .. } => {
                 lost(
                     broker,

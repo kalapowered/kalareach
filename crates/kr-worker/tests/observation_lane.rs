@@ -22,7 +22,7 @@ use kr_protocol::scalars::{Digest256, Uuid};
 use kr_worker::broker::PackageIdentity;
 use kr_worker::broker::observation::{
     CHECKPOINT_EVERY, Entry, Finish, NativeFrame, NotRestored, ObservationLane, ObservationPrivacy,
-    Outage, PROOF_WAIT, QUIET_BEFORE_CHECKPOINT, Sent, Tally,
+    Outage, PROOF_WAIT, QUIET_BEFORE_CHECKPOINT, Sent, Tally, Ticket,
 };
 use kr_worker::broker::window::{
     Broken, Cursor, FIXED_BYTES, Held, Hole, NoRestore, Place, Stream, WINDOWS_BYTES,
@@ -393,7 +393,7 @@ fn kr_req_24_24_a_baseline_comes_after_the_older_entries_and_before_the_first_ne
         vec![(ticket, connection)],
         "where no entry waits"
     );
-    lane.go_silent(binding, now);
+    lane.go_silent(&ticket, now);
     assert!(
         due(Some(2)).is_empty(),
         "a binding passed over for a time is not due"
@@ -1076,9 +1076,15 @@ fn handle_of(lane: &ObservationLane, binding: BrokerBindingId, seq: u64) -> Sour
 
 /// A lane of a session that can replay, with `binding` registered and ready.
 fn ready_lane(binding: BrokerBindingId) -> ObservationLane {
+    ready_lane_with_ticket(binding).0
+}
+
+/// A lane of a session that can replay, with `binding` registered and ready, and the ticket of its
+/// registration.
+fn ready_lane_with_ticket(binding: BrokerBindingId) -> (ObservationLane, Ticket) {
     let lane = replaying_lane();
-    lane.set_ready(binding, lane.connection(), registration(1));
-    lane
+    let ticket = lane.set_ready(binding, lane.connection(), registration(1));
+    (lane, ticket)
 }
 
 /// KR-REQ-24.24: two checkpoints with an unchanged upstream position and only terminal output between
@@ -1416,10 +1422,10 @@ fn kr_req_24_24_a_replay_ends_where_the_window_lost_something_above_the_state() 
 fn kr_req_24_24_a_binding_is_due_its_state_when_quiet_and_never_under_privacy_or_marked_or_owed_a_replay()
  {
     let binding = binding_of(70);
-    let lane = ready_lane(binding);
+    let (lane, ticket) = ready_lane_with_ticket(binding);
     let start = tokio::time::Instant::now();
     assert!(lane.checkpoint_due(start).is_empty(), "nothing was offered");
-    lane.offered(binding, start);
+    lane.offered(&ticket, start);
     assert_eq!(
         lane.checkpoint_due(start),
         vec![binding],
@@ -1434,7 +1440,7 @@ fn kr_req_24_24_a_binding_is_due_its_state_when_quiet_and_never_under_privacy_or
 
     // Offered after the attempt: due when quiet, or when the attempt is old.
     let busy = start + Duration::from_secs(10);
-    lane.offered(binding, busy);
+    lane.offered(&ticket, busy);
     assert!(
         lane.checkpoint_due(busy).is_empty(),
         "not quiet, and the attempt is young"
@@ -1442,7 +1448,7 @@ fn kr_req_24_24_a_binding_is_due_its_state_when_quiet_and_never_under_privacy_or
     assert_eq!(lane.next_checkpoint(busy), Some(QUIET_BEFORE_CHECKPOINT));
     let quiet = busy + QUIET_BEFORE_CHECKPOINT;
     assert_eq!(lane.checkpoint_due(quiet), vec![binding]);
-    lane.offered(binding, start + Duration::from_secs(59));
+    lane.offered(&ticket, start + Duration::from_secs(59));
     assert!(
         lane.checkpoint_due(start + Duration::from_secs(59))
             .is_empty()
@@ -1464,8 +1470,8 @@ fn kr_req_24_24_a_binding_is_due_its_state_when_quiet_and_never_under_privacy_or
         "a state is not taken in the middle of a replay"
     );
     lane.abandon_replay(binding, NotRestored::Interrupted);
-    lane.set_ready(binding, lane.connection(), registration(3));
-    lane.offered(binding, start);
+    let third = lane.set_ready(binding, lane.connection(), registration(3));
+    lane.offered(&third, start);
     lane.expose(binding, true);
     assert!(
         lane.checkpoint_due(quiet + CHECKPOINT_EVERY).is_empty(),
