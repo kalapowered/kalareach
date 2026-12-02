@@ -3016,3 +3016,53 @@ fn paste_mode_probe_in_the_console() {
     ));
     say("kr-probe:end".to_owned());
 }
+
+/// A terminal that takes a session's output goes on taking it after the worker says its view of the
+/// session is no longer continuous.
+///
+/// The terminal owns the session's size. It types a line and reads the shell's answer, resizes the
+/// session, which has the worker send it a resynchronisation marker and nothing more until it
+/// subscribes again, and types a second line, whose answer it must be given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_terminal_is_given_the_sessions_output_after_the_worker_asks_it_to_resynchronise() {
+    let host = WorkerHost::start().await;
+    let (session_id, dimensions) = host
+        .kr_new(&["--shell-mode", "native_compat", "--shell", &command_shell()])
+        .await
+        .session();
+    let environment = host.tree.environment();
+    let mut typist =
+        WorkerTerminal::attach_owning_the_size(&environment, session_id, dimensions).await;
+    typist.type_line("echo kr-bef^ore").await;
+    typist
+        .shown(
+            "kr-before",
+            "the shell answers before the session's size changes",
+        )
+        .await;
+    typist
+        .resize(Dimensions::new(
+            dimensions.columns.get() + 10,
+            dimensions.rows.get(),
+        ))
+        .await;
+    typist.type_line("echo kr-aft^er").await;
+    typist
+        .shown(
+            "kr-after",
+            "the shell answers after the session's size changed",
+        )
+        .await;
+    assert!(
+        !typist.markers().is_empty(),
+        "the worker did not ask the terminal to resynchronise when the session's size changed"
+    );
+    println!("kr-markers: {:?}", typist.markers());
+    let closed = host.kr(&["close", &session_id.to_string()], &[]).await;
+    assert!(
+        closed.status.success(),
+        "kr close: {}{}",
+        String::from_utf8_lossy(&closed.stdout),
+        String::from_utf8_lossy(&closed.stderr)
+    );
+}
