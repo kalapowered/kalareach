@@ -28,7 +28,7 @@
 //! | [`chunks`] | The attachment-chunk stream, which is how a 1 MiB chunk travels |
 //! | [`clock`] | The clock expiries are measured on |
 //! | [`error`] | The failures above, each mapped to one stable protocol error code |
-//! | `inheritance` (private; its one function is re-exported) | Which entries of a directory's access-control list a copy staged inside a directory made there does not receive |
+//! | `inheritance` (private; its items are re-exported) | Which entries of a directory's access-control list a copy staged inside a directory made there does not receive, and the read of the directory a file would be published into |
 //!
 //! Two more modules, each private to this crate and each compiled on one platform alone, own what
 //! that platform says about an opened object's access-control list and the account it belongs to.
@@ -118,7 +118,11 @@ pub use crate::clock::{Clock, ManualClock, SystemClock};
 pub use crate::download::{DownloadWriter, publish_transfer};
 pub use crate::error::{Result, TransferError};
 pub use crate::filesystem::{FilesystemId, RecordedIdentity, Settled};
-pub use crate::inheritance::non_propagating_entries;
+#[cfg(windows)]
+pub use crate::inheritance::read_destination_directory;
+pub use crate::inheritance::{
+    DestinationDirectory, classify_destination_directory, non_propagating_entries,
+};
 pub use crate::service::{
     Recovery, RetainEverything, RetainedOutcome, SessionRetention, Sweep, TransferService,
 };
