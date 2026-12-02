@@ -23,6 +23,9 @@
 # output.
 set -u
 export LC_ALL=C
+# `kr` prints help without escape codes today; a build that prints it through clap's own writer
+# would put them before `Usage:`, and the crawl would read no page.
+export NO_COLOR=1
 
 fail() {
   echo "cli-census: $*" >&2
@@ -50,6 +53,10 @@ if command -v sha256sum > /dev/null 2>&1; then
 else
   binary_sha256=$(shasum -a 256 "$binary" | cut -d ' ' -f 1)
 fi
+case $binary_sha256 in
+  *[!0-9a-f]* | "") fail "the digest of $binary is not a sha256" ;;
+esac
+[ ${#binary_sha256} -eq 64 ] || fail "the digest of $binary is not a sha256"
 
 # Reads one help text on its standard input. Prints a line for each flag and each argument of the
 # command named `label`, and `SUB<TAB><name>` for each command below it.
@@ -113,22 +120,28 @@ section == "" || /^ *$/ { next }
     scan(text)
   }
 }
-END { emit() }
+END {
+  emit()
+  if (!usage) exit 1
+}
 '
 
 # Prints the lines of the command whose words are the arguments, then those of every command below it.
 crawl() {
-  local label=$1 text parsed kind first rest name
+  local label=$1 text parsed kind first rest name helped
   shift
   [ $# -le 8 ] || fail "$label is nested deeper than eight commands"
   text=$("$binary" ${@+"$@"} --help < /dev/null 2> /dev/null) || fail "'$label --help' did not exit 0"
   printf 'command\t%s\t-\n' "$label"
-  parsed=$(printf '%s\n' "$text" | awk -v label="$label" "$read_help") || fail "the help of $label cannot be read"
+  parsed=$(printf '%s\n' "$text" | awk -v label="$label" "$read_help") || fail "the help of $label has no Usage line"
+  helped=0
   while IFS=$'\t' read -r kind first rest; do
     [ -n "$kind" ] || continue
     [ "$kind" = SUB ] && continue
+    [ "$kind $first" = "option $label --help" ] && helped=1
     printf '%s\t%s\t%s\n' "$kind" "$first" "$rest"
   done <<< "$parsed"
+  [ $helped -eq 1 ] || fail "the help of $label lists no --help option"
   while IFS=$'\t' read -r kind name rest; do
     [ "$kind" = SUB ] || continue
     case $name in
