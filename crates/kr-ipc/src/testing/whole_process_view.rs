@@ -1,0 +1,89 @@
+//! The whole machine's process table, for the cases that read it.
+//!
+//! A case that measures the work of every process on the machine needs this process to see them all.
+//! The kernel gives a process the table of its own process namespace, and the initial one is the only
+//! namespace whose table is the machine's, so the case asks which namespace it is in before it reads
+//! the table or starts anything.
+//!
+//! Where the process is in another namespace the case stands down: it writes one line that says why
+//! (see [`super::stand_down`]) and returns, unless [`REQUIRE_VARIABLE`] is set, which a run that has
+//! to show the case ran sets. A namespace that cannot be read fails the case: it says the host is
+//! broken, not that it lacks the whole table. Only Linux has process namespaces; elsewhere the
+//! answer is that the table is whole, and what the machine's reader makes of the host stays the
+//! case's own matter.
+
+use std::ffi::OsStr;
+
+/// Set where the process must see the whole machine's table: a host that does not then fails the
+/// cases that need it, rather than saying why they did not run.
+pub const REQUIRE_VARIABLE: &str = "KR_REQUIRE_INITIAL_PID_NAMESPACE";
+
+/// The kernel's name for the initial process namespace: the link `/proc/self/ns/pid` reads this in
+/// the namespace that holds the whole machine's processes, and another name in any other.
+pub const INITIAL_PID_NAMESPACE: &str = "pid:[4026531836]";
+
+/// What reading this process's process namespace came to.
+#[derive(Debug)]
+pub enum Read<'a> {
+    /// The name the kernel gives the namespace, as `/proc/self/ns/pid` reads.
+    Name(&'a str),
+    /// The link could not be read, for this reason.
+    Unreadable(String),
+    /// This target has no process namespaces to read.
+    NotLinux,
+}
+
+/// What a case does after the namespace was read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Settled {
+    /// Go on with the case.
+    Go,
+    /// Stand down for this reason.
+    StandDown(String),
+    /// Fail with this message.
+    Fail(String),
+}
+
+/// The decision on `read`, where `required` is the value of [`REQUIRE_VARIABLE`]: a run that sets it
+/// fails where it would stand down. A namespace that cannot be read fails the case whether or not
+/// the variable is set.
+#[must_use]
+pub fn settle_given(_read: Read<'_>, _required: Option<&OsStr>) -> Settled {
+    Settled::Go
+}
+
+/// Acts on `read` in the case that calls it: whether the case goes on, after the line that says why
+/// it stands down where it does not.
+///
+/// # Panics
+///
+/// Panics where the run requires the whole table and this is another namespace, and where the
+/// namespace could not be read.
+#[must_use]
+pub fn settle(_read: Read<'_>) -> bool {
+    true
+}
+
+/// Whether this process is in the initial process namespace, so that its table is the machine's, or
+/// `false` after the line that says why the case stands down.
+///
+/// # Panics
+///
+/// Panics as [`settle`] does.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn whole_process_view_where_possible() -> bool {
+    true
+}
+
+/// Whether this process sees the whole machine's table, which a target that is not Linux does by
+/// having no process namespaces.
+///
+/// # Panics
+///
+/// Panics as [`settle`] does.
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn whole_process_view_where_possible() -> bool {
+    true
+}

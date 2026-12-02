@@ -22,10 +22,13 @@ pub mod hung_mount;
 #[cfg(unix)]
 pub mod manager_stand_in;
 #[cfg(unix)]
+pub mod mapped_users;
+#[cfg(unix)]
 pub mod second_group;
 pub mod started_environment;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod volumes;
+pub mod whole_process_view;
 
 /// The one line a case that stood down writes: `stood down <case>: <reason>`, ending in one newline
 /// and holding no other. `case` is the case's whole name and `reason` says what this host lacks.
