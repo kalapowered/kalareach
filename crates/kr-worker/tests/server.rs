@@ -1142,6 +1142,10 @@ mod late_child {
     /// The program: writes its number to the file the environment names, and then waits a minute.
     const PROGRAM: &str = "echo $$ > \"$KR_PID_FILE\"; exec /bin/sleep 60";
 
+    /// The seams of a creation are keyed by the program's path, and these cases share one: they
+    /// take turns.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// Waits until `condition` holds, and says by `what` that it did not within `bound`.
     async fn until(mut condition: impl FnMut() -> bool, bound: Duration, what: &str) {
         let end = std::time::Instant::now() + bound;
@@ -1163,17 +1167,12 @@ mod late_child {
 
     impl Program {
         fn new() -> Self {
-            let shell = std::fs::canonicalize("/bin/sh").expect("the shell's path");
+            let executable = std::fs::canonicalize("/bin/sh").expect("the shell's path");
             let digest = Digest256::from_bytes(
-                Sha256::digest(std::fs::read(&shell).expect("the shell is read")).into(),
+                Sha256::digest(std::fs::read(&executable).expect("the shell is read")).into(),
             );
-            let directory = tempfile::tempdir().expect("a directory");
-            // A path of its own: the seams of a creation are keyed by the program's path, so the
-            // cases, which run side by side, never meet one another's.
-            let executable = directory.path().join("sh");
-            std::os::unix::fs::symlink(&shell, &executable).expect("a link to the shell");
             Self {
-                directory,
+                directory: tempfile::tempdir().expect("a directory"),
                 executable,
                 digest,
             }
@@ -1299,6 +1298,7 @@ mod late_child {
     /// runs in its caller's own future holds the caller with it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn kr_req_11_26_a_child_made_after_its_callers_deadline_is_ended_by_the_creation() {
+        let _turn = TURN.lock().await;
         let program = Program::new();
         let rooms = Rooms::new(HELPER_ROOM);
         a_start_nothing_holds_up(&program, &rooms).await;
@@ -1346,6 +1346,7 @@ mod late_child {
     /// runs in its caller's own future holds the caller with it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn kr_req_11_26_a_child_made_after_its_caller_was_dropped_is_ended_by_the_creation() {
+        let _turn = TURN.lock().await;
         let program = Program::new();
         let rooms = Rooms::new(HELPER_ROOM);
         a_start_nothing_holds_up(&program, &rooms).await;
@@ -1387,6 +1388,7 @@ mod late_child {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn kr_req_11_26_a_second_start_goes_on_while_an_identity_is_read_and_a_published_child_nobody_took_is_ended()
      {
+        let _turn = TURN.lock().await;
         let program = Program::new();
         let rooms = Rooms::new(HELPER_ROOM);
         let held = Pause::new();
