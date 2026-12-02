@@ -1,0 +1,172 @@
+# Runs one case of kr-cli's `update` test program on a hosted Windows runner, alone 30 times and then
+# with the whole program 3 times, and nothing else. A push to a `proof/**` branch starts only the job
+# below. Its set-up steps are the steps of the same names in the Windows job of conformance.yml, on the
+# same image, with the same toolchain, the same environment, the same libsodium archives and the same
+# builds in the same order; the pnpm and Node steps and the plugin components are left out, since the
+# `update` program reads neither. Each run prints the case's own timing lines (the closed session's
+# worker, the daemon's start and the requests to it, each with the wall clock in milliseconds) and,
+# when it fails, the daemon's log and the processes the runner saw while it ran.
+name: proof-first-install-update
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-first-install-update-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # As the conformance workflow's Windows job has them.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+  KR_TEST_PLATFORM_SECRET_STORE: "1"
+  # As the report gives every step.
+  CARGO_TERM_COLOR: never
+
+jobs:
+  first-install-update:
+    name: the first install over a build run in place, on Windows
+    runs-on: windows-2025
+    # The build opens the job and takes the most of the set-up; the 30 runs of the case alone take
+    # about a minute each, and a run of the whole program took 336 seconds in the run that failed.
+    timeout-minutes: 240
+    steps:
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: What the drives hold
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Where-Object { $null -ne $_.Free } | ForEach-Object {
+            '{0}: {1:N1} GiB used, {2:N1} GiB free of {3:N1} GiB' -f $_.Name, ($_.Used / 1GB), ($_.Free / 1GB), (($_.Used + $_.Free) / 1GB)
+          }
+
+      - name: What the runner is
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          "image $env:ImageOS $env:ImageVersion, $env:NUMBER_OF_PROCESSORS processors"
+          Get-CimInstance Win32_OperatingSystem | ForEach-Object { '{0} {1}, {2:N1} GiB of memory' -f $_.Caption, $_.Version, ($_.TotalVisibleMemorySize / 1MB) }
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Name the evidence directory
+        timeout-minutes: 2
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          New-Item -ItemType Directory -Force -Path "$temporary\kr-conformance-evidence" | Out-Null
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-conformance-evidence" >> $env:GITHUB_ENV
+
+      - name: Place libsodium's archives
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        uses: ./.github/actions/libsodium-archive
+
+      # The three builds that open the report's Rust steps, in the order the plan has them, and then the
+      # `update` program, built once; each run below only starts it.
+      - name: Build the programs the case starts and the update test program
+        timeout-minutes: 90
+        run: |
+          cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p kr-describe-model --bin kr-describe-inference
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p kr-cli --test update --no-run
+          exit $LASTEXITCODE
+
+      # Started from PowerShell, as the report's steps are. Each run's whole output is in the log, and
+      # the processes named `kr*` or `update*` that the runner sees are listed beside it, a line each
+      # time the set changes, when the run fails.
+      - name: The case alone, 30 times
+        if: ${{ !cancelled() }}
+        timeout-minutes: 120
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $case = 'a_first_install_over_a_build_run_in_place_is_started_by_the_repaired_task'
+          $reds = 0
+          for ($run = 1; $run -le 30; $run++) {
+            $sampler = Start-Job -ScriptBlock {
+              $last = ''
+              while ($true) {
+                $rows = Get-Process | Where-Object { $_.ProcessName -like 'kr*' -or $_.ProcessName -like 'update*' } | Sort-Object Id | ForEach-Object { '{0}:{1}:s{2}' -f $_.ProcessName, $_.Id, $_.SessionId }
+                $now = $rows -join ' '
+                if ($now -ne $last) {
+                  'sample {0} {1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(), $now
+                  $last = $now
+                }
+                Start-Sleep -Milliseconds 500
+              }
+            }
+            "=== the case alone, run $run of 30, begins at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) ms"
+            cargo test --locked -p kr-cli --test update '--' --exact $case --show-output
+            $code = $LASTEXITCODE
+            "=== the case alone, run $run of 30, ended at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) ms with exit code $code"
+            if ($code -ne 0) {
+              $reds++
+              '=== the processes of run {0}, as the runner saw them:' -f $run
+              Receive-Job -Job $sampler | Select-Object -Last 300
+            }
+            Stop-Job -Job $sampler
+            Remove-Job -Job $sampler -Force
+          }
+          "=== the case alone: $reds reds in 30 runs"
+          if ($reds -gt 0) { exit 1 }
+          exit 0
+
+      - name: The whole update program, 3 times
+        if: ${{ !cancelled() }}
+        timeout-minutes: 90
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $reds = 0
+          for ($run = 1; $run -le 3; $run++) {
+            $sampler = Start-Job -ScriptBlock {
+              $last = ''
+              while ($true) {
+                $rows = Get-Process | Where-Object { $_.ProcessName -like 'kr*' -or $_.ProcessName -like 'update*' } | Sort-Object Id | ForEach-Object { '{0}:{1}:s{2}' -f $_.ProcessName, $_.Id, $_.SessionId }
+                $now = $rows -join ' '
+                if ($now -ne $last) {
+                  'sample {0} {1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(), $now
+                  $last = $now
+                }
+                Start-Sleep -Milliseconds 500
+              }
+            }
+            "=== the whole program, run $run of 3, begins at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) ms"
+            cargo test --locked -p kr-cli --test update '--' --show-output
+            $code = $LASTEXITCODE
+            "=== the whole program, run $run of 3, ended at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) ms with exit code $code"
+            if ($code -ne 0) {
+              $reds++
+              '=== the processes of run {0}, as the runner saw them (the last 300 changes):' -f $run
+              Receive-Job -Job $sampler | Select-Object -Last 300
+            }
+            Stop-Job -Job $sampler
+            Remove-Job -Job $sampler -Force
+          }
+          "=== the whole program: $reds reds in 3 runs"
+          if ($reds -gt 0) { exit 1 }
+          exit 0
+
+      - name: What the drives hold at the end
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Where-Object { $null -ne $_.Free } | ForEach-Object {
+            '{0}: {1:N1} GiB used, {2:N1} GiB free of {3:N1} GiB' -f $_.Name, ($_.Used / 1GB), ($_.Free / 1GB), (($_.Used + $_.Free) / 1GB)
+          }
