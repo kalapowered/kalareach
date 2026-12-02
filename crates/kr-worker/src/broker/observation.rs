@@ -710,9 +710,60 @@ impl Inner {
     }
 }
 
-/// What a writer sees of the lane inside [`ObservationLane::with_current`]: the state, with the
-/// binding of the ticket that found the registration current. It is made there and nowhere else,
-/// and it does not leave the closure.
+/// The lane's one way to its state. The lock is held here and nowhere else, so that a function of
+/// the lane outside this module reaches the state by the two entries below and by no other path:
+/// `with_current`, which compares a ticket and writes in the same section, and `unchecked`, for the
+/// functions that issue tickets, end a registration, queue, link, read or write with no ticket (each
+/// is named in the roster of `lane_tickets.rs` with its class).
+mod guard {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use super::{Inner, Section, Ticket};
+
+    /// The state of the lane behind its lock. The field is private to this module.
+    #[derive(Debug)]
+    pub(super) struct Guarded {
+        state: Mutex<Inner>,
+    }
+
+    impl Guarded {
+        /// Makes the state of an empty lane.
+        pub(super) fn new() -> Self {
+            Self {
+                state: Mutex::new(Inner::default()),
+            }
+        }
+
+        /// Runs `write` in one section of the lane, where the registration the ticket names is
+        /// current, and returns what it returns; where it is not, `write` is not run and nothing is
+        /// written. The decision and the write are never two sections. The windows' lock may be
+        /// taken inside `write`, and no other lock of the broker, no wait and no send.
+        pub(super) fn with_current<T>(
+            &self,
+            ticket: &Ticket,
+            write: impl FnOnce(&mut Section<'_>) -> Option<T>,
+        ) -> Option<T> {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if !state.current(ticket) {
+                return None;
+            }
+            write(&mut Section {
+                inner: &mut state,
+                binding: ticket.binding,
+            })
+        }
+
+        /// The state, with no comparison of a registration: for the functions of the roster that
+        /// name no ticket.
+        pub(super) fn unchecked(&self) -> MutexGuard<'_, Inner> {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
+}
+
+/// What a writer sees of the lane inside `with_current`: the state, with the binding of the ticket
+/// that found the registration current. It is made there and nowhere else, and it does not leave
+/// the closure.
 struct Section<'a> {
     inner: &'a mut Inner,
     binding: BrokerBindingId,
@@ -752,7 +803,7 @@ pub struct PrivacyMark {
 /// The queue of what the worker has to offer, and the views of what each binding has missed.
 #[derive(Debug)]
 pub struct ObservationLane {
-    inner: Mutex<Inner>,
+    inner: guard::Guarded,
     wake: tokio::sync::Notify,
     /// Wakes the link when a binding that was owed nothing is offered something, so that the time
     /// its state falls due is worked out again, and when a binding is to be reset.
@@ -930,7 +981,7 @@ impl ObservationLane {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            inner: Mutex::new(Inner::default()),
+            inner: guard::Guarded::new(),
             wake: tokio::sync::Notify::new(),
             link_wake: tokio::sync::Notify::new(),
             native_wanted: AtomicBool::new(false),
@@ -957,31 +1008,6 @@ impl ObservationLane {
             #[cfg(feature = "testing")]
             held_pushes: Mutex::new(None),
         }
-    }
-
-    fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Runs `write` in one section of the lane, where the registration the ticket names is current,
-    /// and returns what it returns; where it is not, `write` is not run and nothing is written.
-    /// The decision and the write are never two sections. The windows' lock may be taken inside
-    /// `write`, and no other lock of the broker, no wait and no send.
-    fn with_current<T>(
-        &self,
-        ticket: &Ticket,
-        write: impl FnOnce(&mut Section<'_>) -> Option<T>,
-    ) -> Option<T> {
-        let mut inner = self.inner();
-        if !inner.current(ticket) {
-            return None;
-        }
-        write(&mut Section {
-            inner: &mut inner,
-            binding: ticket.binding,
-        })
     }
 
     // -- producers ----------------------------------------------------------------------------
@@ -1038,7 +1064,7 @@ impl ObservationLane {
 
     fn push(&self, source: Source, bytes: u64, at_ms: u64) -> Pushed {
         let cost = bytes.saturating_add(ENTRY_OVERHEAD_BYTES);
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         let seq = inner.next_seq;
         inner.next_seq = inner.next_seq.saturating_add(1);
         let mut entry = Entry {
@@ -1098,7 +1124,7 @@ impl ObservationLane {
     /// request: it is held back until the request has been taken, and comes with a later entry, or
     /// alone where none waits. What is lost after this call is newer than the entry taken.
     pub fn take(&self) -> Taken {
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         let from_request = match (inner.ordinary.front(), inner.authoritative.front()) {
             (None, None) => {
                 let loss = std::mem::take(&mut inner.tail_loss);
@@ -1128,7 +1154,7 @@ impl ObservationLane {
 
     /// Says the pump has finished with the entry it took.
     pub fn finish(&self, entry: &Entry) {
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         inner.held = inner.held.saturating_sub(entry.cost);
         inner.in_flight_entries = inner.in_flight_entries.saturating_sub(1);
     }
@@ -1151,19 +1177,19 @@ impl ObservationLane {
     /// Returns the lane's account of what it has lost, since it began.
     #[must_use]
     pub fn account(&self) -> Account {
-        self.inner().account
+        self.inner.unchecked().account
     }
 
     /// Returns how many bytes the lane is counting against its bound.
     #[must_use]
     pub fn held_bytes(&self) -> u64 {
-        self.inner().held
+        self.inner.unchecked().held
     }
 
     /// Returns how many entries are waiting, authoritative ones included.
     #[must_use]
     pub fn waiting(&self) -> usize {
-        let inner = self.inner();
+        let inner = self.inner.unchecked();
         inner.ordinary.len() + inner.authoritative.len()
     }
 
@@ -1173,7 +1199,7 @@ impl ObservationLane {
     /// made on it is made ready under ([`Self::set_ready`]).
     #[must_use]
     pub fn connection(&self) -> u64 {
-        self.inner().connection
+        self.inner.unchecked().connection
     }
 
     /// Makes a binding ready to be offered anything, its component registered afresh on
@@ -1197,7 +1223,7 @@ impl ObservationLane {
         connection: u64,
         number: RegistrationNo,
     ) -> Ticket {
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         let next = inner.next_seq;
         if inner
             .marks
@@ -1230,7 +1256,7 @@ impl ObservationLane {
     /// ready and kept, ready or not, until the lane forgets it ([`Self::forget`]).
     #[must_use]
     pub fn has_been_ready(&self, binding: BrokerBindingId) -> bool {
-        self.inner().views.contains_key(&binding)
+        self.inner.unchecked().views.contains_key(&binding)
     }
 
     /// Makes a binding whose component started again ready, owed what the broker holds for it.
@@ -1252,7 +1278,7 @@ impl ObservationLane {
         decode_queued: u64,
         decode_full: u64,
     ) -> Ticket {
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         let next = inner.next_seq;
         if inner
             .marks
@@ -1318,7 +1344,7 @@ impl ObservationLane {
     /// sources, under one note. Returns true where the loss was recorded on a view, and the binding
     /// is to be told; false where it was counted in the outage, and where the binding has no view.
     pub fn dropped(&self, binding: BrokerBindingId, parts: &[(Stream, Tally)]) -> bool {
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         for &(stream, loss) in parts {
             self.lose_to_window(binding, stream, loss);
         }
@@ -1353,7 +1379,8 @@ impl ObservationLane {
     /// after it is offered.
     #[must_use]
     pub fn rebuilds_due(&self, entry: Option<u64>, now: Instant) -> Vec<Ticket> {
-        self.inner()
+        self.inner
+            .unchecked()
             .views
             .iter()
             .filter(|(_, view)| view.ready && view.rebuild_owed && !view.is_silent(now))
@@ -1370,11 +1397,12 @@ impl ObservationLane {
     /// that registration's component and to no other.
     #[must_use]
     pub fn rebuild_owed_on(&self, ticket: &Ticket) -> bool {
-        self.with_current(ticket, |section| {
-            let view = section.view()?;
-            Some(view.rebuild_owed)
-        })
-        .unwrap_or(false)
+        self.inner
+            .with_current(ticket, |section| {
+                let view = section.view()?;
+                Some(view.rebuild_owed)
+            })
+            .unwrap_or(false)
     }
 
     /// Ends the baseline owed to the registration the ticket names: it is offered what is recorded
@@ -1391,7 +1419,7 @@ impl ObservationLane {
         if number != ticket.number {
             return None;
         }
-        self.with_current(ticket, |section| {
+        self.inner.with_current(ticket, |section| {
             let view = section.view().filter(|view| view.rebuild_owed)?;
             view.rebuild_owed = false;
             view.recorded_from = boundary;
@@ -1402,7 +1430,8 @@ impl ObservationLane {
     /// Returns true when the binding may be offered something now.
     #[must_use]
     pub fn is_ready(&self, binding: BrokerBindingId) -> bool {
-        self.inner()
+        self.inner
+            .unchecked()
             .views
             .get(&binding)
             .is_some_and(|view| view.ready)
@@ -1410,7 +1439,7 @@ impl ObservationLane {
 
     /// Makes every binding not ready: the plugin runtime is gone.
     pub fn all_not_ready(&self) {
-        for view in self.inner().views.values_mut() {
+        for view in self.inner.unchecked().views.values_mut() {
             view.ready = false;
             view.silent_until = None;
         }
@@ -1419,7 +1448,7 @@ impl ObservationLane {
     /// Forgets a binding's view, its window and the state held for it. Its mark stays: see
     /// [`Self::forget_unwanted`].
     pub fn forget(&self, binding: BrokerBindingId) {
-        self.inner().views.remove(&binding);
+        self.inner.unchecked().views.remove(&binding);
         self.window_table().forget(binding);
     }
 
@@ -1427,7 +1456,7 @@ impl ObservationLane {
     /// ticket names is the current one: the runtime disabled its component, and a newer registration
     /// of the binding is not forgotten for it.
     pub fn forget_for(&self, ticket: &Ticket) {
-        self.with_current(ticket, |section| {
+        self.inner.with_current(ticket, |section| {
             section.forget();
             self.window_table().forget(ticket.binding);
             Some(())
@@ -1440,7 +1469,7 @@ impl ObservationLane {
     /// A mark made on an earlier connection of a binding that is not wanted goes with it. One made
     /// on this connection stays, for the binding may be registered again on it.
     pub fn forget_unwanted(&self, wanted: &std::collections::BTreeSet<BrokerBindingId>) {
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         let connection = inner.connection;
         inner
             .marks
@@ -1453,14 +1482,14 @@ impl ObservationLane {
     /// Returns a copy of a binding's view.
     #[must_use]
     pub fn view(&self, binding: BrokerBindingId) -> Option<View> {
-        self.inner().views.get(&binding).cloned()
+        self.inner.unchecked().views.get(&binding).cloned()
     }
 
     /// Records a loss for the registration the ticket names, which is ready: the component has
     /// missed something and is owed a fresh snapshot. Returns the loss number, and nothing where
     /// the registration is not the current one.
     pub fn lose(&self, ticket: &Ticket, what: String) -> Option<u64> {
-        let seq = self.with_current(ticket, |section| {
+        let seq = self.inner.with_current(ticket, |section| {
             Some(Self::record_loss(section.view()?, what))
         })?;
         self.wake.notify_one();
@@ -1487,7 +1516,7 @@ impl ObservationLane {
         if number != ticket.number {
             return None;
         }
-        self.with_current(ticket, |section| {
+        self.inner.with_current(ticket, |section| {
             let view = section.view()?;
             view.snapshot_through = view.snapshot_through.max(through);
             view.snapshot_retry = None;
@@ -1503,7 +1532,7 @@ impl ObservationLane {
         if number != ticket.number {
             return;
         }
-        self.with_current(ticket, |section| {
+        self.inner.with_current(ticket, |section| {
             let view = section.view()?;
             let wait = view.snapshot_retry.unwrap_or(SNAPSHOT_RETRY);
             view.silent_until = Some(now + wait);
@@ -1516,7 +1545,7 @@ impl ObservationLane {
     /// deadline, and passes the binding over for a while that grows with each failure. Nothing is
     /// recorded where that registration is not the current one.
     pub fn go_silent(&self, ticket: &Ticket, now: Instant) {
-        self.with_current(ticket, |section| {
+        self.inner.with_current(ticket, |section| {
             let view = section.view()?;
             let wait = view.silence.unwrap_or(SILENCE);
             view.silent_until = Some(now + wait);
@@ -1528,7 +1557,7 @@ impl ObservationLane {
     /// Records that a call for the registration the ticket names was answered, which ends a
     /// silence. Nothing is recorded where that registration is not the current one.
     pub fn answered(&self, ticket: &Ticket) {
-        self.with_current(ticket, |section| {
+        self.inner.with_current(ticket, |section| {
             section.view()?.silence = None;
             Some(())
         });
@@ -1538,7 +1567,8 @@ impl ObservationLane {
     /// loss number it is owed the snapshot for.
     #[must_use]
     pub fn owing(&self, now: Instant) -> Vec<Owed> {
-        self.inner()
+        self.inner
+            .unchecked()
             .views
             .iter()
             .filter(|(_, view)| view.ready && !view.is_silent(now))
@@ -1561,23 +1591,25 @@ impl ObservationLane {
     #[must_use]
     pub fn snapshot_due(&self, ticket: &Ticket, through: u64) -> bool {
         let now = Instant::now();
-        self.with_current(ticket, |section| {
-            let view = section.view()?;
-            Some(
-                view.replay.is_none()
-                    && !view.rebuild_owed
-                    && view.owes() == Some(through)
-                    && !view.is_silent(now),
-            )
-        })
-        .unwrap_or(false)
+        self.inner
+            .with_current(ticket, |section| {
+                let view = section.view()?;
+                Some(
+                    view.replay.is_none()
+                        && !view.rebuild_owed
+                        && view.owes() == Some(through)
+                        && !view.is_silent(now),
+                )
+            })
+            .unwrap_or(false)
     }
 
     /// Returns how long until the soonest ready binding that owes a snapshot, or is passed over for
     /// a time, may be asked again, where any is.
     #[must_use]
     pub fn next_due(&self, now: Instant) -> Option<Duration> {
-        self.inner()
+        self.inner
+            .unchecked()
             .views
             .values()
             .filter(|view| view.ready)
@@ -1602,7 +1634,7 @@ impl ObservationLane {
         if !(made_in_privacy || self.private.load(Ordering::Acquire)) {
             return;
         }
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         inner.words_tainted = true;
         let connection = inner.connection;
         inner.marks.insert(binding, connection);
@@ -1612,7 +1644,7 @@ impl ObservationLane {
     /// it stood, on the connection it is registered on.
     #[must_use]
     pub fn is_marked(&self, binding: BrokerBindingId) -> bool {
-        self.inner().marks.contains_key(&binding)
+        self.inner.unchecked().marks.contains_key(&binding)
     }
 
     /// Returns the number privacy mode's changes have reached.
@@ -1648,7 +1680,7 @@ impl ObservationLane {
     /// keeps nothing derived from it beyond the entries waiting, which the pump takes off in bounded
     /// time.
     pub fn set_private(&self, private: bool) {
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         if self.private.swap(private, Ordering::AcqRel) != private {
             self.privacy_epoch.fetch_add(1, Ordering::AcqRel);
             self.privacy_wake.notify_one();
@@ -1696,7 +1728,7 @@ impl ObservationLane {
     /// it said can be read from this one, so the words the runtime gives on it are withheld only if
     /// privacy mode is on now ([`Self::words_withheld`]).
     pub fn began_connection(&self) {
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         inner.connection += 1;
         inner.words_tainted = self.private.load(Ordering::Acquire);
         #[cfg(feature = "testing")]
@@ -1743,13 +1775,13 @@ impl ObservationLane {
     /// later one.
     #[must_use]
     pub fn words_withheld(&self) -> bool {
-        self.inner().words_tainted
+        self.inner.unchecked().words_tainted
     }
 
     /// Returns how many entries the pump has taken and not finished with.
     #[must_use]
     pub fn in_flight(&self) -> u64 {
-        self.inner().in_flight_entries
+        self.inner.unchecked().in_flight_entries
     }
 
     // -- the windows --------------------------------------------------------------------------
@@ -1849,22 +1881,23 @@ impl ObservationLane {
     /// before then stays, and nothing is trimmed.
     pub fn hold(&self, checkpoint: &CheckpointTicket, held: Held) -> bool {
         // Read under the lock the fence takes, so that a fence is either before this or after it.
-        self.with_current(&checkpoint.ticket, |section| {
-            if !self.is_capturing()
-                || self.is_private()
-                || self.privacy_epoch() != checkpoint.epoch
-                || section.marked()
-            {
-                return None;
-            }
-            let held = self.window_table().hold(checkpoint.ticket.binding, held);
-            #[cfg(feature = "testing")]
-            if held {
-                self.holds.fetch_add(1, Ordering::AcqRel);
-            }
-            held.then_some(())
-        })
-        .is_some()
+        self.inner
+            .with_current(&checkpoint.ticket, |section| {
+                if !self.is_capturing()
+                    || self.is_private()
+                    || self.privacy_epoch() != checkpoint.epoch
+                    || section.marked()
+                {
+                    return None;
+                }
+                let held = self.window_table().hold(checkpoint.ticket.binding, held);
+                #[cfg(feature = "testing")]
+                if held {
+                    self.holds.fetch_add(1, Ordering::AcqRel);
+                }
+                held.then_some(())
+            })
+            .is_some()
     }
 
     /// Returns how many states [`Self::hold`] has held. For this host's own tests.
@@ -1972,7 +2005,7 @@ impl ObservationLane {
     /// before the hand-over ([`Self::expose`]), not here. Nothing is recorded where that
     /// registration is not the current one.
     pub fn offered(&self, ticket: &Ticket, now: Instant) {
-        let first = self.with_current(ticket, |section| {
+        let first = self.inner.with_current(ticket, |section| {
             let view = section.view()?;
             let first = view.offered_since_checkpoint == 0;
             view.offered_since_checkpoint = view.offered_since_checkpoint.saturating_add(1);
@@ -2011,7 +2044,7 @@ impl ObservationLane {
         if self.is_private() || !self.is_capturing() {
             return Vec::new();
         }
-        let inner = self.inner();
+        let inner = self.inner.unchecked();
         inner
             .views
             .iter()
@@ -2035,7 +2068,7 @@ impl ObservationLane {
         if self.is_private() || !self.is_capturing() {
             return None;
         }
-        let inner = self.inner();
+        let inner = self.inner.unchecked();
         inner
             .views
             .iter()
@@ -2066,7 +2099,7 @@ impl ObservationLane {
         no: RegistrationNo,
         now: Instant,
     ) -> Option<CheckpointTicket> {
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         // Read under the lock the fence takes, so that a fence is either before this or after it.
         if self.is_private() || !self.is_capturing() {
             return None;
@@ -2107,7 +2140,7 @@ impl ObservationLane {
         decode_queued: u64,
         decode_full: u64,
     ) -> Ticket {
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         let next = inner.next_seq;
         if inner
             .marks
@@ -2162,7 +2195,7 @@ impl ObservationLane {
         if stepped.number != ticket.number {
             return;
         }
-        self.with_current(ticket, |section| {
+        self.inner.with_current(ticket, |section| {
             let replay = section.view()?.replay.as_mut()?;
             replay.progress = stepped.progress;
             replay.last = stepped.last;
@@ -2178,7 +2211,7 @@ impl ObservationLane {
     /// Records, for the registration the ticket names, that what its replay sent has been consumed,
     /// so that the host's queue holds none of it.
     pub fn replay_refilled(&self, ticket: &Ticket) {
-        self.with_current(ticket, |section| {
+        self.inner.with_current(ticket, |section| {
             section.view()?.replay.as_mut()?.free = OBSERVATION_QUEUE_BYTES;
             Some(())
         });
@@ -2187,7 +2220,8 @@ impl ObservationLane {
     /// Returns a copy of a binding's replay, where it has one.
     #[must_use]
     pub fn replay_of(&self, binding: BrokerBindingId) -> Option<Replay> {
-        self.inner()
+        self.inner
+            .unchecked()
             .views
             .get(&binding)
             .and_then(|view| view.replay.clone())
@@ -2196,7 +2230,8 @@ impl ObservationLane {
     /// Returns the bindings that are ready and owed a replay, each as a ticket.
     #[must_use]
     pub fn replaying(&self) -> Vec<Ticket> {
-        self.inner()
+        self.inner
+            .unchecked()
             .views
             .iter()
             .filter(|(_, view)| view.ready && view.replay.is_some())
@@ -2219,7 +2254,7 @@ impl ObservationLane {
     /// binding observes the entry) are its own, and it makes no second call after this one.
     #[must_use]
     pub fn offerable(&self, binding: BrokerBindingId, entry: &Entry) -> Offer {
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         let Some(view) = inner.views.get_mut(&binding) else {
             return Offer::Skip;
         };
@@ -2260,7 +2295,8 @@ impl ObservationLane {
             return;
         }
         if let Some(replay) = self
-            .inner()
+            .inner
+            .unchecked()
             .views
             .get_mut(&binding)
             .and_then(|view| view.replay.as_mut())
@@ -2283,7 +2319,8 @@ impl ObservationLane {
     /// Returns true when the host's report covers the last piece the replay sent of each source.
     #[must_use]
     pub fn replay_proved(&self, binding: BrokerBindingId) -> bool {
-        self.inner()
+        self.inner
+            .unchecked()
             .views
             .get(&binding)
             .and_then(|view| view.replay.as_ref())
@@ -2293,7 +2330,8 @@ impl ObservationLane {
     /// Returns true when the replay waited for the host's report for longer than [`PROOF_WAIT`].
     #[must_use]
     pub fn replay_overdue(&self, binding: BrokerBindingId, now: Instant) -> bool {
-        self.inner()
+        self.inner
+            .unchecked()
             .views
             .get(&binding)
             .and_then(|view| view.replay.as_ref())
@@ -2305,7 +2343,8 @@ impl ObservationLane {
     /// send, and when the soonest wait for a report runs out otherwise.
     #[must_use]
     pub fn next_replay(&self, now: Instant) -> Option<Duration> {
-        self.inner()
+        self.inner
+            .unchecked()
             .views
             .values()
             .filter(|view| view.ready)
@@ -2323,7 +2362,7 @@ impl ObservationLane {
     /// sent, the replay goes on and nothing is ended; where the host has not reported it, nothing
     /// is ended either.
     pub fn finish_replay(&self, binding: BrokerBindingId) -> Finish {
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         let Some(view) = inner.views.get_mut(&binding) else {
             return Finish::Unproved;
         };
@@ -2348,7 +2387,7 @@ impl ObservationLane {
     /// what was passed over meanwhile is told with the restart, and the link is asked to unbind the
     /// binding and register it again.
     pub fn abandon_replay(&self, binding: BrokerBindingId, why: NotRestored) {
-        let mut inner = self.inner();
+        let mut inner = self.inner.unchecked();
         let Some(view) = inner.views.get_mut(&binding) else {
             return;
         };
@@ -2368,7 +2407,7 @@ impl ObservationLane {
 
     /// Takes the bindings the link is to unbind and register again.
     pub fn take_resets(&self) -> Vec<BrokerBindingId> {
-        std::mem::take(&mut self.inner().resets)
+        std::mem::take(&mut self.inner.unchecked().resets)
             .into_iter()
             .collect()
     }
