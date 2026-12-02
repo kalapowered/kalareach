@@ -16,7 +16,10 @@
 //! before a tail of zeros with a failed checksum, while a valid record begins inside it: the
 //! reader returns the records before the damage and the damage, so that the invocation's first
 //! rows are still known. A cut record is the last thing in the file, so a valid record found
-//! after a record that does not complete shows the length is damaged and nothing was cut.
+//! after a record that does not complete shows the length is damaged and nothing was cut. A cut
+//! that is not a prefix of the write, with a later part of a group on the disk and an earlier part
+//! not, leaves a failed record with a byte that is not zero after it, and is read as damage: such a
+//! journal is not taken up again.
 //!
 //! This module knows nothing of what a record means, where the bytes live or when they are
 //! durable.
@@ -122,10 +125,10 @@ pub fn encode(payload: &[u8]) -> Result<Vec<u8>, FramingError> {
 
 /// Whether a valid record begins after the first record's own length and checksum within `rest`.
 ///
-/// It is asked only of the last bytes of a journal, which either end before the length at their start
-/// says they should or end exactly there with a checksum that fails, so `rest` is no longer than one
-/// record can be and the search is bounded by that: it tries each starting point whose length is
-/// plausible and checks one record's checksum there.
+/// It is asked of one record's bytes only: those of a record that runs past the end of the journal,
+/// and those of a record whose checksum fails and that the journal ends at or only zero bytes follow.
+/// So `rest` is no longer than one record can be and the search is bounded by that: it tries each
+/// starting point whose length is plausible and checks one record's checksum there.
 fn a_valid_record_follows(rest: &[u8]) -> bool {
     for start in LENGTH_BYTES + CHECKSUM_BYTES..rest.len() {
         let Some(length) = rest[start..].first_chunk::<LENGTH_BYTES>() else {
