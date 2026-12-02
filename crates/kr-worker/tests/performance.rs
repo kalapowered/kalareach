@@ -74,7 +74,9 @@ const RESIDENT_BOUND_KIB: u64 = 500 * 1024;
 /// other changes since the level before, which the readings with the receipt read left out show;
 /// about 2,200 KiB is the one-time cost of each worker's first read of its receipt records, about
 /// 100 kB of private memory in each of the twenty workers. The growth of a worker's private memory
-/// in 100 seconds of idle is the same with the read and without it, 19 to 24 kB.
+/// in 100 seconds of idle is about the same with the read and without it in the four paired
+/// readings (22 and 24 kB with it, 19 and 21 kB without it); in the other readings at this head it
+/// was 22 to 41 kB.
 /// A growth of private memory in a worker shows in it once for each of the twenty workers. See
 /// [`WORKERS_HELD_ALARM_STEP_KIB`].
 ///
@@ -118,9 +120,10 @@ const WORKERS_HELD_ALARM_STEP_KIB: u64 = 4 * 1024;
 /// The level is 38,356 KiB. It was measured by one build method, the release build of the test
 /// program that this case belongs to, which builds the worker program this case reads, at the
 /// commit of the level before and at the head that sets this level: 37,761 KiB at that commit and
-/// 38,356 KiB at this head, a gain of about 600 KiB of code across many changes (`.text` 235 KiB,
-/// `.gcc_except_table` 63, `.eh_frame` 38, `.rodata` 24, `.rela.dyn` 20). The figure of the level
-/// before came from another build method: this method reads 294 KiB higher at its commit.
+/// 38,356 KiB at this head, a gain of about 600 KiB on disk across many changes (`.text` 235 KiB,
+/// `.gcc_except_table` 63, `.eh_frame` 38, `.rodata` 24, `.rela.dyn` 20, and about 200 KiB in
+/// sections not listed here). The figure of the level before was read on another tree of the same
+/// changes; this build reads 37,761 KiB at the main-line commit that records it.
 ///
 /// The level before was 37,467 KiB, read on a 64-processor Linux machine on 2026-11-25, on the
 /// `worker file` line of the verification of each commit: the program is 37,022 KiB at commit
