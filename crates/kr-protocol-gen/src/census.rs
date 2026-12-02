@@ -989,6 +989,7 @@ impl Commits<'_> {
             ),
             lines: limit_lines(&old, &new),
             comments: Vec::new(),
+            headers: Vec::new(),
         })
     }
 
