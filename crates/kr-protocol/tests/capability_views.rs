@@ -123,6 +123,20 @@ fn the_vocabulary_table_names_seven_states_six_sources_and_seven_triggers() {
         Source::ALL.map(Source::can_establish_version_qualified),
         [true, true, true, false, false, false]
     );
+    // The broker's own two questions about its four sources answer as the record's do.
+    for (source, qualified, version_qualified) in [
+        (InstanceEvidenceSource::HostProbe, true, true),
+        (InstanceEvidenceSource::LiveBinding, true, true),
+        (InstanceEvidenceSource::SignedRecord, false, true),
+        (InstanceEvidenceSource::PackageDeclaration, false, false),
+    ] {
+        assert_eq!(source.can_establish_qualified(), qualified, "{source}");
+        assert_eq!(
+            source.can_establish_version_qualified(),
+            version_qualified,
+            "{source}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -921,13 +935,30 @@ fn each_view_names_the_vocabulary_it_can_and_refuses_the_rest() {
     for state in State::ALL {
         let mut record = with_instance.clone();
         record.state = state;
-        let catalogue =
-            PluginCapabilityEvidence::try_from(&record).expect("the catalogue names it");
-        assert_eq!(catalogue.state.as_str(), state.as_str());
-        let broker = InstanceCapabilityRecord::try_from(&record).expect("the broker names it");
-        assert_eq!(broker.state.as_str(), state.as_str());
-        assert_eq!(Record::from(&broker).state, state);
-        assert_eq!(Record::try_from(&catalogue).expect("it reads").state, state);
+        let catalogue = PluginCapabilityEvidence::try_from(&record);
+        assert_eq!(
+            catalogue.as_ref().ok().map(|view| view.state.as_str()),
+            Some(state.as_str()),
+            "the catalogue names {state}: {catalogue:?}"
+        );
+        let broker = InstanceCapabilityRecord::try_from(&record);
+        assert_eq!(
+            broker.as_ref().ok().map(|view| view.state.as_str()),
+            Some(state.as_str()),
+            "the broker names {state}: {broker:?}"
+        );
+        assert_eq!(
+            broker.as_ref().ok().map(|view| Record::from(view).state),
+            Some(state)
+        );
+        assert_eq!(
+            catalogue
+                .as_ref()
+                .ok()
+                .and_then(|view| Record::try_from(view).ok())
+                .map(|read| read.state),
+            Some(state)
+        );
 
         let mut record = desktop_base.clone();
         record.state = state;
@@ -935,9 +966,15 @@ fn each_view_names_the_vocabulary_it_can_and_refuses_the_rest() {
         if state == State::VersionQualified {
             assert!(matches!(desktop, Err(ViewError::State { .. })), "{state}");
         } else {
-            let desktop = desktop.expect("the desktop names it");
-            assert_eq!(desktop.state.as_str(), state.as_str());
-            assert_eq!(Record::from(&desktop).state, state);
+            assert_eq!(
+                desktop.as_ref().ok().map(|view| view.state.as_str()),
+                Some(state.as_str()),
+                "the desktop names {state}: {desktop:?}"
+            );
+            assert_eq!(
+                desktop.as_ref().ok().map(|view| Record::from(view).state),
+                Some(state)
+            );
         }
     }
 
@@ -958,14 +995,27 @@ fn each_view_names_the_vocabulary_it_can_and_refuses_the_rest() {
         let catalogue = PluginCapabilityEvidence::try_from(&record);
         let broker = InstanceCapabilityRecord::try_from(&record);
         if shared {
-            let catalogue = catalogue.expect("the catalogue names it");
-            assert_eq!(catalogue.source.as_str(), source.as_str());
-            let broker = broker.expect("the broker names it");
-            assert_eq!(broker.source.as_str(), source.as_str());
-            assert_eq!(Record::from(&broker).source, source);
             assert_eq!(
-                Record::try_from(&catalogue).expect("it reads").source,
-                source
+                catalogue.as_ref().ok().map(|view| view.source.as_str()),
+                Some(source.as_str()),
+                "the catalogue names {source}: {catalogue:?}"
+            );
+            assert_eq!(
+                broker.as_ref().ok().map(|view| view.source.as_str()),
+                Some(source.as_str()),
+                "the broker names {source}: {broker:?}"
+            );
+            assert_eq!(
+                broker.as_ref().ok().map(|view| Record::from(view).source),
+                Some(source)
+            );
+            assert_eq!(
+                catalogue
+                    .as_ref()
+                    .ok()
+                    .and_then(|view| Record::try_from(view).ok())
+                    .map(|read| read.source),
+                Some(source)
             );
         } else {
             assert_eq!(
@@ -988,9 +1038,18 @@ fn each_view_names_the_vocabulary_it_can_and_refuses_the_rest() {
         let desktop = CapabilityRecord::try_from(&record);
         match desktop_name {
             Some(name) => {
-                let desktop = desktop.expect("the desktop names it");
-                assert_eq!(desktop.evidence_source.as_str(), name);
-                assert_eq!(Record::from(&desktop).source, source);
+                assert_eq!(
+                    desktop
+                        .as_ref()
+                        .ok()
+                        .map(|view| view.evidence_source.as_str()),
+                    Some(name),
+                    "the desktop names {source}: {desktop:?}"
+                );
+                assert_eq!(
+                    desktop.as_ref().ok().map(|view| Record::from(view).source),
+                    Some(source)
+                );
             }
             None => assert_eq!(
                 desktop,
@@ -1028,23 +1087,42 @@ fn each_view_names_the_vocabulary_it_can_and_refuses_the_rest() {
                 })
             );
         } else {
-            let catalogue = catalogue.expect("the catalogue names it");
-            assert_eq!(catalogue.invalidated_by[0].as_str(), trigger.as_str());
             assert_eq!(
-                Record::try_from(&catalogue)
-                    .expect("it reads")
-                    .invalidated_by,
-                vec![trigger]
+                catalogue
+                    .as_ref()
+                    .ok()
+                    .and_then(|view| view.invalidated_by.first())
+                    .map(|name| name.as_str()),
+                Some(trigger.as_str()),
+                "the catalogue names {trigger}: {catalogue:?}"
+            );
+            assert_eq!(
+                catalogue
+                    .as_ref()
+                    .ok()
+                    .and_then(|view| Record::try_from(view).ok())
+                    .map(|read| read.invalidated_by),
+                Some(vec![trigger])
             );
         }
         let broker = InstanceCapabilityRecord::try_from(&record);
         if matches!(trigger, Trigger::BinaryChanged | Trigger::BindingChanged) {
-            let broker = broker.expect("the broker names it");
             assert_eq!(
-                broker.invalidated_by.iter().next().map(|t| t.as_str()),
-                Some(trigger.as_str())
+                broker
+                    .as_ref()
+                    .ok()
+                    .and_then(|view| view.invalidated_by.iter().next())
+                    .map(|name| name.as_str()),
+                Some(trigger.as_str()),
+                "the broker names {trigger}: {broker:?}"
             );
-            assert_eq!(Record::from(&broker).invalidated_by, vec![trigger]);
+            assert_eq!(
+                broker
+                    .as_ref()
+                    .ok()
+                    .map(|view| Record::from(view).invalidated_by),
+                Some(vec![trigger])
+            );
         } else {
             assert_eq!(
                 broker,
@@ -1059,9 +1137,22 @@ fn each_view_names_the_vocabulary_it_can_and_refuses_the_rest() {
         let desktop = CapabilityRecord::try_from(&record);
         match desktop_name {
             Some(name) => {
-                let desktop = desktop.expect("the desktop names it");
-                assert_eq!(desktop.invalidation[0].as_str(), name);
-                assert_eq!(Record::from(&desktop).invalidated_by, vec![trigger]);
+                assert_eq!(
+                    desktop
+                        .as_ref()
+                        .ok()
+                        .and_then(|view| view.invalidation.first())
+                        .map(|named| named.as_str()),
+                    Some(name),
+                    "the desktop names {trigger}: {desktop:?}"
+                );
+                assert_eq!(
+                    desktop
+                        .as_ref()
+                        .ok()
+                        .map(|view| Record::from(view).invalidated_by),
+                    Some(vec![trigger])
+                );
             }
             None => assert_eq!(
                 desktop,

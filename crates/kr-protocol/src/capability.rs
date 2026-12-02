@@ -2,13 +2,13 @@
 //!
 //! A capability record says what this host knows about one versioned capability: which subject it
 //! is about, which state it is in, where the knowledge came from, what makes it stale and what a
-//! person is told when it is not usable. Four shapes carry that statement today: the catalogue's
+//! person is told when it is not usable. Four shapes carry that statement: the catalogue's
 //! `plugin.capabilities` evidence, the broker's per-installation record, the desktop's record and
 //! the SDK's evidence. [`Record`] is the one shape they share, with one vocabulary table (seven
 //! states, six sources, seven triggers) and one rule set.
 //!
-//! In this step `Record` has no serde or schema derive and is no root of a generated schema: the
-//! four shapes stay what they are on the wire and in every store. Each shape is a view. A view
+//! `Record` has no serde or schema derive and is no root of a generated schema: the four shapes
+//! stay what they are on the wire and in every store. Each shape is a view. A view
 //! converts into a [`Record`] and a [`Record`] converts back into the view, and because each view is
 //! narrower than the record, the way back refuses what the view cannot say, with a named
 //! [`ViewError`]. A view has no place for some members of a record; the way back drops those, as the
@@ -137,9 +137,8 @@ impl Source {
 
     /// Returns true when this source can establish that a capability works on this host.
     ///
-    /// A platform query is not among them in this step: the desktop writes `qualified_available`
-    /// from one and never asks this rule, and whether a platform query may establish that state is
-    /// decided apart from the record.
+    /// A platform query is not among them. The desktop writes `qualified_available` from one and
+    /// never asks this rule, so the rule's answer for a platform query reaches no caller.
     #[must_use]
     pub const fn can_establish_qualified(self) -> bool {
         matches!(self, Self::HostProbe | Self::LiveBinding)
@@ -608,7 +607,7 @@ fn digest_from_hex(text: &str) -> Option<Digest256> {
 /// of the table that the view lacks reads as `None`.
 macro_rules! vocabulary {
     ($of_view:ident, $to_view:ident, $record:ty, $view:ty, { $($r:ident <=> $v:ident),+ $(,)? }) => {
-        const fn $of_view(view: $view) -> $record {
+        pub(crate) const fn $of_view(view: $view) -> $record {
             match view {
                 $(<$view>::$v => <$record>::$r,)+
             }

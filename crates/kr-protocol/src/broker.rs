@@ -1215,7 +1215,7 @@ impl InstanceEvidenceSource {
     /// Returns true when this source can establish that a capability works on this host.
     #[must_use]
     pub const fn can_establish_qualified(self) -> bool {
-        matches!(self, Self::HostProbe | Self::LiveBinding)
+        crate::capability::of_broker_source(self).can_establish_qualified()
     }
 
     /// Returns true when this source can establish that a version was qualified.
@@ -1224,10 +1224,7 @@ impl InstanceEvidenceSource {
     /// under review, not evidence for it.
     #[must_use]
     pub const fn can_establish_version_qualified(self) -> bool {
-        matches!(
-            self,
-            Self::HostProbe | Self::LiveBinding | Self::SignedRecord
-        )
+        crate::capability::of_broker_source(self).can_establish_version_qualified()
     }
 }
 
@@ -1369,13 +1366,19 @@ pub struct InstanceCapabilityRecord {
 }
 
 impl InstanceCapabilityRecord {
-    /// Checks the two rules a record must satisfy before the host stores it.
+    /// Checks the rules a record must satisfy before the host stores it, and the bound on its
+    /// reason.
     ///
     /// # Errors
     ///
-    /// Returns [`CapabilityError::UnqualifiedSource`] when a source that cannot establish a
-    /// working capability claims one, and [`CapabilityError::MissingReason`] when an unusable
-    /// state carries no reason for a person to read.
+    /// Returns the first rule the record breaks, in this order: [`CapabilityError::UnqualifiedSource`]
+    /// when a source that cannot establish a working capability claims one,
+    /// [`CapabilityError::DeclaredQualification`] when a source that cannot establish a qualified
+    /// version claims one, [`CapabilityError::NoInvalidation`] when nothing would make the record
+    /// stale, [`CapabilityError::MissingProfileIdentity`] when a record that depends on a signed
+    /// profile names no digest for it, and [`CapabilityError::MissingReason`] when an unusable state
+    /// carries no reason for a person to read. A record that breaks none of them returns
+    /// [`CapabilityError::ReasonTooLong`] when its reason is over the bound.
     pub fn validate(&self) -> Result<(), CapabilityError> {
         use crate::capability::{Record, Rule, Violation};
         // The order this shape has always reported a broken rule in.
