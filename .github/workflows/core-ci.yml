@@ -392,7 +392,7 @@ jobs:
 
       # The workspace's tests run in three jobs, so that no one step runs into its limit: the one
       # step that ran them all took 181.7 minutes in a hosted run and was ended by its limit of
-      # 225 minutes, with no case failed, on the next run's slower runner. This job runs the 48
+      # 225 minutes, with no case failed, on the next run's slower runner. This job runs the 49
       # packages that no other list holds, the companion's backend and the conformance crate
       # among them, as `-p` words and with no other flag; the `rust-tests` job's two legs run the
       # controller (`tests-2`) and the command line with the worker (`tests-3`).
@@ -452,9 +452,9 @@ jobs:
           -p kr-manager-stand-in -p kr-pairing -p kr-perf -p kr-perf-descriptions
           -p kr-plugin-catalogue -p kr-plugin-host
           -p kr-plugin-runtime -p kr-plugin-sdk -p kr-plugin-service -p kr-privacy-integration
-          -p kr-project -p kr-protocol -p kr-release -p kr-release-matrix-check
-          -p kr-service-stand-in -p kr-shell-integration -p kr-sync-integration -p kr-term
-          -p kr-term-probe -p kr-test-artifacts -p kr-transfer -p kr-transport -p kr-voice
+          -p kr-project -p kr-protocol -p kr-protocol-gen -p kr-release
+          -p kr-release-matrix-check -p kr-service-stand-in -p kr-shell-integration
+          -p kr-sync-integration -p kr-term -p kr-term-probe -p kr-test-artifacts -p kr-transfer -p kr-transport -p kr-voice
           -p kr-width
 
       # The disk once the tests are over, beside the reading before them: the difference is what the
@@ -861,7 +861,7 @@ jobs:
 
   # The two legs of the Linux division that the `rust` job above does not run. `tests-2` runs the
   # controller's tests and `tests-3` the command line's and the worker's, each leg on a runner of
-  # its own that builds its own test programs; the `rust` job runs the other 48 packages and every
+  # its own that builds its own test programs; the `rust` job runs the other 49 packages and every
   # step after the tests that is not named for these two. A step that names no part is every leg's.
   # `cache` names the entry of the third-party build output a leg restores and, on main, saves,
   # `fallback` the entry it starts from until its own has been saved, `minutes` is the limit of the
