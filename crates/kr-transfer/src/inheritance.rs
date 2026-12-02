@@ -87,6 +87,14 @@ pub enum DestinationDirectory {
     Unreadable(String),
 }
 
+/// Answers for a directory from the list read from it. Not built yet: every list answers
+/// [`DestinationDirectory::Matches`].
+pub fn classify_destination_list<E: std::fmt::Display>(
+    _list: Result<(&[u8], &[u8]), E>,
+) -> DestinationDirectory {
+    DestinationDirectory::Matches
+}
+
 /// Walks `parents` below `root`, creating no directory, and answers for the directory it reaches.
 ///
 /// `root` is the authorised directory the walk starts from, or the reason it could not be had. A
