@@ -32,13 +32,16 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
-use crate::census::{AUTHORITY_PATH, CensusOptions, census, strip};
+use crate::census::{AUTHORITY_PATH, CensusOptions, MAJORS_PATH, WIT_PATH, census, strip};
 use crate::in_level::{
     Head, LOCK_PATH, SCHEMA_PATH, SDK_CONTRACT_PATH, SDK_SCHEMA_PATH, WORKER_SURFACE_PATH, compare,
     configuration_level_at,
 };
+use crate::limits;
 use crate::public_contract::PassedMember;
-use crate::releases::{Release, file_at, git_in, inventory, kept};
+use crate::releases::{
+    Release, agree_with_origin, file_at, git_in, inventory, kept, package_version_at,
+};
 
 /// The annotation of a definition that says its objects are read-only metadata.
 const READ_ONLY_METADATA: &str = "x-kalareach-read-only-metadata";
@@ -81,10 +84,9 @@ pub fn run(repository: &Path, head: &Head) -> GuardReport {
 }
 
 fn unread(error: String) -> GuardReport {
-    let first = error.lines().next().unwrap_or(&error).to_owned();
     GuardReport {
         exit: 2,
-        text: format!("== error {first}\n"),
+        text: format!("== error {}\n", first_line(&error)),
         errors: vec![error],
     }
 }
@@ -93,6 +95,78 @@ fn guard(repository: &Path, head: &Head) -> Result<GuardReport, String> {
     let inventory = inventory(repository)?;
     let releases = kept(&inventory, head.level, &head.commit);
     against(repository, head, &inventory, &releases)
+}
+
+/// The files and the folder that the census reads of a release. Two releases that hold the same
+/// object at every one of them give the same census against one commit.
+const INPUTS: [&str; 12] = [
+    SCHEMA_PATH,
+    SDK_SCHEMA_PATH,
+    SDK_CONTRACT_PATH,
+    WORKER_SURFACE_PATH,
+    AUTHORITY_PATH,
+    WIT_PATH,
+    MAJORS_PATH,
+    LOCK_PATH,
+    "crates/kr-protocol/src/retained.rs",
+    "crates/kr-plugin-service/src/protocol.rs",
+    "packages/protocol/package.json",
+    limits::SOURCE_DIR,
+];
+
+/// The first line of an error, which is the one a refusal prints.
+fn first_line(error: &str) -> &str {
+    error.lines().next().unwrap_or(error)
+}
+
+/// What git holds at each of the census's inputs at `commit`: one entry for each file or folder
+/// that is there, with its object id.
+fn inputs_at(repository: &Path, commit: &str) -> Result<String, String> {
+    let mut arguments = vec!["ls-tree", commit, "--"];
+    arguments.extend(INPUTS);
+    git_in(repository, &arguments)
+}
+
+/// What stops the guard before any census runs: a base that the level does not keep, release tags
+/// that are not origin's, and a tag whose commit states another version.
+fn validate(
+    repository: &Path,
+    head: &Head,
+    inventory: &[Release],
+    keeps: &[Release],
+    releases: &[Release],
+) -> Vec<String> {
+    let mut refusals = Vec::new();
+    for release in releases {
+        if !keeps.contains(release) {
+            refusals.push(format!(
+                "fail level {} is not a release that level {} keeps for this commit",
+                release.tag, head.level
+            ));
+            continue;
+        }
+        match package_version_at(repository, &release.commit) {
+            Ok(version) if version == release.version => {}
+            Ok(version) => refusals.push(format!(
+                "fail level {} names version {} and its commit states {version}",
+                release.tag, release.version
+            )),
+            Err(error) => refusals.push(format!(
+                "fail level {} states no version that can be read: {}",
+                release.tag,
+                first_line(&error)
+            )),
+        }
+    }
+    let origin = if releases.is_empty() {
+        Ok(())
+    } else {
+        agree_with_origin(repository, inventory, &head.commit)
+    };
+    if let Err(error) = origin {
+        refusals.push(format!("fail level {}", first_line(&error)));
+    }
+    refusals
 }
 
 /// The guard for `head` against `releases`, each of which has to be one that the level keeps.
@@ -110,80 +184,82 @@ pub(crate) fn against(
             head.level
         ));
     }
-    let mut crawl: Option<String> = None;
-    let mut refusals: Vec<String> = Vec::new();
+    let mut refusals = validate(repository, head, inventory, &keeps, releases);
     let mut notes: Vec<String> = Vec::new();
-    for release in releases {
-        if !keeps.contains(release) {
-            refusals.push(format!(
-                "fail level {} is not a release that level {} keeps for this commit",
-                release.tag, head.level
-            ));
-            continue;
+    let mut crawl: Option<String> = None;
+    let mut runs = 0;
+    if refusals.is_empty() {
+        // Releases that hold the same object at every input make one run of the census.
+        let mut groups: Vec<(String, Vec<&Release>)> = Vec::new();
+        for release in releases {
+            let key = inputs_at(repository, &release.commit)?;
+            match groups.iter_mut().find(|(known, _)| *known == key) {
+                Some((_, members)) => members.push(release),
+                None => groups.push((key, vec![release])),
+            }
         }
-        let report = census(
-            repository,
-            &CensusOptions {
-                base: release.tag.clone(),
-                head: head.commit.clone(),
-                complete: false,
-                content: false,
-                strict_base: false,
-                command_line: None,
-            },
-        );
-        if report.exit != 0 {
-            return Err(format!(
-                "the census from {} cannot be read: {}",
-                release.tag,
-                report.errors.join("; ")
-            ));
+        runs = groups.len();
+        for (_, members) in &groups {
+            let release = members[0];
+            let report = census(
+                repository,
+                &CensusOptions {
+                    base: release.tag.clone(),
+                    head: head.commit.clone(),
+                    complete: false,
+                    content: false,
+                    strict_base: false,
+                    command_line: None,
+                },
+            );
+            if report.exit != 0 {
+                return Err(format!(
+                    "the census from {} cannot be read: {}",
+                    release.tag,
+                    report.errors.join("; ")
+                ));
+            }
+            crawl = crawl.or_else(|| {
+                report
+                    .text
+                    .lines()
+                    .find(|line| line.starts_with("== input command-line "))
+                    .map(str::to_owned)
+            });
+            let (found, said) = judge(repository, head, release, &parse(&report.text))?;
+            refusals.extend(found);
+            notes.extend(said);
         }
-        crawl = crawl.or_else(|| {
-            report
-                .text
-                .lines()
-                .find(|line| line.starts_with("== input command-line "))
-                .map(str::to_owned)
-        });
-        let (mut found, mut said) = judge(repository, head, release, &parse(&report.text))?;
-        // The level's own rule: the comparison that `--in-level` makes returns no line and no error.
-        let mut compared = Vec::new();
-        let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut arrivals: Vec<(String, PassedMember)> = Vec::new();
-        found.extend(
-            compare(
+        // The level's own rule, for each release: the comparison that `--in-level` makes returns
+        // no line and no error.
+        for release in releases {
+            let mut compared = Vec::new();
+            let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let mut arrivals: Vec<(String, PassedMember)> = Vec::new();
+            let found = compare(
                 repository,
                 head,
                 release,
                 &mut compared,
                 &mut sections,
                 &mut arrivals,
-            )?
-            .into_iter()
-            .map(|line| format!("fail level {line}")),
-        );
-        said.extend(compared.into_iter().map(|note| format!("note {note}")));
-        for refusal in found {
-            if !refusals.contains(&refusal) {
-                refusals.push(refusal);
-            }
-        }
-        for note in said {
-            if !notes.contains(&note) {
-                notes.push(note);
-            }
+            )?;
+            refusals.extend(found.into_iter().map(|line| format!("fail level {line}")));
+            notes.extend(compared.into_iter().map(|note| format!("note {note}")));
         }
     }
+    let mut seen = BTreeSet::new();
+    refusals.retain(|line| seen.insert(line.clone()));
+    seen.clear();
+    notes.retain(|line| seen.insert(line.clone()));
     lines.extend(crawl);
     lines.extend(notes);
     let passed = refusals.is_empty();
     lines.extend(refusals);
     lines.push(format!(
-        "== guard {} releases {} runs {}",
+        "== guard {} releases {} runs {runs}",
         if passed { "passed" } else { "refused" },
         releases.len(),
-        releases.len()
     ));
     Ok(GuardReport {
         exit: u8::from(!passed),

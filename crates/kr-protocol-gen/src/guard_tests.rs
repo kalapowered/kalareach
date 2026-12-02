@@ -29,6 +29,8 @@ struct Tree {
     hosts: Vec<&'static str>,
     /// The source of the wire crate's file that holds limits.
     limits: &'static str,
+    /// The version the package manifest states.
+    version: &'static str,
 }
 
 fn protocol(definitions: Value) -> Value {
@@ -154,6 +156,7 @@ impl Tree {
             sections: vec![("authority", 2), ("own_voice", 9)],
             hosts: vec!["fixture-host/3"],
             limits: "pub const MAX_FRAME_BYTES: u32 = 1_048_576;\n",
+            version: "0.79.0",
         }
     }
 
@@ -296,7 +299,7 @@ impl Repo {
     fn commit(&self, tree: &Tree, note: &str) -> String {
         self.write(
             "packages/protocol/package.json",
-            "{\"version\": \"0.79.0\"}\n",
+            &format!("{{\"version\": \"{}\"}}\n", tree.version),
         );
         self.write_json(
             "packages/protocol/schema/kalareach-protocol.schema.json",
@@ -346,9 +349,15 @@ impl Repo {
 
     /// Tags `commit` as the release of 0.79.0, here and on origin; the tag.
     fn release(&self, commit: &str) -> String {
+        let tag = self.release_here(commit);
+        self.git(&["push", "-q", "origin", &tag]);
+        tag
+    }
+
+    /// Tags `commit` as the release of 0.79.0 in this checkout only; the tag.
+    fn release_here(&self, commit: &str) -> String {
         let tag = format!("packages/v0.79.0+{}", &commit[..12]);
         self.git(&["tag", &tag, commit]);
-        self.git(&["push", "-q", "origin", &tag]);
         tag
     }
 }
@@ -1181,4 +1190,115 @@ fn a_moved_reference_and_a_reorder_fail_the_guard_and_pass_the_check() {
         check_of(&level_reordered),
         Ok(Outcome::Held { .. })
     ));
+}
+
+#[test]
+fn releases_with_the_same_inputs_run_once_and_others_run_each() {
+    let same = level("same", &[Tree::level(), Tree::level()], &Tree::level());
+    let report = same.run();
+    passes(&report);
+    assert!(
+        report.text.ends_with("== guard passed releases 2 runs 1\n"),
+        "{}",
+        report.text
+    );
+
+    let first = Tree::level().with_method("session.write");
+    let head = first.clone().with_method("session.close");
+    let apart = level("apart", &[Tree::level(), first], &head);
+    let report = apart.run();
+    passes(&report);
+    assert!(
+        report.text.ends_with("== guard passed releases 2 runs 2\n"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_release_tag_that_origin_does_not_hold_is_refused_before_any_run() {
+    let repo = Repo::new("local-tag");
+    let first = repo.commit(&Tree::level(), "release 0");
+    repo.release(&first);
+    let second = repo.commit(&Tree::level(), "release 1");
+    let local = repo.release_here(&second);
+    let head = repo.commit(&Tree::level(), "after");
+    let level = Level {
+        repo,
+        head,
+        tree: Tree::level(),
+    };
+    let report = level.run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("fail level this checkout's release tags are not origin's"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report
+            .text
+            .ends_with("== guard refused releases 2 runs 0\n"),
+        "{} ({local})",
+        report.text
+    );
+}
+
+#[test]
+fn a_release_whose_commit_states_another_version_than_its_tag_is_refused() {
+    let mut other = Tree::level();
+    other.version = "0.79.1";
+    let level = level("version", &[other], &Tree::level());
+    let report = level.run();
+    assert_eq!(report.exit, 1, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("names version 0.79.0 and its commit states 0.79.1"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report
+            .text
+            .ends_with("== guard refused releases 1 runs 0\n"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn the_mode_exits_0_for_a_landing_that_passes_1_for_one_that_fails_and_2_for_an_input_it_cannot_read()
+ {
+    let passing = landing("exit-0", &Tree::level().with_section("updates", 10));
+    assert_eq!(passing.run().exit, 0);
+
+    let mut changed = Tree::level();
+    changed.limits = "pub const MAX_FRAME_BYTES: u32 = 2_097_152;\n";
+    assert_eq!(landing("exit-1", &changed).run().exit, 1);
+
+    // A release whose lock is not a document.
+    let repo = Repo::new("exit-2");
+    repo.commit(&Tree::level(), "release 0");
+    repo.write("stored-formats.lock", "not a lock\n");
+    repo.write("note", "a lock that does not read");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "a lock that does not read"]);
+    let broken = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    repo.release(&broken);
+    let head = repo.commit(&Tree::level(), "after");
+    let unread = Level {
+        repo,
+        head,
+        tree: Tree::level(),
+    };
+    let report = unread.run();
+    assert_eq!(report.exit, 2, "{}", report.text);
+    assert!(report.text.starts_with("== error "), "{}", report.text);
+
+    // A commit that does not exist is no head.
+    let report = crate::guard::at_commit(&passing.repo.directory, "no-such-commit");
+    assert_eq!(report.exit, 2, "{}", report.text);
 }

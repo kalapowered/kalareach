@@ -115,8 +115,8 @@ pub use lock::lock_range;
 
 const WORKER_PATH: &str = "crates/kr-protocol/worker-surface.json";
 pub(crate) const AUTHORITY_PATH: &str = "packages/protocol/schema/method-authority.json";
-const WIT_PATH: &str = "packages/plugin-sdk/wit/kalareach-plugin.wit";
-const MAJORS_PATH: &str = "crates/kr-protocol/src/hello.rs";
+pub(crate) const WIT_PATH: &str = "packages/plugin-sdk/wit/kalareach-plugin.wit";
+pub(crate) const MAJORS_PATH: &str = "crates/kr-protocol/src/hello.rs";
 
 /// The inputs the census does not read.
 const NOT_IMPLEMENTED: [&str; 0] = [];
