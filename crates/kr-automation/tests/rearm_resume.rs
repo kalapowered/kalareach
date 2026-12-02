@@ -150,6 +150,9 @@ fn host(sessions: u64, runner: &Arc<Counting>, clock: &Arc<ManualClock>) -> kr_a
     }
 }
 
+/// A pause planted on the node at an index, with the text its refusal leaves for the chain's root.
+type Plant = (usize, fn(CausalRootId) -> String);
+
 /// What a chain is made of: the sessions its host admits, the nodes of the run that pauses, the
 /// actions that remain for that run, whether a refused descendant is kept for the rearm, whether
 /// a second workflow of the same shape runs after the first in the same chain, the time the
@@ -163,7 +166,7 @@ struct Plan {
     second: bool,
     late_ms: Option<u64>,
     pause_target: bool,
-    plant: Vec<(usize, fn(CausalRootId) -> String)>,
+    plant: Vec<Plant>,
 }
 
 /// Two plain nodes, an allowance for the first only, and nothing else.
