@@ -268,6 +268,44 @@ fn the_findings_name_an_item_the_promise_does_not_hold() {
     assert!(found[0].contains("promises nothing"), "{found:?}");
 }
 
+/// The pin holds while the store's version is at most the version the promise is about, the one
+/// the entry's `reads_through` names, and stops above it: a raise past that version may add an
+/// item, and the lock then promises what the code has at that raise.
+#[test]
+fn a_raise_above_the_version_the_promise_reads_through_is_not_held() {
+    let first =
+        write(None, &[store(7, Some(8), &ITEMS, None)], &[]).expect("a first lock is written");
+    let added = with_item("kept:Added", "a1");
+
+    let refused = write(Some(&first), &[at(8, &added, None)], &[])
+        .expect_err("the item is refused at the version the promise is about");
+    assert!(said(&refused).contains("kept:Added"), "{refused:?}");
+
+    let raised = store(9, Some(10), &borrowed(&added), None);
+    let written = write(Some(&first), &[raised], &[])
+        .expect("the same item is written at a raise above that version");
+    let promise = &written.stores[0].promise;
+    assert_eq!(promise.get("kept:Added"), Some(&json!("a1")), "{promise:?}");
+    assert_eq!(promise.len(), ITEMS.len() + 1, "{promise:?}");
+    let held = findings(
+        &written,
+        &[store(9, Some(10), &borrowed(&added), None)],
+        &[],
+    );
+    assert!(held.is_empty(), "{held:?}");
+
+    let unwritten = findings(&first, &[store(9, Some(10), &borrowed(&added), None)], &[]);
+    assert_eq!(unwritten.len(), 1, "{unwritten:?}");
+    assert!(unwritten[0].contains("write the lock"), "{unwritten:?}");
+
+    let changed = write(Some(&first), &[at(9, &with("ddl", "d2"), None)], &[])
+        .expect("a changed item is written at a raise above that version");
+    assert!(
+        changed.stores[0].promise.is_empty(),
+        "a store that is no longer read through promises nothing"
+    );
+}
+
 /// The final job writes the lock again and compares it with the committed file; a committed file
 /// the code no longer makes fails, and the failure names both digests.
 #[test]

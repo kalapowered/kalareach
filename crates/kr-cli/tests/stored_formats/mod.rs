@@ -20,6 +20,16 @@
 //! The lock also names every other thing the host keeps under the state root with the reason it
 //! has no version, so that a reference run can tell a file nothing names from one something does.
 //!
+//! A store that a release reads through (its entry has `reads_through`) also carries a promise,
+//! beside its entry: the digest of each item the store's digest covers, and, for a document that
+//! has levels, its level, its distance and the digest of each section's row. The promise is about
+//! the version the entry's `reads_through` names, the one after the version the release writes. Up
+//! to that version [`write`] and [`findings`] hold the code to it: an item that is gone, an item
+//! that differs, an item the promise lacks and a level or distance that went down are refused,
+//! except the one item that the promise's `permitted` names with the digest it names. Above that
+//! version the pin stops: a raise past it may change any item, and the lock then promises what the
+//! code has at that raise. A promise is made once and kept as it is up to the version it is about.
+//!
 //! A store whose document has levels (the configuration document) is locked a little differently.
 //! A section of nullable fields that arrives with a level costs the level and no version, so the
 //! store's digest covers everything except those sections, and the lock records the store's level,
@@ -102,7 +112,8 @@ pub struct Locked {
     /// the release writes: the digest of each item the lock's digest covers (`ddl`, `owned` and
     /// `kept:<label>`) and, for a document that has levels, its `level` and `near_miss` (neither
     /// goes down) and the digest of each section's row as `members:<member>`. It stands beside
-    /// `entry`, never inside it, and is written once.
+    /// `entry`, never inside it. It is written once and held to up to the version `reads_through`
+    /// names; a raise above that version writes it again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub promise: BTreeMap<String, Value>,
     /// The one item of the promise that the read-through's kind lets the next version change.
@@ -1275,7 +1286,7 @@ pub fn findings(lock: &Lock, observed: &[Observed], named: &[Named]) -> Vec<Stri
                 ));
             }
         } else {
-            found.extend(pin_refusals(name, now, locked));
+            found.extend(pin_refusals_of(name, now, locked));
         }
     }
     for locked in &lock.stores {
@@ -1373,9 +1384,11 @@ fn level_findings(name: &str, now: &Observed, locked: &Locked) -> Vec<String> {
 ///
 /// A digest that moved while its version stood still, a version that went down, and a store moved
 /// to another place are refused: the lock is not brought up to the code past a version that was
-/// not raised. A section that arrives with a level is held to its design whatever the lock holds,
-/// and to its level against the lock's. A store whose lock records levels keeps them, at any
-/// version: a change that states none does not remove them.
+/// not raised. A store that has a promise is held to it up to the version the promise is about,
+/// and the promise is written again at a raise above that version. A section that arrives with a
+/// level is held to its design whatever the lock holds, and to its level against the lock's. A
+/// store whose lock records levels keeps them, at any version: a change that states none does not
+/// remove them.
 ///
 /// # Errors
 ///
@@ -1517,10 +1530,16 @@ fn pinned_items(now: &Observed) -> BTreeMap<String, Value> {
 
 /// Why the code breaks the promise that the lock holds for a store: an item that is gone, a floor
 /// that went down, an item that differs, and an item the promise lacks, unless `permitted` names
-/// the item with the digest it has now. A section that is new is a row above the level the
-/// promise was made at, which the rules of the levels hold to account, and so are a new `level` or
+/// the item with the digest it has now. A section that is new is not held by the promise: the
+/// rules of the levels hold it, to the level the lock records, and so are a new `level` or
 /// `near_miss`.
+///
+/// Each refusal says what to do: the item waits for a raise above `through`, the version the
+/// promise is about, or, for the one change a read-through allows, the table declares it as
+/// `permitted` and the store's `promise` is removed from the lock by hand, in a change that shows
+/// it, so that the writer makes both again.
 fn pin_refusals(name: &str, now: &Observed, locked: &Locked) -> Vec<String> {
+    let through = promised_version(locked);
     let items = pinned_items(now);
     let allowed = |item: &str, value: &Value| {
         locked.permitted.as_ref().is_some_and(|permitted| {
@@ -1531,17 +1550,17 @@ fn pin_refusals(name: &str, now: &Observed, locked: &Locked) -> Vec<String> {
     for (item, promised) in &locked.promise {
         match items.get(item) {
             None => refused.push(format!(
-                "the store {name} no longer has the item {item} that the lock promises"
+                "the store {name} no longer has the item {item} that the lock promises: keep it up to version {through}, or raise the version above {through}, where the lock promises again"
             )),
             Some(value) if FLOORS.contains(&item.as_str()) => {
                 if value.as_u64() < promised.as_u64() {
                     refused.push(format!(
-                        "the {item} of the store {name} would go down below the {promised} that the lock promises"
+                        "the {item} of the store {name} would go down below the {promised} that the lock promises: a release in the field keeps it, at any version"
                     ));
                 }
             }
             Some(value) if value != promised && !allowed(item, value) => refused.push(format!(
-                "the item {item} of the store {name} differs from what the lock promises, and `permitted` does not name it with that digest"
+                "the item {item} of the store {name} differs from what the lock promises, and `permitted` does not name it with that digest: keep it up to version {through}, or raise the version above {through}, or, for the change a read-through allows, declare it as `permitted` and remove the store's promise from the lock by hand"
             )),
             Some(_) => {}
         }
@@ -1550,7 +1569,7 @@ fn pin_refusals(name: &str, now: &Observed, locked: &Locked) -> Vec<String> {
         let free = item.starts_with("members:") || FLOORS.contains(&item.as_str());
         if !locked.promise.contains_key(item) && !free && !allowed(item, value) {
             refused.push(format!(
-                "the store {name} has the item {item}, which the lock does not promise and `permitted` does not name"
+                "the store {name} has the item {item}, which the lock does not promise and `permitted` does not name: declare it at a raise above version {through}, or, for the change a read-through allows, declare it as `permitted` and remove the store's promise from the lock by hand"
             ));
         }
     }
@@ -1558,8 +1577,8 @@ fn pin_refusals(name: &str, now: &Observed, locked: &Locked) -> Vec<String> {
 }
 
 /// The promise and the permitted change a written lock holds for a store: the committed ones, which
-/// are never rewritten, or, for a store a release reads through whose entry holds none, the ones
-/// the code has now.
+/// are not rewritten while the pin holds, or, for a store a release reads through whose entry
+/// holds none or whose version is above the one the promise is about, the ones the code has now.
 fn promise_of(
     committed: Option<&Lock>,
     now: &Observed,
@@ -1570,7 +1589,7 @@ fn promise_of(
             .find(|locked| locked.entry.store == now.entry.store)
     });
     match locked {
-        Some(locked) if !locked.promise.is_empty() => {
+        Some(locked) if pin_holds(now, locked) => {
             (locked.promise.clone(), locked.permitted.clone())
         }
         _ if now.entry.reads_through.is_some() => (pinned_items(now), now.permitted.clone()),
@@ -1578,12 +1597,28 @@ fn promise_of(
     }
 }
 
-/// The refusals of the pin, where the lock holds one.
+/// The version a lock's promise is about: the one after the version the release writes, which the
+/// entry's `reads_through` names.
+fn promised_version(locked: &Locked) -> u32 {
+    locked
+        .entry
+        .reads_through
+        .unwrap_or(0)
+        .max(locked.entry.version)
+}
+
+/// Whether the lock's promise holds the code: the lock has one, and the code's version is at most
+/// the version it is about. A raise above that version moves past it.
+fn pin_holds(now: &Observed, locked: &Locked) -> bool {
+    !locked.promise.is_empty() && now.entry.version <= promised_version(locked)
+}
+
+/// The refusals of the pin, where it holds.
 fn pin_refusals_of(name: &str, now: &Observed, locked: &Locked) -> Vec<String> {
-    if locked.promise.is_empty() {
-        Vec::new()
-    } else {
+    if pin_holds(now, locked) {
         pin_refusals(name, now, locked)
+    } else {
+        Vec::new()
     }
 }
 
@@ -1592,8 +1627,9 @@ fn pin_refusals_of(name: &str, now: &Observed, locked: &Locked) -> Vec<String> {
 /// standing still, and a new section whose level is not above the store's level before it and no
 /// higher than the store's level now.
 ///
-/// A raise of the version may change or drop a section: what a version stands for is anything the
-/// raise says. It never lowers the level or the distance, because a release that reads the new
+/// A raise of the version may change or drop a section, unless the promise of a store a release
+/// reads through holds it, up to the version that promise is about: what a version stands for is
+/// anything the raise says. It never lowers the level or the distance, because a release that reads the new
 /// version is at or above the level of every document it reads.
 fn level_refusals(
     name: &str,
