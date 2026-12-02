@@ -1034,6 +1034,42 @@ mod tests {
         assert!(!root.exists(), "{} is left", root.display());
     }
 
+    /// A private directory that holds a release a store sealed is removed whole when it is dropped.
+    /// The seal makes a file read-only and denies its owner the right to change its attributes,
+    /// which a plain recursive removal needs to delete it, so such a removal stops at the sealed
+    /// manifest and leaves everything it had not reached, however large. Another directory sorts
+    /// after the release here, with a file in it, to be the part that a removal that stopped would
+    /// leave.
+    #[cfg(windows)]
+    #[test]
+    fn a_directory_that_holds_a_sealed_release_is_removed_whole() {
+        let directory = PrivateTempDir::create();
+        let root = directory.path().to_path_buf();
+        let release = root.join("host").join("versions").join("0.1.0");
+        std::fs::create_dir_all(release.join("bin")).expect("a release's directories");
+        std::fs::write(release.join("release.json"), b"{}").expect("a manifest");
+        std::fs::write(release.join("bin").join("program.exe"), b"a program").expect("a program");
+        let after = root.join("unpacked");
+        std::fs::create_dir(&after).expect("a directory that sorts after the release");
+        std::fs::write(after.join("program.exe"), vec![0_u8; 1 << 20]).expect("a larger file");
+        // A store seals a release's files, and then its directories, the innermost first.
+        crate::install::seal_file(&release.join("release.json")).expect("a sealed manifest");
+        crate::install::seal_file(&release.join("bin").join("program.exe"))
+            .expect("a sealed program");
+        crate::install::seal_directory(&release.join("bin")).expect("a sealed bin directory");
+        crate::install::seal_directory(&release).expect("a sealed release");
+
+        drop(directory);
+
+        let left = root.exists();
+        if left {
+            // What is left is sealed: give it back, so that the runner's temporary directory does
+            // not keep the case's files.
+            let _ = crate::install::remove_sealed_tree(&root);
+        }
+        assert!(!left, "{} is left", root.display());
+    }
+
     /// Set in the environment of the process that a case below runs again, to the directory whose
     /// removal that process is refused.
     #[cfg(unix)]
