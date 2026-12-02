@@ -27,22 +27,49 @@ fn text(record: &Value) -> Option<String> {
 /// A change to a record.
 type Edit = fn(&mut Value);
 
-/// The census, which must end in 2 and name this input, without a line of any input.
-fn assert_refused(name: &str, fixture: &Pair) {
-    let report = run_pair(fixture);
-    assert_eq!(report.exit, 2, "{name}: {}", report.text);
-    assert!(
-        names_an_input(&report, "host-record"),
-        "{name}: {:?}",
-        report.errors
-    );
-    assert!(records(&report).is_empty(), "{name}: {}", report.text);
+/// The three places a broken record can stand, each with the commit that holds it: the base, the
+/// head, and the head over a base that lacks the file. `kind` is the start of the name of each
+/// repository.
+fn broken_places(
+    kind: &str,
+    name: &str,
+    whole: Option<String>,
+    broken: Option<String>,
+) -> [(String, &'static str, Pair); 3] {
+    [
+        (
+            format!("{name} at the base"),
+            "base",
+            frames_pair(&format!("{kind}-base"), broken.clone(), whole.clone()),
+        ),
+        (
+            format!("{name} at the head"),
+            "head",
+            frames_pair(&format!("{kind}-head"), whole, broken.clone()),
+        ),
+        (
+            format!("{name} at the head, the base without the record"),
+            "head",
+            frames_pair(&format!("{kind}-head-only"), None, broken),
+        ),
+    ]
+}
+
+/// Whether an error of the census names this input and the commit that holds the broken record.
+fn refuses_at(report: &CensusReport, side: &str) -> bool {
+    report
+        .errors
+        .iter()
+        .any(|error| error.starts_with("host-record") && error.contains(&format!("at the {side}")))
 }
 
 #[test]
 fn census_exits_2_for_a_record_at_the_head_that_is_no_json_when_the_base_lacks_it() {
     let unfinished = Some("{ \"open\": ".to_owned());
-    assert_refused("head", &frames_pair("unfinished", None, unfinished));
+    let report = run_pair(&frames_pair("unfinished", None, unfinished));
+    assert_eq!(report.exit, 2, "{}", report.text);
+    assert!(refuses_at(&report, "head"), "{:?}", report.errors);
+    assert!(records(&report).is_empty(), "{}", report.text);
 }
 
 #[test]
@@ -53,19 +80,13 @@ fn census_exits_2_for_a_record_whose_top_level_is_no_object() {
         ("a number", json!(4)),
         ("null", Value::Null),
     ] {
-        let (whole, broken) = (text(&frames_record()), text(&top));
-        assert_refused(
-            &format!("{name} at the base"),
-            &frames_pair("top-base", broken.clone(), whole.clone()),
-        );
-        assert_refused(
-            &format!("{name} at the head"),
-            &frames_pair("top-head", whole, broken.clone()),
-        );
-        assert_refused(
-            &format!("{name} at the head, the base without the record"),
-            &frames_pair("top-head-only", None, broken),
-        );
+        for (label, side, fixture) in broken_places("top", name, text(&frames_record()), text(&top))
+        {
+            let report = run_pair(&fixture);
+            assert_eq!(report.exit, 2, "{label}: {}", report.text);
+            assert!(refuses_at(&report, side), "{label}: {:?}", report.errors);
+            assert!(records(&report).is_empty(), "{label}: {}", report.text);
+        }
     }
 }
 
@@ -90,19 +111,14 @@ fn census_exits_2_for_a_record_whose_containers_are_not_the_ones_the_lines_need(
     for (name, edit) in edits {
         let mut broken = frames_record();
         edit(&mut broken);
-        let (whole, broken) = (text(&frames_record()), text(&broken));
-        assert_refused(
-            &format!("{name} at the base"),
-            &frames_pair("container-base", broken.clone(), whole.clone()),
-        );
-        assert_refused(
-            &format!("{name} at the head"),
-            &frames_pair("container-head", whole, broken.clone()),
-        );
-        assert_refused(
-            &format!("{name} at the head, the base without the record"),
-            &frames_pair("container-head-only", None, broken),
-        );
+        for (label, side, fixture) in
+            broken_places("container", name, text(&frames_record()), text(&broken))
+        {
+            let report = run_pair(&fixture);
+            assert_eq!(report.exit, 2, "{label}: {}", report.text);
+            assert!(refuses_at(&report, side), "{label}: {:?}", report.errors);
+            assert!(records(&report).is_empty(), "{label}: {}", report.text);
+        }
     }
 }
 

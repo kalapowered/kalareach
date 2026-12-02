@@ -123,8 +123,8 @@ fn list<'a>(
 }
 
 impl Session {
-    fn read(name: &str, map: &Map<String, Value>) -> Result<Self, String> {
-        let what = format!("the session {name} of the recorded frames");
+    fn read(name: &str, map: &Map<String, Value>, side: &str) -> Result<Self, String> {
+        let what = format!("the session {name} of the recorded frames at the {side}");
         let frames = list(map, "frames", &what)?;
         let notices = list(map, "notices", &what)?.map(|notices| Value::Array(notices.clone()));
         Ok(Self {
@@ -148,12 +148,13 @@ impl Record {
         let top = record
             .as_object()
             .ok_or_else(|| format!("{RECORD_PATH} at the {side} is not an object"))?;
-        let descriptors = container(top, "descriptors", "the descriptors of the recorded frames")?;
+        let what = format!("the descriptors of the recorded frames at the {side}");
+        let descriptors = container(top, "descriptors", &what)?;
         let mut sessions = [Session::default(), Session::default()];
         for (session, name) in sessions.iter_mut().zip(SESSIONS) {
-            let what = format!("the session {name} of the recorded frames");
+            let what = format!("the session {name} of the recorded frames at the {side}");
             if let Some(map) = container(top, name, &what)? {
-                *session = Session::read(name, map)?;
+                *session = Session::read(name, map, side)?;
             }
         }
         Ok(Self {
