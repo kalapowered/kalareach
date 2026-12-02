@@ -49,7 +49,9 @@ use kr_plugin_sdk::capability::PluginCapability;
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::version::PackageVersion;
 use kr_protocol::actor::ActorIngress;
-use kr_protocol::capability::{Identity, Reason, Record, Source, State, Subject, Trigger, Version};
+use kr_protocol::capability::{
+    Digest, Identity, Reason, Record, Source, State, Subject, Trigger, Version,
+};
 use kr_protocol::catalogue as wire;
 use kr_protocol::envelope::{
     ControlFrame, MutationRequest, Outcome, ParamsValue, Request, Response,
@@ -2737,8 +2739,8 @@ fn wire_record(record: &Record) -> Answer<wire::PluginCapabilityEvidence> {
 }
 
 /// A package or profile digest as the record holds it.
-fn record_digest(digest: &kr_plugin_sdk::digest::PayloadDigest) -> Digest256 {
-    Digest256::from_bytes(*digest.as_bytes())
+fn record_digest(digest: &kr_plugin_sdk::digest::PayloadDigest) -> Digest {
+    Digest::Bytes(Digest256::from_bytes(*digest.as_bytes()))
 }
 
 fn grants(

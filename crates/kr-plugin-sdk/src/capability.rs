@@ -17,8 +17,8 @@
 //! prose.
 
 use kr_protocol::capability::{
-    Identity, Reason, Record, Rule, Source, State, Subject, Trigger, Version, View, ViewError,
-    Violation,
+    Digest, Identity, Reason, Record, Rule, Source, State, Subject, Trigger, Version, View,
+    ViewError, Violation,
 };
 use kr_protocol::ids::{CapabilityId, CapabilityRevision, EnvironmentId};
 use kr_protocol::scalars::{CanonicalSet, Digest256, Nullable, TimestampMs};
@@ -583,13 +583,13 @@ impl From<&CapabilityEvidence> for Record {
                     .0
                     .as_ref()
                     .map(|id| id.as_str().to_owned()),
-                package_digest: record_digest(&identity.package_digest),
+                package_digest: record_digest(&identity.package_digest).map(Digest::Bytes),
                 publisher_id: identity
                     .publisher_id
                     .0
                     .as_ref()
                     .map(|id| id.as_str().to_owned()),
-                profile_digest: record_digest(&identity.profile_digest),
+                profile_digest: record_digest(&identity.profile_digest).map(Digest::Bytes),
                 binding_revision: identity.binding_revision.0.map(CapabilityRevision::get),
                 ..Identity::default()
             },
@@ -655,6 +655,22 @@ fn payload_digest(digest: &Option<Digest256>) -> Nullable<PayloadDigest> {
     Nullable(digest.map(|digest| PayloadDigest::from_bytes(*digest.as_bytes())))
 }
 
+/// A package or profile digest of the record, for the SDK's shape, which carries only 32 bytes.
+fn named_digest(
+    member: &'static str,
+    digest: &Option<Digest>,
+) -> Result<Nullable<PayloadDigest>, ViewError> {
+    let bytes = digest
+        .as_ref()
+        .map(|digest| {
+            digest
+                .bytes()
+                .ok_or_else(|| invalid(member, &digest.to_text()))
+        })
+        .transpose()?;
+    Ok(payload_digest(&bytes))
+}
+
 impl TryFrom<&Record> for CapabilityEvidence {
     type Error = ViewError;
 
@@ -718,9 +734,9 @@ impl TryFrom<&Record> for CapabilityEvidence {
                 binary_digest: payload_digest(&identity.binary_digest),
                 schema_version: Nullable(schema_version),
                 plugin_id: Nullable(plugin_id),
-                package_digest: payload_digest(&identity.package_digest),
+                package_digest: named_digest("package_digest", &identity.package_digest)?,
                 publisher_id: Nullable(publisher_id),
-                profile_digest: payload_digest(&identity.profile_digest),
+                profile_digest: named_digest("profile_digest", &identity.profile_digest)?,
                 binding_revision: Nullable(identity.binding_revision.map(CapabilityRevision::new)),
             },
             revision: record.revision,

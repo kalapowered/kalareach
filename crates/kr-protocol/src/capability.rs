@@ -244,6 +244,63 @@ pub struct Subject {
     pub session_id: Option<SessionId>,
 }
 
+/// A package or profile digest as a view wrote it.
+///
+/// The broker and the SDK carry 32 bytes. The catalogue carries text, which is the lower-case
+/// hexadecimal form of 32 bytes or whatever else its producer wrote. The record keeps the text
+/// whole, so the catalogue's shape loses nothing through it, and a shape that can only carry bytes
+/// refuses the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Digest {
+    /// 32 bytes.
+    Bytes(Digest256),
+    /// Text that is not the lower-case hexadecimal form of 32 bytes. Build one with
+    /// [`Digest::from_text`], so that the one form of a digest has one representation.
+    Text(String),
+}
+
+impl Digest {
+    /// Reads the catalogue's text: 32 bytes where it is their lower-case hexadecimal form, and the
+    /// text itself otherwise.
+    #[must_use]
+    pub fn from_text(text: &str) -> Self {
+        digest_from_hex(text).map_or_else(|| Self::Text(text.to_owned()), Self::Bytes)
+    }
+
+    /// Returns the catalogue's text for the digest.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        match self {
+            Self::Bytes(bytes) => digest_hex(bytes),
+            Self::Text(text) => text.clone(),
+        }
+    }
+
+    /// Returns the 32 bytes, where the digest is them.
+    #[must_use]
+    pub const fn bytes(&self) -> Option<Digest256> {
+        match self {
+            Self::Bytes(bytes) => Some(*bytes),
+            Self::Text(_) => None,
+        }
+    }
+
+    /// Returns true when the digest names nothing: the empty text.
+    #[must_use]
+    pub const fn is_blank(&self) -> bool {
+        match self {
+            Self::Bytes(_) => false,
+            Self::Text(text) => text.is_empty(),
+        }
+    }
+}
+
+impl From<Digest256> for Digest {
+    fn from(bytes: Digest256) -> Self {
+        Self::Bytes(bytes)
+    }
+}
+
 /// The exact identity a record was gathered against.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Identity {
@@ -259,11 +316,12 @@ pub struct Identity {
     /// The package the evidence is about.
     pub plugin_id: Option<String>,
     /// The digest of that package.
-    pub package_digest: Option<Digest256>,
+    pub package_digest: Option<Digest>,
     /// The publisher whose signed record supplied the evidence.
     pub publisher_id: Option<String>,
-    /// The digest of the signed qualification profile the evidence came from.
-    pub profile_digest: Option<Digest256>,
+    /// The digest of the signed qualification profile the evidence came from. The catalogue's shape
+    /// can carry the empty text here, which is a digest that names nothing, not none.
+    pub profile_digest: Option<Digest>,
     /// The host's launch profile the evidence was gathered under.
     pub launch_profile_id: Option<LaunchProfileId>,
     /// The execution profile the probe ran under.
@@ -387,7 +445,11 @@ impl Record {
             Rule::MissingProfileIdentity => {
                 (self.source == Source::SignedRecord
                     || self.invalidated_by.contains(&Trigger::ProfileChanged))
-                    && self.identity.profile_digest.is_none()
+                    && self
+                        .identity
+                        .profile_digest
+                        .as_ref()
+                        .is_none_or(Digest::is_blank)
             }
             Rule::MissingReason => !self.state.is_usable() && self.disabled_reason.is_none(),
         };
@@ -680,6 +742,21 @@ fn text_version(record: &Record, view: View) -> Result<&str, ViewError> {
     }
 }
 
+/// The 32 bytes of a digest, for a shape that carries only those.
+fn digest_bytes(
+    view: View,
+    member: &'static str,
+    digest: Option<&Digest>,
+) -> Result<Option<Digest256>, ViewError> {
+    digest
+        .map(|digest| {
+            digest
+                .bytes()
+                .ok_or_else(|| invalid(view, member, &digest.to_text()))
+        })
+        .transpose()
+}
+
 fn invalid(view: View, member: &'static str, text: &str) -> ViewError {
     ViewError::Invalid {
         view,
@@ -692,27 +769,10 @@ fn invalid(view: View, member: &'static str, text: &str) -> ViewError {
 // The catalogue's shape
 // ---------------------------------------------------------------------------------------------
 
-/// Reads the digest text of the catalogue's shape: empty where it names none.
-fn catalogue_digest(member: &'static str, text: &str) -> Result<Option<Digest256>, ViewError> {
-    if text.is_empty() {
-        return Ok(None);
-    }
-    digest_from_hex(text)
-        .map(Some)
-        .ok_or_else(|| invalid(View::Catalogue, member, text))
-}
-
 impl TryFrom<&PluginCapabilityEvidence> for Record {
     type Error = ViewError;
 
     fn try_from(view: &PluginCapabilityEvidence) -> Result<Self, ViewError> {
-        let profile_digest = match view.profile_digest.as_ref() {
-            Some(text) => Some(
-                digest_from_hex(text)
-                    .ok_or_else(|| invalid(View::Catalogue, "profile_digest", text))?,
-            ),
-            None => None,
-        };
         Ok(Self {
             capability_id: view.capability.clone(),
             capability_version: Version::Text(view.capability_version.clone()),
@@ -727,8 +787,10 @@ impl TryFrom<&PluginCapabilityEvidence> for Record {
             state: of_catalogue_state(view.state),
             source: of_catalogue_source(view.source),
             identity: Identity {
-                package_digest: catalogue_digest("package_digest", &view.package_digest)?,
-                profile_digest,
+                // The shape writes no package digest as the empty text, and no profile digest as null.
+                package_digest: (!view.package_digest.is_empty())
+                    .then(|| Digest::from_text(&view.package_digest)),
+                profile_digest: view.profile_digest.0.as_deref().map(Digest::from_text),
                 ..Identity::default()
             },
             invalidated_by: view
@@ -770,9 +832,9 @@ impl TryFrom<&Record> for PluginCapabilityEvidence {
                 .identity
                 .package_digest
                 .as_ref()
-                .map(digest_hex)
+                .map(Digest::to_text)
                 .unwrap_or_default(),
-            profile_digest: Nullable(record.identity.profile_digest.as_ref().map(digest_hex)),
+            profile_digest: Nullable(record.identity.profile_digest.as_ref().map(Digest::to_text)),
             invalidated_by: triggers_in(record, view, catalogue_trigger)?,
             disabled_reason: Nullable(reason.map(str::to_owned)),
             observed_at_ms: record.observed_at,
@@ -809,13 +871,13 @@ impl From<&InstanceCapabilityRecord> for Record {
                     .0
                     .as_ref()
                     .map(|id| id.as_str().to_owned()),
-                package_digest: identity.package_digest.0,
+                package_digest: identity.package_digest.0.map(Digest::Bytes),
                 publisher_id: identity
                     .publisher_id
                     .0
                     .as_ref()
                     .map(|id| id.as_str().to_owned()),
-                profile_digest: identity.qualification_profile_digest.0,
+                profile_digest: identity.qualification_profile_digest.0.map(Digest::Bytes),
                 launch_profile_id: identity.profile_id.0.clone(),
                 binding_id: identity.binding_id.0,
                 binding_revision: identity.binding_revision.0.map(AgentBindingRevision::get),
@@ -867,9 +929,17 @@ impl TryFrom<&Record> for InstanceCapabilityRecord {
                     identity.schema_version.clone().map(MethodTableVersionText),
                 ),
                 plugin_id: Nullable(plugin_id),
-                package_digest: Nullable(identity.package_digest),
+                package_digest: Nullable(digest_bytes(
+                    view,
+                    "package_digest",
+                    identity.package_digest.as_ref(),
+                )?),
                 publisher_id: Nullable(publisher_id),
-                qualification_profile_digest: Nullable(identity.profile_digest),
+                qualification_profile_digest: Nullable(digest_bytes(
+                    view,
+                    "profile_digest",
+                    identity.profile_digest.as_ref(),
+                )?),
                 profile_id: Nullable(identity.launch_profile_id.clone()),
                 binding_id: Nullable(identity.binding_id),
                 binding_revision: Nullable(

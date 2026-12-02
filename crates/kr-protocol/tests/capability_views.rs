@@ -10,8 +10,8 @@ use kr_protocol::broker::{
     InstanceEvidenceSource, InstanceInvalidation, MAX_BROKER_REASON_LEN, MethodTableVersionText,
 };
 use kr_protocol::capability::{
-    Identity, Reason, Record, Rule, Source, State, Subject, Trigger, Version, View, ViewError,
-    Violation,
+    Digest, Identity, Reason, Record, Rule, Source, State, Subject, Trigger, Version, View,
+    ViewError, Violation,
 };
 use kr_protocol::catalogue::{
     PluginCapabilityEvidence, PluginCapabilityState, PluginEvidenceSource, PluginEvidenceSubject,
@@ -130,7 +130,7 @@ fn the_vocabulary_table_names_seven_states_six_sources_and_seven_triggers() {
 // ---------------------------------------------------------------------------------------------
 
 fn digest_present(record: &mut Record) {
-    record.identity.profile_digest = Some(digest(0xcd));
+    record.identity.profile_digest = Some(Digest::Bytes(digest(0xcd)));
 }
 
 #[test]
@@ -182,6 +182,11 @@ fn the_rules_name_each_violation_and_report_every_one_a_record_breaks() {
     record.invalidated_by = vec![Trigger::ProfileChanged];
     assert_eq!(record.violations(), vec![Violation::MissingProfileIdentity]);
     digest_present(&mut record);
+    assert_eq!(record.violations(), vec![]);
+    // A digest that names nothing names no profile, and any other text does.
+    record.identity.profile_digest = Some(Digest::Text(String::new()));
+    assert_eq!(record.violations(), vec![Violation::MissingProfileIdentity]);
+    record.identity.profile_digest = Some(Digest::Text("sha256:ab".to_owned()));
     assert_eq!(record.violations(), vec![]);
 
     // Nothing that makes it stale, and an unusable state with no reason.
@@ -384,8 +389,14 @@ fn the_catalogue_view_reads_to_the_record_and_back() {
         record.subject.desktop_generation.as_deref(),
         Some("generation-4")
     );
-    assert_eq!(record.identity.package_digest, Some(digest(0xab)));
-    assert_eq!(record.identity.profile_digest, Some(digest(0xcd)));
+    assert_eq!(
+        record.identity.package_digest,
+        Some(Digest::Bytes(digest(0xab)))
+    );
+    assert_eq!(
+        record.identity.profile_digest,
+        Some(Digest::Bytes(digest(0xcd)))
+    );
     // The written order stays, and so does the reason's text.
     assert_eq!(
         record.invalidated_by,
@@ -453,34 +464,99 @@ fn the_catalogue_view_refuses_what_it_cannot_carry() {
             view: View::Catalogue
         })
     );
-    // A digest text that is not a lower-case digest is not read.
-    for text in [
+}
+
+/// Text a package or profile digest of the catalogue's shape can hold and no digest parser reads.
+fn odd_digest_texts() -> Vec<String> {
+    vec![
         "sha256:ab".to_owned(),
+        format!("sha256:{}", hex("ab")),
         hex("AB"),
         "ab".repeat(31),
         hex("ab") + "0",
-    ] {
+        "not a digest".to_owned(),
+        " ".to_owned(),
+    ]
+}
+
+#[test]
+fn the_catalogue_view_keeps_the_digest_text_it_was_given() {
+    for text in odd_digest_texts() {
         let mut view = catalogue_view();
         view.package_digest = text.clone();
+        view.profile_digest = Nullable::some(text.clone());
+        let record = Record::try_from(&view);
         assert_eq!(
-            Record::try_from(&view),
-            Err(ViewError::Invalid {
-                view: View::Catalogue,
-                member: "package_digest",
-                text,
-            })
+            record
+                .as_ref()
+                .map(|record| record.identity.package_digest.clone()),
+            Ok(Some(Digest::Text(text.clone()))),
+            "{text:?}: the package digest stays as written"
+        );
+        assert_eq!(
+            record
+                .as_ref()
+                .map(|record| record.identity.profile_digest.clone()),
+            Ok(Some(Digest::Text(text.clone()))),
+            "{text:?}: the profile digest stays as written"
+        );
+        assert_eq!(
+            record.and_then(|record| PluginCapabilityEvidence::try_from(&record)),
+            Ok(view),
+            "{text:?}: the text goes back as it came"
         );
     }
-    let mut view = catalogue_view();
-    view.profile_digest = Nullable::some("not a digest".to_owned());
+
+    // The bare lower-case hexadecimal form is 32 bytes, in the one form that a digest has.
+    let record = Record::try_from(&catalogue_view());
     assert_eq!(
-        Record::try_from(&view),
-        Err(ViewError::Invalid {
-            view: View::Catalogue,
-            member: "profile_digest",
-            text: "not a digest".to_owned(),
-        })
+        record.map(|record| record.identity.package_digest),
+        Ok(Some(Digest::Bytes(digest(0xab))))
     );
+
+    // The empty profile digest is a digest that names nothing, and is not the null one; the
+    // empty package digest is the shape's way to name none.
+    let mut view = catalogue_view();
+    view.package_digest = String::new();
+    view.profile_digest = Nullable::some(String::new());
+    let record = Record::try_from(&view);
+    assert_eq!(
+        record
+            .as_ref()
+            .map(|record| record.identity.profile_digest.clone()),
+        Ok(Some(Digest::Text(String::new())))
+    );
+    assert_eq!(
+        record
+            .as_ref()
+            .map(|record| record.identity.package_digest.clone()),
+        Ok(None)
+    );
+    assert_eq!(
+        record.and_then(|record| PluginCapabilityEvidence::try_from(&record)),
+        Ok(view)
+    );
+}
+
+#[test]
+fn the_catalogue_goldens_read_to_the_record_and_back() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/capability-record/catalogue.json");
+    let text = std::fs::read_to_string(&path).expect("the catalogue golden is readable");
+    let golden: serde_json::Value = serde_json::from_str(&text).expect("the golden is JSON");
+    let records = golden["records"]
+        .as_object()
+        .expect("the golden has records");
+    assert!(!records.is_empty(), "the golden holds records");
+    for (name, entry) in records {
+        let view: PluginCapabilityEvidence =
+            serde_json::from_value(entry["json"].clone()).expect("the golden reads as evidence");
+        assert_eq!(
+            Record::try_from(&view).and_then(|record| PluginCapabilityEvidence::try_from(&record)),
+            Ok(view),
+            "{name}: the golden goes through the record and comes back whole"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -538,9 +614,9 @@ fn the_broker_view_reads_to_the_record_and_back() {
     assert_eq!(identity.binary_digest, Some(digest(0x11)));
     assert_eq!(identity.schema_version.as_deref(), Some("2.1.278"));
     assert_eq!(identity.plugin_id.as_deref(), Some("kalareach/claude-code"));
-    assert_eq!(identity.package_digest, Some(digest(0x22)));
+    assert_eq!(identity.package_digest, Some(Digest::Bytes(digest(0x22))));
     assert_eq!(identity.publisher_id.as_deref(), Some("kalareach"));
-    assert_eq!(identity.profile_digest, Some(digest(0x33)));
+    assert_eq!(identity.profile_digest, Some(Digest::Bytes(digest(0x33))));
     assert_eq!(
         identity.launch_profile_id,
         Some(LaunchProfileId::new("launch-profile-1").expect("a profile"))
@@ -605,13 +681,34 @@ fn the_broker_view_refuses_what_it_cannot_carry() {
             text: String::new(),
         })
     );
-    let mut record = with_instance;
+    let mut record = with_instance.clone();
     record.identity.publisher_id = Some(String::new());
     assert_eq!(
         InstanceCapabilityRecord::try_from(&record),
         Err(ViewError::Invalid {
             view: View::Broker,
             member: "publisher_id",
+            text: String::new(),
+        })
+    );
+    // A digest the broker's 32 bytes cannot hold: the catalogue's text is refused, by member.
+    let mut record = with_instance.clone();
+    record.identity.package_digest = Some(Digest::Text("sha256:ab".to_owned()));
+    assert_eq!(
+        InstanceCapabilityRecord::try_from(&record),
+        Err(ViewError::Invalid {
+            view: View::Broker,
+            member: "package_digest",
+            text: "sha256:ab".to_owned(),
+        })
+    );
+    let mut record = with_instance;
+    record.identity.profile_digest = Some(Digest::Text(String::new()));
+    assert_eq!(
+        InstanceCapabilityRecord::try_from(&record),
+        Err(ViewError::Invalid {
+            view: View::Broker,
+            member: "profile_digest",
             text: String::new(),
         })
     );
@@ -1044,8 +1141,8 @@ fn a_view_drops_the_members_it_has_no_place_for() {
     expected.source = Source::SignedRecord;
     expected.invalidated_by = vec![Trigger::BinaryChanged, Trigger::BindingChanged];
     expected.disabled_reason = Some(Reason::Plain("a reason".to_owned()));
-    expected.identity.package_digest = Some(digest(0x22));
-    expected.identity.profile_digest = Some(digest(0x33));
+    expected.identity.package_digest = Some(Digest::Bytes(digest(0x22)));
+    expected.identity.profile_digest = Some(Digest::Bytes(digest(0x33)));
     assert_eq!(read, expected);
 
     // The broker carries the instance and its identity, and nothing of the subject beyond it.

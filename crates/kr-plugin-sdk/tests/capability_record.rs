@@ -15,7 +15,7 @@ use kr_plugin_sdk::ids::{PluginId, PublisherId};
 use kr_plugin_sdk::text::{DisabledReason, Label};
 use kr_plugin_sdk::version::PackageVersion;
 use kr_protocol::capability::{
-    Identity, Reason, Record, Source, State, Trigger, Version, View, ViewError,
+    Digest, Identity, Reason, Record, Source, State, Trigger, Version, View, ViewError,
 };
 use kr_protocol::catalogue::{
     PluginCapabilityEvidence, PluginCapabilityState, PluginEvidenceSource, PluginEvidenceSubject,
@@ -111,9 +111,15 @@ fn the_sdk_view_reads_to_the_record_and_back() {
         record.identity.plugin_id.as_deref(),
         Some("kalareach.codex-bridge")
     );
-    assert_eq!(record.identity.package_digest, Some(digest_of(b"package")));
+    assert_eq!(
+        record.identity.package_digest,
+        Some(Digest::Bytes(digest_of(b"package")))
+    );
     assert_eq!(record.identity.publisher_id.as_deref(), Some("kalareach"));
-    assert_eq!(record.identity.profile_digest, Some(digest_of(b"profile")));
+    assert_eq!(
+        record.identity.profile_digest,
+        Some(Digest::Bytes(digest_of(b"profile")))
+    );
     // The binding revision is the identity's: a record from the SDK carries it and a view of it
     // returns it.
     assert_eq!(record.identity.binding_revision, Some(8));
@@ -250,11 +256,30 @@ fn the_sdk_view_refuses_what_it_cannot_carry() {
         CapabilityEvidence::try_from(&refused),
         Err(invalid("publisher_id", "Not A Slug"))
     );
-    let mut refused = record;
+    let mut refused = record.clone();
+    refused.subject.desktop_generation = Some(String::new());
+    assert_eq!(
+        CapabilityEvidence::try_from(&refused),
+        Err(invalid("desktop_generation", ""))
+    );
+    let mut refused = record.clone();
     refused.identity.schema_version = Some("latest".to_owned());
     assert_eq!(
         CapabilityEvidence::try_from(&refused),
         Err(invalid("schema_version", "latest"))
+    );
+    // A digest the SDK's 32 bytes cannot hold: the catalogue's text is refused, by member.
+    let mut refused = record.clone();
+    refused.identity.package_digest = Some(Digest::Text("sha256:ab".to_owned()));
+    assert_eq!(
+        CapabilityEvidence::try_from(&refused),
+        Err(invalid("package_digest", "sha256:ab"))
+    );
+    let mut refused = record;
+    refused.identity.profile_digest = Some(Digest::Text(String::new()));
+    assert_eq!(
+        CapabilityEvidence::try_from(&refused),
+        Err(invalid("profile_digest", ""))
     );
 }
 
