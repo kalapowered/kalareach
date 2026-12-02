@@ -16,7 +16,8 @@ use kr_automation::{
 };
 use kr_protocol::automation::{
     EdgeCondition, NodeStatus, WorkflowActionKind, WorkflowDefinition, WorkflowEdge,
-    WorkflowEnableParams, WorkflowInstallParams, WorkflowRunParams, WorkflowRunStatus,
+    WorkflowEnableParams, WorkflowInstallParams, WorkflowPauseParams, WorkflowRunParams,
+    WorkflowRunStatus,
 };
 use kr_protocol::ids::{CausalRootId, GrantId, WorkflowId, WorkflowRunId};
 use kr_protocol::scalars::{Nullable, Uuid};
@@ -150,12 +151,33 @@ fn host(sessions: u64, runner: &Arc<Counting>, clock: &Arc<ManualClock>) -> kr_a
 }
 
 /// What a chain is made of: the sessions its host admits, the nodes of the run that pauses, the
-/// actions that remain for that run, and whether a refused descendant is kept for the rearm.
+/// actions that remain for that run, whether a refused descendant is kept for the rearm, whether
+/// a second workflow of the same shape runs after the first in the same chain, and the time the
+/// clock reads when the first run starts.
 struct Plan {
     sessions: u64,
     nodes: &'static [(&'static str, WorkflowActionKind)],
     actions_left: Option<u64>,
     continuation: bool,
+    second: bool,
+    late_ms: Option<u64>,
+    pause_target: bool,
+}
+
+/// Two plain nodes, an allowance for the first only, and nothing else.
+fn two_notices() -> Plan {
+    Plan {
+        sessions: 128,
+        nodes: &[
+            ("a", WorkflowActionKind::AttentionNotice),
+            ("b", WorkflowActionKind::AttentionNotice),
+        ],
+        actions_left: Some(1),
+        continuation: false,
+        second: false,
+        late_ms: None,
+        pause_target: false,
+    }
 }
 
 /// A chain whose descendant run paused at a node reservation.
@@ -166,6 +188,7 @@ struct Chain {
     journal: tempfile::TempDir,
     root: CausalRootId,
     run_id: WorkflowRunId,
+    second_run_id: Option<WorkflowRunId>,
     target: WorkflowDefinition,
 }
 
@@ -188,6 +211,10 @@ async fn paused_chain(plan: &Plan) -> Chain {
     let target = definition(21, "target", "changeset.captured", plan.nodes);
     install_and_enable(&service, &root_def, 1_000);
     install_and_enable(&service, &target, 1_000);
+    if plan.second {
+        let sibling = definition(23, "sibling", "changeset.captured", plan.nodes);
+        install_and_enable(&service, &sibling, 1_000);
+    }
     if plan.continuation {
         let refused = definition(
             22,
@@ -204,15 +231,59 @@ async fn paused_chain(plan: &Plan) -> Chain {
         .causal_root_id;
     let admitted = service.admit_triggers(1_100);
     assert!(admitted.stopped.is_none(), "{:?}", admitted.stopped);
-    assert_eq!(admitted.started.len(), 1, "{:?}", admitted.decisions);
-    let started = admitted.started.into_iter().next().expect("the target run");
-    let run_id = started.run_id();
-    if let Some(left) = plan.actions_left {
-        let mut budget = service.store().get_budget(root).unwrap().unwrap();
-        budget.total_actions = budget.max_actions - left;
-        service.store().save_budget(&budget).unwrap();
+    assert_eq!(
+        admitted.started.len(),
+        1 + usize::from(plan.second),
+        "{:?}",
+        admitted.decisions
+    );
+    // The target runs first, then its sibling, whatever order the pass returned them in.
+    let mut handles = admitted.started;
+    handles.sort_by_key(|started| {
+        let record = service
+            .store()
+            .get_run_record(started.run_id())
+            .unwrap()
+            .expect("recorded");
+        record.workflow_id != target.workflow_id
+    });
+    let run_id = handles[0].run_id();
+    let second_run_id = handles.get(1).map(kr_automation::StartedRun::run_id);
+    if plan.pause_target {
+        // The workflow is paused after the run was admitted and before its first node runs.
+        service
+            .submit_pause(
+                &WorkflowPauseParams {
+                    workflow_id: target.workflow_id,
+                    revision: target.revision,
+                    reason: Nullable::null(),
+                },
+                1_150,
+            )
+            .expect("the workflow pauses");
     }
-    let _ = service.execute(started).await;
+    if plan.actions_left.is_some() || plan.late_ms.is_some() {
+        let mut budget = service.store().get_budget(root).unwrap().unwrap();
+        if let Some(left) = plan.actions_left {
+            budget.total_actions = budget.max_actions - left;
+        }
+        service.store().save_budget(&budget).unwrap();
+        if let Some(late) = plan.late_ms {
+            // The chain's lifetime is short and the clock is past it when the run starts. The
+            // store's save does not write a ceiling, so the journal connection sets it.
+            rusqlite::Connection::open(journal.path().join(kr_automation::store::WORKFLOW_DB_NAME))
+                .expect("the journal opens")
+                .execute(
+                    "UPDATE causal_budgets SET max_lifetime_ms = 5000 WHERE causal_root_id = ?1",
+                    rusqlite::params![root.to_string()],
+                )
+                .expect("the lifetime ceiling is set");
+            clock.set(late);
+        }
+    }
+    for started in handles {
+        let _ = service.execute(started).await;
+    }
     if plan.continuation {
         // The success event of the target's first node triggers the workflow the exhausted
         // chain refuses, which the chain keeps for the rearm.
@@ -230,6 +301,7 @@ async fn paused_chain(plan: &Plan) -> Chain {
         journal,
         root,
         run_id,
+        second_run_id,
         target,
     }
 }
@@ -312,9 +384,21 @@ impl Chain {
     }
 
     fn rearm(&self, now_ms: u64) -> kr_automation::Rearmed {
+        self.rearm_leaving(0, now_ms)
+    }
+
+    /// A rearm of the chain that stands on generation `leaves`.
+    fn rearm_leaving(&self, leaves: u64, now_ms: u64) -> kr_automation::Rearmed {
         self.service
-            .submit_rearm(self.root, grant_id(1), 0, now_ms)
+            .submit_rearm(self.root, grant_id(1), leaves, now_ms)
             .expect("an authorised rearm")
+    }
+
+    /// Runs the chain's budget out, as a breached ceiling does.
+    fn run_out(&self) {
+        let mut budget = self.service.store().get_budget(self.root).unwrap().unwrap();
+        budget.exhaust();
+        self.service.store().save_budget(&budget).unwrap();
     }
 
     /// Starts every queued run, as the dispatcher does until it finds none, and keeps each handle.
@@ -348,6 +432,9 @@ async fn a_rearm_resumes_a_run_paused_at_an_action_reservation() {
         ],
         actions_left: Some(1),
         continuation: false,
+        second: false,
+        late_ms: None,
+        pause_target: false,
     })
     .await;
     let run = chain.run_id;
@@ -437,6 +524,9 @@ async fn the_repeat_of_a_rearm_resumes_nothing_twice() {
         ],
         actions_left: Some(1),
         continuation: false,
+        second: false,
+        late_ms: None,
+        pause_target: false,
     })
     .await;
     let run = chain.run_id;
@@ -480,6 +570,9 @@ async fn a_resumed_run_gets_a_fresh_deadline() {
         ],
         actions_left: Some(1),
         continuation: false,
+        second: false,
+        late_ms: None,
+        pause_target: false,
     })
     .await;
     let run = chain.run_id;
@@ -527,6 +620,9 @@ async fn a_rearm_whose_resumed_runs_were_not_started_before_a_restart_continues_
         ],
         actions_left: Some(1),
         continuation: false,
+        second: false,
+        late_ms: None,
+        pause_target: false,
     })
     .await;
     let run = chain.run_id;
@@ -636,6 +732,9 @@ async fn a_run_the_new_budget_can_never_carry_stays_paused_and_the_rest_of_the_r
         ],
         actions_left: None,
         continuation: true,
+        second: false,
+        late_ms: None,
+        pause_target: false,
     })
     .await;
     let run = chain.run_id;
@@ -680,6 +779,9 @@ async fn a_run_with_a_later_session_node_in_a_chain_that_admits_no_session_stays
         ],
         actions_left: Some(1),
         continuation: true,
+        second: false,
+        late_ms: None,
+        pause_target: false,
     })
     .await;
     let run = chain.run_id;
@@ -692,4 +794,178 @@ async fn a_run_with_a_later_session_node_in_a_chain_that_admits_no_session_stays
     );
     assert_eq!(chain.node(run, "b"), NodeStatus::Pending);
     assert_left_alone(&chain, &[("a", "paused"), ("b", "pending")]).await;
+}
+
+/// KR-REQ-25.17: a run that the chain's lifetime paused is resumed.
+///
+/// The chain's lifetime is short and the clock is past it when the run starts, so its first node
+/// is refused for the elapsed lifetime. The rearm restarts the lifetime and the run goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_paused_at_the_lifetime_reservation_is_resumed() {
+    let mut plan = two_notices();
+    plan.actions_left = None;
+    plan.late_ms = Some(7_000);
+    let chain = paused_chain(&plan).await;
+    let run = chain.run_id;
+    assert_eq!(chain.status(run), WorkflowRunStatus::Paused);
+    assert_eq!(chain.node(run, "a"), NodeStatus::Paused);
+    assert!(
+        chain
+            .node_error(run, "a")
+            .expect("the refusal is recorded")
+            .contains("elapsed lifetime"),
+        "the refusal is the lifetime's"
+    );
+
+    chain.rearm(7_100);
+    assert_eq!(chain.status(run), WorkflowRunStatus::Pending);
+    let mut started = chain.start_all(7_200);
+    assert_eq!(started.len(), 1);
+    let ran = chain
+        .service
+        .execute(started.remove(0))
+        .await
+        .expect("the run goes on");
+    assert_eq!(ran.status, WorkflowRunStatus::Completed, "{ran:?}");
+    assert_eq!(chain.runner.calls(), ["r", "a", "b"]);
+}
+
+/// KR-REQ-25.17: a run that a sibling's exhaustion paused is resumed.
+///
+/// The first run of the chain meets the allowance and exhausts the chain. The sibling run, which
+/// came after it, is refused at its first node because the chain is already exhausted. Both are
+/// resumed by the rearm, each from the node that was refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_paused_because_a_sibling_exhausted_the_chain_is_resumed() {
+    let mut plan = two_notices();
+    plan.second = true;
+    let chain = paused_chain(&plan).await;
+    let first = chain.run_id;
+    let sibling = chain.second_run_id.expect("the sibling run");
+    assert_eq!(chain.node(first, "b"), NodeStatus::Paused);
+    assert_eq!(chain.node(sibling, "a"), NodeStatus::Paused);
+    assert!(
+        chain
+            .node_error(sibling, "a")
+            .expect("the refusal is recorded")
+            .contains("already paused or exhausted"),
+        "the sibling met a chain that was already exhausted"
+    );
+
+    chain.rearm(1_300);
+    assert_eq!(chain.status(first), WorkflowRunStatus::Pending);
+    assert_eq!(chain.status(sibling), WorkflowRunStatus::Pending);
+    let started = chain.start_all(1_400);
+    assert_eq!(started.len(), 2);
+    for handle in started {
+        let ran = chain.service.execute(handle).await.expect("a run goes on");
+        assert_eq!(ran.status, WorkflowRunStatus::Completed, "{ran:?}");
+    }
+    let calls = chain.runner.calls();
+    assert_eq!(calls.iter().filter(|node| *node == "a").count(), 2);
+    assert_eq!(calls.iter().filter(|node| *node == "b").count(), 2);
+}
+
+/// KR-REQ-25.17: a cancelled run is not resumed by a rearm.
+///
+/// Two runs of the chain are paused. One is cancelled, which ends it for good. The rearm resumes
+/// the other and leaves the cancelled run as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_run_is_not_resumed_by_a_rearm() {
+    let mut plan = two_notices();
+    plan.second = true;
+    let chain = paused_chain(&plan).await;
+    let first = chain.run_id;
+    let sibling = chain.second_run_id.expect("the sibling run");
+    chain
+        .service
+        .store()
+        .cancel_run(sibling, "cancelled before the rearm", 1_250)
+        .expect("the run is cancelled");
+    assert_eq!(chain.status(sibling), WorkflowRunStatus::Cancelled);
+
+    chain.rearm(1_300);
+    assert_eq!(
+        chain.status(first),
+        WorkflowRunStatus::Pending,
+        "the paused run is resumed"
+    );
+    assert_eq!(chain.status(sibling), WorkflowRunStatus::Cancelled);
+    let started = chain.start_all(1_400);
+    assert_eq!(started.len(), 1, "the cancelled run starts nothing");
+    assert_eq!(started[0].run_id(), first);
+}
+
+/// KR-REQ-25.17: a pending run waiting for a slot is moved to the chain's new generation.
+///
+/// The first rearm resumes the paused run to pending, and the chain runs out again before the run
+/// starts. The second rearm moves the pending run to the generation it leaves, so the run that
+/// starts after it reserves in the new budget and completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pending_run_waiting_for_a_slot_is_moved_to_the_new_generation() {
+    let chain = paused_chain(&two_notices()).await;
+    let run = chain.run_id;
+    chain.rearm(1_300);
+    assert_eq!(
+        chain.status(run),
+        WorkflowRunStatus::Pending,
+        "the first rearm resumed the run, which has not started"
+    );
+    assert_eq!(chain.generation(run), 1);
+    chain.run_out();
+
+    chain.rearm_leaving(1, 1_400);
+    assert_eq!(chain.status(run), WorkflowRunStatus::Pending);
+    assert_eq!(
+        chain.generation(run),
+        2,
+        "the pending run moved with the chain"
+    );
+    let mut started = chain.start_all(1_500);
+    assert_eq!(started.len(), 1);
+    let ran = chain
+        .service
+        .execute(started.remove(0))
+        .await
+        .expect("the run goes on");
+    assert_eq!(ran.status, WorkflowRunStatus::Completed, "{ran:?}");
+    let budget = chain
+        .service
+        .store()
+        .get_budget(chain.root)
+        .unwrap()
+        .unwrap();
+    assert_eq!(budget.generation, 2);
+    assert!(
+        !budget.exhausted,
+        "its reservation was met by the new budget"
+    );
+}
+
+/// KR-REQ-25.17: a rearm does not resume a run that was paused for another reason.
+///
+/// The workflow was paused after the run was admitted, so the run paused at its first node for
+/// that and not for a ceiling. The chain runs out for its own reasons and is rearmed. The run is
+/// as it was: nothing resumes a run whose pause no budget can lift, and it writes no event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rearm_does_not_resume_a_run_paused_for_another_reason() {
+    let mut plan = two_notices();
+    plan.actions_left = None;
+    plan.pause_target = true;
+    let chain = paused_chain(&plan).await;
+    let run = chain.run_id;
+    assert_eq!(chain.status(run), WorkflowRunStatus::Paused);
+    assert_eq!(chain.node(run, "a"), NodeStatus::Paused);
+    let text = chain.node_error(run, "a").expect("the pause is recorded");
+    assert!(!text.contains("causal limit exhausted"), "{text}");
+    chain.run_out();
+
+    let position = chain.position();
+    chain.rearm(1_300);
+    assert_eq!(chain.status(run), WorkflowRunStatus::Paused);
+    assert_eq!(chain.generation(run), 0);
+    assert_eq!(chain.node(run, "a"), NodeStatus::Paused);
+    assert_eq!(chain.node_error(run, "a"), Some(text));
+    assert_eq!(chain.events_of_run_after(position, run), 0);
+    assert!(chain.start_all(1_400).is_empty());
 }
