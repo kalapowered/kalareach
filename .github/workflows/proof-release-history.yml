@@ -1,0 +1,109 @@
+# Shows what the protocol generator's limits case does about the release commit it reads. In a clone
+# of one commit, which lacks that commit, it stands down and passes. In the same clone with
+# KR_REQUIRE_RELEASE_HISTORY set it fails. In a clone of the whole history with the variable set it
+# compares and passes. A push to a `proof/**` branch starts only the two jobs below, and each
+# command and its result are printed.
+name: proof-release-history
+
+on:
+  push:
+    branches: ["proof/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-release-history-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  one-commit:
+    name: one-commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out one commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Print the clone and the release commit
+        run: |
+          git rev-parse HEAD
+          echo "commits in the clone: $(git rev-list --count HEAD)"
+          release=$(sed -n 's/^commit=//p' crates/kr-protocol/retained/0.78/RELEASE)
+          echo "release commit: $release"
+          if git cat-file -e "$release^{commit}"; then
+            echo "the clone has the release commit"
+            exit 1
+          fi
+          echo "the clone does not have the release commit"
+
+      - name: Build the crate's tests
+        run: cargo test --locked -p kr-protocol-gen --no-run
+
+      - name: Without the variable the case stands down and passes
+        run: |
+          cargo test --locked -p kr-protocol-gen the_text_of_the_head_equals_the_retained_record_for_every_limit -- --nocapture > out.txt 2>&1 || { cat out.txt; exit 1; }
+          cat out.txt
+          grep -F 'stood down: this checkout does not have the release commit' out.txt
+          grep -F 'test result: ok. 1 passed' out.txt
+
+      - name: With the variable the case fails
+        env:
+          KR_REQUIRE_RELEASE_HISTORY: "1"
+        run: |
+          code=0
+          cargo test --locked -p kr-protocol-gen the_text_of_the_head_equals_the_retained_record_for_every_limit -- --nocapture > out.txt 2>&1 || code=$?
+          cat out.txt
+          echo "the case exited $code"
+          test "$code" -ne 0
+          grep -F 'KR_REQUIRE_RELEASE_HISTORY is set, and this checkout does not have the release commit' out.txt
+
+  full-clone:
+    name: full-clone
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out the whole history
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Print the clone and the release commit
+        run: |
+          git rev-parse HEAD
+          echo "commits in the clone: $(git rev-list --count HEAD)"
+          release=$(sed -n 's/^commit=//p' crates/kr-protocol/retained/0.78/RELEASE)
+          echo "release commit: $release"
+          git cat-file -e "$release^{commit}"
+          echo "the clone has the release commit"
+
+      - name: Build the crate's tests
+        run: cargo test --locked -p kr-protocol-gen --no-run
+
+      - name: With the variable the case compares and passes
+        env:
+          KR_REQUIRE_RELEASE_HISTORY: "1"
+        run: |
+          cargo test --locked -p kr-protocol-gen the_text_of_the_head_equals_the_retained_record_for_every_limit -- --nocapture > out.txt 2>&1 || { cat out.txt; exit 1; }
+          cat out.txt
+          grep -F 'test result: ok. 1 passed' out.txt
+          if grep -F 'stood down' out.txt; then
+            exit 1
+          fi
