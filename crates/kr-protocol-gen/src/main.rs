@@ -358,7 +358,7 @@ fn run_check(files: &[(PathBuf, String)], docs_dir: &Path) -> ExitCode {
         }
     }
     if differences > 0 {
-        eprintln!("run `cargo run -p kr-protocol --bin kr-protocol-gen` and commit the result");
+        eprintln!("run `cargo run -p kr-protocol-gen` and commit the result");
     }
     let undocumented = match method_index::unnamed_methods(docs_dir) {
         Ok(undocumented) => undocumented,

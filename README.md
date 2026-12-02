@@ -128,7 +128,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 KR_REQUIRE_PLUGIN_FIXTURES=1 cargo test --locked --workspace
 bash scripts/sync-bundled-plugins.sh --verify
-cargo run --locked -p kr-protocol --bin kr-protocol-gen -- --check
+cargo run --locked -p kr-protocol-gen -- --check
 cargo run --locked -p kr-crypto --bin kr-crypto-vectors -- --check
 cargo run --locked -p kr-pairing --bin kr-pairing-vectors -- --check
 cargo run --locked -p kr-plugin-sdk --bin kr-plugin-sdk-gen -- --check
@@ -198,7 +198,7 @@ schema, the method table and index and the service and push vectors, and the Typ
 commit them with the change:
 
 ```bash
-cargo run -p kr-protocol --bin kr-protocol-gen
+cargo run -p kr-protocol-gen
 pnpm -C packages/protocol generate
 ```
 

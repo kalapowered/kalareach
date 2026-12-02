@@ -49,7 +49,7 @@ if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
 fi
 
 generator() {
-  cargo run -q --locked -p kr-protocol --bin kr-protocol-gen -- "$@"
+  cargo run -q --locked -p kr-protocol-gen -- "$@"
 }
 
 before=$(generator --predecessor)
