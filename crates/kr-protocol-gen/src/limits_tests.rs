@@ -9,21 +9,50 @@ use crate::releases::git_in;
 const RECORD: &str = "crates/kr-protocol/retained/0.78/limits.json";
 const RELEASE: &str = "crates/kr-protocol/retained/0.78/RELEASE";
 
+/// Set by a run whose checkout has the whole history, as the `rust` job of the core workflow does,
+/// so that a checkout without the release commit fails the equality case instead of passing without
+/// having compared anything.
+const REQUIRE: &str = "KR_REQUIRE_RELEASE_HISTORY";
+
 fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-#[test]
-fn the_text_of_the_head_equals_the_retained_record_for_every_limit() {
-    let checkout = checkout();
-    let record = git_in(&checkout, &["show", &format!("HEAD:{RECORD}")]).expect("the record");
-    let record: BTreeMap<String, String> = serde_json::from_str(&record).expect("name and text");
-    let release = git_in(&checkout, &["show", &format!("HEAD:{RELEASE}")]).expect("the release");
+/// What the equality case did.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    /// The text of this many limit constants equals the record's.
+    Compared(usize),
+    /// The case compared nothing, for this reason.
+    StoodDown(String),
+}
+
+/// The text of the wire crate at the commit that the retained release names, against the record of
+/// that release in `checkout`: an error that names each difference. Where `checkout` does not have
+/// that commit, as a clone of one commit does not, the case stands down, or fails when `required`.
+fn compare_with_release(checkout: &Path, required: bool) -> Result<Outcome, String> {
+    let record = git_in(checkout, &["show", &format!("HEAD:{RECORD}")])?;
+    let record: BTreeMap<String, String> =
+        serde_json::from_str(&record).map_err(|error| format!("{RECORD}: {error}"))?;
+    let release = git_in(checkout, &["show", &format!("HEAD:{RELEASE}")])?;
     let commit = release
         .lines()
         .find_map(|line| line.strip_prefix("commit="))
-        .expect("a commit");
-    let read = limits_at(&checkout, commit).expect("the limits");
+        .ok_or_else(|| format!("{RELEASE} names no commit"))?;
+    if git_in(
+        checkout,
+        &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+    )
+    .is_err()
+    {
+        let reason = format!("this checkout does not have the release commit {commit}");
+        return if required {
+            Err(format!("{REQUIRE} is set, and {reason}"))
+        } else {
+            Ok(Outcome::StoodDown(reason))
+        };
+    }
+    let read = limits_at(checkout, commit)?;
     let missing: Vec<&String> = record
         .keys()
         .filter(|name| !read.contains_key(*name))
@@ -40,8 +69,80 @@ fn the_text_of_the_head_equals_the_retained_record_for_every_limit() {
             got.filter(|got| *got != text).map(|got| (name, text, got))
         })
         .collect();
-    assert!(missing.is_empty(), "missing {missing:?}");
-    assert!(extra.is_empty(), "extra {extra:?}");
-    assert!(different.is_empty(), "different {different:?}");
-    assert!(record.len() > 100, "{}", record.len());
+    if missing.is_empty() && extra.is_empty() && different.is_empty() {
+        Ok(Outcome::Compared(record.len()))
+    } else {
+        Err(format!(
+            "missing {missing:?}, extra {extra:?}, different {different:?}"
+        ))
+    }
+}
+
+#[test]
+fn the_text_of_the_head_equals_the_retained_record_for_every_limit() {
+    let required = std::env::var_os(REQUIRE).is_some();
+    match compare_with_release(&checkout(), required).expect("the record equals the text") {
+        Outcome::Compared(count) => assert!(count > 100, "{count}"),
+        Outcome::StoodDown(reason) => eprintln!("stood down: {reason}"),
+    }
+}
+
+/// A repository of one commit that holds the record and names a release commit it does not have,
+/// which is what a clone of one commit holds.
+fn checkout_without_the_release(name: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!(
+        "kr-protocol-gen-limits-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    for (path, text) in [
+        (
+            RECORD,
+            "{\"MAX_FRAME_BYTES\":\"pub const MAX_FRAME_BYTES : usize = 1 ;\"}\n",
+        ),
+        (RELEASE, "commit=0123456789abcdef0123456789abcdef01234567\n"),
+    ] {
+        let file = directory.join(path);
+        std::fs::create_dir_all(file.parent().expect("a parent")).expect("a directory");
+        std::fs::write(file, text).expect("a file");
+    }
+    for arguments in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "-A"],
+        &[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "one commit",
+        ],
+    ] {
+        git_in(&directory, arguments).expect("git");
+    }
+    directory
+}
+
+#[test]
+fn the_equality_stands_down_without_the_release_commit_and_fails_where_it_is_required() {
+    let checkout = checkout_without_the_release("absent-release");
+    let outcome = compare_with_release(&checkout, false);
+    assert!(
+        matches!(&outcome, Ok(Outcome::StoodDown(reason)) if reason.contains("0123456789ab")),
+        "{outcome:?}"
+    );
+    let outcome = compare_with_release(&checkout, true);
+    assert!(
+        matches!(&outcome, Err(error) if error.contains("0123456789ab")),
+        "{outcome:?}"
+    );
+    // The checkout of this repository has the release commit, so the same function compares there.
+    assert!(matches!(
+        compare_with_release(&self::checkout(), true),
+        Ok(Outcome::Compared(_))
+    ));
 }
