@@ -25,7 +25,8 @@ use kr_protocol::ids::{
 use kr_protocol::local::LocalClientKind;
 use kr_protocol::method::Method;
 use kr_protocol::question::{
-    QuestionAnswer, QuestionAnswerParams, QuestionCancelParams, QuestionCreateParams, QuestionKind,
+    QuestionAnswer, QuestionAnswerParams, QuestionCancelParams, QuestionCreateParams,
+    QuestionEventKind, QuestionKind,
 };
 use kr_protocol::scalars::{DurationMs, Nullable, TimestampMs, Uuid};
 use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
@@ -997,12 +998,25 @@ async fn a_question_s_stamp_is_read_before_the_ledger_holds_it_and_before_any_ot
         Some((asked.boot_epoch, first.order.reading)),
         "the question's creation row holds the reading the worker took"
     );
+    // The application half ends as soon as its retry is answered, and the ledger's sweep expires
+    // a question whose asker has gone on its next pass, which can fall before the session closes.
+    // So the feed may hold that one expiry of the question after its creation row, and nothing
+    // else: a row of the retry's own is some other row.
+    let created = journal
+        .question_event(1)
+        .expect("the journal reads the feed")
+        .expect("the feed holds the question's creation row");
+    let after_creation: Vec<_> = journal
+        .question_events_after(1, 16)
+        .expect("the journal reads the feed")
+        .into_iter()
+        .map(|(sequence, event)| (sequence, event.kind, event.question.question_id))
+        .collect();
     assert!(
-        journal
-            .question_event(2)
-            .expect("the journal reads the feed")
-            .is_none(),
-        "the exact retry wrote no row of its own"
+        after_creation.is_empty()
+            || after_creation == [(2, QuestionEventKind::Expired, created.question.question_id)],
+        "the exact retry wrote no row of its own: after the creation row the feed holds at most \
+         the question's own expiry, but it holds {after_creation:?}"
     );
 }
 
