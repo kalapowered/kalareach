@@ -6,7 +6,7 @@
 //! kr-protocol-gen --lock-range BASE HEAD
 //! ```
 //!
-//! The base is a release tag (`packages/v<version>+<commit>`) and the head is any commit. Ten
+//! The base is a release tag (`packages/v<version>+<commit>`) and the head is any commit. Eleven
 //! inputs are read as text from git at both commits, and the reach of the stored formats also at
 //! every release of the base's level, so the census needs no build of either and writes nothing.
 //! Each one prints `== input <name> read <path> at <commit> and <commit> ...` and then one line for
@@ -58,7 +58,10 @@
 //! by its name. A keyed list prints one line for each row (`methods:<name>`) and none of its own;
 //! a list of names prints one line for each name that one side lacks. The component interface prints
 //! one line and then its unified diff as lines that begin `# `, which are no line of the census. The
-//! plugin host names and the table of public majors are read from the source at each commit.
+//! plugin host names and the table of public majors are read from the source at each commit. The
+//! limits are the wire crate's `pub const` items whose name starts with `MAX_`, ends with `_MAX` or
+//! contains `LIMIT`, read from its source at each commit: a line is keyed by the constant's name, and
+//! its value is the item's token text, never a number.
 //!
 //! The inputs `lock` and `reach` read `stored-formats.lock`: the module `lock` says how they print,
 //! and what `--lock-range` prints.
@@ -98,6 +101,7 @@ use serde_json::{Map, Value, json};
 
 use crate::command_line::{self, Crawl, Crawls};
 use crate::in_level::{SCHEMA_PATH, SDK_CONTRACT_PATH, SDK_SCHEMA_PATH};
+use crate::limits;
 use crate::public_contract::all_differences;
 use crate::releases::{
     Release, agree_with_origin, file_at, git_in, inventory, kept, package_version_at, release_of,
@@ -114,7 +118,7 @@ const WIT_PATH: &str = "packages/plugin-sdk/wit/kalareach-plugin.wit";
 const MAJORS_PATH: &str = "crates/kr-protocol/src/hello.rs";
 
 /// The inputs the census does not read.
-const NOT_IMPLEMENTED: [&str; 1] = ["limits"];
+const NOT_IMPLEMENTED: [&str; 0] = [];
 
 /// What the census does not see, in the words the output prints.
 const NOT_SEEN: [&str; 14] = [
@@ -774,6 +778,26 @@ fn majors_lines(old: &str, new: &str) -> Result<Vec<CensusLine>, String> {
     Ok(lines)
 }
 
+/// A line for each limit constant that one side's wire crate lacks or has with other token text.
+fn limit_lines(old: &BTreeMap<String, String>, new: &BTreeMap<String, String>) -> Vec<CensusLine> {
+    let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    let mut lines = Vec::new();
+    for name in names {
+        let before = old.get(name).map(|text| Value::from(text.as_str()));
+        let after = new.get(name).map(|text| Value::from(text.as_str()));
+        if let Some(kind) = change_kind(Group::Plain, before.as_ref(), after.as_ref()) {
+            lines.push(CensusLine::new(
+                "limits",
+                name.clone(),
+                kind,
+                before.as_ref(),
+                after.as_ref(),
+            ));
+        }
+    }
+    lines
+}
+
 /* -------------------------------------------------------------------------------------------- */
 /* Inputs                                                                                       */
 /* -------------------------------------------------------------------------------------------- */
@@ -1024,6 +1048,23 @@ impl Commits<'_> {
         })
     }
 
+    fn limits(&self) -> Result<ReadInput, String> {
+        let old = limits::limits_at(self.repository, self.base)?;
+        let new = limits::limits_at(self.repository, self.head)?;
+        Ok(ReadInput {
+            detail: format!(
+                "the limit constants of {} at {} and {} ({} and {} constants)",
+                limits::SOURCE_DIR,
+                short(self.base),
+                short(self.head),
+                old.len(),
+                new.len()
+            ),
+            lines: limit_lines(&old, &new),
+            comments: Vec::new(),
+        })
+    }
+
     /// Every input, in the order of the output.
     fn inputs(&self) -> Vec<InputReport> {
         let mut inputs = vec![
@@ -1046,6 +1087,7 @@ impl Commits<'_> {
             report_of("public-majors", self.public_majors()),
             report_of("lock", self.lock()),
             report_of("reach", self.reach()),
+            report_of("limits", self.limits()),
         ];
         inputs.extend(NOT_IMPLEMENTED.map(|name| InputReport {
             name,

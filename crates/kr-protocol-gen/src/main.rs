@@ -33,6 +33,9 @@ mod command_line_tests;
 mod in_level;
 #[cfg(test)]
 mod level_tests;
+mod limits;
+#[cfg(test)]
+mod limits_tests;
 mod method_index;
 mod predecessor;
 mod public_contract;
