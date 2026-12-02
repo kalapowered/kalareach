@@ -1,0 +1,389 @@
+# Runs a few cases of kr-cli's `update` test program that install a host, one after the other on a hosted
+# Windows runner, and after each case reads what the case left in the user's temporary directory: every
+# `kr-` tree with its size, the sealed release inside it, and for each file that refuses removal its
+# attributes, owner, access list and what a handle of each kind can open it for. A sampler lists the
+# release and its access lists while the case runs. Then the trees are removed the way the host removes
+# a sealed release (the file's list is given back to its owner, and the file is then deleted), and the
+# free space of the system drive is printed before the case, after it and after that removal. A push to a
+# `proof/**` branch starts only the job below. Its set-up steps are the steps of the same names in the
+# Windows job of conformance.yml, on the same image, with the same toolchain, the same environment, the
+# same libsodium archives and the same builds in the same order; the pnpm and Node steps and the plugin
+# components are left out, since the `update` program reads neither.
+name: proof-temp-tree-removal
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-temp-tree-removal-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # As the conformance workflow's Windows job has them.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+  KR_TEST_PLATFORM_SECRET_STORE: "1"
+  # As the report gives every step.
+  CARGO_TERM_COLOR: never
+
+jobs:
+  temp-tree-removal:
+    name: what a case that installs a host leaves in the temporary directory, on Windows
+    runs-on: windows-2025
+    # The build opens the job and takes the most of the set-up; a case takes about a minute.
+    timeout-minutes: 150
+    steps:
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: What the drives hold
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Where-Object { $null -ne $_.Free } | ForEach-Object {
+            '{0}: {1:N1} GiB used, {2:N1} GiB free of {3:N1} GiB' -f $_.Name, ($_.Used / 1GB), ($_.Free / 1GB), (($_.Used + $_.Free) / 1GB)
+          }
+
+      - name: What the runner is
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          "image $env:ImageOS $env:ImageVersion, $env:NUMBER_OF_PROCESSORS processors"
+          "user $env:USERNAME, temporary directory $env:TEMP"
+          Get-CimInstance Win32_OperatingSystem | ForEach-Object { '{0} {1}, {2:N1} GiB of memory' -f $_.Caption, $_.Version, ($_.TotalVisibleMemorySize / 1MB) }
+          "PowerShell $($PSVersionTable.PSVersion)"
+          whoami /all
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Name the evidence directory
+        timeout-minutes: 2
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          New-Item -ItemType Directory -Force -Path "$temporary\kr-conformance-evidence" | Out-Null
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-conformance-evidence" >> $env:GITHUB_ENV
+
+      - name: Place libsodium's archives
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        uses: ./.github/actions/libsodium-archive
+
+      # The three builds that open the report's Rust steps, in the order the plan has them, and then the
+      # `update` program, built once; each case below only starts it.
+      - name: Build the programs the cases start and the update test program
+        timeout-minutes: 90
+        run: |
+          cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p kr-describe-model --bin kr-describe-inference
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p kr-cli --test update --no-run
+          exit $LASTEXITCODE
+
+      # The cases, each of which installs a host:
+      #   - the first install over a build that was run in place: a store, a release, a daemon and a
+      #     session, the case the earlier loops left a tree for every time;
+      #   - the plain install of a first release into a store: no daemon, no session, so a tree that
+      #     is left here is not left for a process that ran;
+      #   - an install stopped before its switch and finished by the next: two installs of one store;
+      #   - an update that replaces the daemon while a session keeps its release: two releases in one
+      #     store, the older one held by a session, so the host's own removal of an old release is
+      #     exercised.
+      # Each case runs alone, from PowerShell, with the sampler beside it. After it ends nothing of the
+      # run is left running: the processes named `kr*` or `update*` are listed to show it. The removal
+      # that follows is the one the host does, one step at a time, and every step is printed.
+      - name: The cases, and what each leaves
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        run: |
+          $ErrorActionPreference = 'Continue'
+
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class TreeProbe {
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+            static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            static extern bool CloseHandle(IntPtr handle);
+            [DllImport("kernel32.dll")]
+            static extern IntPtr LocalFree(IntPtr memory);
+            [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+            static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string sddl, uint revision, out IntPtr descriptor, out uint size);
+            [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+            static extern bool SetFileSecurityW(string name, uint information, IntPtr descriptor);
+
+            // 0 when the object opens for `access` with the share mode `share`, else the system's error.
+            // Backup semantics, so that a directory opens too; a link is not followed.
+            public static int Open(string path, uint access, uint share) {
+              IntPtr handle = CreateFileW(path, access, share, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+              if (handle == new IntPtr(-1)) { return Marshal.GetLastWin32Error(); }
+              CloseHandle(handle);
+              return 0;
+            }
+
+            // Gives the object back to its owner whole, with the list the host gives an unsealed
+            // directory: full control to the owner and to the system, and nothing inherited.
+            public static int GiveBack(string path) {
+              IntPtr descriptor;
+              uint size;
+              if (!ConvertStringSecurityDescriptorToSecurityDescriptorW("D:P(A;;FA;;;OW)(A;;FA;;;SY)", 1, out descriptor, out size)) {
+                return Marshal.GetLastWin32Error();
+              }
+              bool done = SetFileSecurityW(path, 0x80000004, descriptor);
+              int error = done ? 0 : Marshal.GetLastWin32Error();
+              LocalFree(descriptor);
+              return error;
+            }
+          }
+          '@
+
+          function Show-Free([string]$when) {
+            '{0}: C: {1:N2} GiB free' -f $when, ((Get-PSDrive -Name C).Free / 1GB)
+          }
+
+          function Get-Trees {
+            @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^kr-[0-9a-f]{8,12}$' })
+          }
+
+          function Show-Processes {
+            $rows = @(Get-Process | Where-Object { $_.ProcessName -like 'kr*' -or $_.ProcessName -like 'update*' } | Sort-Object Id | ForEach-Object { '{0}:{1}:s{2}' -f $_.ProcessName, $_.Id, $_.SessionId })
+            'processes named kr* or update*: {0}' -f $(if ($rows.Count -eq 0) { 'none' } else { $rows -join ' ' })
+          }
+
+          # The size of a directory, links not followed.
+          function Get-Bytes([IO.DirectoryInfo]$directory) {
+            $sum = 0L
+            try {
+              foreach ($entry in $directory.EnumerateFileSystemInfos()) {
+                if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                if ($entry -is [IO.DirectoryInfo]) { $sum += Get-Bytes $entry } else { $sum += $entry.Length }
+              }
+            } catch { }
+            $sum
+          }
+
+          # The directories of a tree with their sizes, down to `$depth` levels, and every file of
+          # 50 MiB or more and every `release.json` with its attributes.
+          function Show-Tree([string]$path, [int]$depth, [string]$indent) {
+            $directory = [IO.DirectoryInfo]$path
+            try { $entries = @($directory.EnumerateFileSystemInfos()) } catch { "$indent(cannot list: $($_.Exception.Message))"; return }
+            foreach ($entry in $entries) {
+              $link = [bool]($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)
+              if ($entry -is [IO.DirectoryInfo]) {
+                if ($link) { "$indent$($entry.Name)\  (a link, not followed)"; continue }
+                '{0}{1}\  {2:N3} GiB  {3}' -f $indent, $entry.Name, ((Get-Bytes $entry) / 1GB), $entry.Attributes
+                if ($depth -gt 1) { Show-Tree $entry.FullName ($depth - 1) ($indent + '  ') }
+              } elseif ($entry.Length -ge 52428800 -or $entry.Name -eq 'release.json') {
+                '{0}{1}  {2:N1} MiB  {3}' -f $indent, $entry.Name, ($entry.Length / 1MB), $entry.Attributes
+              }
+            }
+          }
+
+          # What one file or directory is, who owns it, what its list says, and what a handle of each
+          # kind can be had for: a refusal with error 5 is the list, one with error 32 is a handle
+          # that is open without sharing.
+          function Show-Entry([string]$path) {
+            "  --- $path"
+            try {
+              $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+              '      attributes: {0}; created {1:o}; written {2:o}' -f $item.Attributes, $item.CreationTimeUtc, $item.LastWriteTimeUtc
+            } catch { '      cannot read it: ' + $_.Exception.Message }
+            try {
+              $acl = Get-Acl -LiteralPath $path -ErrorAction Stop
+              '      owner: ' + $acl.Owner
+              '      sddl: ' + $acl.Sddl
+            } catch { '      cannot read its list: ' + $_.Exception.Message }
+            foreach ($line in @(& icacls.exe $path 2>&1)) { if ("$line".Trim()) { '      icacls: ' + $line } }
+            $probes = @(
+              @('read the list', 131072, 7),
+              @('read data, sharing all', 2147483648, 7),
+              @('read data, sharing nothing', 2147483648, 0),
+              @('write attributes', 256, 7),
+              @('delete', 65536, 7),
+              @('write the list', 262144, 7)
+            )
+            foreach ($probe in $probes) {
+              $code = [TreeProbe]::Open($path, [uint32]$probe[1], [uint32]$probe[2])
+              '      open to {0}: {1}' -f $probe[0], $(if ($code -eq 0) { 'opened' } else { "refused with error $code" })
+            }
+          }
+
+          # One line for each entry of a directory: its kind, attributes and list.
+          function Show-Entries([string]$path) {
+            "  entries of ${path}:"
+            try { $entries = @(([IO.DirectoryInfo]$path).EnumerateFileSystemInfos()) } catch { "    (cannot list: $($_.Exception.Message))"; return }
+            foreach ($entry in $entries) {
+              $sddl = try { (Get-Acl -LiteralPath $entry.FullName -ErrorAction Stop).Sddl } catch { 'unreadable' }
+              '    {0}{1}  {2}  {3}' -f $entry.Name, $(if ($entry -is [IO.DirectoryInfo]) { '\' } else { '' }), $entry.Attributes, $sddl
+            }
+          }
+
+          # Removes `$path` the way PowerShell does and returns what was refused, each with its message.
+          function Remove-Trying([string]$path) {
+            Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable failure
+            @($failure | ForEach-Object { [pscustomobject]@{ Path = [string]$_.TargetObject; Message = $_.Exception.Message } } | Sort-Object Path -Unique)
+          }
+
+          $cases = @(
+            'a_first_install_over_a_build_run_in_place_is_started_by_the_repaired_task',
+            'kr_host_install_puts_a_first_release_in_a_store_and_makes_it_current',
+            'an_install_stopped_before_its_switch_is_finished_by_the_next',
+            'an_update_replaces_the_daemon_and_a_live_session_keeps_its_release'
+          )
+          $reds = 0
+          $number = 0
+          foreach ($case in $cases) {
+            $number++
+            if ((Get-Trees).Count -gt 0) { 'trees from before this case: {0}' -f ((Get-Trees | ForEach-Object { $_.Name }) -join ' ') }
+
+            # The sampler: while the case runs, the release directories of every `kr-` tree, with the
+            # names in each, the attributes and list of each `release.json`, and the list of the
+            # release's directory and of its first file under `bin`, a line each time the set changes.
+            # It opens nothing without sharing, so it holds nothing the host asks for.
+            $sampler = Start-Job -ScriptBlock {
+              $last = ''
+              while ($true) {
+                $rows = @()
+                foreach ($tree in @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^kr-[0-9a-f]{8,12}$' })) {
+                  foreach ($versions in @(Get-ChildItem -LiteralPath $tree.FullName -Directory -Recurse -Depth 3 -Filter versions -Force -ErrorAction SilentlyContinue)) {
+                    foreach ($release in @(Get-ChildItem -LiteralPath $versions.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+                      $names = (@(Get-ChildItem -LiteralPath $release.FullName -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ',')
+                      $directory = try { (Get-Acl -LiteralPath $release.FullName -ErrorAction Stop).Sddl } catch { 'unreadable' }
+                      $manifest = Join-Path $release.FullName 'release.json'
+                      $document = 'no release.json'
+                      if (Test-Path -LiteralPath $manifest) {
+                        $item = Get-Item -LiteralPath $manifest -Force -ErrorAction SilentlyContinue
+                        $sddl = try { (Get-Acl -LiteralPath $manifest -ErrorAction Stop).Sddl } catch { 'unreadable' }
+                        $document = 'release.json {0} {1}' -f $item.Attributes, $sddl
+                      }
+                      $first = @(Get-ChildItem -LiteralPath (Join-Path $release.FullName 'bin') -File -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
+                      $program = 'no file under bin'
+                      if ($first.Count -gt 0) {
+                        $sddl = try { (Get-Acl -LiteralPath $first[0].FullName -ErrorAction Stop).Sddl } catch { 'unreadable' }
+                        $program = 'bin\{0} {1} {2}' -f $first[0].Name, $first[0].Attributes, $sddl
+                      }
+                      $rows += ('{0} [{1}] dir {2} | {3} | {4}' -f $release.FullName.Substring($env:TEMP.Length), $names, $directory, $document, $program)
+                    }
+                  }
+                }
+                $procs = @(Get-Process | Where-Object { $_.ProcessName -like 'kr*' -or $_.ProcessName -like 'update*' } | Sort-Object Id | ForEach-Object { '{0}:{1}' -f $_.ProcessName, $_.Id }) -join ' '
+                $now = ($rows -join ' || ') + ' || ' + $procs
+                if ($now -ne $last) {
+                  'sample {0} {1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(), $now
+                  $last = $now
+                }
+                Start-Sleep -Milliseconds 300
+              }
+            }
+
+            "=== case $number of $($cases.Count): $case"
+            Show-Free "case $number, before"
+            "=== case $number begins at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) ms"
+            cargo test --locked -p kr-cli --test update '--' --exact $case --show-output
+            $code = $LASTEXITCODE
+            "=== case $number ended at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) ms with exit code $code"
+            if ($code -ne 0) { $reds++ }
+            Start-Sleep -Milliseconds 700
+            Stop-Job -Job $sampler
+            "=== the sampler's lines for case $number (the first 150):"
+            Receive-Job -Job $sampler | Select-Object -First 150 | ForEach-Object { "$_" }
+            Remove-Job -Job $sampler -Force
+
+            Show-Free "case $number, after the case"
+            Show-Processes
+            $trees = Get-Trees
+            "=== what case $number left: $($trees.Count) trees"
+            $leftBytes = 0L
+            foreach ($tree in $trees) {
+              $bytes = Get-Bytes $tree
+              $leftBytes += $bytes
+              '  tree {0}: {1:N3} GiB, created {2:o}' -f $tree.FullName, ($bytes / 1GB), $tree.CreationTimeUtc
+              Show-Tree $tree.FullName 5 '    '
+            }
+            foreach ($copy in @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'kalareach-command-tests-*' })) {
+              '  program copies {0}: {1:N3} GiB' -f $copy.FullName, ((Get-Bytes $copy) / 1GB)
+            }
+
+            # The sealed release of the first tree, entry by entry, so that what the seal put on the
+            # manifest can be set beside what it put on the other files and the directories.
+            foreach ($tree in ($trees | Select-Object -First 1)) {
+              foreach ($versions in @(Get-ChildItem -LiteralPath $tree.FullName -Directory -Recurse -Depth 3 -Filter versions -Force -ErrorAction SilentlyContinue)) {
+                "=== the store's versions directory in $($tree.Name)"
+                Show-Entry $versions.FullName
+                foreach ($release in @(Get-ChildItem -LiteralPath $versions.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+                  Show-Entries $release.FullName
+                  foreach ($sub in @(Get-ChildItem -LiteralPath $release.FullName -Directory -Force -ErrorAction SilentlyContinue)) { Show-Entries $sub.FullName }
+                }
+              }
+            }
+
+            # The removal PowerShell does, then what refuses, entry by entry, before anything is given
+            # back; then the removal the host does: what is refused is given back to its owner, and
+            # removal is tried again, until nothing is refused or a round refuses what it refused
+            # before.
+            $refusedBefore = ''
+            for ($round = 1; $round -le 8; $round++) {
+              $left = @(Get-Trees)
+              if ($left.Count -eq 0) { "round ${round}: no tree is left"; break }
+              $refusals = @()
+              foreach ($tree in $left) { $refusals += @(Remove-Trying $tree.FullName) }
+              $files = @($refusals | Where-Object { Test-Path -LiteralPath $_.Path -PathType Leaf })
+              $directories = @($refusals | Where-Object { -not (Test-Path -LiteralPath $_.Path -PathType Leaf) })
+              "=== round ${round}: PowerShell's removal refused $($files.Count) files and $($directories.Count) directories"
+              foreach ($refusal in ($files | Select-Object -First 6)) { '  file {0}: {1}' -f $refusal.Path, $refusal.Message }
+              foreach ($refusal in ($directories | Select-Object -First 4)) { '  directory {0}: {1}' -f $refusal.Path, $refusal.Message }
+              if ($round -eq 1) {
+                foreach ($refusal in ($files | Select-Object -First 3)) { Show-Entry $refusal.Path }
+                foreach ($refusal in ($directories | Select-Object -First 2)) { Show-Entry $refusal.Path }
+                Show-Processes
+                Start-Sleep -Seconds 5
+                'five seconds later, with the program ended:'
+                foreach ($refusal in ($files | Select-Object -First 1)) {
+                  Remove-Item -LiteralPath $refusal.Path -Force -ErrorAction SilentlyContinue -ErrorVariable again
+                  '  plain removal of {0}: {1}' -f $refusal.Path, $(if ($again) { $again[0].Exception.Message } else { 'removed' })
+                }
+              }
+              $now = (($refusals | ForEach-Object { $_.Path }) -join '|')
+              if ($refusals.Count -eq 0) { break }
+              if ($now -eq $refusedBefore) { "round ${round}: the same refusals as the round before; stopping"; break }
+              $refusedBefore = $now
+              $given = 0
+              $codes = @{}
+              foreach ($refusal in $refusals) {
+                if (-not (Test-Path -LiteralPath $refusal.Path)) { continue }
+                $result = [TreeProbe]::GiveBack($refusal.Path)
+                $codes["$result"] = 1 + [int]$codes["$result"]
+                $given++
+              }
+              "round ${round}: gave back $given entries, by system error code (0 is done): " + (($codes.GetEnumerator() | ForEach-Object { '{0} x{1}' -f $_.Key, $_.Value }) -join ', ')
+            }
+            $remaining = @(Get-Trees)
+            Show-Free "case $number, after the removal"
+            "=== summary case ${number}: $case exit $code; trees after the case $($trees.Count) holding $('{0:N3}' -f ($leftBytes / 1GB)) GiB; trees after the host's way of removing $($remaining.Count)"
+          }
+          "=== the cases: $reds reds in $($cases.Count)"
+          if ($reds -gt 0) { exit 1 }
+          exit 0
+
+      - name: What the drives hold at the end
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Where-Object { $null -ne $_.Free } | ForEach-Object {
+            '{0}: {1:N1} GiB used, {2:N1} GiB free of {3:N1} GiB' -f $_.Name, ($_.Used / 1GB), ($_.Free / 1GB), (($_.Used + $_.Free) / 1GB)
+          }
