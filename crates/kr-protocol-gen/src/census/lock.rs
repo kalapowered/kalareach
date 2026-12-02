@@ -9,6 +9,10 @@
 //!   `#path`, `#recording`, `#version`, `#migrates_from`, `#reads_through`, `#digest` and `#kept`,
 //!   and, for a store whose document has levels, `#level`, `#near_miss` and `#members:<member>`,
 //!   which holds the whole row of that member;
+//! * for a store that a release reads through, the pin beside its entry: `#promise/<item name>` for
+//!   each item of the store's `promise`, which holds that item's digest or floor, and `#permitted`,
+//!   which holds the whole record of the one item the next version may change. A promise that is
+//!   no object makes the lock unreadable (exit 2);
 //! * for each `named` entry, `named:<scope>/<path>` joined with `#` and one of its six fields:
 //!   `#scope`, `#path`, `#reason`, `#children`, `#opaque` and `#databases`. A `reason` is a text for
 //!   a person and no code reads it, so its line has the kind `text`.
@@ -90,8 +94,9 @@ const ENTRY_MEMBERS: [&str; 6] = [
     "reads_through",
 ];
 
-/// The members of a store's record, beside its entry and its rows of members, that print.
-const STORE_MEMBERS: [&str; 4] = ["digest", "kept", "level", "near_miss"];
+/// The members of a store's record, beside its entry, its rows of members and its promise, that
+/// print.
+const STORE_MEMBERS: [&str; 5] = ["digest", "kept", "level", "near_miss", "permitted"];
 
 /// The members of a named entry.
 const NAMED_MEMBERS: [&str; 6] = ["scope", "path", "reason", "children", "opaque", "databases"];
@@ -219,6 +224,14 @@ fn flatten(lock: &Value) -> Result<Flat, String> {
                 flat.put(format!("store:{key}#{name}"), value, false)?;
             }
         }
+        if let Some(promise) = record.get("promise") {
+            let promise = promise
+                .as_object()
+                .ok_or_else(|| format!("the promise of {key} is not an object"))?;
+            for (item, value) in promise {
+                flat.put(format!("store:{key}#promise/{item}"), value, false)?;
+            }
+        }
         // The record as the lines see it: the rows of its members by member, so that their order
         // alone is no difference.
         let mut seen = record.clone();
@@ -240,7 +253,16 @@ fn flatten(lock: &Value) -> Result<Flat, String> {
         flat.note_unknown(
             &location,
             record,
-            &["entry", "members", "digest", "kept", "level", "near_miss"],
+            &[
+                "entry",
+                "members",
+                "promise",
+                "digest",
+                "kept",
+                "level",
+                "near_miss",
+                "permitted",
+            ],
         );
         let mut known = vec!["store"];
         known.extend(ENTRY_MEMBERS);
