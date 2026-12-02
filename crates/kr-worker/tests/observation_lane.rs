@@ -23,7 +23,7 @@ use kr_worker::broker::PackageIdentity;
 use kr_worker::broker::observation::{
     CHECKPOINT_EVERY, CheckpointTicket, Entry, Finish, NativeFrame, NotRestored, ObservationLane,
     ObservationPrivacy, Offer, Outage, PROOF_WAIT, QUIET_BEFORE_CHECKPOINT, Sent, Stepped, Tally,
-    Ticket,
+    Ticket, dropped_note,
 };
 use kr_worker::broker::window::{
     Broken, Cursor, FIXED_BYTES, Held, Hole, NoRestore, Place, Stream, WINDOWS_BYTES,
@@ -487,7 +487,7 @@ fn kr_req_24_24_a_baseline_given_to_an_older_registration_does_not_end_a_newer_o
     let connection = lane.connection();
     let first = lane.set_ready_for_rebuild(binding, connection, registration(2), 0, 0);
     // A reset: the binding is registered again, on the same connection.
-    lane.set_ready_for_rebuild(binding, connection, registration(3), 0, 0);
+    let second = lane.set_ready_for_rebuild(binding, connection, registration(3), 0, 0);
 
     assert_eq!(
         lane.finish_rebuild(&first, first.number(), 5),
@@ -500,6 +500,18 @@ fn kr_req_24_24_a_baseline_given_to_an_older_registration_does_not_end_a_newer_o
         "the second registration is still owed its baseline"
     );
     assert_eq!(view.recorded_from, 0, "the place of the second baseline");
+
+    // A baseline whose last call was made under another number than the ticket's ends nothing.
+    assert_eq!(
+        lane.finish_rebuild(&second, registration(99), 5),
+        None,
+        "a baseline whose last call was under another number ended the registration's"
+    );
+    assert!(lane.view(binding).expect("a view").rebuild_owed);
+    assert!(
+        lane.finish_rebuild(&second, second.number(), 5).is_some(),
+        "the baseline given to the registration that stands ends it"
+    );
 }
 
 // -- the window ------------------------------------------------------------------------------
@@ -1771,4 +1783,332 @@ fn kr_req_24_24_what_is_passed_over_during_a_replay_is_told_only_when_it_does_no
     let view = lane.view(other).unwrap();
     assert_eq!(view.outage.passed.events, 0, "the replay sent it");
     assert!(view.ready && view.replay.is_none());
+}
+
+// -- writers under a replaced registration ----------------------------------------------------
+
+/// KR-REQ-24.24: a snapshot that is owed to a registration that has been replaced is not asked for
+/// under it. A reset also owes a baseline and meets the loss numbers, so the older registration is
+/// refused there for want of anything owed; a registration made again with no reset keeps what the
+/// view owes, and only its number tells the older one from the newer.
+#[test]
+fn kr_req_24_24_a_snapshot_owed_to_an_older_registration_is_not_asked() {
+    let now = tokio::time::Instant::now();
+
+    // After a reset: nothing is owed any more, whichever registration asks.
+    let binding = binding_of(80);
+    let (lane, older) = ready_lane_with_ticket(binding);
+    assert!(
+        lane.lose(&older, "the runtime did not answer".to_owned())
+            .is_some()
+    );
+    let owed = lane.owing(now);
+    assert_eq!(owed.len(), 1, "one binding owes a snapshot");
+    assert_eq!(owed[0].ticket, older);
+    let through = owed[0].through;
+    assert!(lane.snapshot_due(&older, through), "owed, and asked for");
+    lane.all_not_ready();
+    lane.began_connection();
+    lane.set_ready_for_rebuild(binding, lane.connection(), registration(2), 0, 0);
+    assert!(
+        !lane.snapshot_due(&older, through),
+        "a reset owes a baseline and no snapshot"
+    );
+
+    // Registered again with no reset: the snapshot is still owed, to the registration that follows.
+    let binding = binding_of(81);
+    let (lane, older) = ready_lane_with_ticket(binding);
+    assert!(
+        lane.lose(&older, "the runtime did not answer".to_owned())
+            .is_some()
+    );
+    let through = lane.owing(now)[0].through;
+    lane.all_not_ready();
+    let fresh = lane.set_ready(binding, lane.connection(), registration(2));
+    assert!(
+        !lane.snapshot_due(&older, through),
+        "the snapshot owed to the older registration was asked for under it"
+    );
+    assert!(
+        lane.snapshot_due(&fresh, through),
+        "the registration that follows is owed it"
+    );
+}
+
+/// KR-REQ-24.24: a checkpoint that was begun for a registration is not held once that registration
+/// has been replaced, whatever the window would take, and a number the link holds that is older than
+/// the view's begins none.
+#[test]
+fn kr_req_24_24_a_checkpoint_answered_for_an_older_registration_is_not_held() {
+    let now = tokio::time::Instant::now();
+    let binding = binding_of(82);
+    let (lane, ticket) = ready_lane_with_ticket(binding);
+    offer_news(&lane, &[binding], 100);
+    let checkpoint = checkpoint_of(&lane, &ticket);
+
+    // The binding is registered again, and what the window holds is built afresh.
+    lane.all_not_ready();
+    lane.began_connection();
+    lane.set_ready_for_rebuild(binding, lane.connection(), registration(2), 0, 0);
+    let after = offer_news(&lane, &[binding], 100);
+    let at = handle_of(&lane, binding, after.seq());
+    let held = lane.holds();
+    assert!(
+        !lane.hold(&checkpoint, held_at(Some(at), None, 10)),
+        "a state asked for under the older registration was held for the newer one"
+    );
+    assert_eq!(lane.holds(), held, "nothing was held");
+
+    // The link's number is the registration it made, and an older one begins no checkpoint.
+    let binding = binding_of(83);
+    let (lane, first) = ready_lane_with_ticket(binding);
+    let second = lane.set_ready(binding, lane.connection(), registration(2));
+    lane.offered(&second, now);
+    assert!(
+        lane.begin_checkpoint(binding, first.number(), now)
+            .is_none(),
+        "a checkpoint was begun under the older number"
+    );
+    assert!(
+        lane.begin_checkpoint(binding, second.number(), now)
+            .is_some(),
+        "the registration that stands begins one"
+    );
+}
+
+/// KR-REQ-24.24: a loss is counted, or recorded and noted, in one section with the window's hole for
+/// it, and lands on the registration that was current when it ran, over every source it names, under
+/// one loss number and one note.
+#[test]
+fn kr_req_24_24_a_loss_is_counted_and_recorded_in_one_section() {
+    let native = Tally {
+        events: 2,
+        bytes: 2048,
+        first_seq: Some(3),
+        last_seq: Some(4),
+    };
+    let terminal = Tally {
+        events: 1,
+        bytes: 512,
+        first_seq: Some(7),
+        last_seq: Some(7),
+    };
+    let parts = [(Stream::Native, native), (Stream::Terminal, terminal)];
+
+    // A ready binding is owed a snapshot, once, under one note, and the window has both holes.
+    let binding = binding_of(87);
+    let (lane, _) = ready_lane_with_ticket(binding);
+    assert!(lane.dropped(binding, &parts), "recorded on a view: told");
+    let view = lane.view(binding).expect("a view");
+    assert_eq!(view.lost_seq, 1, "one loss number for both sources");
+    assert_eq!(view.loss_note, Some(dropped_note(&parts)));
+    assert_eq!(view.owes(), Some(1));
+    assert!(view.replay.is_none(), "no replay stands");
+    assert_eq!(view.outage.dropped, Tally::default(), "nothing is counted");
+    assert_eq!(holes_of(&lane, binding).len(), 2);
+
+    // A binding that replays holds the state: it is counted in the replay's own tally, and told
+    // nothing and owed nothing.
+    let binding = binding_of(88);
+    let (lane, ..) = restored(binding);
+    assert!(!lane.dropped(binding, &parts), "counted: nothing to tell");
+    let view = lane.view(binding).expect("a view");
+    assert_eq!(view.lost_seq, 0, "no loss number");
+    assert_eq!(view.owes(), None);
+    assert_eq!(view.outage.dropped, Tally::default());
+    let replay = view.replay.expect("the replay stands");
+    assert_eq!(replay.during.dropped.events, 3);
+    assert_eq!(holes_of(&lane, binding).len(), 2);
+
+    // A binding the lane has no view of is told nothing, and the window still has the hole.
+    let binding = binding_of(89);
+    let lane = replaying_lane();
+    assert!(!lane.dropped(binding, &parts[..1]));
+    assert!(lane.view(binding).is_none());
+    assert_eq!(holes_of(&lane, binding).len(), 1);
+}
+
+/// KR-REQ-24.24: the writers an offer ends in write nothing under a registration that has been
+/// replaced, and act under the one that follows; and a snapshot's outcome carries the number the
+/// client answered under, and records nothing where it is not the ticket's.
+#[test]
+fn kr_req_24_24_a_terminal_writer_under_a_replaced_registration_writes_nothing() {
+    let now = tokio::time::Instant::now();
+    let binding = binding_of(84);
+    let (lane, _) = ready_lane_with_ticket(binding);
+    let entry = offer_news(&lane, &[binding], 100);
+    let Offer::Now(older, _) = lane.offerable(binding, &entry) else {
+        panic!("the binding is offered the entry");
+    };
+    lane.began_connection();
+    let fresh = lane.set_ready_for_rebuild(binding, lane.connection(), registration(2), 0, 0);
+    let view = |lane: &ObservationLane| lane.view(binding).expect("a view");
+
+    lane.offered(&older, now);
+    assert_eq!(
+        view(&lane).offered_since_checkpoint,
+        0,
+        "an offer counted under the older registration"
+    );
+    lane.go_silent(&older, now);
+    assert!(
+        !view(&lane).is_silent(now),
+        "the older registration silenced the newer one"
+    );
+    assert!(
+        lane.lose(&older, "the runtime did not answer".to_owned())
+            .is_none(),
+        "the older registration recorded a loss"
+    );
+    assert_eq!(view(&lane).lost_seq, 0);
+    lane.go_silent(&fresh, now);
+    assert!(view(&lane).is_silent(now), "the newer one is silenced");
+    lane.answered(&older);
+    assert!(
+        view(&lane).silence.is_some(),
+        "the older registration ended the newer one's silence"
+    );
+
+    // The same four, under the registration that stands.
+    lane.answered(&fresh);
+    assert!(view(&lane).silence.is_none(), "answered ends the silence");
+    lane.offered(&fresh, now);
+    assert_eq!(view(&lane).offered_since_checkpoint, 1);
+    assert_eq!(
+        lane.lose(&fresh, "the runtime did not answer".to_owned()),
+        Some(1)
+    );
+
+    // A snapshot's outcome under another number than the ticket's records nothing.
+    let other = binding_of(90);
+    let (lane, ticket) = ready_lane_with_ticket(other);
+    assert!(
+        lane.lose(&ticket, "the runtime did not answer".to_owned())
+            .is_some()
+    );
+    let through = lane.view(other).and_then(|view| view.owes()).expect("owed");
+    let stray = registration(99);
+    assert_eq!(
+        lane.snapshot_answered(&ticket, stray, through),
+        None,
+        "an answer under another number was taken"
+    );
+    assert_eq!(lane.view(other).and_then(|view| view.owes()), Some(through));
+    lane.snapshot_failed(&ticket, stray, now);
+    assert!(
+        lane.view(other).unwrap().snapshot_retry.is_none(),
+        "a failure under another number was taken"
+    );
+    lane.snapshot_failed(&ticket, ticket.number(), now);
+    assert!(lane.view(other).unwrap().snapshot_retry.is_some());
+    assert!(
+        lane.snapshot_answered(&ticket, ticket.number(), through)
+            .is_some()
+    );
+    assert_eq!(lane.view(other).and_then(|view| view.owes()), None);
+}
+
+/// KR-REQ-24.24: the lane counts a notification taken while the plugin runtime is away, or while a
+/// baseline is owed, in the same decision that says it is not offered, with no ticket, and counts a
+/// request in neither.
+#[test]
+fn kr_req_24_24_an_outage_notification_is_counted_by_the_decision_while_the_runtime_is_away() {
+    let lane = ObservationLane::new();
+    lane.set_wanted(true, true);
+    let binding = binding_of(85);
+    lane.began_connection();
+    lane.set_ready(binding, lane.connection(), registration(1));
+    lane.all_not_ready();
+
+    lane.push_native(news(100), 1);
+    let first = lane.take().entry.expect("an entry waits");
+    lane.finish(&first);
+    assert_eq!(lane.offerable(binding, &first), Offer::Counted);
+    let outage = lane.view(binding).expect("the view stays").outage;
+    assert_eq!(outage.passed.events, 1, "the entry is in the outage once");
+    assert_eq!(outage.passed.bytes, 100);
+
+    // A binding that is ready and owes its baseline is counted the same.
+    lane.began_connection();
+    lane.set_ready_for_rebuild(binding, lane.connection(), registration(2), 0, 0);
+    lane.push_native(news(200), 1);
+    let second = lane.take().entry.expect("an entry waits");
+    lane.finish(&second);
+    assert_eq!(lane.offerable(binding, &second), Offer::Counted);
+    let outage = lane.view(binding).expect("a view").outage;
+    assert_eq!(outage.passed.events, 2);
+    assert_eq!(outage.passed.bytes, 300);
+
+    // A request is not counted: the baseline gives it if it is still pending.
+    lane.push_native(request(400), 1);
+    let asked = lane.take().entry.expect("an entry waits");
+    lane.finish(&asked);
+    assert!(asked.is_authoritative());
+    assert_eq!(lane.offerable(binding, &asked), Offer::Skip);
+    assert_eq!(
+        lane.view(binding).expect("a view").outage.passed.events,
+        2,
+        "a request was counted"
+    );
+}
+
+/// KR-REQ-24.24: a replay step that made no call to the client carries the ticket's own number and
+/// is applied under it, an empty replay among them; a step whose last call was made under an older
+/// number does nothing.
+#[test]
+fn kr_req_24_24_a_replay_step_that_made_no_client_call_is_applied_under_the_ticket() {
+    let binding = binding_of(86);
+    let (lane, ..) = restored(binding);
+    let ticket = replaying_ticket(&lane, binding);
+    let replay = lane.replay_of(binding).expect("a replay");
+    lane.replay_stepped(
+        &ticket,
+        Stepped {
+            number: ticket.number(),
+            progress: replay.progress,
+            last: replay.last,
+            sent: Sent::default(),
+            free: replay.free,
+            complete: true,
+        },
+    );
+    assert!(
+        lane.replay_of(binding).expect("a replay").done_at.is_some(),
+        "an empty replay ends under the ticket"
+    );
+
+    // The last call of the step was made under the registration before.
+    let other = binding_of(91);
+    let (lane, ..) = restored(other);
+    let ticket = replaying_ticket(&lane, other);
+    let before = lane.replay_of(other).expect("a replay");
+    let mut far = before.progress;
+    lane.replay_step(other, &mut far, u64::MAX)
+        .expect("the window holds everything above the state");
+    assert_ne!(far, before.progress, "the step moves");
+    lane.replay_stepped(
+        &ticket,
+        Stepped {
+            number: registration(1),
+            progress: far,
+            last: far,
+            sent: Sent {
+                frames: 1,
+                pieces: 1,
+                bytes: 200,
+            },
+            free: 0,
+            complete: true,
+        },
+    );
+    let replay = lane.replay_of(other).expect("a replay");
+    assert_eq!(
+        replay.progress, before.progress,
+        "a step under an older number moved the replay"
+    );
+    assert!(
+        replay.done_at.is_none(),
+        "a step under an older number ended it"
+    );
+    assert_eq!(replay.sent, before.sent);
 }
