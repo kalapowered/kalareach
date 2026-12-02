@@ -1299,6 +1299,12 @@ impl Journal {
     /// on that package's revoked releases. The package is the detail's first line and the words
     /// the rest, so the transition and the package travel whether or not the words are served.
     ///
+    /// The `stamp` is the one the decision of the transition took, which the caller kept with the
+    /// notice until the journal took it, and never one read at the write. The same statement
+    /// writes it to the row's two evidence columns, so both cells are filled or both stay NULL;
+    /// `None` means no order clock was set where the transition was decided. `now_ms` is the
+    /// moment of the write and is no part of the order.
+    ///
     /// # Errors
     ///
     /// Returns [`WorkerError::JournalUnavailable`] when the write fails.
@@ -1347,6 +1353,12 @@ impl Journal {
     /// The event's sequence only grows, and a worker that starts again over this journal goes on
     /// from it. The attention store takes it as the version of a turn's result and as the identity
     /// of a command.
+    ///
+    /// The `stamp` is the one the decision of the notice took, which the caller kept with the
+    /// notice until the journal took it, and never one read at the write. The same statement
+    /// writes it to the row's two evidence columns, so both cells are filled or both stay NULL;
+    /// `None` means no order clock was set where the notice was decided. `now_ms` is the moment of
+    /// the write and is no part of the order.
     ///
     /// # Errors
     ///
