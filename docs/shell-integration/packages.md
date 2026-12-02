@@ -49,7 +49,7 @@ protocol, wraps the editor's own entry points and puts its decision on the gestu
 
 ## What Zsh changes
 
-There are six patches, against `zsh-5.9.2`.
+There are seven patches, against `zsh-5.9.2`.
 
 | Patch | Files | What it adds |
 | --- | --- | --- |
@@ -59,6 +59,7 @@ There are six patches, against `zsh-5.9.2`.
 | `0005-module-paths-from-executable` | `Src/init.c` | The default module path and function path, read from where the executable is |
 | `0006-zle-host-replies` | `Src/Zle/{zle.mdd,zle_keymap.c,zle_main.c}` | A host's answer to a terminal query, taken out of the keys before the key lookup |
 | `0007-emulate-option-scan` | `Src/options.c` | The scans of the option table that `emulate` and `emulate -l` run, with signals queued so that a trap runs after them |
+| `0008-zle-registers-guard` | `Src/Zle/zle_params.c` | The editor's `registers` hash, left as the enclosing call made it when a trap runs inside a trap |
 
 The first patch does five things, all inside `zle_main.c`:
 
@@ -142,6 +143,13 @@ there and leaves them as they were in its own array. `emulate -l` keeps the arra
 variable and has the same fault when a trap runs `emulate -l` in the middle of its scan. The patch queues
 signals for the length of each scan, so a trap runs after the scan has ended and its own `emulate` runs
 whole.
+
+The eighth patch changes no reader either. While the line editor is active, zsh makes the editor's
+parameters again before every trap, and `makezleparams` stores into the `registers` hash that
+`createspecialhash` returns. A trap that runs inside another trap's body finds the hash that the
+enclosing call made, `createspecialhash` returns nothing, and the store wrote through a null pointer. The
+patch stores only when a hash was made and leaves the enclosing call's hash as it is. It is the change
+that the zsh-workers list carries as message 55173.
 
 ## What Bash changes
 
