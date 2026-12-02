@@ -32,16 +32,17 @@ pub const EXCHANGE_DEADLINE: Duration = Duration::from_secs(30);
 /// within `bound`. An exchange that is given up is dropped, so a connection that carried one is
 /// not asked anything more.
 ///
-/// A bound with no time left starts no exchange. A timeout reads its future before its timer, so
-/// an answer that is there when the waiting task runs again beats any bound, zero included, and
-/// on a busy machine a worker answers within that time.
+/// A bound under one millisecond starts no exchange. A timeout reads its future before its timer,
+/// so an answer that is there when the waiting task runs again beats any bound, zero included, and
+/// on a busy machine a worker answers within that time. The timer rounds a deadline up to the next
+/// millisecond tick, so a bound of less than a millisecond is not shorter than one.
 async fn within<T>(
     bound: Duration,
     what: &str,
     exchange: impl std::future::Future<Output = T>,
 ) -> Result<T, String> {
     let unanswered = || format!("the worker did not answer {what} within {bound:?}");
-    if bound.is_zero() {
+    if bound < Duration::from_millis(1) {
         return Err(unanswered());
     }
     tokio::time::timeout(bound, exchange)
