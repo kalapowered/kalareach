@@ -1711,6 +1711,82 @@ mod tests {
         assert!(notices.is_empty(), "one end, one notice");
     }
 
+    /// KR-REQ-23.45: the order counter is read once for a turn's end, before the notice is queued
+    /// and before the broker's decision about the turn is made, and the queued notice holds the
+    /// reading that read returned. A report that is no turn's end reads none.
+    #[test]
+    fn a_turn_end_reads_the_order_counter_once_before_its_notice_is_queued() {
+        use crate::testing::{OrderRead, WatchedClock, order_clock, order_stamp};
+
+        let id = instance(1);
+        let (broker, notices) = broker_noticing(&[id]);
+        let clock = WatchedClock::new(Some(std::sync::Arc::clone(&notices)));
+        broker.set_order_clock(order_clock(clock.clone()));
+        apply(&broker, id, 10, &start("t1"));
+        apply(
+            &broker,
+            id,
+            15,
+            &observed(ObservedEvent::ToolFinished, "t1"),
+        );
+        assert!(
+            clock.reads().is_empty(),
+            "a thread starting and a finished tool read no stamp"
+        );
+        apply(&broker, id, 20, &turn_end("t1"));
+        assert_eq!(
+            clock.reads(),
+            [OrderRead {
+                reading: WatchedClock::FIRST_READING,
+                queue_was_empty: Some(true),
+            }],
+            "the turn's end reads the counter once, and before its notice is queued"
+        );
+        assert_eq!(
+            notices.front(),
+            Some((
+                completed("t1"),
+                Some(order_stamp(WatchedClock::FIRST_READING))
+            )),
+            "the queued notice holds that reading"
+        );
+    }
+
+    /// KR-REQ-23.45: the stamp of a turn's end is stored with its row and read back from it, as
+    /// the journal that wrote it reads it, and after it is closed and opened again.
+    #[test]
+    fn the_stamp_of_a_turn_end_is_stored_and_read_back() {
+        use crate::testing::{ORDER_STAMP_BOOT_EPOCH, WatchedClock, order_clock};
+
+        let id = instance(1);
+        let (broker, notices) = broker_noticing(&[id]);
+        let clock = WatchedClock::new(Some(std::sync::Arc::clone(&notices)));
+        broker.set_order_clock(order_clock(clock.clone()));
+        apply(&broker, id, 10, &start("t1"));
+        apply(&broker, id, 20, &turn_end("t1"));
+        let (notice, stamp) = notices.front().expect("the turn's end is queued");
+
+        let directory = tempfile::tempdir().expect("a directory on the internal disk");
+        let path = directory.path().join("journal.sqlite");
+        let mut journal = crate::journal::Journal::open(&path).expect("the journal opens");
+        journal
+            .record_session_event(&notice, 0, TimestampMs::new(1), stamp)
+            .expect("the turn is recorded");
+        let read = |journal: &crate::journal::Journal| {
+            journal
+                .host_event_evidence(1)
+                .expect("the journal reads the row")
+                .map(|evidence| (evidence.boot_epoch(), evidence.boot_ms()))
+        };
+        let expected = Some((ORDER_STAMP_BOOT_EPOCH, WatchedClock::FIRST_READING));
+        assert_eq!(read(&journal), expected, "the row holds the stamp");
+        assert_eq!(journal.host_events().expect("replays").len(), 1);
+        assert_eq!(read(&journal), expected, "a replay leaves it as it was");
+        drop(journal);
+        let reopened = crate::journal::Journal::open_existing(&path).expect("opens again");
+        assert_eq!(read(&reopened), expected, "a closed journal keeps it");
+    }
+
     /// KR-REQ-18.01: a turn's end from a hook the launched process did not start itself, a child
     /// of a program the application ran, reports that program's threads and completes nothing, and
     /// nor does one from a hook of another instance.

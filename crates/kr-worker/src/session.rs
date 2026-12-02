@@ -6337,6 +6337,133 @@ mod tests {
         );
     }
 
+    /// A session over the journal at `journal`, which nothing launches: no process runs.
+    fn session_over(journal: &std::path::Path, spool: &std::path::Path) -> super::Session {
+        std::fs::create_dir_all(spool).expect("the spool directory");
+        super::Session::open(super::SessionConfig {
+            session_id: kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()),
+            session_epoch: kr_protocol::ids::SessionEpoch::V1,
+            environment_id: kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid()),
+            display_number: kr_protocol::session::DisplayNumber::new(1),
+            shell: crate::testing::posix_script("sleep 120"),
+            shell_mode: kr_protocol::session::ShellMode::NativeCompat,
+            worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+            launch_profile: kr_protocol::session::LaunchProfile::default(),
+            worker_endpoint: None,
+            desktop: kr_protocol::identity::DesktopBinding::none(),
+            dimensions: kr_protocol::session::Dimensions::new(80, 24),
+            journal_path: Some(journal.to_path_buf()),
+            spool_directory: Some(spool.to_path_buf()),
+            send_queue_bytes: 1024 * 1024,
+            resident_bytes: 64 * 1024,
+            time: crate::action::time::TimeSources::system(),
+        })
+        .expect("opens the session")
+    }
+
+    /// KR-REQ-23.45: a command that failed reads the order counter once, before its notice is
+    /// queued, and the queued notice holds that reading. A journal that refuses the row leaves the
+    /// notice queued with its own stamp through every write that is refused, and takes it with that
+    /// stamp when it recovers, and the moment the row records is the recovery's, which is later.
+    #[test]
+    fn a_failed_command_is_stamped_before_it_is_queued_and_keeps_its_stamp_until_the_journal_takes_it()
+     {
+        use crate::testing::{
+            ORDER_STAMP_BOOT_EPOCH, OrderRead, WatchedClock, order_clock, order_stamp,
+        };
+        use kr_protocol::attention::SessionEventNotice;
+
+        let directory = tempfile::tempdir().expect("a directory on the internal disk");
+        let journal = directory.path().join("journal.sqlite");
+        let mut session = session_over(&journal, &directory.path().join("spool"));
+        let queue = session.notices();
+        let clock = WatchedClock::new(Some(std::sync::Arc::clone(&queue)));
+        session.set_order_clock(order_clock(clock.clone()));
+        let store = rusqlite::Connection::open(&journal).expect("the session's journal");
+        store
+            .execute_batch(
+                "CREATE TRIGGER refuse_host_event BEFORE INSERT ON host_events
+                 BEGIN SELECT RAISE(ABORT, 'this store refused the host event'); END;",
+            )
+            .expect("the store will refuse the host event");
+
+        session.feed_command_block(kr_protocol::root::RootCommandBlockParams {
+            session_id: session.id(),
+            prompt_generation: PromptGeneration::new(1),
+            command: "false".to_owned(),
+            started_at_ms: kr_protocol::scalars::TimestampMs::new(1_700_000_000_000),
+            duration_ms: kr_protocol::scalars::Nullable::null(),
+            exit_status: kr_protocol::scalars::Nullable::some(kr_protocol::scalars::U64::new(3)),
+            cwd: "/tmp".to_owned(),
+            cwd_revision: kr_protocol::root::CwdRevision::new(1),
+        });
+        let decided = kr_ipc::now_ms();
+        assert_eq!(
+            clock.reads(),
+            [OrderRead {
+                reading: WatchedClock::FIRST_READING,
+                queue_was_empty: Some(true),
+            }],
+            "the failed command reads the counter once, and before its notice is queued"
+        );
+        let queued = Some((
+            SessionEventNotice::CommandCompleted {
+                exit_status: kr_protocol::scalars::U64::new(3),
+            },
+            Some(order_stamp(WatchedClock::FIRST_READING)),
+        ));
+        assert_eq!(
+            queue.front(),
+            queued,
+            "the queued notice holds that reading"
+        );
+
+        assert!(!session.write_session_notices(), "refused");
+        assert!(!session.write_session_notices(), "refused again");
+        assert_eq!(
+            queue.front(),
+            queued,
+            "the notice the journal refused keeps the stamp of its decision"
+        );
+        assert_eq!(
+            clock.reads().len(),
+            1,
+            "and no write read the counter again"
+        );
+
+        store
+            .execute_batch("DROP TRIGGER refuse_host_event;")
+            .expect("the store takes writes again");
+        // The recovery writes at a later moment than the decision's.
+        while kr_ipc::now_ms() <= decided {
+            std::thread::yield_now();
+        }
+        assert!(session.write_session_notices(), "the store recovered");
+        assert!(queue.is_empty(), "the notice the journal took is gone");
+        let recorded_at: i64 = store
+            .query_row("SELECT recorded_at_ms FROM host_events", [], |row| {
+                row.get(0)
+            })
+            .expect("one row was written");
+        assert!(
+            u64::try_from(recorded_at).expect("a moment") > decided.get(),
+            "the row records the moment of the write, which is later than the decision's"
+        );
+        let stored = |journal: &crate::journal::Journal| {
+            journal
+                .host_event_evidence(1)
+                .expect("the journal reads the row")
+                .map(|evidence| (evidence.boot_epoch(), evidence.boot_ms()))
+        };
+        let expected = Some((ORDER_STAMP_BOOT_EPOCH, WatchedClock::FIRST_READING));
+        let reopened = crate::journal::Journal::open_existing(&journal).expect("opens again");
+        assert_eq!(
+            stored(&reopened),
+            expected,
+            "the row holds the stamp of the decision, and not one read at the write"
+        );
+    }
+
     /// An adoption is given the bypass its own line was answered with, and none of an earlier
     /// line's: a later line that asked nothing, such as a pipeline, inherits nothing.
     #[test]

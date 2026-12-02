@@ -2980,18 +2980,6 @@ fn evidence_columns(journal: &Path, table: &str) -> Vec<String> {
         .expect("the columns")
 }
 
-/// Gives every row of one of the event tables of a session's journal the two columns that a worker
-/// which stamps its rows fills, through a connection of the test's own.
-fn stamp_events(journal: &Path, table: &str) {
-    let connection = rusqlite::Connection::open(journal).expect("opens the session's journal");
-    connection
-        .execute(
-            &format!("UPDATE {table} SET produced_boot_epoch = ?1, produced_boot_ms = 1"),
-            [7_u64.to_be_bytes().to_vec()],
-        )
-        .expect("the rows take their columns");
-}
-
 /// Where the attention store has read one source of a session's journal to, through a connection
 /// that writes nothing: `None` when the store holds no position for the source.
 fn store_position_of(store: &Path, session_id: SessionId, source: &str) -> Option<u64> {
@@ -3025,20 +3013,33 @@ fn question_feed_head(journal: &Path) -> u64 {
     u64::try_from(head).expect("a head that is not negative")
 }
 
-/// The two evidence cells of one row of a session's question feed, the boot's identity and the
-/// reading, through a connection that writes nothing: `None` when either cell is NULL.
-fn question_stamp_at(journal: &Path, sequence: u64) -> Option<(Vec<u8>, i64)> {
+/// The two evidence cells of one row of one of a session's event tables, the boot's identity and
+/// the reading, through a connection that writes nothing: `None` when either cell is NULL.
+fn stamp_at(journal: &Path, table: &str, sequence: u64) -> Option<(Vec<u8>, i64)> {
     let connection =
         rusqlite::Connection::open_with_flags(journal, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .expect("opens the session's journal");
     let (epoch, reading): (Option<Vec<u8>>, Option<i64>) = connection
         .query_row(
-            "SELECT produced_boot_epoch, produced_boot_ms FROM question_events WHERE sequence = ?1",
+            &format!(
+                "SELECT produced_boot_epoch, produced_boot_ms FROM {table} WHERE sequence = ?1"
+            ),
             [i64::try_from(sequence).expect("a sequence that fits")],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .expect("reads the row of the question feed");
+        .expect("reads the row");
     epoch.zip(reading)
+}
+
+/// The two cells that a stamp of the order counter at `reading_ms` is stored in, as the one
+/// helper that makes a stamp makes it.
+fn stored_stamp(reading_ms: u64) -> (Vec<u8>, i64) {
+    (
+        kr_worker::testing::ORDER_STAMP_BOOT_EPOCH
+            .to_be_bytes()
+            .to_vec(),
+        i64::try_from(reading_ms).expect("a reading that fits"),
+    )
 }
 
 /// Asks a question in a session's journal as a worker of this release does, through the question
@@ -3109,7 +3110,7 @@ async fn this_build_raises_the_work_of_a_session(
         },
     )
     .await;
-    insert_host_events(journal, &rows_this_release_records_of_a_session_s_work());
+    record_what_this_release_records_of_a_session_s_work(journal);
     let live = until("the daemon of this release to raise the work", || async {
         let inbox = read_inbox_here(endpoint, session_id).await?;
         (raised(&inbox, AttentionRule::ReviewReady)
@@ -3146,7 +3147,6 @@ async fn this_build_raises_the_work_of_a_session(
         columns,
         "and so does the question feed"
     );
-    stamp_events(journal, "host_events");
     (asked, live)
 }
 
@@ -3194,18 +3194,24 @@ async fn read_inbox_here(
         .ok()
 }
 
-/// The host events a worker of this release records for an agent turn that ended and a command that
-/// failed, as (kind, detail), written by this release's own journal.
-fn rows_this_release_records_of_a_session_s_work() -> Vec<(String, String)> {
-    let mut journal = kr_worker::journal::Journal::in_memory().expect("a journal");
+/// The readings of the order counter that the helper below stamps its two rows with.
+const TURN_READING: u64 = 3;
+const COMMAND_READING: u64 = 4;
+
+/// Records in a session's journal what a worker of this release records for an agent turn that
+/// ended and a command that failed, through the journal's own writer, which stores the stamp of
+/// each beside the row.
+fn record_what_this_release_records_of_a_session_s_work(journal: &Path) {
+    let mut journal =
+        kr_worker::journal::Journal::open_existing(journal).expect("opens the session's journal");
     journal
         .record_session_event(
             &kr_protocol::attention::SessionEventNotice::TurnCompleted {
                 turn_id: kr_protocol::ids::AgentTurnId::new("turn-1").expect("an identifier"),
             },
             0,
-            kr_protocol::scalars::TimestampMs::new(1),
-            Some(kr_worker::testing::order_stamp(3)),
+            kr_ipc::now_ms(),
+            Some(kr_worker::testing::order_stamp(TURN_READING)),
         )
         .expect("the turn is recorded");
     journal
@@ -3214,16 +3220,10 @@ fn rows_this_release_records_of_a_session_s_work() -> Vec<(String, String)> {
                 exit_status: U64::new(3),
             },
             0,
-            kr_protocol::scalars::TimestampMs::new(1),
-            Some(kr_worker::testing::order_stamp(3)),
+            kr_ipc::now_ms(),
+            Some(kr_worker::testing::order_stamp(COMMAND_READING)),
         )
         .expect("the command is recorded");
-    journal
-        .host_events()
-        .expect("the rows read")
-        .into_iter()
-        .map(|event| (event.kind, event.detail))
-        .collect()
 }
 
 /// KR-REQ-26.06, KR-REQ-23.34, KR-REQ-20.23, KR-ACC-035, KR-REQ-18.01: a device paired with the
@@ -3307,12 +3307,15 @@ async fn a_device_at_the_door_of_the_updated_host_meets_the_worker_of_the_releas
         0,
         "the control: the inbox holds no notification before the worker records one"
     );
-    let mut rows = rows_this_release_records_of_a_session_s_work();
-    rows.push((
-        "notification".to_owned(),
-        "Normal: the build finished".to_owned(),
-    ));
-    insert_host_events(&host.tree.environment().journal_database(session_id), &rows);
+    let journal = host.tree.environment().journal_database(session_id);
+    record_what_this_release_records_of_a_session_s_work(&journal);
+    insert_host_events(
+        &journal,
+        &[(
+            "notification".to_owned(),
+            "Normal: the build finished".to_owned(),
+        )],
+    );
     let attention = until(
         "the inbox to hold the notification the worker of the release before recorded",
         || async {
@@ -5827,18 +5830,20 @@ async fn the_release_before_reads_a_question_this_release_wrote_while_no_daemon_
         "the session's worker runs while no daemon does"
     );
     ask_in_the_journal(&journal, session_now);
-    insert_host_events(&journal, &rows_this_release_records_of_a_session_s_work());
-    stamp_events(&journal, "host_events");
+    record_what_this_release_records_of_a_session_s_work(&journal);
+    for (sequence, reading) in [(1, TURN_READING), (2, COMMAND_READING)] {
+        assert_eq!(
+            stamp_at(&journal, "host_events", sequence),
+            Some(stored_stamp(reading)),
+            "the host event at sequence {sequence} that the release before is given holds the \
+             stamp that this release's journal wrote with it"
+        );
+    }
     let head = question_feed_head(&journal);
     assert!(head > 0, "the question is in the feed");
     assert_eq!(
-        question_stamp_at(&journal, head),
-        Some((
-            kr_worker::testing::ORDER_STAMP_BOOT_EPOCH
-                .to_be_bytes()
-                .to_vec(),
-            0
-        )),
+        stamp_at(&journal, "question_events", head),
+        Some(stored_stamp(0)),
         "the question row that the release before is given holds the stamp that this release's \
          ledger wrote with it"
     );
