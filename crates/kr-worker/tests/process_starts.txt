@@ -9,9 +9,11 @@
 #
 # Classes, and what the case checks of each:
 #   locked                            note `takes`: the function calls the lock before the creation
-#                                     call; note `given: <file> <function> before <word>`: the
-#                                     function takes the guard as an argument and that caller takes
-#                                     the lock before the word
+#                                     call and binds the guard to a name; note `takes, dropped
+#                                     directly after`: also `drop(<guard>)` follows the creation
+#                                     call directly; note `given: <file> <function> before <word>`:
+#                                     the function takes the guard as an argument and that caller
+#                                     takes the lock, holding the guard, before the word
 #   windows-only                      the same, with the lock that waits without a bound; note
 #                                     `unlocked: <reason>` for a start that takes no lock
 #   linked, not called by the worker  a start of a linked crate that the worker never reaches; note
@@ -22,7 +24,7 @@
 #
 # The receipt row names the file, the function that reads and the function that holds the buffer.
 
-crates/kr-worker/src/acp/ops.rs | create | .spawn | 1 | locked | takes
+crates/kr-worker/src/acp/ops.rs | create | .spawn | 1 | locked | takes, dropped directly after
 crates/kr-worker/src/pty/spawn.rs | start | .spawn | 1 | locked | given: crates/kr-worker/src/pty.rs launch_reading before admit(named_is_there)
 crates/kr-worker/src/broker/probe.rs | start | .spawn | 1 | locked | takes
 crates/kr-worker/src/desktop/probe.rs | bounded_with | .spawn | 1 | locked | takes

@@ -19,8 +19,10 @@
 //! Classes of the list:
 //!
 //! * `locked`: the function calls `inheriting`, `inheriting_by` or `inheriting_by_async` before its
-//!   creation call (note `takes`), or takes the guard as an argument and its caller takes the lock
-//!   before the word the note names (note `given: <file> <function> before <word>`).
+//!   creation call and binds the guard to a name, so that it lives across the call (note `takes`;
+//!   note `takes, dropped directly after` also wants `drop(<guard>)` as the statement that follows
+//!   the creation call), or takes the guard as an argument and its caller takes the lock, holding
+//!   the guard, before the word the note names (note `given: <file> <function> before <word>`).
 //! * `windows-only`: a start that only Windows has. It keeps the lock that waits without a bound,
 //!   and is held to the same order as a `locked` start.
 //! * `linked, not called by the worker`: a start of a linked crate that the worker never reaches.
@@ -418,8 +420,53 @@ struct Found {
     count: usize,
     /// Whether the function calls the lock before its first creation call.
     lock_first: bool,
+    /// The name that holds the lock's guard, when the call's statement binds one: a guard that no
+    /// name holds is dropped at once and does not live across the creation call.
+    guard: Option<String>,
+    /// Whether `drop(<the guard>)` follows the creation call's statement directly.
+    dropped_directly: bool,
     /// Whether the function's signature takes the guard.
     takes_the_guard: bool,
+}
+
+/// The name that holds the guard of the lock call at `call`, or `None` when the call's statement
+/// binds no name to it (`let _ = ..;`, or a call that is a statement of its own): a guard that no
+/// name holds is dropped at once, and the lock is not held across the creation call.
+fn guard_binding(text: &str, call: usize, floor: usize) -> Option<String> {
+    let start = text[floor..call]
+        .rfind([';', '{', '}'])
+        .map_or(floor, |at| floor + at + 1);
+    let mut statement = text[start..call].trim_start();
+    while statement.starts_with("#[") {
+        let close = statement.find(']')?;
+        statement = statement[close + 1..].trim_start();
+    }
+    let pattern = statement.strip_prefix("let ")?;
+    let pattern = &pattern[..pattern.find('=')?];
+    pattern
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .find(|word| !word.is_empty() && !matches!(*word, "_" | "Ok" | "Some" | "mut" | "ref"))
+        .map(str::to_owned)
+}
+
+/// Whether `drop(<guard>)` is the statement that follows the creation call at `creation`.
+fn drops_directly_after(text: &str, creation: usize, guard: &str) -> bool {
+    let Some((token, _)) = CREATION
+        .iter()
+        .find(|(token, _)| text[creation..].starts_with(token))
+    else {
+        return false;
+    };
+    let Some(open) = text[creation + token.len()..].find('(') else {
+        return false;
+    };
+    let close = matching(text, creation + token.len() + open, b'(', b')');
+    let Some(end) = text[close..].find(';') else {
+        return false;
+    };
+    text[close + end + 1..]
+        .trim_start()
+        .starts_with(&format!("drop({guard})"))
 }
 
 /// Every start in `source`.
@@ -459,16 +506,22 @@ fn starts_in(source: &Source) -> BTreeMap<Key, Found> {
                 })
                 .min()
                 .unwrap_or(at);
-            let lock_first = LOCKS
+            let lock_at = LOCKS
                 .iter()
                 .flat_map(|lock| find_all(&text[..first_creation], lock))
-                .any(|index| {
-                    index >= function.body.0
-                        && text[index..]
+                .filter(|index| {
+                    *index >= function.body.0
+                        && text[*index..]
                             .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
                             .trim_start()
                             .starts_with('(')
-                });
+                })
+                .min();
+            let lock_first = lock_at.is_some();
+            let guard = lock_at.and_then(|at| guard_binding(text, at, function.body.0));
+            let dropped_directly = guard
+                .as_deref()
+                .is_some_and(|name| drops_directly_after(text, first_creation, name));
             let signature = &text[function.from..function.body.0];
             let key = Key {
                 file: source.path.clone(),
@@ -478,6 +531,8 @@ fn starts_in(source: &Source) -> BTreeMap<Key, Found> {
             let entry = found.entry(key).or_insert(Found {
                 count: 0,
                 lock_first,
+                guard,
+                dropped_directly,
                 takes_the_guard: signature.contains("StartGuard"),
             });
             entry.count += 1;
@@ -780,16 +835,35 @@ fn disagreements(scan: &Scan, rows: &[Row], receipts: &[Vec<String>]) -> Vec<Str
                                     "{} {}: the lock is not taken before `{}` in {} of {}",
                                     key.file, key.function, parts[3], parts[1], parts[0]
                                 ));
+                            } else if lock.is_some_and(|at| guard_binding(text, at, 0).is_none()) {
+                                problems.push(format!(
+                                    "{} {}: no name holds the lock's guard in {} of {}",
+                                    key.file, key.function, parts[1], parts[0]
+                                ));
                             }
                         }
                     }
                 } else if row.note.starts_with("unlocked: ") {
                     // A start that takes no lock, with the reason in the note.
-                } else if !found.lock_first {
-                    problems.push(format!(
-                        "{} {} {}: the function lacks the start lock before its creation call",
-                        key.file, key.function, key.callee
-                    ));
+                } else {
+                    if !found.lock_first {
+                        problems.push(format!(
+                            "{} {} {}: the function lacks the start lock before its creation call",
+                            key.file, key.function, key.callee
+                        ));
+                    } else if found.guard.is_none() {
+                        problems.push(format!(
+                            "{} {} {}: no name holds the lock's guard, so it is dropped before the \
+                             creation call",
+                            key.file, key.function, key.callee
+                        ));
+                    }
+                    if row.note == "takes, dropped directly after" && !found.dropped_directly {
+                        problems.push(format!(
+                            "{} {} {}: the guard is not dropped directly after the creation call",
+                            key.file, key.function, key.callee
+                        ));
+                    }
                 }
             }
             "linked, not called by the worker" | "not a start of this process" => {}
