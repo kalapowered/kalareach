@@ -2744,6 +2744,31 @@ fn a_phase_that_did_not_run_names_the_phase_that_stopped_the_count() {
     }
 }
 
+/// The step from a verdict to the cases' assertion: a verdict that failed or did not run must read
+/// as not passed, and the assertion that the case bodies make for each verdict must fail for it.
+#[test]
+fn a_failed_or_unrun_verdict_does_not_pass_and_fails_the_assertion_of_the_cases() {
+    let mut recorded = a_good_run(1);
+    if let Some(window) = recorded.window.as_mut() {
+        window.measured = past(WINDOW_CEILING);
+    }
+    recorded.settle = None;
+    let verdicts = judge(&recorded, 1);
+    assert!(!verdicts.of("W4").passed(), "a window past its ceiling");
+    assert!(!verdicts.of("W2").passed(), "a phase that did not run");
+    for id in ["W4", "W2"] {
+        assert!(!verdicts.passed(id), "{id}");
+        let asserted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert!(verdicts.passed(id), "{}", verdicts.said(id));
+        }));
+        assert!(asserted.is_err(), "{id}: the cases' assertion passed");
+    }
+    // The verdicts that met their bounds still pass.
+    for id in ["W1", "W3a", "W3", "W6", "W6a", "W6b"] {
+        assert!(verdicts.passed(id), "{}", verdicts.said(id));
+    }
+}
+
 /// A value whose drop panics the way a held tree's does, when the thread is not already panicking.
 struct PanicsWhenDropped;
 
