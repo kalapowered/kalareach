@@ -1127,7 +1127,9 @@ mod late_child {
     use kr_ipc::identity::{ProcessState, process_state, started_process_identity};
     use kr_protocol::scalars::Digest256;
     use kr_worker::broker::server::{Server, ServerSpec};
-    use kr_worker::testing::{CreationSeams, HELPER_ROOM, Pause, Rooms, install_creation_seams};
+    use kr_worker::testing::{
+        CreationSeams, HELPER_ROOM, PAUSE_MAX, Pause, Releasing, Rooms, install_creation_seams,
+    };
     use sha2::{Digest as _, Sha256};
 
     /// How long a case waits for something that has to happen before it says it did not.
@@ -1244,35 +1246,61 @@ mod late_child {
         }
     }
 
-    /// KR-REQ-11.26: a start whose caller leaves at its deadline while the creation is held ends
-    /// the process it makes late, by its handle, and collects it.
+    /// The creation is held at both of its seams, and the program is alive between them.
+    struct Held {
+        before_spawn: Arc<Pause>,
+        before_identity: Arc<Pause>,
+        _let_go: (Releasing, Releasing),
+        _seams: kr_worker::testing::CreationSeamsInstalled,
+    }
+
+    impl Held {
+        fn install(program: &Program) -> Self {
+            let before_spawn = Pause::new();
+            let before_identity = Pause::new();
+            let seams = install_creation_seams(
+                &program.executable,
+                CreationSeams {
+                    before_spawn: Some(Arc::clone(&before_spawn)),
+                    before_identity: Some(Arc::clone(&before_identity)),
+                },
+            );
+            Self {
+                _let_go: (before_spawn.releasing(), before_identity.releasing()),
+                before_spawn,
+                before_identity,
+                _seams: seams,
+            }
+        }
+    }
+
+    /// A start that nothing holds up reaches the phase before the cases': its program runs, and is
+    /// gone once the start has answered, whichever it answered.
+    async fn a_start_nothing_holds_up(program: &Program, rooms: &Rooms) {
+        let good = program.pid_file("good.pid");
+        drop(
+            program
+                .start(&good, tokio::time::Instant::now() + BOUND, rooms.clone())
+                .await,
+        );
+        ran_and_is_gone(&good, "a start that nothing holds up").await;
+    }
+
+    /// KR-REQ-11.26: a start whose caller leaves at its deadline while the creation is held answers
+    /// at that deadline, and the process the creation makes late is ended by its handle and
+    /// collected.
     ///
-    /// Red until the creation is a job of a helper that owns what it makes late.
+    /// Red until the creation is a job of a helper that owns what it makes late: a creation that
+    /// runs in its caller's own future holds the caller with it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn kr_req_11_26_a_child_made_after_its_callers_deadline_is_ended_by_the_creation() {
         let program = Program::new();
         let rooms = Rooms::new(HELPER_ROOM);
-        // A start that nothing holds up reaches the phase before this one.
-        let good = program.pid_file("good.pid");
-        let started = program
-            .start(&good, tokio::time::Instant::now() + BOUND, rooms.clone())
-            .await;
-        assert!(
-            started.is_err(),
-            "the program becomes sleep, which no image check passes: its start answers an error"
-        );
-        ran_and_is_gone(&good, "a start that nothing holds up").await;
+        a_start_nothing_holds_up(&program, &rooms).await;
 
-        let held = Pause::new();
-        let _let_go = held.releasing();
-        let _seams = install_creation_seams(
-            &program.executable,
-            CreationSeams {
-                before_spawn: Some(Arc::clone(&held)),
-                before_identity: None,
-            },
-        );
+        let held = Held::install(&program);
         let late = program.pid_file("late.pid");
+        let begun = std::time::Instant::now();
         let answer = program
             .start(
                 &late,
@@ -1281,47 +1309,67 @@ mod late_child {
             )
             .await;
         assert!(
+            begun.elapsed() < PAUSE_MAX / 2,
+            "a start whose creation was held was held with it past its caller's deadline"
+        );
+        assert!(
             answer.is_err(),
             "a start whose creation was held past the caller's deadline answered a server"
         );
-        assert!(held.arrived(), "the creation was never held");
+        assert!(held.before_spawn.arrived(), "the creation was never held");
         assert!(
             written(&late).is_none(),
             "the program ran while its creation was held"
         );
-        held.release();
+        // The creation, let go, makes its program, which runs while the creation is held again
+        // before it reads the identity.
+        held.before_spawn.release();
+        until(
+            || written(&late).is_some(),
+            BOUND,
+            "the creation, let go, made its program",
+        )
+        .await;
+        held.before_identity.release();
         ran_and_is_gone(&late, "a child made after its caller's deadline").await;
     }
 
-    /// KR-REQ-11.26: a start that an outer timeout drops before the creation ends ends the process
-    /// the creation makes late.
+    /// KR-REQ-11.26: a start that an outer timeout drops while the creation is held is dropped at
+    /// that timeout, and the process the creation makes late is ended by its handle and collected.
     ///
-    /// Red until the creation is a job of a helper that owns what it makes late.
+    /// Red until the creation is a job of a helper that owns what it makes late: a creation that
+    /// runs in its caller's own future holds the caller with it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn kr_req_11_26_a_child_made_after_its_caller_was_dropped_is_ended_by_the_creation() {
         let program = Program::new();
         let rooms = Rooms::new(HELPER_ROOM);
-        let held = Pause::new();
-        let _let_go = held.releasing();
-        let _seams = install_creation_seams(
-            &program.executable,
-            CreationSeams {
-                before_spawn: Some(Arc::clone(&held)),
-                before_identity: None,
-            },
-        );
+        a_start_nothing_holds_up(&program, &rooms).await;
+
+        let held = Held::install(&program);
         let dropped = program.pid_file("dropped.pid");
+        let begun = std::time::Instant::now();
         let outer = tokio::time::timeout(
             Duration::from_millis(300),
             program.start(&dropped, tokio::time::Instant::now() + BOUND, rooms.clone()),
         )
         .await;
         assert!(
+            begun.elapsed() < PAUSE_MAX / 2,
+            "a start whose creation was held was held with it past its outer timeout"
+        );
+        assert!(
             outer.is_err(),
             "a start whose creation was held finished before its outer timeout"
         );
-        assert!(held.arrived(), "the creation was never held");
-        held.release();
+        assert!(held.before_spawn.arrived(), "the creation was never held");
+        held.before_spawn.release();
+        until(
+            || written(&dropped).is_some(),
+            BOUND,
+            "the creation, let go, made its program",
+        )
+        .await;
+        held.before_identity.release();
         ran_and_is_gone(&dropped, "a child made after its caller was dropped").await;
     }
 
@@ -1329,7 +1377,8 @@ mod late_child {
     /// on while the first one's identity is being read; and a first start whose caller is dropped
     /// after the creation published it and before the caller took it has its process ended.
     ///
-    /// Red until the creation is a job of a helper that owns what it makes late.
+    /// It passes while the creation runs in its caller's own future, because that future's drop
+    /// ends the server it holds; it guards the path that the cure must not break.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn kr_req_11_26_a_second_start_goes_on_while_an_identity_is_read_and_a_published_child_nobody_took_is_ended()
      {
@@ -1350,12 +1399,15 @@ mod late_child {
         let mut context = Context::from_waker(&waker);
         let mut start: Pin<Box<dyn Future<Output = Result<Server, String>>>> =
             Box::pin(program.start(&first, tokio::time::Instant::now() + BOUND, rooms.clone()));
-        assert!(
-            start.as_mut().poll(&mut context).is_pending(),
-            "a start whose creation is held answered at once"
-        );
+        // The start is polled until its creation is held, as a caller that is woken would.
         until(
-            || held.arrived(),
+            || {
+                assert!(
+                    start.as_mut().poll(&mut context).is_pending(),
+                    "a start whose creation is held answered"
+                );
+                held.arrived()
+            },
             BOUND,
             "the first creation reached its identity read",
         )
@@ -1377,6 +1429,8 @@ mod late_child {
         .await;
 
         // The first creation publishes its process, and its caller is dropped before it takes it.
+        // What woke the caller before the creation was held is not the publication.
+        woken.0.store(false, Ordering::SeqCst);
         held.release();
         until(
             || woken.0.load(Ordering::SeqCst),
