@@ -11,8 +11,8 @@
 use std::sync::{Arc, Mutex};
 
 use kr_automation::{
-    ActionOutcome, ActionRunner, AutomationService, Cancellation, Dispatch, ManualClock,
-    create_workflow_definition,
+    ActionOutcome, ActionRunner, AutomationService, Cancellation, CausalBudget, Dispatch,
+    ManualClock, create_workflow_definition,
 };
 use kr_protocol::automation::{
     EdgeCondition, NodeStatus, WorkflowActionKind, WorkflowDefinition, WorkflowEdge,
@@ -152,8 +152,9 @@ fn host(sessions: u64, runner: &Arc<Counting>, clock: &Arc<ManualClock>) -> kr_a
 
 /// What a chain is made of: the sessions its host admits, the nodes of the run that pauses, the
 /// actions that remain for that run, whether a refused descendant is kept for the rearm, whether
-/// a second workflow of the same shape runs after the first in the same chain, and the time the
-/// clock reads when the first run starts.
+/// a second workflow of the same shape runs after the first in the same chain, the time the
+/// clock reads when the first run starts, and the pauses planted on the first run's nodes (by
+/// index, with the text each leaves) in place of running it.
 struct Plan {
     sessions: u64,
     nodes: &'static [(&'static str, WorkflowActionKind)],
@@ -162,6 +163,7 @@ struct Plan {
     second: bool,
     late_ms: Option<u64>,
     pause_target: bool,
+    plant: Vec<(usize, fn(CausalRootId) -> String)>,
 }
 
 /// Two plain nodes, an allowance for the first only, and nothing else.
@@ -177,6 +179,7 @@ fn two_notices() -> Plan {
         second: false,
         late_ms: None,
         pause_target: false,
+        plant: Vec::new(),
     }
 }
 
@@ -249,6 +252,21 @@ async fn paused_chain(plan: &Plan) -> Chain {
     });
     let run_id = handles[0].run_id();
     let second_run_id = handles.get(1).map(kr_automation::StartedRun::run_id);
+    if !plan.plant.is_empty() {
+        // The run is paused as a refusal at a reservation leaves it, without its nodes having
+        // run, and the chain is out of budget.
+        let first = handles.remove(0);
+        for (index, reason) in &plan.plant {
+            service
+                .store()
+                .pause_on_refusal(run_id, plan.nodes[*index].0, &reason(root), 1_150)
+                .expect("the pause is recorded");
+        }
+        drop(first);
+        let mut budget = service.store().get_budget(root).unwrap().unwrap();
+        budget.exhaust();
+        service.store().save_budget(&budget).unwrap();
+    }
     if plan.pause_target {
         // The workflow is paused after the run was admitted and before its first node runs.
         service
@@ -435,6 +453,7 @@ async fn a_rearm_resumes_a_run_paused_at_an_action_reservation() {
         second: false,
         late_ms: None,
         pause_target: false,
+        plant: Vec::new(),
     })
     .await;
     let run = chain.run_id;
@@ -527,6 +546,7 @@ async fn the_repeat_of_a_rearm_resumes_nothing_twice() {
         second: false,
         late_ms: None,
         pause_target: false,
+        plant: Vec::new(),
     })
     .await;
     let run = chain.run_id;
@@ -573,6 +593,7 @@ async fn a_resumed_run_gets_a_fresh_deadline() {
         second: false,
         late_ms: None,
         pause_target: false,
+        plant: Vec::new(),
     })
     .await;
     let run = chain.run_id;
@@ -623,6 +644,7 @@ async fn a_rearm_whose_resumed_runs_were_not_started_before_a_restart_continues_
         second: false,
         late_ms: None,
         pause_target: false,
+        plant: Vec::new(),
     })
     .await;
     let run = chain.run_id;
@@ -735,6 +757,7 @@ async fn a_run_the_new_budget_can_never_carry_stays_paused_and_the_rest_of_the_r
         second: false,
         late_ms: None,
         pause_target: false,
+        plant: Vec::new(),
     })
     .await;
     let run = chain.run_id;
@@ -782,6 +805,7 @@ async fn a_run_with_a_later_session_node_in_a_chain_that_admits_no_session_stays
         second: false,
         late_ms: None,
         pause_target: false,
+        plant: Vec::new(),
     })
     .await;
     let run = chain.run_id;
@@ -966,6 +990,73 @@ async fn a_rearm_does_not_resume_a_run_paused_for_another_reason() {
     assert_eq!(chain.generation(run), 0);
     assert_eq!(chain.node(run, "a"), NodeStatus::Paused);
     assert_eq!(chain.node_error(run, "a"), Some(text));
+    assert_eq!(chain.events_of_run_after(position, run), 0);
+    assert!(chain.start_all(1_400).is_empty());
+}
+
+/// What a refusal of the chain's managed spend leaves in a node's receipt, from the budget's own
+/// text. The engine cannot reach this reason, because no node kind spends managed allowance, so
+/// the case takes the text from a reservation made directly against a budget.
+fn spend_refusal(root: CausalRootId) -> String {
+    let mut budget = CausalBudget::new(root, 0, kr_automation::Inherited::DEFAULTS);
+    budget.max_managed_spend = 0;
+    budget
+        .reserve_action(1, 1_000)
+        .expect_err("a spend the chain does not allow")
+        .to_string()
+}
+
+fn review_pause(_root: CausalRootId) -> String {
+    "the review node waits for a predecessor that did not settle".to_owned()
+}
+
+/// KR-REQ-25.17: a run paused for the chain's managed spend is resumed.
+///
+/// The refusal text is the budget's own for that reason, and the selection recognises it by its
+/// text and its own root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_paused_for_the_managed_spend_is_resumed() {
+    let mut plan = two_notices();
+    plan.actions_left = None;
+    plan.plant = vec![(0, spend_refusal)];
+    let chain = paused_chain(&plan).await;
+    let run = chain.run_id;
+    assert_eq!(chain.status(run), WorkflowRunStatus::Paused);
+    let text = chain.node_error(run, "a").expect("the refusal is recorded");
+    assert!(text.contains("managed spend"), "{text}");
+    assert!(text.contains(&chain.root.to_string()), "{text}");
+
+    chain.rearm(1_300);
+    assert_eq!(chain.status(run), WorkflowRunStatus::Pending);
+    assert_eq!(chain.generation(run), 1);
+}
+
+/// KR-REQ-25.17: a run with a review node and a ceiling node is skipped whole.
+///
+/// One of the run's nodes is paused for a reason no budget lifts and the other for a ceiling. The
+/// run is left as it was: resuming it would only pause it again at the review. Every status, text
+/// and generation is the same after the rearm, and no event names the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_with_a_review_node_and_a_ceiling_node_is_skipped_whole() {
+    let mut plan = two_notices();
+    plan.actions_left = None;
+    plan.plant = vec![(0, review_pause), (1, spend_refusal)];
+    let chain = paused_chain(&plan).await;
+    let run = chain.run_id;
+    assert_eq!(chain.status(run), WorkflowRunStatus::Paused);
+    let review = chain.node_error(run, "a").expect("the review pause");
+    let ceiling = chain.node_error(run, "b").expect("the ceiling pause");
+    assert!(ceiling.contains("causal limit exhausted"), "{ceiling}");
+    assert!(!review.contains("causal limit exhausted"), "{review}");
+
+    let position = chain.position();
+    chain.rearm(1_300);
+    assert_eq!(chain.status(run), WorkflowRunStatus::Paused);
+    assert_eq!(chain.generation(run), 0);
+    assert_eq!(chain.node(run, "a"), NodeStatus::Paused);
+    assert_eq!(chain.node(run, "b"), NodeStatus::Paused);
+    assert_eq!(chain.node_error(run, "a"), Some(review));
+    assert_eq!(chain.node_error(run, "b"), Some(ceiling));
     assert_eq!(chain.events_of_run_after(position, run), 0);
     assert!(chain.start_all(1_400).is_empty());
 }
