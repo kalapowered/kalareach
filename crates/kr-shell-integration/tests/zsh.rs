@@ -439,6 +439,14 @@ fn an_emulate_that_a_trap_interrupts_leaves_every_option_it_sets() {
     shellpkg::an_emulate_that_a_trap_interrupts_leaves_every_option_it_sets();
 }
 
+/// A Ctrl-C whose trap signals the shell again, with a trap for that signal, leaves the shell
+/// running and answering at its prompt.
+#[test]
+#[ignore = "drives this tree's built Zsh package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]
+fn a_trap_inside_a_trap_at_the_prompt_leaves_the_shell_answering() {
+    shellpkg::a_trap_inside_a_trap_at_the_prompt_leaves_the_shell_answering();
+}
+
 /// The line that proves a shell works, typed after the keys that put a reader back, keeps its first
 /// byte when the shell is slow to run.
 #[cfg(target_os = "linux")]

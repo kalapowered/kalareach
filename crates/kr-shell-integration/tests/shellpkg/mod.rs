@@ -3820,6 +3820,7 @@ mod cases;
 mod commands;
 mod confinement;
 mod dialect;
+mod editor_traps;
 mod emulation;
 mod identity;
 mod inbox;
@@ -3838,6 +3839,8 @@ pub use commands::*;
 #[allow(unused_imports)]
 pub use confinement::*;
 pub use dialect::*;
+#[allow(unused_imports)]
+pub use editor_traps::*;
 #[allow(unused_imports)]
 pub use emulation::*;
 #[allow(unused_imports)]
