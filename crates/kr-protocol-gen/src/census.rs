@@ -938,7 +938,7 @@ impl Commits<'_> {
         let new = limits::limits_at(self.repository, self.head)?;
         Ok(ReadInput {
             detail: format!(
-                "the limit constants of {} at {} and {} ({} and {} constants)",
+                "the limit constants of {} at {} and {} ({} and {} names)",
                 limits::SOURCE_DIR,
                 short(self.base),
                 short(self.head),
