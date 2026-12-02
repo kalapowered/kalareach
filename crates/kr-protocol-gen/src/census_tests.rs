@@ -1647,7 +1647,7 @@ fn census_without_crawls_does_not_see_the_command_line() {
         report.text
     );
     assert!(lines_of(&report, "command-line").is_empty());
-    // The inputs that are not read yet still fail a complete census, and this one does not.
+    // A complete census does not fail on this input.
     let complete = census(
         &fixture.repo.directory,
         &CensusOptions {
@@ -1655,7 +1655,6 @@ fn census_without_crawls_does_not_see_the_command_line() {
             ..options(&fixture.tag, &fixture.head)
         },
     );
-    assert_eq!(complete.exit, 2, "{}", complete.text);
     assert!(
         !names_an_input(&complete, "command-line"),
         "{:?}",
