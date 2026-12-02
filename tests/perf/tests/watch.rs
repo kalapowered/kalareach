@@ -99,6 +99,9 @@ fn this_machines_times() -> &'static str {
         .word()
 }
 
+// Each case below that reads the whole machine's table asks first: a process in a namespace of its
+// own stands the case down, with the line that says why, and a run that sets
+// KR_REQUIRE_INITIAL_PID_NAMESPACE fails it instead.
 #[test]
 fn the_machine_counts_this_processs_work_as_busy_in_seconds() {
     if !whole_process_view_where_possible() {

@@ -1019,6 +1019,8 @@ fn a_posix_list_longer_than_the_first_read_comes_back_whole() {
     let name = RelativeName::parse("long.txt").expect("a name");
     let file = authority.create_new(&name).expect("a file");
     let owner = file.owner().expect("the file has an owner");
+    // A host whose user map leaves one of the forty users out stands the case down, with the line
+    // that says why; a run that sets KR_REQUIRE_MAPPED_USERS fails it instead.
     if !kr_ipc::testing::mapped_users::users_where_possible(owner.user, 40) {
         return;
     }
