@@ -515,11 +515,14 @@ fn a_session_in_any_tree_of_the_repository_blocks_a_hold_on_another_tree() {
             .holds()
             .begin_session(session(1), place)
             .expect("nothing is held");
-        assert_eq!(
-            hold(service, linked).expect_err(what),
-            Refusal::SessionsBound(1),
-            "{what}"
-        );
+        // A path that is not absolute cannot be placed: the session counts against every hold,
+        // and the refusal says so.
+        let refusal = if what == "a path that is not absolute" {
+            Refusal::SessionsUnplaced(1)
+        } else {
+            Refusal::SessionsBound(1)
+        };
+        assert_eq!(hold(service, linked).expect_err(what), refusal, "{what}");
         drop(registration);
         assert!(hold(service, linked).is_ok(), "{what}: the session ended");
     }
@@ -707,6 +710,18 @@ fn a_climb_that_stops_at_a_parent_it_cannot_open_places_the_session_nowhere() {
     let (_held, kept_out) = Unreadable::make(&locked);
     if !kept_out {
         eprintln!("skipped: this account is not kept out of a directory by its mode");
+        return;
+    }
+    // The climb stops only where the parent opens neither from the handle below it nor by its
+    // name. Where the platform opens a directory it may search and not read, it does not stop.
+    let environment = fixture.environment_id();
+    let from_the_handle = kr_transfer::AuthorisedDirectory::open_root(environment, &inside)
+        .expect("the directory below opens")
+        .parent()
+        .is_ok();
+    let by_name = kr_transfer::AuthorisedDirectory::open_root(environment, &locked).is_ok();
+    if from_the_handle || by_name {
+        eprintln!("skipped: this platform opens a directory that is searchable and not readable");
         return;
     }
     let place = service.session_place(Some(&named(&inside)));

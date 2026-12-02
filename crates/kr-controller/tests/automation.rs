@@ -10132,7 +10132,7 @@ async fn a_crashed_session_counts_as_a_writer_until_the_daemon_restarts() {
             .hold_workspace(tree, opened.work_tree, opened.git_dir)
             .expect("the records read")
             .expect_err("the crashed session may have left something writing"),
-        kr_project::holds::Refusal::SessionsUnplaced(1)
+        kr_project::holds::Refusal::SessionsBound(1)
     );
     host.clients.abort();
 
