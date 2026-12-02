@@ -16,9 +16,11 @@
 #
 # The width is `none` because no build of `kr` enables clap's `wrap_help`: clap then reads no
 # terminal width and prints the same help wherever it runs. With the feature, clap reads the width
-# of a terminal and then the COLUMNS variable, so the script leaves that variable as it finds it
-# and the crate's guard case runs it at two widths. The crawl reads help only: it never runs a
-# command, and it writes nothing but its standard output.
+# of a terminal and then the COLUMNS variable. The script runs the root page at COLUMNS 80 and 200
+# and stops when the two differ, and a crate case fails while the workspace's Cargo.lock holds the
+# package `terminal_size`, which that feature pulls in. The crawl proper leaves COLUMNS as it finds
+# it. The crawl reads help only: it never runs a command, and it writes nothing but its standard
+# output.
 set -u
 export LC_ALL=C
 
@@ -135,6 +137,10 @@ crawl() {
     crawl "$label $name" ${@+"$@"} "$name"
   done <<< "$parsed"
 }
+
+narrow=$(COLUMNS=80 "$binary" --help < /dev/null 2> /dev/null) || fail "'kr --help' did not exit 0"
+wide=$(COLUMNS=200 "$binary" --help < /dev/null 2> /dev/null) || fail "'kr --help' did not exit 0"
+[ "$narrow" = "$wide" ] || fail "the help of $binary depends on COLUMNS, and the header says width none"
 
 echo "== crawl commit $commit binary-sha256 $binary_sha256 platform $platform profile $profile width none"
 crawl kr
