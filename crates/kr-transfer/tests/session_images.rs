@@ -216,6 +216,12 @@ fn encoded(images: &[SessionImage], next: Option<SessionImagesCursor>) -> u64 {
     .len() as u64
 }
 
+/// The room `image` takes in a page: the whole encoding of a page of it alone, followed by the
+/// cursor that names it.
+fn room_of(image: &SessionImage) -> u64 {
+    encoded(std::slice::from_ref(image), Some(cursor_of(image)))
+}
+
 /// The whole canonical encoding of `page`.
 fn encoded_page(page: &SessionImagesResult) -> u64 {
     kr_cbor::to_canonical_vec(page).expect("encodes").len() as u64
@@ -1107,15 +1113,13 @@ fn pages_cover_every_file_once_within_the_budget() {
     let whole = page_of(&harness, session(), 2, 0).expect("reads");
     assert_eq!(ids(&whole.images), files, "newest first");
     assert_eq!(whole.next, Nullable::null());
-    let one = kr_cbor::to_canonical_vec(&SessionImagesResult {
-        images: whole.images[..1].to_vec(),
-        next: Nullable::some(SessionImagesCursor {
-            sent_at_ms: whole.images[0].sent_at_ms,
-            transfer_id: files[0],
-        }),
-    })
-    .expect("encodes")
-    .len() as u64;
+    // The budget below is one file's room, so every file must take the same.
+    let rooms: Vec<u64> = whole.images.iter().map(room_of).collect();
+    let one = rooms[0];
+    assert!(
+        rooms.iter().all(|room| *room == one),
+        "every file takes the same room in a page: {rooms:?}"
+    );
     // Room for two files and not for three.
     let budget = one * 2 + one / 2;
 
@@ -1491,6 +1495,22 @@ fn a_list_is_split_where_measuring_each_page_whole_splits_it() {
     }
     let list = page_of(&harness, session(), 2, 0).expect("reads").images;
     assert_eq!(list.len(), 6);
+    // Only the names are meant to differ: a larger thumbnail would set the floor above most windows.
+    let thumbnails: Vec<usize> = list
+        .iter()
+        .map(|image| {
+            image
+                .handle
+                .preview
+                .0
+                .as_ref()
+                .map_or(0, |p| p.thumbnail.len())
+        })
+        .collect();
+    assert!(
+        thumbnails.iter().all(|len| *len == thumbnails[0]) && thumbnails[0] > 0,
+        "the files differ in their names only: thumbnails of {thumbnails:?} bytes"
+    );
     let windows: Vec<_> = (0..list.len())
         .flat_map(|start| (start + 1..=list.len()).map(move |end| (start, end)))
         .collect();
