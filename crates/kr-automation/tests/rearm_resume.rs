@@ -11,8 +11,8 @@
 use std::sync::{Arc, Mutex};
 
 use kr_automation::{
-    ActionOutcome, ActionRunner, AutomationService, Cancellation, CausalBudget, Dispatch,
-    ManualClock, create_workflow_definition,
+    ActionOutcome, ActionRunner, AuthoritySource, AutomationService, Cancellation, CausalBudget,
+    Dispatch, GrantStanding, ManualClock, create_workflow_definition,
 };
 use kr_protocol::automation::{
     EdgeCondition, NodeStatus, WorkflowActionKind, WorkflowDefinition, WorkflowEdge,
@@ -1278,6 +1278,15 @@ fn spend_refusal(root: CausalRootId) -> String {
 
 fn review_pause(_root: CausalRootId) -> String {
     "the review node waits for a predecessor that did not settle".to_owned()
+}
+
+/// What the engine leaves in a node's receipt when the grant it reads before the dispatch is
+/// refused: the authority's own error, written with `to_string` as the engine writes it.
+fn grant_refusal(_root: CausalRootId) -> String {
+    common::standing(grant_id(1), GrantStanding::Revoked)
+        .grant(grant_id(1), 1_000)
+        .expect_err("a revoked grant is refused")
+        .to_string()
 }
 
 /// KR-REQ-25.17: a run paused for the chain's managed spend is resumed.
@@ -2551,6 +2560,36 @@ async fn a_rearm_does_not_resume_runs_paused_at_a_review_node_or_for_a_stale_gen
     assert!(chain.start_all(1_400).is_empty());
 }
 
+/// KR-REQ-25.17: a rearm does not resume a run paused because its grant was refused.
+///
+/// The engine pauses the node with the authority's own refusal text when the grant it reads
+/// before a dispatch is revoked. No budget lifts that, so the run, its node and its text stay as
+/// they were, and no event names the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rearm_does_not_resume_a_run_paused_for_a_refused_grant() {
+    let chain = paused_chain(&Plan {
+        actions_left: None,
+        plant: vec![(0, grant_refusal)],
+        ..two_notices()
+    })
+    .await;
+    let run = chain.run_id;
+    assert_eq!(chain.status(run), WorkflowRunStatus::Paused);
+    let text = chain.node_error(run, "a").expect("the refusal is recorded");
+    assert!(text.contains("has been revoked"), "{text}");
+    assert!(!text.contains("causal limit exhausted"), "{text}");
+    assert!(chain.budget().exhausted);
+
+    let position = chain.position();
+    chain.rearm(1_300);
+    assert_eq!(chain.status(run), WorkflowRunStatus::Paused);
+    assert_eq!(chain.generation(run), 0);
+    assert_eq!(chain.node(run, "a"), NodeStatus::Paused);
+    assert_eq!(chain.node_error(run, "a"), Some(text));
+    assert_eq!(chain.events_of_run_after(position, run), 0);
+    assert!(chain.start_all(1_400).is_empty());
+}
+
 /// KR-REQ-25.17: the text of every refusal of a chain's budget is the text the rearm recognises.
 ///
 /// The five reasons the budget refuses a node with come from the budget itself, and each one
@@ -2589,6 +2628,7 @@ fn every_refusal_of_the_chains_budget_is_recognised_by_its_text() {
         format!("stale causal generation 0 rejected against budget generation 1 for root {root}"),
         format!("workflow {} is paused", workflow_id(21)),
         review_pause(root),
+        grant_refusal(root),
     ] {
         assert!(
             !kr_automation::error::is_chain_refusal(&text, root),
