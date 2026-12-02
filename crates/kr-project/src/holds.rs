@@ -243,12 +243,23 @@ impl State {
         {
             return Some(Refusal::WriterAtWork(what));
         }
-        let sessions = self
+        // A session that started in a tree is named first: it is where the hold reaches. One that
+        // nobody can place is named when no session is in a tree, since it counts against every
+        // hold and says nothing of where it is.
+        let in_trees = self
             .sessions
             .values()
-            .filter(|place| session_meets(place, reach))
+            .filter(|place| **place != SessionPlace::Unknown && session_meets(place, reach))
             .count();
-        (sessions > 0).then_some(Refusal::SessionsBound(sessions))
+        if in_trees > 0 {
+            return Some(Refusal::SessionsBound(in_trees));
+        }
+        let unplaced = self
+            .sessions
+            .values()
+            .filter(|place| **place == SessionPlace::Unknown)
+            .count();
+        (unplaced > 0).then_some(Refusal::SessionsUnplaced(unplaced))
     }
 }
 
@@ -553,7 +564,8 @@ impl Drop for Hold {
 /// can be opened, and when a directory on the way cannot be looked at for any other reason: a
 /// mount whose server has stopped or answers with any error but a missing name, a directory this
 /// account may not search. That is not a missing name, and the directory above it says nothing of
-/// where the path leads.
+/// where the path leads. The same holds for a parent on the way up that opens neither from the
+/// handle of the directory below nor by its name: what is above it is not named.
 fn identity_chain(
     environment_id: kr_protocol::ids::EnvironmentId,
     path: &Path,
@@ -593,8 +605,10 @@ fn identity_chain(
                 let Some(parent) = real.ancestors().nth(chain.len()) else {
                     break;
                 };
+                // A parent that opens neither from the handle nor by its name says nothing of
+                // what is above it, so the climb that stopped there places nothing.
                 let Ok(above) = AuthorisedDirectory::open_root(environment_id, parent) else {
-                    break;
+                    return None;
                 };
                 above
             }
