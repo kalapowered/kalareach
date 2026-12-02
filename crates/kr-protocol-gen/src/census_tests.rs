@@ -611,22 +611,25 @@ fn census_refuses_two_lines_of_one_identity() {
 
 #[test]
 fn census_prints_an_optional_member_of_a_read_only_metadata_object() {
-    let definitions = |extra: bool| {
+    let definitions = |extra: bool, marked: bool| {
         let mut meta = json!({
             "type": "object",
-            "x-kalareach-read-only-metadata": true,
             "properties": { "id": { "type": "string" } },
             "required": ["id"],
         });
+        if marked {
+            meta["x-kalareach-read-only-metadata"] = json!(true);
+        }
         if extra {
             meta["properties"]["extra"] = json!({ "type": "string" });
         }
         json!({ "Meta": meta })
     };
-    let base = Tree::at("0.78.0").with_schema(definitions(false), json!({}));
-    let head = Tree::at("0.79.0").with_schema(definitions(true), json!({}));
+    let base = Tree::at("0.78.0").with_schema(definitions(false, true), json!({}));
+    let head = Tree::at("0.79.0").with_schema(definitions(true, true), json!({}));
     // The premise: the public contract's own report leaves this member out, because an earlier
-    // reader skips a member of a read-only metadata object; it keeps a member that is required.
+    // reader skips a member of a read-only metadata object, and the marker alone is the reason:
+    // the same two schemas without it report the member.
     let (old, new) = (
         base.schema.as_ref().expect("a schema"),
         head.schema.as_ref().expect("a schema"),
@@ -636,10 +639,10 @@ fn census_prints_an_optional_member_of_a_read_only_metadata_object() {
         !rejected.iter().any(|line| line.contains("Meta.extra")),
         "{rejected:?}"
     );
-    let mut required = definitions(true);
-    required["Meta"]["required"] = json!(["id", "extra"]);
-    let stricter = protocol(required, json!({}));
-    let rejected = crate::public_contract::compare(old, &stricter).expect("both schemas are cut");
+    let unmarked_old = protocol(definitions(false, false), json!({}));
+    let unmarked_new = protocol(definitions(true, false), json!({}));
+    let rejected = crate::public_contract::compare(&unmarked_old, &unmarked_new)
+        .expect("both schemas are cut");
     assert!(
         rejected.iter().any(|line| line.contains("Meta.extra")),
         "{rejected:?}"
@@ -1387,6 +1390,62 @@ fn census_prints_a_root_keyword_change_in_layer_n() {
 }
 
 #[test]
+fn census_prints_nothing_for_the_title_and_description_of_a_schemas_own_root() {
+    // The title and the description of the root, inside its keywords and inside the entry of its
+    // properties, are in no record: a change of any of them prints nothing, in either schema.
+    let schema = |root_text: &str, entry_text: &str, definition_text: &str| {
+        let mut schema = protocol(
+            json!({ "Existing": { "type": "object", "description": definition_text } }),
+            json!({ "entry": {
+                "$ref": "#/$defs/Existing",
+                "title": entry_text,
+                "description": entry_text,
+            } }),
+        );
+        schema["title"] = json!(root_text);
+        schema["description"] = json!(root_text);
+        schema
+    };
+    let tree = |version: &'static str, text: &str, definition_text: &str| Tree {
+        schema: Some(schema(text, text, definition_text)),
+        sdk: Some(schema(text, text, definition_text)),
+        ..Tree::at(version)
+    };
+    let base = tree("0.78.0", "first", "first");
+    let fixture = pair("root-text", &base, &tree("0.79.0", "second", "first"));
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(records(&report).is_empty(), "{}", report.text);
+    assert!(
+        report
+            .text
+            .lines()
+            .find_map(|line| line.strip_prefix("== not seen "))
+            .is_some_and(|line| line.contains("title") && line.contains("root")),
+        "{}",
+        report.text
+    );
+    // The control: the text of a definition is a record, so the fixture does read annotations.
+    let moved = pair(
+        "root-text-control",
+        &base,
+        &tree("0.79.0", "second", "second"),
+    );
+    let control = run_pair(&moved);
+    assert_eq!(control.exit, 0, "{:?}", control.errors);
+    assert!(
+        has(&control, "protocol", "Existing#text", "text"),
+        "{}",
+        control.text
+    );
+    assert!(
+        has(&control, "sdk", "Existing#text", "text"),
+        "{}",
+        control.text
+    );
+}
+
+#[test]
 fn census_keeps_a_member_named_description_as_data() {
     let definitions = |kind: &str| {
         json!({
@@ -1876,6 +1935,8 @@ fn census_exits_2_when_the_release_tags_are_not_origins() {
 #[test]
 fn census_names_what_it_does_not_see() {
     // None of these changes prints a record, and the lines of `== not seen` say so.
+    let mut spelled = contract("0.1.6");
+    spelled["weight"] = json!(1.5);
     let base = Tree {
         worker: Some(worker(
             &["ControlFrame"],
@@ -1884,6 +1945,7 @@ fn census_names_what_it_does_not_see() {
             &[],
         )),
         host: Some("fixture-host/3,fixture-host/4"),
+        contract: Some(spelled.clone()),
         ..Tree::at("0.78.0")
     };
     let mut head_worker = worker(
@@ -1899,6 +1961,7 @@ fn census_names_what_it_does_not_see() {
     let mut head = Tree {
         worker: Some(head_worker),
         host: Some("fixture-host/4,fixture-host/3"),
+        contract: Some(spelled.clone()),
         ..Tree::at("0.79.0")
     };
     head.schema
@@ -1911,10 +1974,28 @@ fn census_names_what_it_does_not_see() {
     let relaid = commit_over(
         &fixture.repo,
         "packages/plugin-sdk/schema/package-contract.json",
-        &contract("0.1.6").to_string(),
+        &spelled.to_string(),
         "the same contract in one line",
     );
     let report = run(&fixture.repo, &fixture.tag, &relaid);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(records(&report).is_empty(), "{}", report.text);
+    // The same text with an escape for a character and another spelling of a number.
+    let escaped = spelled
+        .to_string()
+        .replace("\"0.1.6\"", "\"0\\u002e1\\u002e6\"")
+        .replace("\"weight\":1.5", "\"weight\":1.50");
+    assert!(
+        escaped.contains("\\u002e") && escaped.contains("1.50"),
+        "{escaped}"
+    );
+    let respelled = commit_over(
+        &fixture.repo,
+        "packages/plugin-sdk/schema/package-contract.json",
+        &escaped,
+        "the same contract with an escape and a number spelled otherwise",
+    );
+    let report = run(&fixture.repo, &fixture.tag, &respelled);
     assert_eq!(report.exit, 0, "{:?}", report.errors);
     assert!(records(&report).is_empty(), "{}", report.text);
     let unseen: Vec<&str> = report
@@ -1930,6 +2011,7 @@ fn census_names_what_it_does_not_see() {
     assert!(says(&["order", "names"]), "{unseen:?}");
     assert!(says(&["absent", "empty"]), "{unseen:?}");
     assert!(says(&["layout"]), "{unseen:?}");
+    assert!(says(&["escape", "spelling of a number"]), "{unseen:?}");
     assert!(says(&["keyword"]), "{unseen:?}");
 }
 
@@ -2053,6 +2135,48 @@ fn census_refuses_a_flag_where_a_value_is_required() {
     };
     assert!(options.complete && options.strict_base && !options.content);
     assert_eq!(options.head, "HEAD");
+}
+
+#[test]
+fn census_refuses_a_census_flag_given_twice() {
+    // Each flag that a census takes, with the value it takes. The second copy is refused whether
+    // its value is the first one's or another.
+    let flags: [(&str, Option<(&str, &str)>); 8] = [
+        ("--census", None),
+        (
+            "--base",
+            Some((
+                "packages/v0.78.0+0123456789ab",
+                "packages/v0.78.1+ba9876543210",
+            )),
+        ),
+        ("--head", Some(("HEAD", "main"))),
+        ("--cli-base", Some(("base.txt", "other-base.txt"))),
+        ("--cli-head", Some(("head.txt", "other-head.txt"))),
+        ("--complete", None),
+        ("--content", None),
+        ("--strict-base", None),
+    ];
+    let control: Vec<&str> = CENSUS_ARGUMENTS
+        .iter()
+        .copied()
+        .chain(["--complete", "--content", "--strict-base"])
+        .collect();
+    assert!(
+        matches!(invocation(&words(&control)), Invocation::Census(_)),
+        "{control:?}"
+    );
+    for (flag, values) in flags {
+        let again: Vec<Vec<&str>> = match values {
+            Some((first, second)) => vec![vec![flag, first], vec![flag, second]],
+            None => vec![vec![flag]],
+        };
+        for copy in again {
+            let mut arguments = control.clone();
+            arguments.extend(copy);
+            assert!(is_refused(&arguments), "{arguments:?}");
+        }
+    }
 }
 
 #[test]
