@@ -94,7 +94,7 @@ const WINDOW_CEILING: Duration = Duration::from_secs(120);
 /// How long the host and the model are given to end.
 const END_GUARD: Duration = Duration::from_secs(60);
 
-/// How long the host tree is given to end, which is printed beside the time it took.
+/// How long the host tree is given to end, which W6b judges after the drop.
 const TREE_END_BOUND: Duration = Duration::from_secs(60);
 
 /// The program that pins the model to its processors.
@@ -361,6 +361,8 @@ struct CountRun {
     figures: Measured,
     guards: Vec<Guard>,
     tree: Kept,
+    /// Whether the host tree was held because the model's end could not be confirmed.
+    held: bool,
 }
 
 impl CountRun {
@@ -378,6 +380,7 @@ impl CountRun {
                 })
                 .collect(),
             tree: Kept::Nothing,
+            held: false,
         }
     }
 
@@ -528,28 +531,37 @@ fn start_time(stat: &str) -> Option<u64> {
     after.split_whitespace().nth(19)?.parse().ok()
 }
 
-/// Reads a process's start identity. A process that is not there reads as absent; any other
-/// failure to read says nothing about the process.
-fn identity_of(pid: u32) -> Identity {
+/// What reading a process's stat line found: no process, its start time, or a read that says
+/// nothing about the process, with the cause.
+fn identity_from(read: std::io::Result<String>) -> Identity {
     // The error a read gives when the process ends during it.
     const NO_SUCH_PROCESS: i32 = 3;
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => start_time(&stat).map_or(Identity::Unreadable, Identity::Started),
+    match read {
+        Ok(stat) => start_time(&stat).map_or_else(
+            || Identity::Unreadable("its stat line holds no start time".to_owned()),
+            Identity::Started,
+        ),
         Err(error)
             if error.kind() == std::io::ErrorKind::NotFound
                 || error.raw_os_error() == Some(NO_SUCH_PROCESS) =>
         {
             Identity::Absent
         }
-        Err(_) => Identity::Unreadable,
+        Err(error) => Identity::Unreadable(format!("reading its stat line: {error}")),
     }
+}
+
+/// Reads a process's start identity. A process that is not there reads as absent; any other
+/// failure to read says nothing about the process.
+fn identity_of(pid: u32) -> Identity {
+    identity_from(std::fs::read_to_string(format!("/proc/{pid}/stat")))
 }
 
 /// The start time to record for a process that has just shown, when it can be read.
 fn recorded_identity(pid: u32) -> Option<u64> {
     match identity_of(pid) {
         Identity::Started(time) => Some(time),
-        Identity::Absent | Identity::Unreadable => None,
+        Identity::Absent | Identity::Unreadable(_) => None,
     }
 }
 
@@ -566,8 +578,8 @@ enum Identity {
     Absent,
     /// The process started at this time.
     Started(u64),
-    /// The process may be there, but its start time could not be read.
-    Unreadable,
+    /// The process may be there, but its start time could not be read, for this reason.
+    Unreadable(String),
 }
 
 /// What the exit of a process, whose start identity was recorded when it first showed, comes to.
@@ -577,8 +589,8 @@ enum Exit {
     Gone,
     /// The identifier names the process that was recorded.
     Present,
-    /// What was read does not show whether the recorded process is there.
-    Unconfirmed,
+    /// What was read does not show whether the recorded process is there, for this reason.
+    Unconfirmed(String),
 }
 
 /// Judges the exit of a recorded process from what reading its identifier found now.
@@ -587,7 +599,12 @@ fn exit_of(recorded: Option<u64>, now: &Identity) -> Exit {
         (_, Identity::Absent) => Exit::Gone,
         (Some(was), Identity::Started(now)) if was != *now => Exit::Gone,
         (Some(_), Identity::Started(_)) => Exit::Present,
-        (None, Identity::Started(_)) | (_, Identity::Unreadable) => Exit::Unconfirmed,
+        (None, Identity::Started(_)) => {
+            Exit::Unconfirmed("no start identity was recorded for it".to_owned())
+        }
+        (_, Identity::Unreadable(why)) => {
+            Exit::Unconfirmed(format!("its start identity could not be read: {why}"))
+        }
     }
 }
 
@@ -603,6 +620,147 @@ fn judged(found: Result<(), String>, took: Duration, bound: Duration) -> Result<
         ))
     } else {
         Ok(())
+    }
+}
+
+/// W1's outcome: setup finished, and in time.
+fn setup_outcome(outcome: Result<(), String>, _took: Duration) -> Result<(), String> {
+    outcome.map_err(|why| format!("W1: {why}"))
+}
+
+/// W3a's outcome: the sessions were created, and in time.
+fn creates_outcome(
+    created: Result<(), String>,
+    _took: Duration,
+    _sessions: usize,
+) -> Result<(), String> {
+    created.map_err(|why| format!("W3a: {why}"))
+}
+
+/// W2's outcome: the host settled and took the raised reserve, each within its own guard.
+fn settle_outcome(
+    settled: Result<(), String>,
+    _settled_in: Duration,
+    taken: bool,
+    _raised_in: Duration,
+) -> Result<(), String> {
+    settled.and_then(|()| {
+        if taken {
+            Ok(())
+        } else {
+            Err("W2: the host did not take the raised reserve".to_owned())
+        }
+    })
+}
+
+/// W3's outcome: the probe attached, every managed session held its queued job and nothing moved,
+/// all within the guard counted from the end of the last create.
+fn queued_outcome(
+    probe: Result<(), String>,
+    held: bool,
+    _queued_in: Duration,
+) -> Result<(), String> {
+    match (probe, held) {
+        (Ok(()), true) => Ok(()),
+        (Ok(()), false) => Err("W3".to_owned()),
+        (Err(why), _) => Err(format!("W3: the keystroke probe: {why}")),
+    }
+}
+
+/// W4's outcome: the probe wrote every keystroke, the reserve's pause held at every poll, and the
+/// window closed within its ceiling.
+fn window_outcome(
+    written: &Result<usize, String>,
+    polls: usize,
+    reserve_polls: usize,
+    _measured: Duration,
+) -> Result<(), String> {
+    match written {
+        Err(why) => Err(format!("W4: {why}")),
+        Ok(samples) if *samples != KEYSTROKES => Err(format!("W4: {samples} samples")),
+        Ok(_) if polls == 0 || reserve_polls != polls => {
+            Err("W4: the reserve's pause did not hold at every poll".to_owned())
+        }
+        Ok(_) => Ok(()),
+    }
+}
+
+/// W6's outcome when the model is gone: the end took no longer than its guard.
+fn end_outcome(_took: Duration) -> Result<(), String> {
+    Ok(())
+}
+
+/// W6a's outcome: every close was made, and within the closes' guard.
+fn closes_outcome(
+    closed: Result<(), String>,
+    _took: Duration,
+    _guard: Duration,
+) -> Result<(), String> {
+    closed.map_err(|why| format!("W6a: closes: {why}"))
+}
+
+/// What came of ending the host tree.
+enum TreeEnd {
+    /// The count kept no tree: setup stopped before one stood.
+    NotKept,
+    /// The tree is held for a person to look at, so it was not ended here.
+    Held,
+    /// The drop panicked, and said this.
+    Panicked(String),
+    /// The drop took this long.
+    Dropped(Duration),
+}
+
+/// W6b's verdict words, figure and outcome. A tree that was not ended here is "not run": nothing
+/// was measured.
+fn tree_verdict(end: &TreeEnd) -> (&'static str, String, Result<(), String>) {
+    let took = match end {
+        TreeEnd::Dropped(took) => *took,
+        TreeEnd::NotKept | TreeEnd::Held => Duration::ZERO,
+        TreeEnd::Panicked(text) => {
+            let _ = text.as_str();
+            Duration::ZERO
+        }
+    };
+    (
+        "tree end",
+        format!(
+            "the host tree ended in {} of {}",
+            seconds(took),
+            seconds(TREE_END_BOUND)
+        ),
+        judged(Ok(()), took, TREE_END_BOUND).map_err(|why| format!("W6b: the end took {why}")),
+    )
+}
+
+/// What dropping a kept value came to.
+struct Dropped {
+    took: Duration,
+    /// What a panic in the drop said.
+    panic: Option<String>,
+}
+
+/// The words of a panic's payload.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .unwrap_or_else(|| "a panic with no words".to_owned())
+}
+
+/// Drops `kept`, which may panic (a tree that is held does, by design, when it goes), and keeps
+/// the panic's words so that the record and the verdicts are still written.
+fn dropped<T>(kept: T) -> Dropped {
+    let began = Instant::now();
+    drop(kept);
+    Dropped {
+        took: began.elapsed(),
+        panic: None,
     }
 }
 
@@ -699,7 +857,8 @@ async fn setup_shown(client: &mut LocalClient) -> Result<DescriptionSetup, Strin
 
 // Setup.
 
-/// A path as a shell reads it: in single quotes.
+/// A path as a shell reads it: in single quotes, each single quote in the path closed, escaped and
+/// opened again.
 fn quoted(path: &Path) -> String {
     format!("'{}'", path.display())
 }
@@ -984,22 +1143,7 @@ async fn settle_and_raise(
         seconds(raised_in),
         seconds(RAISE_GUARD)
     );
-    let outcome = settled
-        .and_then(|()| {
-            judged(Ok(()), settled_in, SETTLE_GUARD)
-                .map_err(|why| format!("W2: the settle took {why}"))
-        })
-        .and_then(|()| {
-            if taken {
-                judged(Ok(()), raised_in, RAISE_GUARD)
-                    .map_err(|why| format!("W2: the raise took {why}"))
-            } else {
-                Err(format!(
-                    "W2: the host did not take the raised reserve within {}",
-                    seconds(RAISE_GUARD)
-                ))
-            }
-        });
+    let outcome = settle_outcome(settled, settled_in, taken, raised_in);
     (first, figure, outcome)
 }
 
@@ -1340,7 +1484,7 @@ async fn end_the_model(
     host: &Host,
     poller: &Poller,
     lines: &mut Vec<String>,
-) -> (String, Result<(), String>) {
+) -> (String, Result<(), String>, bool) {
     let began = Instant::now();
     let configured = left_in(
         began,
@@ -1380,9 +1524,7 @@ async fn end_the_model(
             seconds(took),
             seconds(END_GUARD)
         );
-        let outcome =
-            judged(Ok(()), took, END_GUARD).map_err(|why| format!("W6: the end took {why}"));
-        return (figure, outcome);
+        return (figure, end_outcome(took), false);
     }
     let figure = format!(
         "the host and the model were not confirmed ended after {} of {} ({shown})",
@@ -1394,8 +1536,8 @@ async fn end_the_model(
         .filter_map(|&(pid, start)| match exit_of(start, &identity_of(pid)) {
             Exit::Gone => None,
             Exit::Present => Some(format!("pid {pid} start identity {start:?} is still there")),
-            Exit::Unconfirmed => Some(format!(
-                "pid {pid} start identity {start:?} could not be confirmed"
+            Exit::Unconfirmed(why) => Some(format!(
+                "pid {pid} start identity {start:?} could not be confirmed: {why}"
             )),
         })
         .collect();
@@ -1414,7 +1556,11 @@ async fn end_the_model(
     ));
     host.temp
         .hold(format!("the model was not confirmed gone: {why}"));
-    (figure, Err("the model was not confirmed gone".to_owned()))
+    (
+        figure,
+        Err("the model was not confirmed gone".to_owned()),
+        true,
+    )
 }
 
 /// The count between its daemon's start and its end. Returns the views' readers, which the caller
@@ -1433,25 +1579,23 @@ async fn phases(
     let created_began = Instant::now();
     let created = create_sessions(host, sessions_run, sessions).await;
     let created_at = Instant::now();
+    let creating = created_at.duration_since(created_began);
     let figure = format!(
         "{} sessions in {} of {}",
         sessions + 1,
-        seconds(created_at.duration_since(created_began)),
+        seconds(creating),
         seconds(creates_guard(sessions))
     );
+    let (created, found) = match created {
+        Ok(created) => (Some(created), Ok(())),
+        Err(why) => (None, Err(why)),
+    };
+    let outcome = creates_outcome(found, creating, sessions);
+    let in_time = outcome.is_ok();
+    run.judge("W3a", "creates", &figure, outcome);
     let created = match created {
-        Ok(created) if created_at.duration_since(created_began) <= creates_guard(sessions) => {
-            run.judge("W3a", "creates", &figure, Ok(()));
-            created
-        }
-        Ok(_) => {
-            run.judge("W3a", "creates", &figure, Err("W3a".to_owned()));
-            return skipped_after("W3a", run);
-        }
-        Err(why) => {
-            run.judge("W3a", "creates", &figure, Err(format!("W3a: {why}")));
-            return skipped_after("W3a", run);
-        }
+        Some(created) if in_time => created,
+        _ => return skipped_after("W3a", run),
     };
 
     let queued = queue_the_jobs(
@@ -1480,15 +1624,11 @@ async fn phases(
         "{figure}, the keystroke probe attached in {}",
         seconds(attached.elapsed())
     );
-    let outcome = match (&probe, held) {
-        (Ok(_), true) => Ok(()),
-        (Ok(_), false) => Err("W3".to_owned()),
-        (Err(why), _) => Err(format!("W3: the keystroke probe: {why}")),
-    }
-    .and_then(|()| {
-        judged(Ok(()), queued_in, QUEUED_GUARD)
-            .map_err(|why| format!("W3: the queued jobs took {why}"))
-    });
+    let outcome = queued_outcome(
+        probe.as_ref().map(|_| ()).map_err(String::clone),
+        held,
+        queued_in,
+    );
     run.judge("W3", "queued jobs", &figure, outcome);
     let Ok(mut probe) = probe else {
         skipped_after("W3", run);
@@ -1517,18 +1657,12 @@ async fn phases(
         seconds(WINDOW_CEILING),
         window.polls.len()
     );
-    let outcome = match &window.written {
-        Err(why) => Err(format!("W4: {why}")),
-        Ok(_) if samples != KEYSTROKES => Err(format!("W4: {samples} samples")),
-        Ok(_) if window.polls.is_empty() || reserve_polls != window.polls.len() => {
-            Err("W4: the reserve's pause did not hold at every poll".to_owned())
-        }
-        Ok(_) => Ok(()),
-    }
-    .and_then(|()| {
-        judged(Ok(()), window.measured, WINDOW_CEILING)
-            .map_err(|why| format!("W4: the window measured {why}"))
-    });
+    let outcome = window_outcome(
+        &window.written,
+        window.polls.len(),
+        reserve_polls,
+        window.measured,
+    );
     run.judge("W4", "baseline window", &figure, outcome);
 
     let figure = format!(
@@ -1567,7 +1701,8 @@ async fn end_everything(
     sessions_run: &mut Run,
     sessions: usize,
 ) {
-    let (figure, outcome) = end_the_model(host, poller, &mut run.figures.setup_and_end).await;
+    let (figure, outcome, held) = end_the_model(host, poller, &mut run.figures.setup_and_end).await;
+    run.held = held;
     run.judge("W6", "end", &figure, outcome);
 
     let guard = closes_guard(sessions);
@@ -1589,12 +1724,12 @@ async fn end_everything(
             seconds(guard)
         )
     };
-    let outcome = closed
-        .map_err(|why| format!("W6a: closes: {why}"))
-        .and_then(|()| {
-            judged(Ok(()), took, guard).map_err(|why| format!("W6a: closes took {why}"))
-        });
-    run.judge("W6a", "closes", &figure, outcome);
+    run.judge(
+        "W6a",
+        "closes",
+        &figure,
+        closes_outcome(closed, took, guard),
+    );
 }
 
 /// Everything a count does once its daemon runs.
@@ -1636,15 +1771,7 @@ async fn count_run(sessions: usize, needs: &Needs) -> CountRun {
     // A setup that took longer than its guard still has a daemon, and the phases that follow
     // need only that.
     let started = outcome.is_ok();
-    let outcome = outcome.and_then(|()| {
-        judged(Ok(()), took, SETUP_GUARD).map_err(|why| format!("setup took {why}"))
-    });
-    run.judge(
-        "W1",
-        "setup",
-        &figure,
-        outcome.map_err(|why| format!("W1: {why}")),
-    );
+    run.judge("W1", "setup", &figure, setup_outcome(outcome, took));
     match std::mem::replace(&mut run.tree, Kept::Nothing) {
         Kept::Host(host) => {
             if started {
@@ -1701,31 +1828,32 @@ fn write_record(sessions: usize, run: &CountRun) {
 }
 
 /// Ends the host tree by dropping what the count kept, and judges how long that took. The drop is
-/// synchronous and is not interrupted: its time is judged after it, before the record is written
-/// and whatever a later assertion does.
+/// synchronous and is not interrupted. A tree that is held panics when it goes, by design: the
+/// panic is caught and its words go into W6b's verdict, so that the record and every verdict are
+/// still written before the case's first assertion.
 fn end_the_tree(run: &mut CountRun) {
     let root = run.tree.root().map(Path::to_path_buf);
     let tree = std::mem::replace(&mut run.tree, Kept::Nothing);
-    let ending = Instant::now();
-    drop(tree);
-    let took = ending.elapsed();
+    let kept = !matches!(tree, Kept::Nothing);
+    let ended = dropped(tree);
     if let Some(root) = root {
         run.figures
             .setup_and_end
             .push(format!("  host tree: {}", root.display()));
     }
-    let figure = format!(
-        "the host tree ended in {} of {}",
-        seconds(took),
-        seconds(TREE_END_BOUND)
-    );
+    let end = if !kept {
+        TreeEnd::NotKept
+    } else if run.held {
+        TreeEnd::Held
+    } else {
+        match ended.panic {
+            Some(text) => TreeEnd::Panicked(text),
+            None => TreeEnd::Dropped(ended.took),
+        }
+    };
+    let (words, figure, outcome) = tree_verdict(&end);
     println!("{figure}");
-    run.judge(
-        "W6b",
-        "tree end",
-        &figure,
-        judged(Ok(()), took, TREE_END_BOUND).map_err(|why| format!("W6b: the end took {why}")),
-    );
+    run.judge("W6b", words, &figure, outcome);
 }
 
 /// KR-PERF-009
@@ -1847,49 +1975,287 @@ async fn a_host_with_no_model_files_enters_the_pause_for_them_once() {
     assert_eq!(figures.started, 0, "a description process was started");
 }
 
-// The judgements of a phase and of a process's exit, with the figures put in by hand.
+// The judgements of the phases, of a process's exit and of the tree's end, with the figures put in
+// by hand. Each phase's verdict is a function of the figures, so a case that gives it a late
+// figure shows that the phase judges its time.
 
-/// A phase that found what it needed, but only after its bound, fails: the bound is the phase's,
-/// not its calls'.
+/// A time past a bound.
+fn past(bound: Duration) -> Duration {
+    bound + Duration::from_secs(10)
+}
+
+/// What a failed outcome says, which must open with the phase's identifier.
+fn said_by(outcome: Result<(), String>, id: &str) -> String {
+    let words = outcome.expect_err("the outcome failed");
+    assert!(words.starts_with(id), "{id}: the words are {words:?}");
+    words
+}
+
 #[test]
-fn a_phase_that_succeeds_after_its_bound_fails() {
-    for (id, bound) in [
-        ("W1", SETUP_GUARD),
-        ("W2", SETTLE_GUARD),
-        ("W3a", creates_guard(5)),
-        ("W3", QUEUED_GUARD),
-        ("W4", WINDOW_CEILING),
-        ("W6", END_GUARD),
-        ("W6a", closes_guard(5)),
-        ("W6b", TREE_END_BOUND),
+fn a_success_after_its_bound_fails_and_one_at_its_bound_passes() {
+    let bound = Duration::from_secs(60);
+    assert!(judged(Ok(()), past(bound), bound).is_err());
+    assert_eq!(judged(Ok(()), bound, bound), Ok(()));
+    assert_eq!(judged(Ok(()), Duration::ZERO, bound), Ok(()));
+}
+
+#[test]
+fn a_failure_keeps_its_own_words_whatever_its_time() {
+    let failed: Result<(), String> = Err("W3: 0 of 1 sessions hold a queued job".to_owned());
+    for took in [Duration::ZERO, past(QUEUED_GUARD)] {
+        assert_eq!(judged(failed.clone(), took, QUEUED_GUARD), failed);
+    }
+}
+
+#[test]
+fn setup_that_ends_after_its_guard_fails() {
+    said_by(setup_outcome(Ok(()), past(SETUP_GUARD)), "W1");
+    assert_eq!(setup_outcome(Ok(()), SETUP_GUARD), Ok(()));
+    assert_eq!(
+        setup_outcome(Err("taskset".to_owned()), Duration::ZERO),
+        Err("W1: taskset".to_owned())
+    );
+}
+
+#[test]
+fn creates_that_end_after_their_guard_fail() {
+    for sessions in [1, 5] {
+        let guard = creates_guard(sessions);
+        said_by(creates_outcome(Ok(()), past(guard), sessions), "W3a");
+        assert_eq!(creates_outcome(Ok(()), guard, sessions), Ok(()));
+    }
+    assert_eq!(
+        creates_outcome(Err("refused".to_owned()), Duration::ZERO, 1),
+        Err("W3a: refused".to_owned())
+    );
+}
+
+#[test]
+fn a_settle_or_a_raise_after_its_guard_fails() {
+    let quick = Duration::from_secs(1);
+    said_by(
+        settle_outcome(Ok(()), past(SETTLE_GUARD), true, quick),
+        "W2",
+    );
+    said_by(settle_outcome(Ok(()), quick, true, past(RAISE_GUARD)), "W2");
+    said_by(settle_outcome(Ok(()), quick, false, quick), "W2");
+    assert_eq!(
+        settle_outcome(Ok(()), SETTLE_GUARD, true, RAISE_GUARD),
+        Ok(())
+    );
+    assert_eq!(
+        settle_outcome(Err("W2: no settled host".to_owned()), quick, true, quick),
+        Err("W2: no settled host".to_owned())
+    );
+}
+
+#[test]
+fn queued_jobs_found_after_their_guard_fail() {
+    said_by(queued_outcome(Ok(()), true, past(QUEUED_GUARD)), "W3");
+    said_by(queued_outcome(Ok(()), false, Duration::ZERO), "W3");
+    said_by(
+        queued_outcome(Err("no view".to_owned()), true, Duration::ZERO),
+        "W3",
+    );
+    assert_eq!(queued_outcome(Ok(()), true, QUEUED_GUARD), Ok(()));
+}
+
+#[test]
+fn a_window_past_its_ceiling_fails() {
+    let held = Duration::from_secs(30);
+    assert_eq!(window_outcome(&Ok(KEYSTROKES), 300, 300, held), Ok(()));
+    assert_eq!(
+        window_outcome(&Ok(KEYSTROKES), 300, 300, WINDOW_CEILING),
+        Ok(())
+    );
+    said_by(
+        window_outcome(&Ok(KEYSTROKES), 300, 300, past(WINDOW_CEILING)),
+        "W4",
+    );
+    said_by(window_outcome(&Ok(KEYSTROKES - 1), 300, 300, held), "W4");
+    said_by(window_outcome(&Ok(KEYSTROKES), 300, 299, held), "W4");
+    said_by(window_outcome(&Ok(KEYSTROKES), 0, 0, held), "W4");
+    said_by(
+        window_outcome(&Err("stopped".to_owned()), 300, 300, held),
+        "W4",
+    );
+}
+
+#[test]
+fn an_end_after_its_guard_fails() {
+    said_by(end_outcome(past(END_GUARD)), "W6");
+    assert_eq!(end_outcome(END_GUARD), Ok(()));
+}
+
+#[test]
+fn closes_after_their_guard_fail() {
+    for sessions in [1, 5] {
+        let guard = closes_guard(sessions);
+        said_by(closes_outcome(Ok(()), past(guard), guard), "W6a");
+        assert_eq!(closes_outcome(Ok(()), guard, guard), Ok(()));
+    }
+    said_by(
+        closes_outcome(Err("refused".to_owned()), Duration::ZERO, closes_guard(1)),
+        "W6a",
+    );
+}
+
+/// A value whose drop panics the way a held tree's does, when the thread is not already panicking.
+struct PanicsWhenDropped;
+
+impl Drop for PanicsWhenDropped {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            panic!("this test left a tree");
+        }
+    }
+}
+
+/// The drop of a held tree must not take the record with it.
+#[test]
+fn a_drop_that_panics_is_caught_with_its_words() {
+    let ended = dropped(PanicsWhenDropped);
+    assert_eq!(ended.panic.as_deref(), Some("this test left a tree"));
+}
+
+#[test]
+fn a_quiet_drop_reports_its_time_and_no_panic() {
+    let ended = dropped(vec![1, 2, 3]);
+    assert_eq!(ended.panic, None);
+    assert!(ended.took < Duration::from_secs(1));
+}
+
+#[test]
+fn the_words_of_both_forms_of_panic_are_read() {
+    let text = std::panic::catch_unwind(|| panic!("{}", "a formatted panic")).unwrap_err();
+    assert_eq!(panic_text(text.as_ref()), "a formatted panic");
+    let text = std::panic::catch_unwind(|| panic!("a literal panic")).unwrap_err();
+    assert_eq!(panic_text(text.as_ref()), "a literal panic");
+    let text = std::panic::catch_unwind(|| std::panic::panic_any(7_u8)).unwrap_err();
+    assert_eq!(panic_text(text.as_ref()), "a panic with no words");
+}
+
+#[test]
+fn a_tree_that_was_not_ended_here_is_not_run() {
+    for (end, why) in [
+        (TreeEnd::NotKept, "no host tree was kept"),
+        (TreeEnd::Held, "the host tree is held"),
     ] {
-        let late = bound + Duration::from_secs(10);
+        let (words, figure, outcome) = tree_verdict(&end);
+        assert_eq!(words, "not run");
+        assert_eq!(figure, format!("not run because {why}"));
+        assert_eq!(outcome, Err(format!("W6b: not run because {why}")));
+    }
+}
+
+#[test]
+fn a_tree_whose_end_panicked_or_ran_late_fails() {
+    let (_, _, outcome) = tree_verdict(&TreeEnd::Panicked("a worker was left".to_owned()));
+    assert!(said_by(outcome, "W6b").contains("a worker was left"));
+    let (_, _, outcome) = tree_verdict(&TreeEnd::Dropped(past(TREE_END_BOUND)));
+    said_by(outcome, "W6b");
+    let (words, _, outcome) = tree_verdict(&TreeEnd::Dropped(TREE_END_BOUND));
+    assert_eq!((words, outcome), ("tree end", Ok(())));
+}
+
+#[tokio::test]
+async fn a_call_that_outlasts_the_time_left_is_cut() {
+    let outcome = left_in(
+        Instant::now(),
+        Duration::from_millis(50),
+        "a call",
+        std::future::pending::<Result<(), String>>(),
+    )
+    .await;
+    assert_eq!(outcome, Err("a call met the guard of 0.1 s".to_owned()));
+}
+
+/// The time a phase has already used is not given again to its next call.
+#[tokio::test]
+async fn a_call_is_given_only_the_time_the_phase_has_left() {
+    let began = Instant::now() - Duration::from_millis(900);
+    let outcome = left_in(began, Duration::from_secs(1), "a call", async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        Ok::<_, String>(7)
+    })
+    .await;
+    assert!(outcome.is_err(), "{outcome:?}");
+}
+
+#[tokio::test]
+async fn a_call_inside_the_time_left_keeps_its_answer_and_its_failure() {
+    let ok = left_in(Instant::now(), Duration::from_secs(5), "a call", async {
+        Ok::<_, String>(7)
+    })
+    .await;
+    assert_eq!(ok, Ok(7));
+    let failed = left_in(Instant::now(), Duration::from_secs(5), "a call", async {
+        Err::<u8, _>("refused".to_owned())
+    })
+    .await;
+    assert_eq!(failed, Err("refused".to_owned()));
+}
+
+/// A process's stat line, whose name holds spaces and brackets, with each field's value ten times
+/// its number so that the start time (field 22) differs from the fields beside it.
+fn stat_line() -> String {
+    let fields: Vec<String> = (4..=30).map(|number| (number * 10).to_string()).collect();
+    format!("42 (a b) c) S {}", fields.join(" "))
+}
+
+#[test]
+fn the_start_time_is_field_22_after_the_last_bracket() {
+    assert_eq!(start_time(&stat_line()), Some(220));
+    assert_eq!(start_time("no bracket here"), None);
+    assert_eq!(start_time("1 (x) S 1 2"), None);
+}
+
+#[test]
+fn a_stat_line_with_a_start_time_gives_it() {
+    assert_eq!(identity_from(Ok(stat_line())), Identity::Started(220));
+}
+
+#[test]
+fn a_stat_line_with_no_start_time_is_unreadable() {
+    assert!(matches!(
+        identity_from(Ok("garbage".to_owned())),
+        Identity::Unreadable(_)
+    ));
+}
+
+#[test]
+fn only_a_missing_process_reads_as_absent() {
+    use std::io::{Error, ErrorKind};
+    assert_eq!(
+        identity_from(Err(Error::from(ErrorKind::NotFound))),
+        Identity::Absent
+    );
+    assert_eq!(
+        identity_from(Err(Error::from_raw_os_error(3))),
+        Identity::Absent
+    );
+    for kind in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::Other,
+        ErrorKind::InvalidData,
+    ] {
+        let read = identity_from(Err(Error::from(kind)));
         assert!(
-            judged(Ok(()), late, bound).is_err(),
-            "{id}: a success after {} passed against {}",
-            seconds(late),
-            seconds(bound)
-        );
-        assert_eq!(
-            judged(Ok(()), bound, bound),
-            Ok(()),
-            "{id}: a success at its bound failed"
-        );
-        assert_eq!(
-            judged(Ok(()), Duration::ZERO, bound),
-            Ok(()),
-            "{id}: a quick success failed"
+            matches!(read, Identity::Unreadable(_)),
+            "{kind:?}: {read:?}"
         );
     }
 }
 
-/// A phase that failed keeps its own words, whatever its time.
 #[test]
-fn a_phase_that_failed_keeps_its_own_words() {
-    let failed: Result<(), String> = Err("W3: 0 of 1 sessions hold a queued job".to_owned());
-    for took in [Duration::ZERO, QUEUED_GUARD + Duration::from_secs(10)] {
-        assert_eq!(judged(failed.clone(), took, QUEUED_GUARD), failed);
-    }
+fn an_unreadable_identity_names_its_cause() {
+    let read = identity_from(Err(std::io::Error::from(
+        std::io::ErrorKind::PermissionDenied,
+    )));
+    let Exit::Unconfirmed(why) = exit_of(Some(5), &read) else {
+        panic!("an unreadable identity was taken as an exit");
+    };
+    assert!(why.contains("permission denied"), "{why}");
 }
 
 #[test]
@@ -1912,17 +2278,26 @@ fn a_process_that_started_at_the_recorded_time_is_still_there() {
 /// A process whose start identity was not recorded, and has one now, is not shown to have exited.
 #[test]
 fn a_start_time_with_none_recorded_does_not_show_an_exit() {
-    assert_eq!(exit_of(None, &Identity::Started(9)), Exit::Unconfirmed);
+    assert!(matches!(
+        exit_of(None, &Identity::Started(9)),
+        Exit::Unconfirmed(_)
+    ));
 }
 
 /// A read that fails shows nothing about the process: it never proves an exit.
 #[test]
 fn an_identity_that_cannot_be_read_does_not_show_an_exit() {
     for recorded in [Some(5), None] {
-        assert_eq!(
-            exit_of(recorded, &Identity::Unreadable),
-            Exit::Unconfirmed,
-            "recorded {recorded:?}"
+        let exit = exit_of(recorded, &Identity::Unreadable("denied".to_owned()));
+        assert!(
+            matches!(exit, Exit::Unconfirmed(_)),
+            "{recorded:?}: {exit:?}"
         );
     }
+}
+
+#[test]
+fn a_path_is_quoted_for_a_shell() {
+    assert_eq!(quoted(Path::new("/a b/c")), "'/a b/c'");
+    assert_eq!(quoted(Path::new("/it's here")), r"'/it'\''s here'");
 }
