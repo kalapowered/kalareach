@@ -301,6 +301,18 @@ impl AutomationError {
     }
 }
 
+/// Whether `stored` is the text that a refusal of the budget of chain `root` leaves in a node's
+/// receipt.
+///
+/// This is the text of [`AutomationError::CausalLimitExhausted`] for that root, whatever the
+/// reason: the actions, the managed spend, the created sessions, the elapsed lifetime, or a chain
+/// that a sibling run already exhausted. A pause for any other cause, a stale generation and
+/// another chain's refusal do not match.
+#[must_use]
+pub fn is_chain_refusal(stored: &str, root: CausalRootId) -> bool {
+    stored.starts_with(&format!("causal limit exhausted for root {root}: "))
+}
+
 impl From<AutomationError> for ProtocolError {
     fn from(error: AutomationError) -> Self {
         Self::from(&error)

@@ -1638,6 +1638,10 @@ async fn a_waiting_run_with_a_session_node_in_a_chain_that_admits_no_session_kee
         )),
         "{text}"
     );
+    assert!(
+        !kr_automation::error::is_chain_refusal(&text, chain.root),
+        "a stale generation is no refusal of the chain's budget, so no rearm resumes the run"
+    );
     let ran = chain
         .service
         .execute(continuation)
@@ -1780,6 +1784,28 @@ async fn a_running_run_with_a_session_node_claimed_before_the_rearm_keeps_its_ol
         1,
         "the running run with no session node moves with the chain"
     );
+    // The held run's reservation, made as the engine makes it after the claim, reads the run's
+    // own row: it meets the old generation, pauses the run alone and spends none of the new
+    // budget.
+    let refusal = chain
+        .service
+        .store()
+        .reserve_node_budget(session_run, "s", chain.root, true, 0, 1_350)
+        .expect_err("the stale generation is refused");
+    let stale = format!(
+        "stale causal generation 0 rejected against budget generation 1 for root {}",
+        chain.root
+    );
+    assert!(refusal.to_string().contains(&stale), "{refusal}");
+    assert_eq!(chain.status(session_run), WorkflowRunStatus::Paused);
+    assert_eq!(chain.node(session_run, "s"), NodeStatus::Paused);
+    assert!(
+        chain
+            .node_error(session_run, "s")
+            .expect("the pause is recorded")
+            .contains(&stale)
+    );
+    assert!(!chain.budget().exhausted, "the new budget was not spent");
     let ran = chain
         .service
         .execute(continuation)
@@ -2523,4 +2549,123 @@ async fn a_rearm_does_not_resume_runs_paused_at_a_review_node_or_for_a_stale_gen
     assert_eq!(chain.node_error(review, "a"), review_text);
     assert_eq!(chain.node_error(stale, "a"), Some(stale_text));
     assert!(chain.start_all(1_400).is_empty());
+}
+
+/// KR-REQ-25.17: the text of every refusal of a chain's budget is the text the rearm recognises.
+///
+/// The five reasons the budget refuses a node with come from the budget itself, and each one
+/// matches for its own chain. The stale-generation text, the text of a paused workflow, a review
+/// pause and another chain's refusal do not.
+#[test]
+fn every_refusal_of_the_chains_budget_is_recognised_by_its_text() {
+    let root = CausalRootId::new(Uuid::from_bytes([7; 16]));
+    let other = CausalRootId::new(Uuid::from_bytes([8; 16]));
+    let fresh = || CausalBudget::new(root, 0, kr_automation::Inherited::DEFAULTS);
+    let mut sessions = fresh();
+    sessions.max_sessions = 0;
+    let mut exhausted = fresh();
+    exhausted.exhaust();
+    let reasons = [
+        action_refusal(root),
+        spend_refusal(root),
+        sessions
+            .reserve_session(1_000)
+            .expect_err("a session the chain does not allow")
+            .to_string(),
+        lifetime_refusal(root),
+        exhausted
+            .reserve_action(0, 1_000)
+            .expect_err("a chain that already ran out")
+            .to_string(),
+    ];
+    for text in &reasons {
+        assert!(kr_automation::error::is_chain_refusal(text, root), "{text}");
+        assert!(
+            !kr_automation::error::is_chain_refusal(text, other),
+            "another chain's refusal is not this chain's: {text}"
+        );
+    }
+    for text in [
+        format!("stale causal generation 0 rejected against budget generation 1 for root {root}"),
+        format!("workflow {} is paused", workflow_id(21)),
+        review_pause(root),
+    ] {
+        assert!(
+            !kr_automation::error::is_chain_refusal(&text, root),
+            "{text}"
+        );
+    }
+}
+
+/// KR-REQ-25.16: a refused reservation and the pause it owes are written in one transaction.
+///
+/// A trigger in the journal aborts the update that pauses the node. With the reservation and the
+/// pause in one write, that failure takes the reservation back: the budget is not exhausted, no
+/// item of the limit exists and the run and node stay running. Without the trigger, the refusal
+/// leaves the chain exhausted together with the node and the run paused, and a rearm resumes the
+/// run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_reservation_pauses_the_run_in_the_same_commit() {
+    let chain = paused_chain(&two_notices()).await;
+    let run = chain.run_id;
+    // The run is made to look as it does while its second node is claimed and not yet
+    // reserved for, with the chain open and at the end of its allowance.
+    chain
+        .connection()
+        .execute_batch(&format!(
+            "UPDATE workflow_runs SET status = 'running', ended_at_ms = NULL WHERE run_id = '{run}'; \
+             UPDATE node_receipts SET status = 'running', error_json = NULL, ended_at_ms = NULL \
+             WHERE run_id = '{run}' AND node_id = 'b';"
+        ))
+        .expect("the run is mid-dispatch");
+    let mut budget = chain.budget();
+    budget.exhausted = false;
+    budget.paused = false;
+    budget.attention_emitted = false;
+    budget.total_actions = budget.max_actions;
+    chain.service.store().save_budget(&budget).unwrap();
+    let limits = chain.causal_limit_rows();
+    let settlements = chain.paused_settlements(run);
+    chain
+        .connection()
+        .execute_batch(
+            "CREATE TRIGGER planted_pause_failure BEFORE UPDATE OF status ON node_receipts \
+             WHEN NEW.status = 'paused' \
+             BEGIN SELECT RAISE(ABORT, 'planted pause failure'); END;",
+        )
+        .expect("the trigger is planted");
+
+    let error = chain
+        .service
+        .store()
+        .reserve_node_budget(run, "b", chain.root, false, 0, 1_400)
+        .expect_err("the pause fails inside the reservation");
+    assert!(
+        error.to_string().contains("planted pause failure"),
+        "{error:?}"
+    );
+    let after = chain.budget();
+    assert!(!after.exhausted, "the reservation was taken back");
+    assert_eq!(after.total_actions, budget.total_actions);
+    assert_eq!(chain.causal_limit_rows(), limits);
+    assert_eq!(chain.status(run), WorkflowRunStatus::Running);
+    assert_eq!(chain.node(run, "b"), NodeStatus::Running);
+
+    chain
+        .connection()
+        .execute_batch("DROP TRIGGER planted_pause_failure;")
+        .expect("the trigger is removed");
+    let refusal = chain
+        .service
+        .store()
+        .reserve_node_budget(run, "b", chain.root, false, 0, 1_450)
+        .expect_err("the allowance is out");
+    assert!(refusal.is_decided(), "{refusal:?}");
+    assert!(chain.budget().exhausted);
+    assert_eq!(chain.causal_limit_rows(), limits + 1);
+    assert_eq!(chain.status(run), WorkflowRunStatus::Paused);
+    assert_eq!(chain.node(run, "b"), NodeStatus::Paused);
+    assert_eq!(chain.paused_settlements(run), settlements + 1);
+    chain.rearm(1_500);
+    assert_eq!(chain.status(run), WorkflowRunStatus::Pending);
 }

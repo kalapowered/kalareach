@@ -1534,6 +1534,7 @@ impl<'c> Journal<'c> {
         }
         budget.rearm(now_ms);
         self.save_budget(&budget)?;
+        self.move_waiting_runs(root_id, leaves, &budget)?;
         let continuations = self.continuations(root_id, leaves)?;
         self.conn.execute(
             "DELETE FROM chain_continuations WHERE causal_root_id = ?1",
@@ -1552,10 +1553,163 @@ impl<'c> Journal<'c> {
             "DELETE FROM chain_continuations WHERE causal_root_id = ?1",
             params![root_id.to_string()],
         )?;
+        // After the continuations: a resumed run waits as a pending run, which counts toward the
+        // limit that a continuation's admission meets.
+        self.resume_paused_runs(root_id, leaves, &budget)?;
         Ok(Rearm::Rearmed {
             generation: budget.generation,
             continued,
         })
+    }
+
+    /// The runs of a chain that stand on `generation` with `status`, oldest first.
+    fn runs_of(
+        &self,
+        root_id: CausalRootId,
+        generation: u64,
+        status: WorkflowRunStatus,
+    ) -> Result<Vec<StoredRunRecord>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {RUN_RECORD_COLUMNS} FROM workflow_runs
+             WHERE causal_root_id = ?1 AND generation = ?2 AND status = ?3
+             ORDER BY rowid ASC"
+        ))?;
+        let rows = stmt.query_map(
+            params![root_id.to_string(), stored(generation), status.as_str()],
+            Self::parse_run_record,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Whether `run` still has a node to run that creates a session, or one the journal cannot
+    /// say anything about, while the rearmed `budget` admits no session.
+    ///
+    /// A node that has not settled counts: one waiting for its turn, one a dispatcher has claimed
+    /// and not yet reserved for, and one that a ceiling paused. A run for which this holds would
+    /// reserve a session in the new generation, be refused and exhaust the chain again, so the
+    /// rearm leaves it where it is. The definition is read only when the budget admits no
+    /// session. A run whose definition or node the journal does not hold is left too, because
+    /// nothing can decide for it; a definition that cannot be read ends the rearm with the error.
+    fn needs_a_session_the_chain_cannot_give(
+        &self,
+        run: &StoredRunRecord,
+        budget: &CausalBudget,
+    ) -> Result<bool> {
+        if budget.admits_a_session() {
+            return Ok(false);
+        }
+        let Some(installed) = self.definition(run.workflow_id, run.revision)? else {
+            return Ok(true);
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT node_id FROM node_receipts WHERE run_id = ?1 AND status IN (?2, ?3, ?4)",
+        )?;
+        let unsettled = stmt
+            .query_map(
+                params![
+                    run.run_id.to_string(),
+                    NodeStatus::Pending.as_str(),
+                    NodeStatus::Running.as_str(),
+                    NodeStatus::Paused.as_str(),
+                ],
+                |row| row.get::<_, String>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for node_id in unsettled {
+            let creates_no_session = installed
+                .definition
+                .nodes
+                .iter()
+                .find(|node| node.node_id == node_id)
+                .is_some_and(|node| !crate::definition::creates_session(node.action_kind));
+            if !creates_no_session {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Moves the runs of the chain that wait for a slot or are running to the generation the
+    /// rearm gave the chain, so that their next reservation is met by the new budget. A run for
+    /// which [`Self::needs_a_session_the_chain_cannot_give`] holds keeps its generation: the
+    /// budget refuses it when it reserves again, and it pauses alone.
+    fn move_waiting_runs(
+        &self,
+        root_id: CausalRootId,
+        leaves: u64,
+        budget: &CausalBudget,
+    ) -> Result<()> {
+        for status in [WorkflowRunStatus::Pending, WorkflowRunStatus::Running] {
+            for run in self.runs_of(root_id, leaves, status)? {
+                if self.needs_a_session_the_chain_cannot_give(&run, budget)? {
+                    continue;
+                }
+                self.conn.execute(
+                    "UPDATE workflow_runs SET generation = ?1 WHERE run_id = ?2",
+                    params![stored(budget.generation), run.run_id.to_string()],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every node of `run` that a ceiling or the chain's own state paused was paused by a
+    /// refusal of this chain's budget, and at least one was.
+    fn paused_by_the_chain(&self, run: &StoredRunRecord) -> Result<bool> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT error_json FROM node_receipts WHERE run_id = ?1 AND status = ?2")?;
+        let texts = stmt
+            .query_map(
+                params![run.run_id.to_string(), NodeStatus::Paused.as_str()],
+                |row| row.get::<_, Option<String>>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(!texts.is_empty()
+            && texts.iter().all(|text| {
+                text.as_deref()
+                    .is_some_and(|text| crate::error::is_chain_refusal(text, run.causal_root_id))
+            }))
+    }
+
+    /// Resumes the runs that the chain's ceilings paused at a node, in the generation the rearm
+    /// gave the chain: each paused node goes back to pending and the run waits for a slot, to go
+    /// on from that node. A run paused for any other reason, or one for which
+    /// [`Self::needs_a_session_the_chain_cannot_give`] holds, is left as it is.
+    fn resume_paused_runs(
+        &self,
+        root_id: CausalRootId,
+        leaves: u64,
+        budget: &CausalBudget,
+    ) -> Result<()> {
+        for run in self.runs_of(root_id, leaves, WorkflowRunStatus::Paused)? {
+            if !self.paused_by_the_chain(&run)?
+                || self.needs_a_session_the_chain_cannot_give(&run, budget)?
+            {
+                continue;
+            }
+            self.conn.execute(
+                "UPDATE node_receipts SET status = ?1, error_json = NULL, ended_at_ms = NULL
+                 WHERE run_id = ?2 AND status = ?3",
+                params![
+                    NodeStatus::Pending.as_str(),
+                    run.run_id.to_string(),
+                    NodeStatus::Paused.as_str(),
+                ],
+            )?;
+            // A waiting run has no deadline yet: the one that starts it sets a fresh one.
+            self.conn.execute(
+                "UPDATE workflow_runs
+                 SET status = ?1, generation = ?2, ended_at_ms = NULL, deadline_ms = 0
+                 WHERE run_id = ?3",
+                params![
+                    WorkflowRunStatus::Pending.as_str(),
+                    stored(budget.generation),
+                    run.run_id.to_string(),
+                ],
+            )?;
+        }
+        Ok(())
     }
 
     /// The generation a chain stands on when it stands on the one after `leaves`, which is where a
@@ -1712,6 +1866,62 @@ impl<'c> Journal<'c> {
             },
             now_ms,
         )?;
+        Ok(())
+    }
+
+    /// The generation a run stands on, as its row says.
+    fn run_generation(&self, run_id: WorkflowRunId) -> Result<u64> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT generation FROM workflow_runs WHERE run_id = ?1",
+                params![run_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        found
+            .map(|generation| u64::try_from(generation).unwrap_or_default())
+            .ok_or_else(|| {
+                AutomationError::InvalidArgument(format!("run {run_id} is not recorded"))
+            })
+    }
+
+    /// Pauses the node a refusal stopped and its run, and records that the run paused.
+    ///
+    /// A node or a run that was cancelled keeps its cancellation.
+    fn pause_refused_node(
+        &self,
+        run_id: WorkflowRunId,
+        node_id: &str,
+        reason: &str,
+        now_ms: u64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE node_receipts SET status = ?1, error_json = ?2, ended_at_ms = ?3
+             WHERE run_id = ?4 AND node_id = ?5 AND status IN (?6, ?7)",
+            params![
+                NodeStatus::Paused.as_str(),
+                reason,
+                stored(now_ms),
+                run_id.to_string(),
+                node_id,
+                NodeStatus::Pending.as_str(),
+                NodeStatus::Running.as_str(),
+            ],
+        )?;
+        let paused = self.conn.execute(
+            "UPDATE workflow_runs SET status = ?1, ended_at_ms = ?2
+             WHERE run_id = ?3 AND status <> ?4",
+            params![
+                WorkflowRunStatus::Paused.as_str(),
+                stored(now_ms),
+                run_id.to_string(),
+                WorkflowRunStatus::Cancelled.as_str(),
+            ],
+        )?;
+        if paused > 0 {
+            self.record_run_settled(run_id, WorkflowRunStatus::Paused, now_ms)?;
+        }
         Ok(())
     }
 
@@ -2971,6 +3181,9 @@ impl WorkflowStore {
     /// Reserves one action of the causal budget, spending `managed_spend` of the chain's managed
     /// allowance, in one transaction with its refusal.
     ///
+    /// This is the reservation of a chain that has no run behind it. The engine reserves what a
+    /// node costs through [`Self::reserve_node_budget`], which pauses the node with its refusal.
+    ///
     /// # Errors
     ///
     /// Returns the budget's `CAUSAL_LIMIT` refusal, or a stale generation.
@@ -2990,23 +3203,42 @@ impl WorkflowStore {
         })?
     }
 
-    /// Reserves one created session of the causal budget, in one transaction with its refusal.
+    /// Reserves what dispatching a node costs its chain: the session the node creates, when it
+    /// creates one, and its action. The reservation reads the generation from the run's own row,
+    /// so a run that a rearm moved is met by the new budget.
+    ///
+    /// A refusal the host decided commits with the pause it owes: the exhausted budget, its
+    /// attention record and the paused node and run are written in one transaction, so a rearm
+    /// that finds the chain exhausted finds the run paused. Any other error abandons the
+    /// transaction, and the caller pauses the node itself.
     ///
     /// # Errors
     ///
-    /// Returns the budget's `CAUSAL_LIMIT` refusal, or a stale generation.
-    pub fn reserve_budget_session(
+    /// Returns the budget's `CAUSAL_LIMIT` refusal, a stale generation, or a storage error.
+    pub fn reserve_node_budget(
         &self,
+        run_id: WorkflowRunId,
+        node_id: &str,
         root_id: CausalRootId,
-        generation: u64,
+        creates_session: bool,
+        managed_spend: u64,
         now_ms: u64,
     ) -> Result<()> {
         self.write(|journal| {
-            decided(
-                journal.reserve_in_budget(root_id, generation, now_ms, |budget| {
-                    budget.reserve_session(now_ms)
-                }),
-            )
+            let generation = journal.run_generation(run_id)?;
+            let outcome = journal.reserve_in_budget(root_id, generation, now_ms, |budget| {
+                if creates_session {
+                    budget.reserve_session(now_ms)?;
+                }
+                budget.reserve_action(managed_spend, now_ms)
+            });
+            match decided(outcome)? {
+                Ok(()) => Ok(Ok(())),
+                Err(refusal) => {
+                    journal.pause_refused_node(run_id, node_id, &refusal.to_string(), now_ms)?;
+                    Ok(Err(refusal))
+                }
+            }
         })?
     }
 
@@ -3191,35 +3423,7 @@ impl WorkflowStore {
         reason: &str,
         now_ms: u64,
     ) -> Result<()> {
-        self.write(|journal| {
-            journal.conn.execute(
-                "UPDATE node_receipts SET status = ?1, error_json = ?2, ended_at_ms = ?3
-                 WHERE run_id = ?4 AND node_id = ?5 AND status IN (?6, ?7)",
-                params![
-                    NodeStatus::Paused.as_str(),
-                    reason,
-                    stored(now_ms),
-                    run_id.to_string(),
-                    node_id,
-                    NodeStatus::Pending.as_str(),
-                    NodeStatus::Running.as_str(),
-                ],
-            )?;
-            let paused = journal.conn.execute(
-                "UPDATE workflow_runs SET status = ?1, ended_at_ms = ?2
-                 WHERE run_id = ?3 AND status <> ?4",
-                params![
-                    WorkflowRunStatus::Paused.as_str(),
-                    stored(now_ms),
-                    run_id.to_string(),
-                    WorkflowRunStatus::Cancelled.as_str(),
-                ],
-            )?;
-            if paused > 0 {
-                journal.record_run_settled(run_id, WorkflowRunStatus::Paused, now_ms)?;
-            }
-            Ok(())
-        })
+        self.write(|journal| journal.pause_refused_node(run_id, node_id, reason, now_ms))
     }
 
     /// Stops a run: every node still waiting or running is cancelled, and so is the run.
@@ -3244,6 +3448,10 @@ impl WorkflowStore {
     /// both take the last slot or both start the same run. The run's deadline starts here, because
     /// it measures the run's execution rather than its wait.
     ///
+    /// `hold` takes the run's place before anything is written, and answers `None` when something
+    /// else holds it: such a run is left pending and the claim answers `None` having written
+    /// nothing, so it moves no change counter and wakes no one.
+    ///
     /// # Errors
     ///
     /// Returns a storage error when the rows cannot be read or written.
@@ -3252,7 +3460,7 @@ impl WorkflowStore {
         workflow_id: WorkflowId,
         running_limit: u64,
         now_ms: u64,
-        hold: impl FnOnce(WorkflowRunId) -> Result<H>,
+        hold: impl FnOnce(WorkflowRunId) -> Option<H>,
     ) -> Result<Option<(StoredRunRecord, WorkflowDefinition, H)>> {
         self.write(|journal| {
             if journal.runs_in(workflow_id, WorkflowRunStatus::Running)? >= running_limit {
@@ -3281,6 +3489,11 @@ impl WorkflowStore {
             let Some(installed) = journal.definition(run.workflow_id, run.revision)? else {
                 return Ok(None);
             };
+            // Before the write, so that a run whose place another execution still holds is left
+            // for the wake that its give-back makes.
+            let Some(held) = hold(run.run_id) else {
+                return Ok(None);
+            };
             let deadline_ms =
                 now_ms.saturating_add(installed.definition.deadlines.run_deadline_ms.get());
             journal.conn.execute(
@@ -3293,7 +3506,6 @@ impl WorkflowStore {
                     WorkflowRunStatus::Pending.as_str(),
                 ],
             )?;
-            let held = hold(run.run_id)?;
             Ok(Some((run, installed.definition, held)))
         })
     }

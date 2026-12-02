@@ -438,23 +438,21 @@ impl WorkflowEngine {
                     let dispatch_time_ms = self.clock.now_ms();
 
                     // A node that creates a session spends the chain's session allowance as
-                    // well as its action allowance, and both are reserved before dispatch.
-                    if crate::definition::creates_session(node.action_kind)
-                        && let Err(err) = self.store.reserve_budget_session(
-                            causal_ctx.root_id,
-                            causal_ctx.generation,
-                            dispatch_time_ms,
-                        )
-                    {
-                        return self.pause_on_refusal(run_id, &node.node_id, err, dispatch_time_ms);
-                    }
-
-                    if let Err(err) = self.store.reserve_budget_action(
+                    // well as its action allowance, and both are reserved before dispatch, against
+                    // the generation the run's own row stands on. A refusal the host decided
+                    // commits with the node's pause, so the chain is never exhausted with this
+                    // run still running.
+                    if let Err(err) = self.store.reserve_node_budget(
+                        run_id,
+                        &node.node_id,
                         causal_ctx.root_id,
-                        causal_ctx.generation,
+                        crate::definition::creates_session(node.action_kind),
                         crate::definition::managed_spend(node.action_kind),
                         dispatch_time_ms,
                     ) {
+                        if err.is_decided() {
+                            return Err(err);
+                        }
                         return self.pause_on_refusal(run_id, &node.node_id, err, dispatch_time_ms);
                     }
 

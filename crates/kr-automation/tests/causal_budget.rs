@@ -1191,14 +1191,14 @@ fn one_step(
 }
 
 /// KR-REQ-25.17: a rearm under a grant without the management right changes nothing; an
-/// authorised one continues the chain once, and a late descendant stays refused.
+/// authorised one continues the chain once, and a run that is executing moves with the chain.
 ///
 /// An authorised rearm continues the chain it rearms: the descendant the exhausted budget refused
-/// runs once, in the same chain and the new generation, and spends the new budget. A descendant
-/// of a run from the old generation that settles after the rearm stays refused, and a second
-/// rearm has nothing left to continue.
+/// runs once, in the same chain and the new generation, and spends the new budget. A run that is
+/// executing when the rearm comes moves to the new generation, so what its node triggers after
+/// the rearm is admitted against the new budget, and a second rearm has nothing left to continue.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_rearm_continues_its_chain_once_and_late_descendants_stay_refused() {
+async fn a_rearm_continues_its_chain_once_and_a_running_run_moves_with_it() {
     let runner = Arc::new(Selective {
         permits: Arc::new(tokio::sync::Semaphore::new(0)),
         entered: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -1336,33 +1336,31 @@ async fn a_rearm_continues_its_chain_once_and_late_descendants_stay_refused() {
     );
     assert!(!rearmed.exhausted);
 
-    // The slow run is from the old generation. What its success triggers is refused.
+    // The slow run was executing when the rearm came, so it moved to the new generation. What
+    // its success triggers after the rearm belongs to the new budget and spends it.
     runner.permits.add_permits(1);
     let slow_ran = executing
         .await
         .expect("the task ends")
         .expect("the slow run answers");
     assert_eq!(slow_ran.status, WorkflowRunStatus::Completed);
-    let stale = only(service.dispatch_triggers(1_500).await.expect("a pass"));
-    assert_eq!(stale.workflow_id, late.workflow_id);
-    let refusal = stale
+    let moved = only(service.dispatch_triggers(1_500).await.expect("a pass"));
+    assert_eq!(moved.workflow_id, late.workflow_id);
+    let admitted = moved
         .outcome
-        .expect_err("a late descendant cannot spend the new budget");
-    assert!(
-        refusal.to_string().contains("stale causal generation"),
-        "{refusal}"
-    );
-    assert!(
+        .expect("a descendant of the moved run is admitted in the new generation");
+    assert_eq!(
         service
             .store()
-            .list_runs(Some(late.workflow_id))
+            .get_run_record(admitted)
             .unwrap()
-            .is_empty(),
-        "the late descendant never ran"
+            .expect("recorded")
+            .generation,
+        1
     );
 
     // The continuation was spent: the same request again is told the chain went on, starts
-    // nothing, and leaves the new budget as the continuation spent it.
+    // nothing, and leaves the new budget as the two runs of the new generation spent it.
     let again = service
         .submit_rearm(root, test_grant_id(1), 0, 1_600)
         .expect("the same request is answered");
@@ -1370,7 +1368,7 @@ async fn a_rearm_continues_its_chain_once_and_late_descendants_stay_refused() {
     assert_eq!(again.result.generation.get(), 1);
     let kept = service.store().get_budget(root).unwrap().unwrap();
     assert_eq!(kept.generation, 1);
-    assert_eq!(kept.total_runs, 1, "no second budget");
+    assert_eq!(kept.total_runs, 2, "no second budget");
 }
 
 /// KR-REQ-25.17: an authorised rearm is what gives a chain its depth ceiling stopped a new budget.
