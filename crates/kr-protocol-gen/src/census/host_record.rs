@@ -18,10 +18,13 @@
 //! `/<session>/<name>`, with each name written as a part of a location as the input `lock` writes it,
 //! and its digest keeps an absent member apart from a `null`.
 //!
-//! A member that a record lacks (a session, `descriptors`, or the `frames`, `notices` or `shape` of a
-//! session) reads as absent, so that its lines print as added or removed. The census exits 2 for a
-//! record that is no JSON, whose top level is no object, whose sessions or descriptors are no object,
-//! or whose frames or notices are no list, at the head also where the base lacks the file.
+//! A record that lacks a session, `descriptors`, or the `frames` of a session is not the record that
+//! has it empty: the census prints a line of kind `member` keyed `/<session>`, `/<session>/frames` or
+//! `/descriptors` whichever side has it, each side as `{"present": false}` or `{"present": true}`. A
+//! `notices` or a `shape` that a record lacks reads as `null`, so that its line prints as added or
+//! removed. The census exits 2 for a record that is no JSON, whose top level is no object, whose
+//! sessions or descriptors are no object, or whose frames or notices are no list, at the head also
+//! where the base lacks the file.
 //!
 //! The first level that has the file is 0.79: for a base below it that lacks the file, the input
 //! prints one line of kind `absent` and none of the head's lines (see the module `census`).
@@ -30,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kr_protocol::retained::FIRST_HOST_4_LEVEL;
 use kr_protocol::update::CompatibilityLevel;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::lock::{part, presence};
 use super::{CensusKind, CensusLine, Commits, Group, ReadInput, Sides, change_kind};
@@ -50,9 +53,14 @@ const SESSIONS: [&str; 2] = ["open", "closed"];
 /// The members of a session that print as lines of their own.
 const SESSION_MEMBERS: [&str; 3] = ["frames", "notices", "shape"];
 
-/// What one session holds.
+/// What one session holds. A session that the record lacks is the default: nothing is there, and
+/// that is kept apart from a session that is there and holds nothing.
 #[derive(Default)]
 struct Session {
+    /// Whether the record has the session.
+    present: bool,
+    /// Whether the session has `frames`, which may be an empty list.
+    has_frames: bool,
     frames: Vec<Value>,
     notices: Option<Value>,
     shape: Option<Value>,
@@ -63,6 +71,8 @@ struct Session {
 /// What one commit's record holds.
 struct Record {
     sessions: [Session; 2],
+    /// Whether the record has `descriptors`, which may be an empty object.
+    has_descriptors: bool,
     descriptors: BTreeMap<String, Value>,
     /// The members of the top level the census does not know, by location.
     unknown: BTreeMap<String, Value>,
@@ -115,10 +125,12 @@ fn list<'a>(
 impl Session {
     fn read(name: &str, map: &Map<String, Value>) -> Result<Self, String> {
         let what = format!("the session {name} of the recorded frames");
-        let frames = list(map, "frames", &what)?.cloned().unwrap_or_default();
+        let frames = list(map, "frames", &what)?;
         let notices = list(map, "notices", &what)?.map(|notices| Value::Array(notices.clone()));
         Ok(Self {
-            frames,
+            present: true,
+            has_frames: frames.is_some(),
+            frames: frames.cloned().unwrap_or_default(),
             notices,
             shape: map.get("shape").cloned(),
             unknown: unknown_members(&format!("/{name}"), map, &SESSION_MEMBERS),
@@ -136,14 +148,7 @@ impl Record {
         let top = record
             .as_object()
             .ok_or_else(|| format!("{RECORD_PATH} at the {side} is not an object"))?;
-        let descriptors = container(top, "descriptors", "the descriptors of the recorded frames")?
-            .map(|descriptors| {
-                descriptors
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let descriptors = container(top, "descriptors", "the descriptors of the recorded frames")?;
         let mut sessions = [Session::default(), Session::default()];
         for (session, name) in sessions.iter_mut().zip(SESSIONS) {
             let what = format!("the session {name} of the recorded frames");
@@ -153,7 +158,15 @@ impl Record {
         }
         Ok(Self {
             sessions,
-            descriptors,
+            has_descriptors: descriptors.is_some(),
+            descriptors: descriptors
+                .map(|descriptors| {
+                    descriptors
+                        .iter()
+                        .map(|(name, value)| (name.clone(), value.clone()))
+                        .collect()
+                })
+                .unwrap_or_default(),
             unknown: unknown_members("", top, &["open", "closed", "descriptors"]),
         })
     }
@@ -186,8 +199,28 @@ fn member_lines(old: &BTreeMap<String, Value>, new: &BTreeMap<String, Value>) ->
     lines
 }
 
+/// A line of kind `member` for a container that one side has and the other lacks, whatever it holds:
+/// an empty container and a missing one are two records.
+fn container_line(location: String, before: bool, after: bool) -> Option<CensusLine> {
+    (before != after).then(|| {
+        CensusLine::new(
+            NAME,
+            location,
+            CensusKind::Member,
+            Some(&json!({ "present": before })),
+            Some(&json!({ "present": after })),
+        )
+    })
+}
+
 fn session_lines(name: &str, old: &Session, new: &Session) -> Vec<CensusLine> {
     let mut lines = Vec::new();
+    lines.extend(container_line(format!("/{name}"), old.present, new.present));
+    lines.extend(container_line(
+        format!("/{name}/frames"),
+        old.has_frames,
+        new.has_frames,
+    ));
     for n in 0..old.frames.len().max(new.frames.len()) {
         let (before, after) = (old.frames.get(n), new.frames.get(n));
         lines.extend(line(format!("{name}#{n}"), before, after));
@@ -222,6 +255,11 @@ fn record_lines(old: &Record, new: &Record) -> Vec<CensusLine> {
     for ((name, old), new) in SESSIONS.iter().zip(&old.sessions).zip(&new.sessions) {
         lines.extend(session_lines(name, old, new));
     }
+    lines.extend(container_line(
+        "/descriptors".to_owned(),
+        old.has_descriptors,
+        new.has_descriptors,
+    ));
     lines.extend(descriptor_lines(&old.descriptors, &new.descriptors));
     lines.extend(member_lines(&old.unknown, &new.unknown));
     lines

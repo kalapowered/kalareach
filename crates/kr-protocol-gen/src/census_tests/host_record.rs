@@ -296,6 +296,8 @@ fn census_prints_a_session_that_one_side_lacks_as_its_own_lines() {
     assert_eq!(
         keyed(&report),
         vec![
+            ("/open", "member"),
+            ("/open/frames", "member"),
             ("open#0", "removed"),
             ("open#1", "removed"),
             ("open#2", "removed"),
@@ -304,6 +306,108 @@ fn census_prints_a_session_that_one_side_lacks_as_its_own_lines() {
         ],
         "{}",
         report.text
+    );
+}
+
+/// The identity of a line that says whether a container is there, whatever it holds.
+fn held(before: bool, after: bool) -> String {
+    digest12(&format!(
+        r#"{{"after":{{"present":{after}}},"before":{{"present":{before}}},"kind":"member"}}"#
+    ))
+}
+
+#[test]
+fn census_prints_a_session_that_holds_nothing_apart_from_one_that_is_absent() {
+    for name in ["open", "closed"] {
+        let (mut absent, mut empty) = (frames_record(), frames_record());
+        absent.as_object_mut().expect("a record").remove(name);
+        empty[name] = json!({});
+        let key = format!("/{name}");
+        let added = census_of("session-empty-added", &absent, &empty);
+        assert_eq!(
+            keyed(&added),
+            vec![(key.as_str(), "member")],
+            "{name}: {}",
+            added.text
+        );
+        assert_eq!(
+            digest_of(&added, "host-record", &key, "member"),
+            Some(held(false, true))
+        );
+        let removed = census_of("session-empty-removed", &empty, &absent);
+        assert_eq!(
+            keyed(&removed),
+            vec![(key.as_str(), "member")],
+            "{name}: {}",
+            removed.text
+        );
+        assert_eq!(
+            digest_of(&removed, "host-record", &key, "member"),
+            Some(held(true, false))
+        );
+    }
+}
+
+#[test]
+fn census_prints_frames_that_hold_nothing_apart_from_frames_that_are_absent() {
+    for name in ["open", "closed"] {
+        let (mut absent, mut empty) = (frames_record(), frames_record());
+        (absent[name], empty[name]) = (json!({}), json!({ "frames": [] }));
+        let key = format!("/{name}/frames");
+        let added = census_of("frames-empty-added", &absent, &empty);
+        assert_eq!(
+            keyed(&added),
+            vec![(key.as_str(), "member")],
+            "{name}: {}",
+            added.text
+        );
+        assert_eq!(
+            digest_of(&added, "host-record", &key, "member"),
+            Some(held(false, true))
+        );
+        let removed = census_of("frames-empty-removed", &empty, &absent);
+        assert_eq!(
+            keyed(&removed),
+            vec![(key.as_str(), "member")],
+            "{name}: {}",
+            removed.text
+        );
+        assert_eq!(
+            digest_of(&removed, "host-record", &key, "member"),
+            Some(held(true, false))
+        );
+    }
+}
+
+#[test]
+fn census_prints_descriptors_that_hold_nothing_apart_from_descriptors_that_are_absent() {
+    let (mut absent, mut empty) = (frames_record(), frames_record());
+    absent
+        .as_object_mut()
+        .expect("a record")
+        .remove("descriptors");
+    empty["descriptors"] = json!({});
+    let added = census_of("descriptors-empty-added", &absent, &empty);
+    assert_eq!(
+        keyed(&added),
+        vec![("/descriptors", "member")],
+        "{}",
+        added.text
+    );
+    assert_eq!(
+        digest_of(&added, "host-record", "/descriptors", "member"),
+        Some(held(false, true))
+    );
+    let removed = census_of("descriptors-empty-removed", &empty, &absent);
+    assert_eq!(
+        keyed(&removed),
+        vec![("/descriptors", "member")],
+        "{}",
+        removed.text
+    );
+    assert_eq!(
+        digest_of(&removed, "host-record", "/descriptors", "member"),
+        Some(held(true, false))
     );
 }
 
