@@ -39,7 +39,7 @@
 //! reaches, through the directory's own handle, and classifies the entries it holds and the entries
 //! it inherits together.
 
-use crate::authority::AuthorisedDirectory;
+use crate::authority::{AuthorisedDirectory, Escape, RelativeName};
 
 /// `OBJECT_INHERIT_ACE`: the objects that are not containers, such as a file, inherit the entry as
 /// an effective entry.
@@ -99,8 +99,24 @@ pub fn classify_destination_directory<E: std::fmt::Display>(
     parents: &[&str],
     read: impl FnOnce(&AuthorisedDirectory) -> DestinationDirectory,
 ) -> DestinationDirectory {
-    let _ = (root, parents, read);
-    DestinationDirectory::Unreadable("not built".to_owned())
+    let root = match root {
+        Ok(root) => root,
+        Err(error) => return DestinationDirectory::Unopenable(error.to_string()),
+    };
+    let mut opened: Option<AuthorisedDirectory> = None;
+    for component in parents {
+        let component = match RelativeName::parse(component) {
+            Ok(component) => component,
+            Err(error) => return DestinationDirectory::Unopenable(error.to_string()),
+        };
+        match opened.as_ref().unwrap_or(root).subdirectory(&component) {
+            Ok(directory) => opened = Some(directory),
+            // A directory that is not there carries no entry of its own.
+            Err(Escape::NotFound { .. }) => return DestinationDirectory::Absent,
+            Err(error) => return DestinationDirectory::Unopenable(error.to_string()),
+        }
+    }
+    read(opened.as_ref().unwrap_or(root))
 }
 
 /// Reads the list of the directory a file would be published into, on Windows.
@@ -116,6 +132,13 @@ pub fn read_destination_directory<E: std::fmt::Display>(
     root: Result<&AuthorisedDirectory, E>,
     parents: &[&str],
 ) -> DestinationDirectory {
-    let _ = (root, parents);
-    DestinationDirectory::Unreadable("not built".to_owned())
+    use std::os::windows::io::AsHandle as _;
+
+    classify_destination_directory(root, parents, |directory| {
+        match crate::windows::read_access_control(directory.handle().as_handle()) {
+            Ok(list) if list.non_propagating_entries().is_empty() => DestinationDirectory::Matches,
+            Ok(_) => DestinationDirectory::DoesNotPropagate,
+            Err(error) => DestinationDirectory::Unreadable(error.to_string()),
+        }
+    })
 }

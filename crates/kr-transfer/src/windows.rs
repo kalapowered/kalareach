@@ -236,7 +236,13 @@ impl WindowsAcl {
     /// copy staged inside a directory made there; see [`crate::non_propagating_entries`].
     #[must_use]
     pub fn non_propagating_entries(&self) -> Vec<usize> {
-        Vec::new()
+        let flags: Vec<u8> = self
+            .explicit
+            .iter()
+            .chain(&self.inherited)
+            .map(AclEntry::flags)
+            .collect();
+        crate::inheritance::non_propagating_entries(&flags)
     }
 
     /// Returns true when the object carries protection of its own.
