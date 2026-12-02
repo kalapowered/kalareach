@@ -10,8 +10,13 @@
 /// What every line the daemon writes for a refused start begins with.
 pub const START_REFUSAL_PREFIX: &str = "kr-controller: refused to start ";
 
-/// The longest reason a line carries, in bytes.
-pub const START_REFUSAL_REASON_BOUND: usize = 300;
+/// The longest reason a line carries, in bytes, its cut mark included.
+pub const START_REFUSAL_REASON_BOUND: usize = 1024;
+
+/// What ends a reason that was cut at the bound, so that a person who reads it knows that the
+/// daemon said more: the daemon writes its whole reason to its log as a line of its own just before
+/// this one.
+pub const START_REFUSAL_CUT_MARK: &str = " [...]";
 
 /// What a line carries when the daemon gave no reason.
 const NO_REASON: &str = "no reason was given";
@@ -26,8 +31,8 @@ const REASON_SEPARATOR: &str = " -- ";
 ///
 /// `kr-controller: refused to start daemon=<own pid> -- <reason>`. The reason is the daemon's own
 /// words for a person: one line, no control character, at most
-/// [`START_REFUSAL_REASON_BOUND`] bytes, which [`Self::new`] makes of any text and [`Self::parse`]
-/// holds a line to.
+/// [`START_REFUSAL_REASON_BOUND`] bytes and ending in [`START_REFUSAL_CUT_MARK`] where it was cut,
+/// which [`Self::new`] makes of any text and [`Self::parse`] holds a line to.
 #[derive(Clone, PartialEq, Eq)]
 pub struct StartRefusalLine {
     daemon: u32,
@@ -36,7 +41,8 @@ pub struct StartRefusalLine {
 
 impl StartRefusalLine {
     /// The refusal of process `daemon`, with `reason` made one bounded line: controls replaced by
-    /// spaces, the ends trimmed, and cut at the bound on a character boundary.
+    /// spaces, the ends trimmed, and, past the bound, cut on a character boundary and ended with
+    /// the cut mark.
     #[must_use]
     pub fn new(daemon: u32, reason: &str) -> Self {
         let mut reason: String = reason
@@ -52,12 +58,13 @@ impl StartRefusalLine {
             .trim()
             .to_owned();
         if reason.len() > START_REFUSAL_REASON_BOUND {
-            let mut end = START_REFUSAL_REASON_BOUND;
+            let mut end = START_REFUSAL_REASON_BOUND - START_REFUSAL_CUT_MARK.len();
             while !reason.is_char_boundary(end) {
                 end -= 1;
             }
             reason.truncate(end);
             reason.truncate(reason.trim_end().len());
+            reason.push_str(START_REFUSAL_CUT_MARK);
         }
         if reason.is_empty() {
             NO_REASON.clone_into(&mut reason);
@@ -86,21 +93,18 @@ impl StartRefusalLine {
         )
     }
 
-    /// The record a line holds, or `None` for a line that is not exactly the grammar: another
-    /// prefix, a process number that is not plain digits, no reason, or a reason that is not what
-    /// [`Self::new`] makes of itself (longer than the bound, holding a control character, or not
-    /// trimmed).
+    /// The record a line holds, or `None` for a line that is not exactly what [`Self::written`]
+    /// makes: another prefix, a process number that is not written as `written` writes it, no
+    /// reason, or a reason that is not what [`Self::new`] makes of itself (longer than the bound,
+    /// holding a control character, or not trimmed).
     #[must_use]
     pub fn parse(line: &str) -> Option<Self> {
         let rest = line
             .strip_prefix(START_REFUSAL_PREFIX)?
             .strip_prefix(DAEMON_KEY)?;
         let (daemon, reason) = rest.split_once(REASON_SEPARATOR)?;
-        if daemon.is_empty() || !daemon.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
         let parsed = Self::new(daemon.parse().ok()?, reason);
-        (parsed.reason == reason).then_some(parsed)
+        (parsed.written() == line).then_some(parsed)
     }
 }
 
@@ -143,10 +147,35 @@ mod tests {
         let multibyte = "é".repeat(START_REFUSAL_REASON_BOUND);
         let cut = StartRefusalLine::new(1, &multibyte);
         assert!(cut.reason().len() <= START_REFUSAL_REASON_BOUND);
-        assert!(cut.reason().chars().all(|character| character == 'é'));
+        let kept = cut
+            .reason()
+            .strip_suffix(START_REFUSAL_CUT_MARK)
+            .expect("a cut reason ends with the cut mark");
+        assert!(kept.chars().all(|character| character == 'é'));
         assert_eq!(StartRefusalLine::parse(&cut.written()), Some(cut));
 
         assert_eq!(StartRefusalLine::new(1, " \n\t ").reason(), NO_REASON);
+    }
+
+    #[test]
+    fn a_reason_is_cut_at_the_bound_with_a_mark_and_only_past_it() {
+        let at_the_bound = "y".repeat(START_REFUSAL_REASON_BOUND);
+        let whole = StartRefusalLine::new(1, &at_the_bound);
+        assert_eq!(whole.reason(), at_the_bound);
+
+        let past = format!("{at_the_bound}z");
+        let cut = StartRefusalLine::new(1, &past);
+        assert_eq!(cut.reason().len(), START_REFUSAL_REASON_BOUND);
+        let kept = cut
+            .reason()
+            .strip_suffix(START_REFUSAL_CUT_MARK)
+            .expect("a reason past the bound ends with the cut mark");
+        assert!(past.starts_with(kept));
+        assert!(!cut.reason().contains('z'));
+        // The line a cut reason gives is what a reader takes back, and cutting it again changes
+        // nothing.
+        assert_eq!(StartRefusalLine::parse(&cut.written()).as_ref(), Some(&cut));
+        assert_eq!(StartRefusalLine::new(1, cut.reason()), cut);
     }
 
     #[test]
@@ -161,6 +190,7 @@ mod tests {
             "kr-controller: refused to start daemon= -- a reason",
             "kr-controller: refused to start daemon=-7 -- a reason",
             "kr-controller: refused to start daemon=+7 -- a reason",
+            "kr-controller: refused to start daemon=007 -- a reason",
             "kr-controller: refused to start daemon=7x -- a reason",
             "kr-controller: refused to start daemon=99999999999 -- a reason",
             "kr-controller: refused to start pid=7 -- a reason",

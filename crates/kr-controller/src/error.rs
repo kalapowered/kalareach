@@ -130,9 +130,12 @@ pub enum ControllerError {
         /// What went wrong.
         detail: String,
     },
-    /// A daemon was not started in the login session an earlier daemon's work still runs in.
+    /// This daemon refuses to start, and says why: the start was made where it cannot go on, as
+    /// when it is not in the login session an earlier daemon's work still runs in, or the registry
+    /// holds what this build cannot read. Another daemon's hold of the environment is no such
+    /// refusal.
     #[error("{detail}")]
-    WorkInAnotherSession {
+    RefusedToStart {
         /// What was found and what to do about it.
         detail: String,
     },
@@ -292,10 +295,9 @@ impl ControllerError {
         }
     }
 
-    /// Builds the refusal to start in a login session other than the one the environment's work
-    /// runs in.
-    pub fn work_in_another_session(detail: impl std::fmt::Display) -> Self {
-        Self::WorkInAnotherSession {
+    /// Builds the refusal to start that says `detail`.
+    pub fn refused_to_start(detail: impl std::fmt::Display) -> Self {
+        Self::RefusedToStart {
             detail: detail.to_string(),
         }
     }
@@ -307,7 +309,7 @@ impl ControllerError {
     #[must_use]
     pub fn start_refusal_line(&self, daemon: u32) -> Option<String> {
         match self {
-            Self::WorkInAnotherSession { detail } => {
+            Self::RefusedToStart { detail } => {
                 Some(StartRefusalLine::new(daemon, detail).written())
             }
             _ => None,
@@ -465,7 +467,7 @@ impl ControllerError {
             Self::SessionLimit { .. } => ErrorCode::SessionLimit,
             Self::Supervision { .. }
             | Self::Platform { .. }
-            | Self::WorkInAnotherSession { .. }
+            | Self::RefusedToStart { .. }
             | Self::ResourceShort { .. }
             | Self::ClockNotRead { .. }
             | Self::ConnectionsInUse => ErrorCode::ResourceUnavailable,
@@ -524,7 +526,7 @@ mod tests {
     fn only_a_refusal_to_start_is_written_as_the_refusal_line() {
         let reason =
             "this daemon did not start: this environment's work is still running elsewhere";
-        let written = ControllerError::work_in_another_session(reason)
+        let written = ControllerError::refused_to_start(reason)
             .start_refusal_line(4242)
             .expect("a refusal to start has a line");
         let line = StartRefusalLine::parse(&written).expect("a line of the grammar");

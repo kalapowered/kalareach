@@ -7323,6 +7323,7 @@ async fn a_daemon_whose_manifest_names_a_level_it_does_not_retain_does_not_start
             .stderr(Stdio::piped())
             .spawn()
             .expect("the daemon starts");
+        let daemon = child.id();
         let started = Instant::now();
         let status = loop {
             if let Some(status) = child.try_wait().expect("it can be waited on") {
@@ -7342,6 +7343,18 @@ async fn a_daemon_whose_manifest_names_a_level_it_does_not_retain_does_not_start
         assert!(
             said.contains(&CompatibilityLevel::of(another).to_string()),
             "it names the level: {said}"
+        );
+        // The refusal is also one line of the grammar the command that started the daemon reads
+        // back, written by the process that refused.
+        let line = said
+            .lines()
+            .find_map(kr_ipc::start_refusal::StartRefusalLine::parse)
+            .unwrap_or_else(|| panic!("it writes its refusal as a line of the grammar: {said}"));
+        assert_eq!(line.daemon(), daemon, "the line names the daemon: {said}");
+        assert!(
+            line.reason()
+                .contains(&CompatibilityLevel::of(another).to_string()),
+            "the line holds the reason: {said}"
         );
     }
 

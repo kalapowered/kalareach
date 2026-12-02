@@ -413,14 +413,14 @@ impl Controller {
         // budgets and the disable policy the owner accepted, and the daemon does not start over it.
         let durably_accepted = registry.accepted_configuration()?;
         let accepted_document = crate::config::from_record(durably_accepted.document.as_deref())
-            .map_err(|state| ControllerError::RegistryUnavailable {
-                detail: format!(
+            .map_err(|state| {
+                ControllerError::refused_to_start(format!(
                     "the registry of environment {} holds the configuration document it accepted \
                      in a form this build cannot read ({}), and a daemon that started without it \
                      would lift the restrictions it records: use a release that reads it",
                     setup.environment_id,
                     state.as_str(),
-                ),
+                ))
             })?;
         // The limits it accepted, held as five numbers. A copy holds the number in force for a limit
         // its document had refused, so the numbers come out as this host last accepted them; a

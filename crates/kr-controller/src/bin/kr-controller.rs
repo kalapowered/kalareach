@@ -164,7 +164,8 @@ pub fn main() -> ExitCode {
         Err(error) => {
             // A refused bind of an endpoint and a refusal to start are each one line of a fixed
             // grammar, which the command that started this daemon reads back; every other failure
-            // is the bare error.
+            // is the bare error. A refusal to start is first said whole as a line of its own, for
+            // the reason is bounded in the line that follows.
             let daemon = std::process::id();
             let refusal = error
                 .downcast_ref::<kr_controller::ControllerError>()
@@ -173,7 +174,10 @@ pub fn main() -> ExitCode {
                 refusal,
                 error.downcast_ref::<kr_controller::local_endpoints::BindFailure>(),
             ) {
-                (Some(line), _) => eprintln!("{line}"),
+                (Some(line), _) => {
+                    eprintln!("kr-controller: {error}");
+                    eprintln!("{line}");
+                }
                 (None, Some(failure)) => eprintln!("{}", failure.line(daemon)),
                 (None, None) => eprintln!("kr-controller: {error}"),
             }
@@ -182,9 +186,10 @@ pub fn main() -> ExitCode {
     }
 }
 
-/// Says why this daemon does not start, as the line the command that started it reads back, and
-/// ends it.
+/// Says why this daemon does not start, whole as a line of its own and then as the bounded line the
+/// command that started it reads back, and ends it.
 fn refuse_to_start(reason: &str) -> ExitCode {
+    eprintln!("kr-controller: {reason}");
     eprintln!(
         "{}",
         kr_ipc::start_refusal::StartRefusalLine::new(std::process::id(), reason).written()
@@ -208,11 +213,11 @@ async fn run(
             );
         }
         if std::env::var_os(PACKAGE_ROOT_VARIABLE).is_some() {
-            return Err(format!(
+            return Err(kr_controller::ControllerError::refused_to_start(format!(
                 "a daemon of an installed release starts sessions with its own release's shell \
                  packages, and {PACKAGE_ROOT_VARIABLE} names others; start it with \
                  {PACKAGE_ROOT_VARIABLE} unset"
-            )
+            ))
             .into());
         }
     }

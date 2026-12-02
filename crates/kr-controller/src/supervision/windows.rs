@@ -1659,7 +1659,7 @@ pub(crate) fn refuse_work_in_another_session(
         ". Sign in to that session and end the work there, or end those processes, or restart the \
          machine"
     });
-    Err(crate::error::ControllerError::work_in_another_session(said))
+    Err(crate::error::ControllerError::refused_to_start(said))
 }
 
 /// What the kernel said of one process an earlier daemon recorded that has not ended.
