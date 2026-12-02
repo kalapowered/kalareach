@@ -14,7 +14,7 @@ use kr_protocol::automation::{
     WorkflowActionKind, WorkflowDefinition, WorkflowEnableParams, WorkflowRunParams,
     WorkflowRunStatus,
 };
-use kr_protocol::ids::{GrantId, WorkflowId};
+use kr_protocol::ids::{CausalRootId, GrantId, WorkflowId};
 use kr_protocol::scalars::{Nullable, U64, Uuid};
 
 mod common;
@@ -488,4 +488,209 @@ async fn an_install_whose_hold_fails_leaves_neither_the_revision_nor_the_version
         !paused(&service, 1, 1),
         "the revision that was there is not paused"
     );
+}
+
+/// The journal's attention records of `event_type`, counted.
+fn attention_rows(directory: &std::path::Path, event_type: &str) -> i64 {
+    journal_connection(directory)
+        .query_row(
+            "SELECT COUNT(*) FROM outbox_events WHERE event_type = ?1",
+            [event_type],
+            |row| row.get(0),
+        )
+        .expect("the count")
+}
+
+/// A journal at `version` whose root run finished and whose chain then ran out at a reservation,
+/// opened through the service. Revision 3 is the run's workflow, a plain revision.
+async fn an_exhausted_chain(
+    directory: &std::path::Path,
+    version: u32,
+    revisions: &[Planted],
+) -> (AutomationService, CausalRootId) {
+    let mut planted_revisions = vec![planted(3, 1, WorkflowActionKind::RunTests, true, false)];
+    planted_revisions.extend(revisions.iter().map(|revision| Planted {
+        document: revision.document.clone(),
+        enabled: revision.enabled,
+        paused: revision.paused,
+    }));
+    plant(directory, version, &planted_revisions);
+    let service = open(directory, Arc::default());
+    let root = run(&service, 3, 1, "evt-root")
+        .await
+        .expect("the root runs")
+        .causal_root_id;
+    service
+        .store()
+        .reserve_budget_action(root, 0, 0, kr_ipc::now_ms().get() + 3_600_001)
+        .expect_err("the chain is out of lifetime");
+    (service, root)
+}
+
+/// KR-REQ-25.17: the first rearm raises the journal to version 10, and a journal whose chain ran
+/// out and was never rearmed stays where it was.
+///
+/// A journal at 9 holds an enabled apply revision the owner has enabled. The rearm writes 10 and
+/// leaves the revision as it was, and the journal opens at 10 afterwards. A journal at the base
+/// whose chain ran out and has not been rearmed keeps the base: the chain's exhaustion alone
+/// raises nothing.
+#[tokio::test]
+async fn the_first_rearm_raises_the_journal_to_ten_and_a_journal_that_never_rearmed_stays() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let apply = planted(1, 1, WorkflowActionKind::ApplyDiff, true, false);
+    let (service, root) = an_exhausted_chain(directory.path(), 9, &[apply]).await;
+    assert_eq!(version_of(directory.path()), 9);
+    service
+        .submit_rearm(root, grant(), 0, kr_ipc::now_ms().get())
+        .expect("an authorised rearm");
+    assert_eq!(
+        version_of(directory.path()),
+        10,
+        "the rearm's record that ends the item raises the journal"
+    );
+    assert!(enabled(&service, 1, 1));
+    assert!(
+        !paused(&service, 1, 1),
+        "the revision is as the owner left it"
+    );
+    drop(service);
+    let service = open(directory.path(), Arc::default());
+    assert_eq!(version_of(directory.path()), 10, "the journal opens at 10");
+    assert!(enabled(&service, 1, 1));
+    assert!(!paused(&service, 1, 1));
+
+    // The chain ran out and nobody rearmed it.
+    let never = tempfile::tempdir().expect("a directory");
+    let (service, root) = an_exhausted_chain(never.path(), 8, &[]).await;
+    let budget = service.store().get_budget(root).unwrap().unwrap();
+    assert!(budget.exhausted, "the chain ran out");
+    assert_eq!(budget.generation, 0);
+    assert_eq!(
+        version_of(never.path()),
+        kr_automation::store::WORKFLOW_BASE_SCHEMA_VERSION,
+        "a chain that ran out raises nothing until it is rearmed"
+    );
+}
+
+/// KR-REQ-18.04: a journal at 9 that holds an enabled apply revision is opened and nothing moves.
+///
+/// Version 9 says the hold was made, so this release does not make it again, whatever version this
+/// release writes later.
+#[tokio::test]
+async fn a_journal_at_nine_with_an_enabled_apply_revision_is_opened_and_nothing_moves() {
+    let directory = tempfile::tempdir().expect("a directory");
+    plant(
+        directory.path(),
+        9,
+        &[planted(1, 1, WorkflowActionKind::ApplyDiff, true, false)],
+    );
+    let service = open(directory.path(), Arc::default());
+    assert!(enabled(&service, 1, 1));
+    assert!(!paused(&service, 1, 1), "the hold is not made twice");
+    assert_eq!(version_of(directory.path()), 9);
+    assert!(pauses_of(service.store(), 1, 1).is_empty());
+}
+
+/// KR-REQ-18.04: a rearm at version 8 holds a revision an earlier release stored and writes 10,
+/// in one transaction.
+///
+/// An earlier release's enabled apply revision arrives beside the open service. The rearm pauses
+/// it, records the pause and writes the version together with the record that ends the item. When
+/// the pause cannot be recorded, the rearm fails whole: the revision is not paused, the version is
+/// not written, the chain is exhausted at its old generation and no record ends its item.
+#[tokio::test]
+async fn a_rearm_at_eight_holds_a_revision_an_earlier_release_stored_and_writes_ten_together() {
+    let base = kr_automation::store::WORKFLOW_BASE_SCHEMA_VERSION;
+    let arrives = |directory: &std::path::Path| {
+        insert(
+            &journal_connection(directory),
+            &planted(1, 1, WorkflowActionKind::ApplyDiff, true, false),
+        );
+    };
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let (service, root) = an_exhausted_chain(directory.path(), base, &[]).await;
+    arrives(directory.path());
+    assert!(!paused(&service, 1, 1));
+    service
+        .submit_rearm(root, grant(), 0, kr_ipc::now_ms().get())
+        .expect("an authorised rearm");
+    assert!(paused(&service, 1, 1), "the rearm held the revision");
+    assert_eq!(pauses_of(service.store(), 1, 1).len(), 1);
+    assert_eq!(version_of(directory.path()), 10);
+    assert_eq!(
+        attention_rows(directory.path(), "attention.causal_rearmed"),
+        1
+    );
+
+    // The pause cannot be recorded, and nothing else the rearm wrote is kept.
+    let failing = tempfile::tempdir().expect("a directory");
+    let (service, root) = an_exhausted_chain(failing.path(), base, &[]).await;
+    arrives(failing.path());
+    journal_connection(failing.path())
+        .execute_batch(
+            "CREATE TRIGGER no_pause BEFORE INSERT ON outbox_events
+             WHEN NEW.event_type = 'attention.workflow_paused'
+             BEGIN SELECT RAISE(ABORT, 'no pause can be recorded'); END;",
+        )
+        .expect("the trigger");
+    service
+        .submit_rearm(root, grant(), 0, kr_ipc::now_ms().get())
+        .expect_err("the hold fails, so the rearm does");
+    assert!(!paused(&service, 1, 1), "the revision is not paused");
+    assert_eq!(version_of(failing.path()), base, "the version did not move");
+    let budget = service.store().get_budget(root).unwrap().unwrap();
+    assert_eq!((budget.generation, budget.exhausted), (0, true));
+    assert_eq!(
+        attention_rows(failing.path(), "attention.causal_rearmed"),
+        0
+    );
+}
+
+/// KR-REQ-18.04: the first apply revision stored after a rearm at version 8 arrives disabled and
+/// unpaused, with no pause recorded for it.
+///
+/// A revision that is stored starts disabled, and the hold pauses an enabled one, so the rearm's
+/// own hold has nothing to do for it.
+#[tokio::test]
+async fn the_first_apply_revision_stored_after_a_rearm_is_not_held() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (service, root) = an_exhausted_chain(
+        directory.path(),
+        kr_automation::store::WORKFLOW_BASE_SCHEMA_VERSION,
+        &[],
+    )
+    .await;
+    service
+        .submit_rearm(root, grant(), 0, kr_ipc::now_ms().get())
+        .expect("an authorised rearm");
+    assert_eq!(
+        service
+            .store()
+            .get_budget(root)
+            .unwrap()
+            .unwrap()
+            .generation,
+        1,
+        "the rearm ran"
+    );
+
+    let apply = definition(1, 1, WorkflowActionKind::ApplyDiff);
+    service
+        .submit_install(
+            &kr_protocol::automation::WorkflowInstallParams {
+                workflow_id: apply.workflow_id,
+                revision: apply.revision,
+                definition: apply.clone(),
+                grant_reference: apply.grant_reference,
+            },
+            kr_ipc::now_ms().get(),
+        )
+        .expect("the install");
+    assert!(
+        !enabled(&service, 1, 1),
+        "a stored revision starts disabled"
+    );
+    assert!(!paused(&service, 1, 1));
+    assert!(pauses_of(service.store(), 1, 1).is_empty());
 }

@@ -6508,6 +6508,126 @@ async fn a_stored_apply_node_is_held_across_an_update_and_the_rollback_is_refuse
     drop(owner);
 }
 
+/// KR-REQ-25.17: a journal that an authorised rearm raised is refused by the rollback, naming the
+/// workflows store.
+///
+/// A chain runs out and the owner rearms it. The rearm writes the record that ends the chain's
+/// item, which raises the journal to version 10, and the release before reads neither 8 nor 9 nor
+/// 10. The rollback is refused before it stops anything, the refusal names the workflows store and
+/// its version, and the daemon of this release still serves.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_is_refused_for_a_journal_a_rearm_raised() {
+    use kr_protocol::automation::{
+        WorkflowEnableParams, WorkflowInstallParams, WorkflowRearmParams, WorkflowRunParams,
+        WorkflowRunResult,
+    };
+    use kr_protocol::scalars::U64;
+
+    let updated = Updated::on_the_network().await;
+    let environment = updated.host.tree.environment();
+    let endpoint = environment.controller_endpoint().expect("an endpoint");
+    let environment_id = updated.host.tree.environment_id();
+    let owner = door::Door::pair_the_first_owner(&endpoint, environment_id).await;
+    let mut document = a_definition_of_stored_apply_nodes(owner.grant_id);
+    document.name = "a chain the owner rearms".to_owned();
+    document.nodes = vec![kr_protocol::automation::WorkflowNode {
+        node_id: "notice".to_owned(),
+        action_kind: kr_protocol::automation::WorkflowActionKind::AttentionNotice,
+        action_params: r#"{"summary":"the chain ran"}"#.to_owned(),
+        declared_environment: Nullable::null(),
+    }];
+    let _: kr_protocol::automation::WorkflowInstallResult = a_workflow_mutation(
+        &endpoint,
+        environment_id,
+        Method::WorkflowInstall,
+        &WorkflowInstallParams {
+            workflow_id: document.workflow_id,
+            revision: document.revision,
+            definition: document.clone(),
+            grant_reference: document.grant_reference,
+        },
+    )
+    .await
+    .expect("the daemon installs the definition")
+    .to_typed()
+    .expect("an install result");
+    a_workflow_mutation(
+        &endpoint,
+        environment_id,
+        Method::WorkflowEnable,
+        &WorkflowEnableParams {
+            workflow_id: document.workflow_id,
+            revision: document.revision,
+        },
+    )
+    .await
+    .expect("the daemon enables it");
+    let run: WorkflowRunResult = a_workflow_mutation(
+        &endpoint,
+        environment_id,
+        Method::WorkflowRun,
+        &WorkflowRunParams {
+            workflow_id: document.workflow_id,
+            revision: document.revision,
+            event_id: "evt-root".to_owned(),
+            event_type: "manual".to_owned(),
+            event_payload: Nullable::null(),
+        },
+    )
+    .await
+    .expect("the run is admitted")
+    .to_typed()
+    .expect("a run result");
+
+    // The chain runs out, as a breached ceiling leaves it, and the owner rearms it.
+    let journal = rusqlite::Connection::open(workflows_database_of(&environment))
+        .expect("the workflow journal opens");
+    journal
+        .busy_timeout(Duration::from_secs(30))
+        .expect("waits for the daemon's writes");
+    journal
+        .execute(
+            "UPDATE causal_budgets SET exhausted = 1, paused = 1 WHERE causal_root_id = ?1",
+            [run.causal_root_id.to_string()],
+        )
+        .expect("the chain's budget is run out");
+    drop(journal);
+    a_workflow_mutation(
+        &endpoint,
+        environment_id,
+        Method::WorkflowRearm,
+        &WorkflowRearmParams {
+            causal_root_id: run.causal_root_id,
+            grant_reference: owner.grant_id,
+            generation: U64::new(0),
+        },
+    )
+    .await
+    .expect("the owner rearms the chain");
+
+    updated.puts_the_stores_back_for_the_release_before();
+    let (output, said) = updated.host.kr_json(&["host", "rollback", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the rollback is refused: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let message = said["message"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        message.contains("workflows")
+            && message.contains("schema version 10")
+            && message.contains("reads versions"),
+        "the refusal names the workflows store, its version and what the release before reads: {said}"
+    );
+    assert_eq!(
+        updated.host.daemon_build().await,
+        format!("kr-controller/{}", updated.two.name()),
+        "the daemon of this release still serves"
+    );
+    drop(owner);
+}
+
 /// KR-REQ-23.24: the hold a voice start leaves is a store of its own that the release before names
 /// too, and its daemon opens it at its start. A rollback to the release before is not refused: the
 /// release before keeps the row as it stood, leaves the file unchanged from the moment its daemon
