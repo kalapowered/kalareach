@@ -2526,8 +2526,9 @@ async fn what_an_application_that_asked_for_is_given(
         hex(&told),
         hex(expected),
         "the application, which asked for modes {modes}, was given what it should have been; the \
-         end of what the outer console shows: {:?}",
-        end_of(&console.output.text())
+         end of what the outer console shows: {:?}; the typist's terminal: {}",
+        end_of(&console.output.text()),
+        typist.what_the_worker_holds().await
     );
     let shown = console.output.text();
 
@@ -2793,30 +2794,28 @@ async fn the_console_spells_its_keys_while_bracketed_paste_is_on_and_is_given_ba
     let environment = host.tree.environment();
     let mut typist = WorkerTerminal::attach(&environment, session_id, dimensions).await;
     let gates = tempfile::tempdir().expect("a directory on the internal disk");
-    let gates_at = gates.path().display().to_string();
     // The application is a script in a file, and the line typed names the file: cmd titles the
     // console with the line it runs, and a title past the bound of what the worker keeps for one
-    // moves every terminal of the session from the raw stream to a projection of the screen.
+    // moves every terminal of the session from the raw stream to a projection of the screen. The
+    // script reads its gates beside itself, by its own folder, so that its text holds no path.
     let application = gates.path().join("application.ps1");
     std::fs::write(
         &application,
-        format!(
-            "Write-Host ('kr-rea' + 'dy.'); \
-             $esc = [string][char]27; \
-             while (-not (Test-Path '{gates_at}\\on')) {{ Start-Sleep -Milliseconds 20 }}; \
-             [Console]::Out.Write($esc + '[?2004h'); Write-Host ('kr-o' + 'n.'); \
-             while (-not (Test-Path '{gates_at}\\off')) {{ Start-Sleep -Milliseconds 20 }}; \
-             [Console]::Out.Write($esc + '[?2004l'); Write-Host ('kr-o' + 'ff.'); \
-             $seen = @(); \
-             while ($seen.Count -lt 4) {{ \
-               $key = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown,IncludeKeyUp'); \
-               if ($seen.Count -gt 0 -or $key.VirtualKeyCode -eq 16) {{ \
-                 $seen += ('{{0}}{{1}}' -f $key.VirtualKeyCode, $(if ($key.KeyDown) {{ 'd' }} else {{ 'u' }})) }} }}; \
-             Write-Host (('kr-events:' + ($seen -join ',') + ':kr-') + 'end'); \
-             while (-not (Test-Path '{gates_at}\\again')) {{ Start-Sleep -Milliseconds 20 }}; \
-             [Console]::Out.Write($esc + '[?2004h'); Write-Host ('kr-a' + 'gain.'); \
-             Start-Sleep -Seconds 300"
-        ),
+        "Write-Host ('kr-rea' + 'dy.'); \
+         $esc = [string][char]27; \
+         while (-not (Test-Path (Join-Path $PSScriptRoot 'on'))) { Start-Sleep -Milliseconds 20 }; \
+         [Console]::Out.Write($esc + '[?2004h'); Write-Host ('kr-o' + 'n.'); \
+         while (-not (Test-Path (Join-Path $PSScriptRoot 'off'))) { Start-Sleep -Milliseconds 20 }; \
+         [Console]::Out.Write($esc + '[?2004l'); Write-Host ('kr-o' + 'ff.'); \
+         $seen = @(); \
+         while ($seen.Count -lt 4) { \
+           $key = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown,IncludeKeyUp'); \
+           if ($seen.Count -gt 0 -or $key.VirtualKeyCode -eq 16) { \
+             $seen += ('{0}{1}' -f $key.VirtualKeyCode, $(if ($key.KeyDown) { 'd' } else { 'u' })) } }; \
+         Write-Host (('kr-events:' + ($seen -join ',') + ':kr-') + 'end'); \
+         while (-not (Test-Path (Join-Path $PSScriptRoot 'again'))) { Start-Sleep -Milliseconds 20 }; \
+         [Console]::Out.Write($esc + '[?2004h'); Write-Host ('kr-a' + 'gain.'); \
+         Start-Sleep -Seconds 300",
     )
     .expect("the application's script");
     typist
