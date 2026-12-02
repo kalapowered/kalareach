@@ -1155,6 +1155,15 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text)
 }
 
+/// The lock alone over two commits that need be no release.
+pub fn lock_range(_repository: &Path, _base: &str, _head: &str) -> CensusReport {
+    CensusReport {
+        exit: 2,
+        text: String::new(),
+        errors: vec!["the lock range is not read yet".to_owned()],
+    }
+}
+
 /// The census of `options` over the repository at `repository`.
 pub fn census(repository: &Path, options: &CensusOptions) -> CensusReport {
     match gather(repository, options) {

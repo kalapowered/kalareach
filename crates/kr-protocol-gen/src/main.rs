@@ -89,6 +89,7 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match invocation(&arguments) {
         Invocation::Census(options) => return run_census(&options),
+        Invocation::LockRange { base, head } => return run_lock_range(&base, &head),
         Invocation::Refused(reason) => {
             eprintln!("{reason}");
             return ExitCode::from(2);
@@ -255,6 +256,8 @@ fn main() -> ExitCode {
 enum Invocation {
     /// A census, with the options its flags give.
     Census(census::CensusOptions),
+    /// The lock alone over two commits.
+    LockRange { base: String, head: String },
     /// No census: the other modes read the arguments themselves.
     Other,
     /// Arguments that cannot be a census, and why.
@@ -333,12 +336,20 @@ fn invocation(arguments: &[String]) -> Invocation {
 /// Prints the census of `options` and exits 0 or 2: a census that cannot be read in full is never
 /// a partial one.
 fn run_census(options: &census::CensusOptions) -> ExitCode {
-    let report = census::census(&retained::repository(), options);
+    print_report(&census::census(&retained::repository(), options))
+}
+
+fn print_report(report: &census::CensusReport) -> ExitCode {
     print!("{}", report.text);
     for error in &report.errors {
         eprintln!("{error}");
     }
     ExitCode::from(report.exit)
+}
+
+/// Prints the lock over the range of two commits and exits 0 or 2.
+fn run_lock_range(base: &str, head: &str) -> ExitCode {
+    print_report(&census::lock_range(&retained::repository(), base, head))
 }
 
 fn run_check(files: &[(PathBuf, String)], docs_dir: &Path) -> ExitCode {
