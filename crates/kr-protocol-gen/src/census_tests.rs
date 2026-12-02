@@ -81,6 +81,10 @@ struct Tree {
     /// The plugin host protocol names the source declares: one name is a constant, more are a list.
     host: Option<&'static str>,
     majors: Option<Vec<Major>>,
+    /// The source of a file of the wire crate that holds limit constants; none where it is empty.
+    limits: &'static str,
+    /// The source of a file of another crate; none where it is empty.
+    elsewhere: &'static str,
     record: Record,
 }
 
@@ -163,6 +167,8 @@ impl Tree {
             wit: Some(WIT.to_owned()),
             host: Some("fixture-host/3"),
             majors: Some(vec![Major::first()]),
+            limits: "",
+            elsewhere: "",
             record: Record::Absent,
         }
     }
@@ -305,6 +311,14 @@ impl Repo {
                      pub const PUBLIC_MAJORS: &[PublicMajor] = &[\n{rows}];\n"
                 )
             }),
+        );
+        self.put(
+            "crates/kr-protocol/src/wire_limits.rs",
+            (!tree.limits.is_empty()).then(|| tree.limits.to_owned()),
+        );
+        self.put(
+            "crates/kr-other/src/lib.rs",
+            (!tree.elsewhere.is_empty()).then(|| tree.elsewhere.to_owned()),
         );
         self.put(
             "crates/kr-protocol/retained/0.78/RELEASE",
@@ -1334,7 +1348,7 @@ fn census_complete_exits_2_while_an_input_is_not_implemented() {
     let fixture = pair("complete", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
     let report = run_pair(&fixture);
     assert_eq!(report.exit, 0, "{:?}", report.errors);
-    for input in ["lock", "limits", "command-line"] {
+    for input in ["lock", "command-line"] {
         let line = format!("== input {input} not implemented");
         assert!(
             report.text.lines().any(|found| found == line),
@@ -1350,7 +1364,7 @@ fn census_complete_exits_2_while_an_input_is_not_implemented() {
         },
     );
     assert_eq!(complete.exit, 2, "{}", complete.text);
-    for input in ["lock", "limits", "command-line"] {
+    for input in ["lock", "command-line"] {
         assert!(
             names_an_input(&complete, input),
             "{input}: {:?}",
@@ -1763,6 +1777,11 @@ fn census_exits_2_for_an_input_that_does_not_parse() {
         ),
         ("plugin-host", "crates/kr-protocol/src/retained.rs", source),
         ("public-majors", "crates/kr-protocol/src/hello.rs", source),
+        (
+            "limits",
+            "crates/kr-protocol/src/wire_limits.rs",
+            "pub const MAX_FRAME_BYTES: usize = ;\n",
+        ),
     ];
     // At the head.
     let repo = Repo::new("unparseable-head");
@@ -1871,6 +1890,70 @@ fn census_exits_2_when_the_release_tags_are_not_origins() {
     let report = run_pair(&fixture);
     assert_eq!(report.exit, 2, "{}", report.text);
     assert!(records(&report).is_empty(), "{}", report.text);
+}
+
+const LIMITS_BEFORE: &str = "\
+pub const MAX_FRAME_BYTES: usize = 8 * 1024;
+pub const QUEUE_MAX: u32 = 16;
+pub const HOST_NEWS_LIMIT: usize = 64;
+pub const MAX_GONE: u32 = 1;
+pub const BURST: u32 = 3;
+";
+
+const LIMITS_AFTER: &str = "\
+pub const MAX_FRAME_BYTES: usize = 16 * 1024;
+pub const QUEUE_MAX: u32 = 16;
+/// Spelled in another layout, with the same tokens.
+pub const HOST_NEWS_LIMIT:usize=64;
+pub const MAX_NEW: u32 = 5;
+pub const WINDOW_LIMIT_MS: u64 = 300;
+pub const NEW_MAX: u8 = 2;
+pub const BURST: u32 = 4;
+";
+
+#[test]
+fn census_prints_each_limit_of_the_wire_crate_that_one_side_lacks_or_has_differently() {
+    let base = Tree {
+        limits: LIMITS_BEFORE,
+        ..Tree::at("0.78.0")
+    };
+    let head = Tree {
+        limits: LIMITS_AFTER,
+        ..Tree::at("0.79.0")
+    };
+    let report = run_pair(&pair("limits-changes", &base, &head));
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    let mut printed: Vec<(&str, &str)> = lines_of(&report, "limits")
+        .into_iter()
+        .map(|(key, kind, _)| (key, kind))
+        .collect();
+    printed.sort_unstable();
+    // `BURST` matches no pattern of the name rule, and `HOST_NEWS_LIMIT` has the same tokens.
+    assert_eq!(
+        printed,
+        vec![
+            ("MAX_FRAME_BYTES", "changed"),
+            ("MAX_GONE", "removed"),
+            ("MAX_NEW", "added"),
+            ("NEW_MAX", "added"),
+            ("WINDOW_LIMIT_MS", "added"),
+        ],
+        "{}",
+        report.text
+    );
+    // The value of a line is the item's token text, a space between each two tokens.
+    assert_eq!(
+        digest_of(&report, "limits", "MAX_FRAME_BYTES", "changed"),
+        Some(digest12(
+            r#"{"after":"pub const MAX_FRAME_BYTES : usize = 16 * 1024 ;","before":"pub const MAX_FRAME_BYTES : usize = 8 * 1024 ;","kind":"changed"}"#
+        ))
+    );
+    assert_eq!(
+        digest_of(&report, "limits", "MAX_GONE", "removed"),
+        Some(digest12(
+            r#"{"after":null,"before":"pub const MAX_GONE : u32 = 1 ;","kind":"removed"}"#
+        ))
+    );
 }
 
 #[test]
