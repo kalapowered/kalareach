@@ -610,6 +610,7 @@ const ENDPOINT: &str = "KR_EVIDENCE_ENDPOINT";
 const ENVIRONMENT: &str = "KR_EVIDENCE_ENVIRONMENT";
 const SESSION: &str = "KR_EVIDENCE_SESSION";
 const FOLDER: &str = "KR_EVIDENCE_FOLDER";
+const JOURNAL: &str = "KR_EVIDENCE_JOURNAL";
 
 /// The application half of the cases that ask a question from inside a session. It does nothing,
 /// and passes, unless the session of one of those cases started it.
@@ -619,19 +620,21 @@ const FOLDER: &str = "KR_EVIDENCE_FOLDER";
             and a_question_s_stamp_is_read_from_the_order_counter_before_the_continuous_clock, \
             which start it in their own session"]
 fn ask_a_question_from_inside_the_session() {
-    let (Some(endpoint), Ok(environment_id), Ok(session_id), Some(folder)) = (
+    let (Some(endpoint), Ok(environment_id), Ok(session_id), Some(folder), Some(journal)) = (
         std::env::var_os(ENDPOINT),
         std::env::var(ENVIRONMENT),
         std::env::var(SESSION),
         std::env::var_os(FOLDER),
+        std::env::var_os(JOURNAL),
     ) else {
         return;
     };
     let folder = PathBuf::from(folder);
+    let journal = PathBuf::from(journal);
     let environment_id: EnvironmentId = environment_id.parse().expect("an environment");
     let session_id: SessionId = session_id.parse().expect("a session");
     std::fs::write(folder.join("asking"), b"").expect("the half says it has begun");
-    let outcome = tokio::runtime::Builder::new_current_thread()
+    let (outcome, feed) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("a runtime")
@@ -676,13 +679,40 @@ fn ask_a_question_from_inside_the_session() {
                             ),
                     );
                 }
-                outcomes.join("; retry: ")
+                // The feed is counted here, while this process lives: the ledger expires a question
+                // only once the process that asked it has ended, so every row beyond the creation
+                // row that this count finds was written by a request.
+                let feed = feed_rows(&journal)
+                    .map_or_else(|error| format!("failed: {error}"), |rows| rows.to_string());
+                (outcomes.join("; retry: "), feed)
             };
             tokio::time::timeout(Duration::from_secs(60), asked)
                 .await
-                .unwrap_or_else(|_| "the half's own limit passed".to_owned())
+                .unwrap_or_else(|_| {
+                    (
+                        "the half's own limit passed".to_owned(),
+                        "not counted".to_owned(),
+                    )
+                })
         });
+    std::fs::write(folder.join("feed"), feed).expect("the half says what the feed held");
     std::fs::write(folder.join("outcome"), outcome).expect("the half says how it ended");
+}
+
+/// The rows of the question feed, read through a connection that writes nothing.
+fn feed_rows(journal: &Path) -> Result<u64, String> {
+    let connection =
+        rusqlite::Connection::open_with_flags(journal, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|error| error.to_string())?;
+    connection
+        .busy_timeout(Duration::from_secs(5))
+        .map_err(|error| error.to_string())?;
+    connection
+        .query_row("SELECT COUNT(*) FROM question_events", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map(|count| u64::try_from(count).unwrap_or(0))
+        .map_err(|error| error.to_string())
 }
 
 fn ask_in(session_id: SessionId) -> QuestionCreateParams {
@@ -698,12 +728,17 @@ enum Counter {
     Boot,
 }
 
-/// One read of the shared clock: which counter, on which thread, whether the application half had
-/// begun, what the ledger held at that moment, and what the read returned.
+/// One read of the shared clock: which counter, on which thread and in which task (a read made
+/// outside every task has none), whether the application half had begun, what the ledger held at
+/// that moment, and what the read returned.
+///
+/// A thread does not identify a request: the runtime lends one thread to a task after another, so
+/// a read that another task made on a thread can stand just before a request's own reads on it.
 #[derive(Clone, Debug)]
 struct Read {
     counter: Counter,
     thread: std::thread::ThreadId,
+    task: Option<tokio::task::Id>,
     half_begun: bool,
     rows: Result<u64, String>,
     reading: u64,
@@ -758,6 +793,7 @@ impl Recording {
         let read = Read {
             counter,
             thread: std::thread::current().id(),
+            task: tokio::task::try_id(),
             half_begun,
             rows: if half_begun { self.rows_held() } else { Ok(0) },
             reading,
@@ -793,6 +829,9 @@ struct Asked {
     half_began: bool,
     /// What the half wrote when it ended: `created` when the worker made its question.
     outcome: String,
+    /// The rows of the question feed that the half counted itself as soon as its retry was
+    /// answered, while its own process lived.
+    feed_at_retry: String,
     reads: Vec<Read>,
     journal: PathBuf,
     boot_epoch: u64,
@@ -839,12 +878,13 @@ async fn question_asked_from_inside_a_session() -> Asked {
         .expect("an endpoint");
     let program = std::env::current_exe().expect("this program's path");
     let script = format!(
-        "{ENDPOINT}={} {ENVIRONMENT}={} {SESSION}={} {FOLDER}={} {} --exact {HALF} \
+        "{ENDPOINT}={} {ENVIRONMENT}={} {SESSION}={} {FOLDER}={} {JOURNAL}={} {} --exact {HALF} \
          --include-ignored --nocapture --test-threads 1; while true; do sleep 1; done",
         kr_worker::testing::shell_quoted(endpoint.as_path()),
         kr_worker::testing::shell_word(&environment_id.to_string()),
         kr_worker::testing::shell_word(&session_id.to_string()),
         kr_worker::testing::shell_quoted(folder.path()),
+        kr_worker::testing::shell_quoted(&journal_path),
         kr_worker::testing::shell_quoted(&program),
     );
     let recording = Arc::new(Recording::new(
@@ -900,6 +940,8 @@ async fn question_asked_from_inside_a_session() -> Asked {
     }
     let half_began = folder.path().join("asking").exists();
     let outcome = std::fs::read_to_string(&outcome).unwrap_or_default();
+    // The half writes the count before its outcome, so the count is there once the outcome is.
+    let feed_at_retry = std::fs::read_to_string(folder.path().join("feed")).unwrap_or_default();
 
     // The clocks' log is read after the session has ended.
     drop(closing);
@@ -909,6 +951,7 @@ async fn question_asked_from_inside_a_session() -> Asked {
     Asked {
         half_began,
         outcome,
+        feed_at_retry,
         reads: recording.reads(),
         journal: journal_path,
         boot_epoch,
@@ -917,18 +960,22 @@ async fn question_asked_from_inside_a_session() -> Asked {
 }
 
 /// One request of the application half as the worker's clocks saw it: the read of the order
-/// counter, and the clock reads that stood next to it on the thread that made it.
+/// counter, and the clock reads that stood next to it in the task that made it.
 #[derive(Debug)]
 struct Request {
     order: Read,
-    /// The counter read just before it on that thread since the half began, if any.
+    /// The counter read just before it in that task since the half began, if any.
     before: Option<Counter>,
-    /// The counter read just after it on that thread, if any.
+    /// The counter read just after it in that task, if any.
     after: Option<Counter>,
 }
 
 /// The requests that the worker's clocks saw after the application half began, one for each read
 /// of the order counter, in the order the reads were made.
+///
+/// The worker serves a request inside the task of its connection, so the reads that belong to a
+/// request are those of that task. Reads of other tasks, and of the ledger's own reader thread,
+/// which has no task, stand between them whatever thread they were made on.
 fn the_requests(reads: &[Read]) -> Vec<Request> {
     let began: Vec<&Read> = reads.iter().filter(|read| read.half_begun).collect();
     began
@@ -936,19 +983,25 @@ fn the_requests(reads: &[Read]) -> Vec<Request> {
         .enumerate()
         .filter(|(_, read)| read.counter == Counter::Order)
         .map(|(at, order)| {
-            let on_the_thread: Vec<&&Read> = began[..=at]
+            assert!(
+                order.task.is_some(),
+                "the worker reads the order counter inside the task of the connection it serves, \
+                 but the read on thread {:?} was made outside every task",
+                order.thread
+            );
+            let in_the_task: Vec<&&Read> = began[..=at]
                 .iter()
-                .filter(|read| read.thread == order.thread)
+                .filter(|read| read.task == order.task)
                 .collect();
             Request {
                 order: (**order).clone(),
-                before: on_the_thread
+                before: in_the_task
                     .len()
                     .checked_sub(2)
-                    .map(|before| on_the_thread[before].counter),
+                    .map(|before| in_the_task[before].counter),
                 after: began[at + 1..]
                     .iter()
-                    .find(|read| read.thread == order.thread)
+                    .find(|read| read.task == order.task)
                     .map(|read| read.counter),
             }
         })
@@ -966,6 +1019,16 @@ async fn a_question_s_stamp_is_read_before_the_ledger_holds_it_and_before_any_ot
         asked.outcome, "created; retry: created",
         "the application inside the session asked its question, the worker created it, and the \
          exact retry was answered"
+    );
+    // The half counted the feed itself as soon as its retry was answered, while its own process
+    // lived. The ledger expires a question only once the process that asked it has ended, so any
+    // row beyond the creation row at that moment is a row of one of the two requests, whatever its
+    // kind: the exact retry wrote none.
+    assert_eq!(
+        asked.feed_at_retry, "1",
+        "the exact retry wrote no row of its own, but the feed the half counted while it lived \
+         held {:?} rows instead of the creation row alone",
+        asked.feed_at_retry
     );
     // Two requests reach the arm, the question and its exact retry, and the worker reads the order
     // counter once for each: a second stamp for one request is a second read.
@@ -990,7 +1053,7 @@ async fn a_question_s_stamp_is_read_before_the_ledger_holds_it_and_before_any_ot
         "the ledger holds nothing of the question when the stamp is read"
     );
 
-    // The stamp that was read is the one the ledger kept, and the retry made no second row.
+    // The stamp that was read is the one the ledger kept.
     let journal =
         Journal::open_existing(&asked.journal).expect("the journal opens after the session");
     assert_eq!(
@@ -998,10 +1061,11 @@ async fn a_question_s_stamp_is_read_before_the_ledger_holds_it_and_before_any_ot
         Some((asked.boot_epoch, first.order.reading)),
         "the question's creation row holds the reading the worker took"
     );
-    // The application half ends as soon as its retry is answered, and the ledger's sweep expires
-    // a question whose asker has gone on its next pass, which can fall before the session closes.
-    // So the feed may hold that one expiry of the question after its creation row, and nothing
-    // else: a row of the retry's own is some other row.
+    // The ledger's own reader expires a question once the process that asked it has ended, and the
+    // half ends as soon as its retry is answered, so that expiry can land before the session closes
+    // or after it. After the creation row the feed may therefore hold this question's own expiry at
+    // sequence 2, and nothing else. This check accepts that one row from any writer: the half's
+    // count above, taken while its process lived, is what shows the retry wrote no row of its own.
     let created = journal
         .question_event(1)
         .expect("the journal reads the feed")
@@ -1015,8 +1079,8 @@ async fn a_question_s_stamp_is_read_before_the_ledger_holds_it_and_before_any_ot
     assert!(
         after_creation.is_empty()
             || after_creation == [(2, QuestionEventKind::Expired, created.question.question_id)],
-        "the exact retry wrote no row of its own: after the creation row the feed holds at most \
-         the question's own expiry, but it holds {after_creation:?}"
+        "after the creation row the feed holds at most the question's own expiry, but it holds \
+         {after_creation:?}"
     );
 }
 
@@ -1045,7 +1109,7 @@ async fn a_question_s_stamp_is_read_from_the_order_counter_before_the_continuous
             request.after,
             Some(Counter::Boot),
             "request {number}: the continuous clock is read right after the order counter, but \
-             the next read on the thread was {:?}",
+             the next read in its task was {:?}",
             request.after
         );
     }
@@ -1054,5 +1118,54 @@ async fn a_question_s_stamp_is_read_from_the_order_counter_before_the_continuous
         Some(Counter::Boot),
         "the order counter is read before the continuous clock, but the continuous clock was \
          read first"
+    );
+}
+
+/// The runtime lends one thread to a task after another, so another task's read of the continuous
+/// clock can stand on a request's thread just before the request's own reads. The request is told
+/// by its task: that read is not its own, and a read of its own before the order counter's is.
+#[tokio::test]
+async fn a_request_is_told_from_the_clock_reads_other_tasks_make_on_its_thread() {
+    let other = tokio::spawn(async { tokio::task::id() })
+        .await
+        .expect("a task");
+    let request = tokio::spawn(async { tokio::task::id() })
+        .await
+        .expect("a task");
+    let thread = std::thread::current().id();
+    let read = |counter: Counter, task: tokio::task::Id| Read {
+        counter,
+        thread,
+        task: Some(task),
+        half_begun: true,
+        rows: Ok(0),
+        reading: 0,
+    };
+    let requests = the_requests(&[
+        read(Counter::Boot, other),
+        read(Counter::Order, request),
+        read(Counter::Boot, request),
+    ]);
+    assert_eq!(
+        requests.len(),
+        1,
+        "one read of the order counter, one request"
+    );
+    assert_eq!(
+        requests[0].before, None,
+        "a read that another task made on the request's thread is not a read of the request"
+    );
+    assert_eq!(
+        requests[0].after,
+        Some(Counter::Boot),
+        "the continuous clock read right after the order counter in the request's task is the \
+         request's"
+    );
+    let premature = the_requests(&[read(Counter::Boot, request), read(Counter::Order, request)]);
+    assert_eq!(
+        premature[0].before,
+        Some(Counter::Boot),
+        "a read of the continuous clock in the request's own task before the order counter's is a \
+         read of the request"
     );
 }
