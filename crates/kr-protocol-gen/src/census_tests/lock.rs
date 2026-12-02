@@ -1298,10 +1298,10 @@ fn lock_range_exits_2_for_a_key_that_cannot_be_printed() {
     );
     let second = repo.commit(
         &Tree {
-            lock: Some(lock(vec![store("environment", "a\tb", 1, 0, None)], vec![])),
+            lock: Some(lock(vec![], vec![named("environment", "a\tb", "r")])),
             ..Tree::at("0.78.0")
         },
-        "a store with a tab in its name",
+        "a named path with a tab in it",
     );
     let report = lock_range(&repo.directory, &first, &second);
     assert_eq!(report.exit, 2, "{}", report.text);
