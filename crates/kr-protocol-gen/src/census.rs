@@ -68,8 +68,10 @@
 //! command path, and a line of a command, a flag or an argument is added, removed or changed (the
 //! value name, the short form and the default are what a changed line holds). Each file's first
 //! line has to name the commit it is for, and the two files have to agree on the platform, the
-//! profile and the width and hold two binaries, or the census exits 2. Without `--cli-base` and
-//! `--cli-head` the input prints `not seen`, and `--complete` does not fail on it.
+//! profile and the width and hold two binaries, or the census exits 2. The crawl keeps what help
+//! shows of a command path, a flag, a value name and a default; the other forms of a command line
+//! are named in the `not seen` lines. Without `--cli-base` and `--cli-head` the input prints
+//! `not seen`, and `--complete` does not fail on it.
 //!
 //! The census exits 2 when an input is absent at either commit, does not parse as the kind of file it
 //! is, or cannot be read; when a release of the base's level has no lock, or one that is not JSON or
@@ -115,7 +117,7 @@ const MAJORS_PATH: &str = "crates/kr-protocol/src/hello.rs";
 const NOT_IMPLEMENTED: [&str; 1] = ["limits"];
 
 /// What the census does not see, in the words the output prints.
-const NOT_SEEN: [&str; 7] = [
+const NOT_SEEN: [&str; 14] = [
     "the title and the description of a schema's own root, inside its keywords and inside the entries of its properties",
     "the structure of the component interface beyond its text and its diff",
     "the frames that the plugin host protocols name",
@@ -123,6 +125,13 @@ const NOT_SEEN: [&str; 7] = [
     "the order of the rows of a keyed list and of the names of a list of names",
     "a keyed list, a list of names or a root properties object that is absent on one side and empty on the other",
     "the layout of a JSON file: its white space, the order of its members, a member it repeats, the escapes of a string and the spelling of a number that reads as the same number",
+    "the aliases of a command, which help shows and the crawl of the command line does not keep",
+    "the possible values of a flag or an argument, which help shows and the crawl does not keep",
+    "whether a flag is required, which only the usage line of a command's help shows",
+    "the exit codes of a command",
+    "the output that a command prints under --json",
+    "what a command reads from standard input",
+    "the hidden arguments of a command, which help does not show",
 ];
 
 /// What a census is asked to read and how.

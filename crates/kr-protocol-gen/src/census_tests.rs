@@ -2400,6 +2400,18 @@ fn census_names_what_it_does_not_see() {
     assert!(says(&["layout"]), "{unseen:?}");
     assert!(says(&["escape", "spelling of a number"]), "{unseen:?}");
     assert!(says(&["keyword"]), "{unseen:?}");
+    // What the help shows and the crawl does not keep, and what help does not show at all.
+    for words in [
+        &["aliases"][..],
+        &["possible", "values"],
+        &["required"],
+        &["exit", "codes"],
+        &["--json", "output"],
+        &["standard", "input"],
+        &["hidden", "arguments"],
+    ] {
+        assert!(says(words), "{words:?}: {unseen:?}");
+    }
 }
 
 #[test]
