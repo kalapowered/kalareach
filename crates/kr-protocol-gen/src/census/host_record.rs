@@ -1,11 +1,14 @@
 //! The input `host-record`: the recorded frames of the fourth plugin host protocol, read as raw JSON
 //! at both commits.
 
-use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Commits, ReadInput, Sides};
 use kr_protocol::retained::FIRST_HOST_4_LEVEL;
 use kr_protocol::update::CompatibilityLevel;
+use serde_json::{Map, Value};
+
+use super::lock::{part, presence};
+use super::{CensusKind, CensusLine, Commits, Group, ReadInput, Sides, change_kind};
 
 /// The input's name in the output.
 const NAME: &str = "host-record";
@@ -16,7 +19,44 @@ const RECORD_PATH: &str = "crates/kr-plugin-service/tests/recorded/host-4-frames
 /// The first level that has the file: a base below it need not.
 const HISTORICAL_FROM: CompatibilityLevel = FIRST_HOST_4_LEVEL;
 
-/// The member of the top level that holds `name`, which has to be an object where it is there.
+/// The sessions of the record, in the order of the output.
+const SESSIONS: [&str; 2] = ["open", "closed"];
+
+/// The members of a session that print as lines of their own.
+const SESSION_MEMBERS: [&str; 3] = ["frames", "notices", "shape"];
+
+/// What one session holds.
+#[derive(Default)]
+struct Session {
+    frames: Vec<Value>,
+    notices: Option<Value>,
+    shape: Option<Value>,
+    /// The members the census does not know, by location.
+    unknown: BTreeMap<String, Value>,
+}
+
+/// What one commit's record holds.
+struct Record {
+    sessions: [Session; 2],
+    descriptors: BTreeMap<String, Value>,
+    /// The members of the top level the census does not know, by location.
+    unknown: BTreeMap<String, Value>,
+}
+
+/// The members of `map` that are not in `known`, by their location under `place`. A name is written
+/// as a part of a location, so that two places never give one text.
+fn unknown_members(
+    place: &str,
+    map: &Map<String, Value>,
+    known: &[&str],
+) -> BTreeMap<String, Value> {
+    map.iter()
+        .filter(|(name, _)| !known.contains(&name.as_str()))
+        .map(|(name, value)| (format!("{place}/{}", part(name)), value.clone()))
+        .collect()
+}
+
+/// The member of `map` called `name`, which has to be an object where it is there.
 fn container<'a>(
     map: &'a Map<String, Value>,
     name: &str,
@@ -31,42 +71,150 @@ fn container<'a>(
         .transpose()
 }
 
-/// Holds the record in `text` to the containers the lines need: it is JSON, its top level, its
-/// sessions and its descriptors are objects, and the frames and the notices of a session are lists.
-fn check(text: &str, side: &str) -> Result<(), String> {
-    let record: Value = serde_json::from_str(text)
-        .map_err(|error| format!("{RECORD_PATH} at the {side} is not JSON: {error}"))?;
-    let top = record
-        .as_object()
-        .ok_or_else(|| format!("{RECORD_PATH} at the {side} is not an object"))?;
-    container(top, "descriptors", "the descriptors of the recorded frames")?;
-    for name in ["open", "closed"] {
+/// The member of `session` called `name`, which has to be a list where it is there.
+fn list<'a>(
+    session: &'a Map<String, Value>,
+    name: &str,
+    what: &str,
+) -> Result<Option<&'a Vec<Value>>, String> {
+    session
+        .get(name)
+        .map(|value| {
+            value
+                .as_array()
+                .ok_or_else(|| format!("{name} of {what} is not a list"))
+        })
+        .transpose()
+}
+
+impl Session {
+    fn read(name: &str, map: &Map<String, Value>) -> Result<Self, String> {
         let what = format!("the session {name} of the recorded frames");
-        let Some(session) = container(top, name, &what)? else {
-            continue;
-        };
-        for member in ["frames", "notices"] {
-            if session.get(member).is_some_and(|value| !value.is_array()) {
-                return Err(format!("{member} of {what} is not a list"));
+        let frames = list(map, "frames", &what)?.cloned().unwrap_or_default();
+        let notices = list(map, "notices", &what)?.map(|notices| Value::Array(notices.clone()));
+        Ok(Self {
+            frames,
+            notices,
+            shape: map.get("shape").cloned(),
+            unknown: unknown_members(&format!("/{name}"), map, &SESSION_MEMBERS),
+        })
+    }
+}
+
+impl Record {
+    /// The record in `text`, held to the containers the lines need: it is JSON, its top level, its
+    /// sessions and its descriptors are objects, and the frames and the notices of a session are
+    /// lists. A member that is not there reads as absent.
+    fn read(text: &str, side: &str) -> Result<Self, String> {
+        let record: Value = serde_json::from_str(text)
+            .map_err(|error| format!("{RECORD_PATH} at the {side} is not JSON: {error}"))?;
+        let top = record
+            .as_object()
+            .ok_or_else(|| format!("{RECORD_PATH} at the {side} is not an object"))?;
+        let descriptors = container(top, "descriptors", "the descriptors of the recorded frames")?
+            .map(|descriptors| {
+                descriptors
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut sessions = [Session::default(), Session::default()];
+        for (session, name) in sessions.iter_mut().zip(SESSIONS) {
+            let what = format!("the session {name} of the recorded frames");
+            if let Some(map) = container(top, name, &what)? {
+                *session = Session::read(name, map)?;
             }
         }
+        Ok(Self {
+            sessions,
+            descriptors,
+            unknown: unknown_members("", top, &["open", "closed", "descriptors"]),
+        })
     }
-    Ok(())
+}
+
+/// The line for the difference between `before` and `after` at `key`, when there is one. An absent
+/// side reads as `null`, and the kind says which side lacks the value.
+fn line(key: String, before: Option<&Value>, after: Option<&Value>) -> Option<CensusLine> {
+    change_kind(Group::Plain, before, after)
+        .map(|kind| CensusLine::new(NAME, key, kind, before, after))
+}
+
+/// A line for each member that one side lacks or the two have differently, the value of each side
+/// entering the digest with its presence kept apart from `null`.
+fn member_lines(old: &BTreeMap<String, Value>, new: &BTreeMap<String, Value>) -> Vec<CensusLine> {
+    let locations: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    let mut lines = Vec::new();
+    for location in locations {
+        let (before, after) = (old.get(location), new.get(location));
+        if before != after {
+            lines.push(CensusLine::new(
+                NAME,
+                location.clone(),
+                CensusKind::Member,
+                Some(&presence(before)),
+                Some(&presence(after)),
+            ));
+        }
+    }
+    lines
+}
+
+fn session_lines(name: &str, old: &Session, new: &Session) -> Vec<CensusLine> {
+    let mut lines = Vec::new();
+    for n in 0..old.frames.len().max(new.frames.len()) {
+        let (before, after) = (old.frames.get(n), new.frames.get(n));
+        lines.extend(line(format!("{name}#{n}"), before, after));
+    }
+    let (before, after) = (old.shape.as_ref(), new.shape.as_ref());
+    lines.extend(line(format!("{name}#shape"), before, after));
+    let (before, after) = (old.notices.as_ref(), new.notices.as_ref());
+    lines.extend(line(format!("{name}#notices"), before, after));
+    lines.extend(member_lines(&old.unknown, &new.unknown));
+    lines
+}
+
+fn descriptor_lines(
+    old: &BTreeMap<String, Value>,
+    new: &BTreeMap<String, Value>,
+) -> Vec<CensusLine> {
+    let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    let mut lines = Vec::new();
+    for name in names {
+        lines.extend(line(
+            format!("descriptors#{name}"),
+            old.get(name),
+            new.get(name),
+        ));
+    }
+    lines
+}
+
+/// A line for each difference between two records.
+fn record_lines(old: &Record, new: &Record) -> Vec<CensusLine> {
+    let mut lines = Vec::new();
+    for ((name, old), new) in SESSIONS.iter().zip(&old.sessions).zip(&new.sessions) {
+        lines.extend(session_lines(name, old, new));
+    }
+    lines.extend(descriptor_lines(&old.descriptors, &new.descriptors));
+    lines.extend(member_lines(&old.unknown, &new.unknown));
+    lines
 }
 
 impl Commits<'_> {
     pub(super) fn host_record(&self, base_level: CompatibilityLevel) -> Result<ReadInput, String> {
         match self.both_from(RECORD_PATH, HISTORICAL_FROM, base_level)? {
             Sides::HeadOnly(new) => {
-                check(&new, "head")?;
+                Record::read(&new, "head")?;
                 Ok(self.head_only(NAME, RECORD_PATH))
             }
             Sides::Both(old, new) => {
-                check(&old, "base")?;
-                check(&new, "head")?;
+                let (old_record, new_record) =
+                    (Record::read(&old, "base")?, Record::read(&new, "head")?);
                 Ok(ReadInput {
                     detail: self.detail(RECORD_PATH, &old, &new),
-                    lines: Vec::new(),
+                    lines: record_lines(&old_record, &new_record),
                     comments: Vec::new(),
                     headers: Vec::new(),
                 })

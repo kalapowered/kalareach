@@ -140,7 +140,7 @@ impl Flat {
 
 /// A name as one part of a location: `%`, `/`, `[` and `]` are written as `%` and two hexadecimal
 /// digits, so that no name can hold the separators of a location.
-fn part(name: &str) -> String {
+pub(super) fn part(name: &str) -> String {
     name.replace('%', "%25")
         .replace('/', "%2F")
         .replace('[', "%5B")
@@ -280,7 +280,7 @@ fn flatten(lock: &Value) -> Result<Flat, String> {
 
 /// The value of one side of a member the census does not know, with the presence kept apart from
 /// `null`.
-fn presence(value: Option<&Value>) -> Value {
+pub(super) fn presence(value: Option<&Value>) -> Value {
     match value {
         Some(value) => json!({ "present": true, "value": value }),
         None => json!({ "present": false }),

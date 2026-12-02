@@ -2803,6 +2803,10 @@ fn census_names_what_it_does_not_see() {
     ] {
         assert!(says(words), "{words:?}: {unseen:?}");
     }
+    assert!(
+        says(&["recorded frame", "reads and writes back"]),
+        "{unseen:?}"
+    );
 }
 
 #[test]

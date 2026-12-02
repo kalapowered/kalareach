@@ -105,3 +105,258 @@ fn census_exits_2_for_a_record_whose_containers_are_not_the_ones_the_lines_need(
         );
     }
 }
+
+/// The key and the kind of each line of the input `host-record`.
+fn keyed(report: &CensusReport) -> Vec<(&str, &str)> {
+    lines_of(report, "host-record")
+        .into_iter()
+        .map(|line| (line.0, line.1))
+        .collect()
+}
+
+/// The census of two records, which has to end well.
+fn census_of(name: &str, base: &Value, head: &Value) -> CensusReport {
+    let report = run_pair(&frames_pair(name, text(base), text(head)));
+    assert_eq!(report.exit, 0, "{name}: {:?}", report.errors);
+    report
+}
+
+/// The census of the record as it stands and the record after `edit`.
+fn census_after(name: &str, edit: Edit) -> CensusReport {
+    let mut head = frames_record();
+    edit(&mut head);
+    census_of(name, &frames_record(), &head)
+}
+
+#[test]
+fn census_prints_a_removed_frame_with_the_digest_of_the_whole_entry() {
+    let report = census_after("removed-frame", |record| {
+        record["open"]["frames"]
+            .as_array_mut()
+            .expect("frames")
+            .pop();
+    });
+    assert_eq!(
+        keyed(&report),
+        vec![("open#2", "removed")],
+        "{}",
+        report.text
+    );
+    let entry = r#"{"connection":1,"digest":"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0","kind":"response:document","length":9000}"#;
+    assert_eq!(
+        digest_of(&report, "host-record", "open#2", "removed"),
+        Some(digest12(&format!(
+            r#"{{"after":null,"before":{entry},"kind":"removed"}}"#
+        )))
+    );
+}
+
+#[test]
+fn census_prints_a_changed_frame() {
+    // The bytes of a frame, and the digest of a frame that is held as its length and digest.
+    let edits: [(&str, &str, Edit); 2] = [
+        ("open#0", "hex", |record| {
+            record["open"]["frames"][0]["hex"] = json!("a164626f6479a2");
+        }),
+        ("open#2", "digest", |record| {
+            record["open"]["frames"][2]["digest"] = json!("ffffffff");
+        }),
+    ];
+    for (key, member, edit) in edits {
+        let report = census_after(&format!("changed-{member}"), edit);
+        assert_eq!(
+            keyed(&report),
+            vec![(key, "changed")],
+            "{member}: {}",
+            report.text
+        );
+    }
+}
+
+#[test]
+fn census_prints_a_changed_connection() {
+    let report = census_after("changed-connection", |record| {
+        record["closed"]["frames"][1]["connection"] = json!(1);
+    });
+    assert_eq!(
+        keyed(&report),
+        vec![("closed#1", "changed")],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_an_added_frame_and_moves_the_frames_after_one_inserted() {
+    let report = census_after("added-frame", |record| {
+        let frames = record["closed"]["frames"].as_array_mut().expect("frames");
+        frames.push(json!({ "connection": 0, "kind": "notice:gap", "hex": "a0" }));
+    });
+    assert_eq!(
+        keyed(&report),
+        vec![("closed#3", "added")],
+        "{}",
+        report.text
+    );
+    // A frame inserted in the middle moves every later frame to the next index.
+    let report = census_after("inserted-frame", |record| {
+        let frames = record["open"]["frames"].as_array_mut().expect("frames");
+        frames.insert(
+            1,
+            json!({ "connection": 0, "kind": "notice:gap", "hex": "a0" }),
+        );
+    });
+    assert_eq!(
+        keyed(&report),
+        vec![
+            ("open#1", "changed"),
+            ("open#2", "changed"),
+            ("open#3", "added")
+        ],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_a_changed_notice_set_for_each_session() {
+    let report = census_after("changed-notices", |record| {
+        record["closed"]["notices"] = json!(["notice:document"]);
+    });
+    assert_eq!(
+        keyed(&report),
+        vec![("closed#notices", "changed")],
+        "{}",
+        report.text
+    );
+    let report = census_after("changed-open-notices", |record| {
+        record["open"]["notices"] = json!(["notice:document", "notice:fault", "notice:gap"]);
+    });
+    assert_eq!(
+        keyed(&report),
+        vec![("open#notices", "changed")],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_a_changed_shape() {
+    let report = census_after("changed-shape", |record| {
+        record["open"]["shape"] = json!([["request:hello", "response:refused"]]);
+    });
+    assert_eq!(
+        keyed(&report),
+        vec![("open#shape", "changed")],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_a_changed_added_and_removed_descriptor_by_name() {
+    let report = census_after("changed-descriptor", |record| {
+        record["descriptors"]["descriptor-4-stated-by-the-hello"]["protocol"] =
+            json!("fixture-host/5");
+    });
+    assert_eq!(
+        keyed(&report),
+        vec![("descriptors#descriptor-4-stated-by-the-hello", "changed")],
+        "{}",
+        report.text
+    );
+    let report = census_after("added-descriptor", |record| {
+        record["descriptors"]["descriptor-5"] = json!({ "protocol": "fixture-host/5" });
+    });
+    assert_eq!(
+        keyed(&report),
+        vec![("descriptors#descriptor-5", "added")],
+        "{}",
+        report.text
+    );
+    let report = census_after("removed-descriptor", |record| {
+        record["descriptors"]
+            .as_object_mut()
+            .expect("descriptors")
+            .remove("descriptor-3-served-by-the-test");
+    });
+    assert_eq!(
+        keyed(&report),
+        vec![("descriptors#descriptor-3-served-by-the-test", "removed")],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_a_session_that_one_side_lacks_as_its_own_lines() {
+    let mut head = frames_record();
+    head.as_object_mut().expect("a record").remove("open");
+    let report = census_of("session-gone", &frames_record(), &head);
+    assert_eq!(
+        keyed(&report),
+        vec![
+            ("open#0", "removed"),
+            ("open#1", "removed"),
+            ("open#2", "removed"),
+            ("open#shape", "removed"),
+            ("open#notices", "removed"),
+        ],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_a_member_the_record_does_not_name_with_its_presence() {
+    let added = census_after("member-top", |record| record["extra"] = json!(1));
+    assert_eq!(keyed(&added), vec![("/extra", "member")], "{}", added.text);
+    assert_eq!(
+        digest_of(&added, "host-record", "/extra", "member"),
+        Some(digest12(
+            r#"{"after":{"present":true,"value":1},"before":{"present":false},"kind":"member"}"#
+        ))
+    );
+    let in_session = census_after("member-session", |record| {
+        record["closed"]["extra"] = json!(true);
+    });
+    assert_eq!(
+        keyed(&in_session),
+        vec![("/closed/extra", "member")],
+        "{}",
+        in_session.text
+    );
+    // A member that is absent and one that is `null` are two identities.
+    let mut base = frames_record();
+    base["extra"] = Value::Null;
+    let gone = census_of("member-null-gone", &base, &frames_record());
+    let null_added = census_after("member-null-added", |record| record["extra"] = Value::Null);
+    let (gone, null_added) = (
+        digest_of(&gone, "host-record", "/extra", "member"),
+        digest_of(&null_added, "host-record", "/extra", "member"),
+    );
+    assert!(gone.is_some() && null_added.is_some());
+    assert_ne!(gone, null_added);
+    // A member whose name only looks like a session is a member.
+    let looks = census_after("member-looks-like-a-session", |record| {
+        record["opened"] = json!({ "frames": [] });
+    });
+    assert_eq!(keyed(&looks), vec![("/opened", "member")], "{}", looks.text);
+}
+
+#[test]
+fn census_writes_the_name_of_a_member_the_way_a_location_does() {
+    let report = census_after("member-names", |record| {
+        record["a%b/c[d]"] = json!(1);
+        record["closed"]["x%y/z"] = json!(2);
+    });
+    assert_eq!(
+        keyed(&report),
+        vec![
+            ("/closed/x%25y%2Fz", "member"),
+            ("/a%25b%2Fc%5Bd%5D", "member")
+        ],
+        "{}",
+        report.text
+    );
+}

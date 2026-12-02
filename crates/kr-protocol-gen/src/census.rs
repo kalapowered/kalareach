@@ -123,7 +123,7 @@ const MAJORS_PATH: &str = "crates/kr-protocol/src/hello.rs";
 const NOT_IMPLEMENTED: [&str; 0] = [];
 
 /// What the census does not see, in the words the output prints.
-const NOT_SEEN: [&str; 19] = [
+const NOT_SEEN: [&str; 20] = [
     "the title and the description of a schema's own root, inside its keywords and inside the entries of its properties",
     "the structure of the component interface beyond its text and its diff",
     "the frames that the plugin host protocols name",
@@ -143,6 +143,7 @@ const NOT_SEEN: [&str; 19] = [
     "the output that a command prints under --json",
     "what a command reads from standard input",
     "the hidden arguments of a command, which help does not show",
+    "whether a recorded frame still reads and writes back in this build: the census compares the record's text",
 ];
 
 /// What a census is asked to read and how.
