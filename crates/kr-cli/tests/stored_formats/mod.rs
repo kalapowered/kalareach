@@ -1543,7 +1543,7 @@ fn pinned_items(now: &Observed) -> BTreeMap<String, Value> {
 /// `permitted` and the store's `promise` is removed from the lock by hand, in a change that shows
 /// it, so that the writer makes both again.
 fn pin_refusals(name: &str, now: &Observed, locked: &Locked) -> Vec<String> {
-    let through = promised_version(&locked.entry);
+    let through = promised_version(locked);
     let items = pinned_items(now);
     let allowed = |item: &str, value: &Value| {
         locked.permitted.as_ref().is_some_and(|permitted| {
@@ -1551,7 +1551,7 @@ fn pin_refusals(name: &str, now: &Observed, locked: &Locked) -> Vec<String> {
         })
     };
     let mut refused = Vec::new();
-    let ends = promised_version(&now.entry);
+    let ends = now.entry.reads_through.unwrap_or(0).max(now.entry.version);
     if ends < through {
         refused.push(format!(
             "the store {name} would read through only up to version {ends}, and the lock's promise is about version {through}: keep `reads_through` at {through} or more until the store's version is above {through}"
@@ -1627,16 +1627,20 @@ fn promise_of(
     }
 }
 
-/// The version an entry's promise is about: the one after the version the release writes, which the
+/// The version a lock's promise is about: the one after the version the release writes, which the
 /// entry's `reads_through` names, and the entry's own version where it names none.
-fn promised_version(entry: &ReleaseStore) -> u32 {
-    entry.reads_through.unwrap_or(0).max(entry.version)
+fn promised_version(locked: &Locked) -> u32 {
+    locked
+        .entry
+        .reads_through
+        .unwrap_or(0)
+        .max(locked.entry.version)
 }
 
 /// Whether the lock's promise holds the code: the lock has one, and the code's version is at most
 /// the version it is about. A raise above that version moves past it.
 fn pin_holds(now: &Observed, locked: &Locked) -> bool {
-    !locked.promise.is_empty() && now.entry.version <= promised_version(&locked.entry)
+    !locked.promise.is_empty() && now.entry.version <= promised_version(locked)
 }
 
 /// The refusals of the pin, where it holds.
