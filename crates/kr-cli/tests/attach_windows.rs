@@ -3086,8 +3086,9 @@ async fn a_terminal_is_given_the_sessions_output_after_the_worker_asks_it_to_res
 /// The terminal owns the session's size and resizes the session, which has the worker send it a
 /// resynchronisation marker, and a terminal answers a marker by subscribing again. A worker that
 /// holds its session answers nothing, which no case can make a real worker do, so the terminal is
-/// given exchanges with no time left. Its wait for output the shell never writes must end with the
-/// subscription that was not answered and the snapshot that was not answered, and must not panic.
+/// given exchanges with no time left, which it does not start. Its wait for output the shell never
+/// writes must end at once with the words of the subscription and of the snapshot that the worker
+/// was not asked for, and must not panic.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_terminal_whose_worker_does_not_answer_ends_its_wait_with_the_words_of_the_exchange() {
     let host = WorkerHost::start().await;
@@ -3125,12 +3126,13 @@ async fn a_terminal_whose_worker_does_not_answer_ends_its_wait_with_the_words_of
          and the liveness deadline is {LIVENESS_DEADLINE:?}: {words}"
     );
     assert!(
-        words.contains("did not answer the terminal's subscription again"),
-        "the words of the wait do not name the subscription the worker did not answer: {words}"
+        words.contains("was not asked the terminal's subscription again"),
+        "the words of the wait do not say that the worker was not asked for the terminal's \
+         subscription again: {words}"
     );
     assert!(
-        words.contains("did not answer the snapshot"),
-        "the words of the wait do not name the snapshot the worker did not answer: {words}"
+        words.contains("was not asked the snapshot"),
+        "the words of the wait do not say that the worker was not asked for the snapshot: {words}"
     );
     assert!(
         typist
