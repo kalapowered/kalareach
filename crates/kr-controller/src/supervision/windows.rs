@@ -3302,6 +3302,27 @@ mod tests {
             vec!["11".to_owned()],
             "only the process that the kernel reported ended is let go"
         );
+
+        // With three processes and readings of 500 ms, the second pass begins at 1550 ms and its
+        // first reading ends at 2050 ms: the second process is the one that would begin after the
+        // bound, and the third, which the pass never reached, is refused with it.
+        let three = settling(
+            &[recorded(10), recorded(11), recorded(12)],
+            Duration::from_millis(500),
+            |_, _| Some((ProcessState::Running, None)),
+        );
+        assert_eq!(
+            reads_at(&three),
+            [(10, 0), (11, 500), (12, 1000), (10, 1550)]
+                .map(|(pid, ms)| (pid, Duration::from_millis(ms))),
+            "no process is read in the pass after the first that crossed the bound"
+        );
+        assert_eq!(three.pauses, vec![Duration::from_millis(50)]);
+        assert_eq!(
+            three.settled.unread,
+            vec!["10".to_owned(), "11".to_owned(), "12".to_owned()],
+            "every process the pass did not reach is refused"
+        );
     }
 
     /// KR-REQ-07.58: a process that had ended at its first reading is not work, is not read
