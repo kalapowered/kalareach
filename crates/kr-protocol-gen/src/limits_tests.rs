@@ -140,9 +140,11 @@ fn the_equality_stands_down_without_the_release_commit_and_fails_where_it_is_req
         matches!(&outcome, Err(error) if error.contains("0123456789ab")),
         "{outcome:?}"
     );
-    // The checkout of this repository has the release commit, so the same function compares there.
-    assert!(matches!(
-        compare_with_release(&self::checkout(), true),
-        Ok(Outcome::Compared(_))
-    ));
+    // The checkout of this repository compares where it has the release commit and stands down where
+    // it has not, as a clone of one commit has not; it fails in neither.
+    let outcome = compare_with_release(&self::checkout(), false);
+    assert!(
+        matches!(&outcome, Ok(Outcome::Compared(_) | Outcome::StoodDown(_))),
+        "{outcome:?}"
+    );
 }
