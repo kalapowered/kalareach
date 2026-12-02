@@ -565,15 +565,18 @@ impl Drop for Hold {
 /// mount whose server has stopped or answers with any error but a missing name, a directory this
 /// account may not search. That is not a missing name, and the directory above it says nothing of
 /// where the path leads. The same holds for a parent on the way up that opens neither from the
-/// handle of the directory below nor by its name: what is above it is not named.
+/// handle of the directory below nor by its name: what is above it is not named. So does a climb
+/// that has made [`MAX_CLIMB`] parents and not reached the top.
 fn identity_chain(
     environment_id: kr_protocol::ids::EnvironmentId,
     path: &Path,
-) -> Option<Vec<ObjectIdentity>> {
+) -> Result<Vec<ObjectIdentity>, ChainStop> {
     let mut candidate: PathBuf = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir().ok()?.join(path)
+        std::env::current_dir()
+            .map_err(|_| ChainStop::NothingOpens)?
+            .join(path)
     };
     let real = loop {
         match std::fs::canonicalize(&candidate) {
@@ -582,19 +585,21 @@ fn identity_chain(
                 if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
             {
                 if !candidate.pop() {
-                    return None;
+                    return Err(ChainStop::NothingOpens);
                 }
             }
-            Err(_) => return None,
+            Err(_) => return Err(ChainStop::NothingOpens),
         }
     };
     let real = match std::fs::metadata(&real) {
         Ok(found) if found.is_dir() => real,
-        Ok(_) => real.parent()?.to_path_buf(),
-        Err(_) => return None,
+        Ok(_) => real.parent().ok_or(ChainStop::NothingOpens)?.to_path_buf(),
+        Err(_) => return Err(ChainStop::NothingOpens),
     };
-    let mut here = AuthorisedDirectory::open_root(environment_id, &real).ok()?;
+    let mut here = AuthorisedDirectory::open_root(environment_id, &real)
+        .map_err(|_| ChainStop::NothingOpens)?;
     let mut chain = vec![here.identity()];
+    let mut at_the_top = false;
     for _ in 0..MAX_CLIMB {
         // A directory is opened from its own handle where the platform can do that, so a rename
         // above it while this climbs changes nothing; where it cannot, each parent is opened by the
@@ -603,23 +608,39 @@ fn identity_chain(
             Ok(above) => above,
             Err(_) => {
                 let Some(parent) = real.ancestors().nth(chain.len()) else {
+                    at_the_top = true;
                     break;
                 };
                 // A parent that opens neither from the handle nor by its name says nothing of
                 // what is above it, so the climb that stopped there places nothing.
                 let Ok(above) = AuthorisedDirectory::open_root(environment_id, parent) else {
-                    return None;
+                    return Err(ChainStop::ClimbStopped);
                 };
                 above
             }
         };
         if above.identity() == here.identity() {
+            at_the_top = true;
             break;
         }
         chain.push(above.identity());
         here = above;
     }
-    Some(chain)
+    // A chain that stopped short of the top names only part of what is above the directory.
+    if !at_the_top {
+        return Err(ChainStop::ClimbStopped);
+    }
+    Ok(chain)
+}
+
+/// Why no chain of identities could be made for a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChainStop {
+    /// Nothing of the path opens, or a directory on the way cannot be looked at.
+    NothingOpens,
+    /// The climb above the directory stopped before the top: a parent opened neither from the
+    /// handle below it nor by its name, or the climb made as many parents as it goes up.
+    ClimbStopped,
 }
 
 /// Where a session that is asked to start in `directory` starts, as [`ProjectService::session_place`]
@@ -661,7 +682,9 @@ fn parents_of(
     environment_id: kr_protocol::ids::EnvironmentId,
     path: &str,
 ) -> Option<Vec<ObjectIdentity>> {
-    identity_chain(environment_id, Path::new(path)).map(|chain| chain.into_iter().skip(1).collect())
+    identity_chain(environment_id, Path::new(path))
+        .ok()
+        .map(|chain| chain.into_iter().skip(1).collect())
 }
 
 impl ProjectService {
@@ -675,7 +698,7 @@ impl ProjectService {
     /// the directory cannot be opened.
     #[must_use]
     pub fn directory_chain(&self, path: &Path) -> Option<Vec<ObjectIdentity>> {
-        identity_chain(self.environment_id, path)
+        identity_chain(self.environment_id, path).ok()
     }
 
     /// Where a session that is asked to start in `directory` starts. No directory is the
@@ -911,8 +934,11 @@ impl ProjectService {
         {
             return Ok(Err(Refusal::TreeMoved));
         }
-        let Some(chain) = identity_chain(self.environment_id, Path::new(&row.display_path)) else {
-            return Ok(Err(Refusal::TreeMoved));
+        let chain = match identity_chain(self.environment_id, Path::new(&row.display_path)) {
+            Ok(chain) => chain,
+            // The directories above the tree cannot all be named, which is not a tree that moved.
+            Err(ChainStop::ClimbStopped) => return Ok(Err(Refusal::TreeUnreadable)),
+            Err(ChainStop::NothingOpens) => return Ok(Err(Refusal::TreeMoved)),
         };
         if chain.first() != Some(&work_tree) {
             return Ok(Err(Refusal::TreeMoved));
