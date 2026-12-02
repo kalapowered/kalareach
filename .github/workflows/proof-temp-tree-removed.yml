@@ -1,0 +1,209 @@
+# Runs a few cases of kr-cli's `update` test program that install a host, one after the other on a
+# hosted Windows runner, and after each case lists every `kr-` tree it left in the user's temporary
+# directory: the step fails if one is left. It also runs the unit case of kr-ipc that drops a
+# temporary directory holding a sealed release, and the two unit cases of a removal that does not
+# find a name, and requires each of the three to have run and passed.
+# The free space of the system drive is printed before each case and after it. A push to a `proof/**`
+# branch starts only the job below. Its set-up steps are the steps of the same names in the Windows
+# job of conformance.yml, on the same image, with the same toolchain, the same environment, the same
+# libsodium archives and the same builds in the same order; the pnpm and Node steps and the plugin
+# components are left out, since the `update` program reads neither.
+name: proof-temp-tree-removed
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-temp-tree-removed-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # As the conformance workflow's Windows job has them.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+  KR_TEST_PLATFORM_SECRET_STORE: "1"
+  # As the report gives every step.
+  CARGO_TERM_COLOR: never
+
+jobs:
+  temp-tree-removed:
+    name: no temporary tree is left by a case that installs a host, on Windows
+    runs-on: windows-2025
+    # The build opens the job and takes the most of the set-up; a case takes about a minute.
+    timeout-minutes: 150
+    steps:
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: What the drives hold
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Where-Object { $null -ne $_.Free } | ForEach-Object {
+            '{0}: {1:N1} GiB used, {2:N1} GiB free of {3:N1} GiB' -f $_.Name, ($_.Used / 1GB), ($_.Free / 1GB), (($_.Used + $_.Free) / 1GB)
+          }
+
+      - name: What the runner is
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          "image $env:ImageOS $env:ImageVersion, $env:NUMBER_OF_PROCESSORS processors"
+          "user $env:USERNAME, temporary directory $env:TEMP"
+          Get-CimInstance Win32_OperatingSystem | ForEach-Object { '{0} {1}, {2:N1} GiB of memory' -f $_.Caption, $_.Version, ($_.TotalVisibleMemorySize / 1MB) }
+          "PowerShell $($PSVersionTable.PSVersion)"
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Name the evidence directory
+        timeout-minutes: 2
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          New-Item -ItemType Directory -Force -Path "$temporary\kr-conformance-evidence" | Out-Null
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-conformance-evidence" >> $env:GITHUB_ENV
+
+      - name: Place libsodium's archives
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        uses: ./.github/actions/libsodium-archive
+
+      # The three builds that open the report's Rust steps, in the order the plan has them, and then the
+      # `update` program, built once; each case below only starts it.
+      - name: Build the programs the cases start and the update test program
+        timeout-minutes: 90
+        run: |
+          cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p kr-describe-model --bin kr-describe-inference
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p kr-cli --test update --no-run
+          exit $LASTEXITCODE
+
+      # A private temporary directory that holds a sealed release is removed whole when it is dropped.
+      # The step requires that the case ran: a filter that matches nothing passes with no case run.
+      - name: The unit case of a directory that holds a sealed release
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $output = cargo test --locked -p kr-ipc --lib a_directory_that_holds_a_sealed_release_is_removed_whole '--' --show-output 2>&1 | ForEach-Object { "$_" }
+          $code = $LASTEXITCODE
+          $output
+          "=== the unit case ended with exit code $code"
+          if ($code -ne 0) { exit $code }
+          if (-not ($output -match 'test result: ok\. 1 passed')) { '=== the case did not run and pass'; exit 1 }
+          exit 0
+
+      # A removal that does not find a name while the tree's root is still there is tried again, and
+      # a root that is not there is removed already. The step requires that each case ran and passed.
+      - name: The unit cases of a removal that does not find a name
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $failed = 0
+          foreach ($case in @('a_removal_that_misses_a_name_while_the_root_stays_is_tried_again_and_the_tree_goes', 'a_removal_of_a_root_that_is_not_there_is_not_tried_again_and_says_nothing')) {
+            $output = cargo test --locked -p kr-ipc --lib $case '--' --show-output 2>&1 | ForEach-Object { "$_" }
+            $code = $LASTEXITCODE
+            $output
+            "=== the unit case $case ended with exit code $code"
+            if ($code -ne 0 -or -not ($output -match 'test result: ok\. 1 passed')) { "=== the case did not run and pass: $case"; $failed++ }
+          }
+          if ($failed -gt 0) { exit 1 }
+          exit 0
+
+      # The cases, each of which installs a host:
+      #   - the first install over a build that was run in place: a store, a release, a daemon and a
+      #     session, the case that left two trees of 0.64 GiB each;
+      #   - the plain install of a first release into a store: no daemon, no session;
+      #   - an install stopped before its switch and finished by the next: two installs of one store;
+      #   - an update that replaces the daemon while a session keeps its release: two releases in one
+      #     store.
+      # Each case runs alone, from PowerShell. After it, the `kr-` trees in the temporary directory are
+      # listed with their sizes and the step fails if there is one; nothing is removed here.
+      - name: The cases, and what each leaves
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        run: |
+          $ErrorActionPreference = 'Continue'
+
+          function Show-Free([string]$when) {
+            '{0}: C: {1:N2} GiB free' -f $when, ((Get-PSDrive -Name C).Free / 1GB)
+          }
+
+          function Get-Trees {
+            @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^kr-[0-9a-f]{8,12}$' })
+          }
+
+          function Show-Processes {
+            $rows = @(Get-Process | Where-Object { $_.ProcessName -like 'kr*' -or $_.ProcessName -like 'update*' } | Sort-Object Id | ForEach-Object { '{0}:{1}:s{2}' -f $_.ProcessName, $_.Id, $_.SessionId })
+            'processes named kr* or update*: {0}' -f $(if ($rows.Count -eq 0) { 'none' } else { $rows -join ' ' })
+          }
+
+          # The size of a directory, links not followed.
+          function Get-Bytes([IO.DirectoryInfo]$directory) {
+            $sum = 0L
+            try {
+              foreach ($entry in $directory.EnumerateFileSystemInfos()) {
+                if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                if ($entry -is [IO.DirectoryInfo]) { $sum += Get-Bytes $entry } else { $sum += $entry.Length }
+              }
+            } catch { }
+            $sum
+          }
+
+          $cases = @(
+            'a_first_install_over_a_build_run_in_place_is_started_by_the_repaired_task',
+            'kr_host_install_puts_a_first_release_in_a_store_and_makes_it_current',
+            'an_install_stopped_before_its_switch_is_finished_by_the_next',
+            'an_update_replaces_the_daemon_and_a_live_session_keeps_its_release'
+          )
+          $reds = 0
+          $left = 0
+          $number = 0
+          foreach ($case in $cases) {
+            $number++
+            "=== case $number of $($cases.Count): $case"
+            Show-Free "case $number, before"
+            "=== case $number begins at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) ms"
+            cargo test --locked -p kr-cli --test update '--' --exact $case --show-output
+            $code = $LASTEXITCODE
+            "=== case $number ended at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) ms with exit code $code"
+            if ($code -ne 0) { $reds++ }
+            Show-Free "case $number, after"
+            Show-Processes
+            $trees = Get-Trees
+            "=== what case $number left: $($trees.Count) trees"
+            foreach ($tree in $trees) {
+              '  tree {0}: {1:N3} GiB, created {2:o}' -f $tree.FullName, ((Get-Bytes $tree) / 1GB), $tree.CreationTimeUtc
+              $left++
+            }
+            foreach ($copy in @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'kalareach-command-tests-*' })) {
+              '  program copies {0}: {1:N3} GiB' -f $copy.FullName, ((Get-Bytes $copy) / 1GB)
+            }
+            "=== summary case ${number}: $case exit $code; trees left $($trees.Count)"
+          }
+          "=== the cases: $reds reds in $($cases.Count); $left trees left in all"
+          if ($reds -gt 0 -or $left -gt 0) { exit 1 }
+          exit 0
+
+      - name: What the drives hold at the end
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Where-Object { $null -ne $_.Free } | ForEach-Object {
+            '{0}: {1:N1} GiB used, {2:N1} GiB free of {3:N1} GiB' -f $_.Name, ($_.Used / 1GB), ($_.Free / 1GB), (($_.Used + $_.Free) / 1GB)
+          }
