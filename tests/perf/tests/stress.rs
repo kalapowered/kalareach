@@ -64,8 +64,8 @@ use kr_protocol::session::SessionState;
 mod stress_harness;
 
 use stress_harness::{
-    Host, KEYSTROKES, LIVENESS, Options, Processes, Reader, Run, View, keystrokes, listed, median,
-    percentile, root_and_worker, stage, teardown, within,
+    Host, KEYSTROKES, LIVENESS, Options, Processes, Reader, Run, View, attach_probe, listed,
+    median, percentile, root_and_worker, stage, teardown, within, write_keystrokes,
 };
 
 /// How many sessions section 27's stress run names.
@@ -465,7 +465,7 @@ async fn fifty_sessions_with_sustained_output() {
     if let Some(plugin) = plugin_host.take() {
         plugin.end(&host.temp.environment());
     }
-    let ended = run.end(&host).await;
+    let ended = run.end(&host, None).await;
     let figures = measured.unwrap_or_else(|failure| panic!("the measurement: {failure}"));
     ended.unwrap_or_else(|failure| panic!("what this measurement started: {failure}"));
 
@@ -660,10 +660,14 @@ async fn stress(
                     .build()
                     .map_err(|error| format!("a runtime for the keystrokes: {error}"))?
                     .block_on(async {
-                        tokio::time::timeout(
-                            KEYSTROKES_BOUND,
-                            keystrokes(endpoint, target, session_id),
-                        )
+                        tokio::time::timeout(KEYSTROKES_BOUND, async {
+                            let mut probe = attach_probe(endpoint, target, session_id).await?;
+                            // Opened inside the stress window, whose processor figure the work
+                            // that reads a host's speed would be part of.
+                            let window = record::Window::open_without_speed();
+                            let samples = write_keystrokes(&mut probe, None).await?;
+                            Ok::<_, String>((samples, window.close()))
+                        })
                         .await
                         .map_err(|_| {
                             format!("the keystrokes did not finish within {KEYSTROKES_BOUND:?}")

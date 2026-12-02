@@ -18,7 +18,7 @@ use kr_ipc::endpoint::Listener;
 use kr_ipc::paths::Endpoint;
 use kr_ipc::testing::started_environment::StartedEnvironment;
 use kr_ipc::verify::ControllerIdentity;
-use kr_perf::{process, record};
+use kr_perf::process;
 use kr_protocol::attachment::{
     AttachMode, AttachmentCapability, SessionAttachParams, SessionAttachResult,
 };
@@ -65,13 +65,23 @@ pub async fn within<T>(
     what: &str,
     future: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    tokio::time::timeout(LIVENESS, future)
+    within_for(LIVENESS, what, future).await
+}
+
+/// As [`within`], for at most `limit`, which a caller that holds a bound of its own makes the
+/// smaller of that bound and [`LIVENESS`].
+pub async fn within_for<T>(
+    limit: Duration,
+    what: &str,
+    future: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(limit, future)
         .await
-        .map_err(|_| format!("{what} did not answer within {LIVENESS:?}"))?
+        .map_err(|_| format!("{what} did not answer within {limit:?}"))?
 }
 
 /// Finds one of the release build's programs beside this test.
-fn built(name: &str) -> Result<PathBuf, Failure> {
+pub fn built(name: &str) -> Result<PathBuf, Failure> {
     let mut directory = std::env::current_exe().map_err(|error| {
         failed(
             "finding the programs",
@@ -152,20 +162,49 @@ pub struct Staged {
     shell_packages: Option<PathBuf>,
 }
 
+/// Runs one placing step on a thread that may block, and waits for it. A step that panics (the
+/// placing calls panic on a failed copy or start) comes back as a failure of the host's start, not
+/// as a panic of the test.
+pub async fn placing<T: Send + 'static>(
+    step: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Failure> {
+    tokio::task::spawn_blocking(step)
+        .await
+        .map_err(|error| failed("the placing step panicked", error))
+}
+
 /// Makes the host's tree and places in it the worker, the writer, the plugin host and the echoing
 /// root program, so that a caller can do its own steps before the daemon starts.
 pub async fn stage(options: Options<'_>) -> Result<Staged, Failure> {
-    let temp = teardown::Tree::create();
+    let temp = placing(teardown::Tree::create).await?;
     // Every program on the internal disk, and each started once here, where nothing is measured,
     // so the operating system's check of a new executable is in no figure below.
     let worker = temp.root().join("kr-worker");
-    kr_ipc::testing::place_and_start_once(&built("kr-worker")?, &worker, &["--version"]);
+    let worker_source = built("kr-worker")?;
+    placing({
+        let worker = worker.clone();
+        move || kr_ipc::testing::place_and_start_once(&worker_source, &worker, &["--version"])
+    })
+    .await?;
     let writer = temp.root().join("kr-perf-writer");
-    kr_ipc::testing::place_and_start_once(options.writer, &writer, &["--version"]);
+    placing({
+        let (source, writer) = (options.writer.to_path_buf(), writer.clone());
+        move || kr_ipc::testing::place_and_start_once(&source, &writer, &["--version"])
+    })
+    .await?;
     let plugin_host = temp.root().join("kr-plugin-host");
-    kr_ipc::testing::place_program(&built("kr-plugin-host")?, &plugin_host);
+    let plugin_host_source = built("kr-plugin-host")?;
+    placing({
+        let plugin_host = plugin_host.clone();
+        move || kr_ipc::testing::place_program(&plugin_host_source, &plugin_host)
+    })
+    .await?;
     let echo_root = temp.root().join("echo-root");
-    kr_ipc::testing::place_script(&echo_root, ECHO_ROOT);
+    placing({
+        let echo_root = echo_root.clone();
+        move || kr_ipc::testing::place_script(&echo_root, ECHO_ROOT)
+    })
+    .await?;
     Ok(Staged {
         temp,
         worker,
@@ -309,12 +348,41 @@ impl Run {
 
     /// Closes every session and waits for the daemon to record each closure.
     ///
+    /// With a `guard`, the closes and the wait for the daemon's record of them take that long
+    /// together: each close and each look at the session list is allowed the smaller of
+    /// [`LIVENESS`] and the time the guard has left, and a failure that comes with the guard's end
+    /// says so. Without one, each is allowed [`LIVENESS`].
+    ///
     /// Whatever this does not reach, the host tree ends when it is dropped.
-    pub async fn end(&mut self, host: &Host) -> Result<(), String> {
+    pub async fn end(&mut self, host: &Host, guard: Option<Duration>) -> Result<(), String> {
         let endpoint = host.daemon()?;
+        let guard_ends = guard.map(|guard| Instant::now() + guard);
+        let guard_met = || guard_ends.is_some_and(|ends| Instant::now() >= ends);
+        let allowed = || {
+            guard_ends.map_or(LIVENESS, |ends| {
+                LIVENESS.min(ends.saturating_duration_since(Instant::now()))
+            })
+        };
+        let met = |failure: String| {
+            if guard_met() {
+                format!(
+                    "{failure}; the closes' guard of {:?} was met",
+                    guard.unwrap_or_default()
+                )
+            } else {
+                failure
+            }
+        };
         let mut refused = Vec::new();
         for &session_id in &self.sessions {
-            let closed = within("a session close", async {
+            if guard_met() {
+                refused.push(format!(
+                    "the closes' guard of {:?} was met before session {session_id} was closed",
+                    guard.unwrap_or_default()
+                ));
+                break;
+            }
+            let closed = within_for(allowed(), "a session close", async {
                 let mut client = LocalClient::connect(&endpoint, LocalClientKind::Cli, build())
                     .await
                     .map_err(|error| format!("connect: {error}"))?;
@@ -332,26 +400,37 @@ impl Run {
             })
             .await;
             if let Err(failure) = closed {
-                refused.push(format!("{session_id}: {failure}"));
+                refused.push(met(format!("{session_id}: {failure}")));
             }
         }
         let deadline = Instant::now() + LIVENESS;
+        let deadline = guard_ends.map_or(deadline, |ends| ends.min(deadline));
         loop {
-            let open: Vec<SessionId> = within("the daemon's session list", listed(&endpoint, true))
-                .await?
-                .into_iter()
-                .filter(|(session_id, state)| {
-                    self.sessions.contains(session_id) && *state != SessionState::Closed
-                })
-                .map(|(session_id, _)| session_id)
-                .collect();
+            let open: Vec<SessionId> = within_for(
+                allowed(),
+                "the daemon's session list",
+                listed(&endpoint, true),
+            )
+            .await
+            .map_err(&met)?
+            .into_iter()
+            .filter(|(session_id, state)| {
+                self.sessions.contains(session_id) && *state != SessionState::Closed
+            })
+            .map(|(session_id, _)| session_id)
+            .collect();
             if open.is_empty() {
                 break;
             }
             if Instant::now() >= deadline {
-                refused.push(format!(
-                    "still open {LIVENESS:?} after the closes: {open:?}"
-                ));
+                refused.push(if guard_met() {
+                    format!(
+                        "the closes' guard of {:?} was met with sessions still open: {open:?}",
+                        guard.unwrap_or_default()
+                    )
+                } else {
+                    format!("still open {LIVENESS:?} after the closes: {open:?}")
+                });
                 break;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -675,13 +754,14 @@ pub fn root_and_worker(created: &SessionCreateResult) -> Result<(u32, u32), Stri
     Ok((root, worker))
 }
 
-/// Sends keystrokes to the echoing session with KR-PERF-001's method and returns the sorted
-/// samples and the host's conditions while they were taken.
-pub async fn keystrokes(
+/// Attaches to the echoing session with the input lease, waits until its root program says it is
+/// reading and its opening output has stopped, and returns the view, ready for
+/// [`write_keystrokes`].
+pub async fn attach_probe(
     endpoint: Endpoint,
     target: ActionTarget,
     session_id: SessionId,
-) -> Result<(Vec<Duration>, record::Conditions), String> {
+) -> Result<View, String> {
     let mut view = View::attach_at(&endpoint, target, session_id, true).await?;
     // The root program says it is reading, and whatever the attachment was sent while it joined
     // stops arriving, before anything is timed.
@@ -713,15 +793,28 @@ pub async fn keystrokes(
             Ok(Ok(_)) => {}
         }
     }
+    Ok(view)
+}
 
+/// Sends keystrokes to the echoing session `view` is attached to with KR-PERF-001's method, one
+/// write and its echo at a time, and returns the sorted samples. It opens no window, so a caller
+/// that holds a measurement's window over the writes holds it as long as it needs. With a `gap`
+/// the writes are that far apart. It is called once on a view.
+pub async fn write_keystrokes(
+    view: &mut View,
+    gap: Option<Duration>,
+) -> Result<Vec<Duration>, String> {
+    let session_id = view.session_id;
     let epoch = view
         .lease
         .ok_or_else(|| "the keystrokes' view holds the input lease".to_owned())?;
-    // Opened inside the stress window, whose processor figure the work that reads a host's speed
-    // would be part of.
-    let window = record::Window::open_without_speed();
     let mut samples = Vec::with_capacity(KEYSTROKES);
     for sequence in 0..KEYSTROKES {
+        if sequence > 0
+            && let Some(gap) = gap
+        {
+            tokio::time::sleep(gap).await;
+        }
         let params = InputWriteParams {
             session_id,
             attachment_id: view.attachment_id,
@@ -804,9 +897,8 @@ pub async fn keystrokes(
         }
         samples.extend(echoed);
     }
-    let conditions = window.close();
     samples.sort_unstable();
-    Ok((samples, conditions))
+    Ok(samples)
 }
 
 /// The percentile of a sorted sample set, by nearest rank, as KR-PERF-001's is read.
