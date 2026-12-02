@@ -4405,7 +4405,7 @@ jobs:
       # kr-controller and the four packages that hold the cases that need another filesystem
       # (kr-changeset, kr-ipc, kr-project and kr-transfer). `tests-2` has kr-cli, kr-worker and, with
       # them, the stand-in programs' packages and the end-to-end, fault and performance suites, 12
-      # in all. `tests-3` has the other 33: companion-tauri, kr-conformance and the small ones, and
+      # in all. `tests-3` has the other 34: companion-tauri, kr-conformance and the small ones, and
       # it takes the lint and the documentation, which took 12.4 and 5.2 minutes in that run, as the
       # leg with the fewest minutes of tests. Move a package between the lists by its minutes, keep
       # those four packages in `tests-1` and `kr-cli` in `tests-2`, and name each program that the
@@ -4604,7 +4604,7 @@ jobs:
           # Only a run on main saves a cache. Main has saved `macos-tests-1` and `macos-tests-2`
           # since the workspace's tests ran in two legs, and a run on another ref restores the
           # newest of them; `macos-tests-3` is new, so until main's first run after the split saves
-          # it, `tests-3`, 28 of whose 33 packages come from `tests-2`, starts from
+          # it, `tests-3`, 28 of whose 34 packages come from `tests-2`, starts from
           # `macos-tests-2`. The one job that the two legs replaced saved its debug build output as
           # `macos`, of the same settings, and `tests-1` and `tests-2` start from that one when
           # they find no entry of their own. A run on main restores an entry of the same week only,
