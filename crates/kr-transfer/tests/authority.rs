@@ -1008,6 +1008,8 @@ fn a_file_says_through_its_own_handle_whether_it_carries_an_access_control_list(
 /// The case needs a host that takes forty named users on a list: the kernel refuses a user id its
 /// namespace does not map, and a version 4 XFS volume refuses a list of more than 25 entries, so
 /// it runs where the ids above the file's owner are mapped and the volume takes a list this long.
+/// A host whose user map leaves one of those ids out stands the case down, and fails it where the
+/// run requires the users; a refusal of the list itself fails the case either way.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_posix_list_longer_than_the_first_read_comes_back_whole() {
@@ -1017,6 +1019,9 @@ fn a_posix_list_longer_than_the_first_read_comes_back_whole() {
     let name = RelativeName::parse("long.txt").expect("a name");
     let file = authority.create_new(&name).expect("a file");
     let owner = file.owner().expect("the file has an owner");
+    if !kr_ipc::testing::mapped_users::users_where_possible(owner.user, 40) {
+        return;
+    }
     // The attribute's own layout: a version, then one eight-byte row per entry, each a tag, the
     // rights it allows and the user or group it names. The named users follow the owner's row and
     // come before the group's.

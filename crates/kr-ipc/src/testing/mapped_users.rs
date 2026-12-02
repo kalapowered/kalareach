@@ -30,15 +30,24 @@ pub enum Read<'a> {
 /// can name it from inside the namespace. A line has three fields, which the file pads with spaces;
 /// a line that does not read as three numbers names nothing.
 #[must_use]
-pub fn user_is_mapped(_map: &str, _user: u64) -> bool {
-    true
+pub fn user_is_mapped(map: &str, user: u64) -> bool {
+    map.lines().any(|line| {
+        let mut fields = line.split_whitespace().map(str::parse::<u64>);
+        matches!(
+            (fields.next(), fields.next(), fields.next()),
+            (Some(Ok(first)), Some(Ok(_)), Some(Ok(count)))
+                if (first..first.saturating_add(count)).contains(&user)
+        )
+    })
 }
 
 /// The first of the `count` users above `owner` that `map` leaves out, if it leaves one out. The
 /// ids are summed in a wider integer, so that none overflows.
 #[must_use]
-pub fn first_user_left_out(_map: &str, _owner: u32, _count: u32) -> Option<u64> {
-    None
+pub fn first_user_left_out(map: &str, owner: u32, count: u32) -> Option<u64> {
+    (1..=u64::from(count))
+        .map(|offset| u64::from(owner) + offset)
+        .find(|user| !user_is_mapped(map, *user))
 }
 
 /// What a case does after the map was read.
@@ -56,13 +65,28 @@ pub enum Settled {
 /// the value of [`REQUIRE_VARIABLE`]: a run that sets it fails where it would stand down. A map that
 /// cannot be read fails the case whether or not the variable is set.
 #[must_use]
-pub fn settle_given(
-    _owner: u32,
-    _count: u32,
-    _read: Read<'_>,
-    _required: Option<&OsStr>,
-) -> Settled {
-    Settled::Go
+pub fn settle_given(owner: u32, count: u32, read: Read<'_>, required: Option<&OsStr>) -> Settled {
+    match read {
+        Read::Unreadable(error) => Settled::Fail(format!(
+            "the user map of this process cannot be read: {error}"
+        )),
+        Read::Map(map) => match first_user_left_out(map, owner, count) {
+            None => Settled::Go,
+            Some(user) => {
+                let reason = format!(
+                    "this user namespace maps no user {user}, which a list of {count} named users \
+                     above the file's owner {owner} names, so the kernel refuses the list"
+                );
+                if required.is_some() {
+                    Settled::Fail(format!(
+                        "{REQUIRE_VARIABLE} is set and this host maps too few users: {reason}"
+                    ))
+                } else {
+                    Settled::StandDown(reason)
+                }
+            }
+        },
+    }
 }
 
 /// Acts on `read` in the case that calls it: whether the case goes on, after the line that says why
@@ -73,8 +97,20 @@ pub fn settle_given(
 /// Panics where the run requires the users and the map leaves one out, and where the map could not
 /// be read.
 #[must_use]
-pub fn settle(_owner: u32, _count: u32, _read: Read<'_>) -> bool {
-    true
+pub fn settle(owner: u32, count: u32, read: Read<'_>) -> bool {
+    match settle_given(
+        owner,
+        count,
+        read,
+        std::env::var_os(REQUIRE_VARIABLE).as_deref(),
+    ) {
+        Settled::Go => true,
+        Settled::StandDown(reason) => {
+            super::stand_down(&reason);
+            false
+        }
+        Settled::Fail(message) => panic!("{message}"),
+    }
 }
 
 /// Whether this process's user namespace maps the `count` users above `owner`, which a case that
@@ -85,6 +121,9 @@ pub fn settle(_owner: u32, _count: u32, _read: Read<'_>) -> bool {
 /// Panics as [`settle`] does.
 #[cfg(target_os = "linux")]
 #[must_use]
-pub fn users_where_possible(_owner: u32, _count: u32) -> bool {
-    true
+pub fn users_where_possible(owner: u32, count: u32) -> bool {
+    match std::fs::read_to_string("/proc/self/uid_map") {
+        Ok(map) => settle(owner, count, Read::Map(&map)),
+        Err(error) => settle(owner, count, Read::Unreadable(error.to_string())),
+    }
 }
