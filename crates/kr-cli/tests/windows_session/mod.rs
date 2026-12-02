@@ -634,7 +634,7 @@ impl WorkerTerminal {
     /// What this terminal took and what the session's worker holds of its output, for the words of
     /// a failure: the frames by kind, the markers with their reasons, and the cursor the worker has
     /// reached.
-    async fn what_the_worker_holds(&self) -> String {
+    pub async fn what_the_worker_holds(&self) -> String {
         let report = format!(
             "this terminal took {:?}; {} output events were not decoded; the worker sent it {} \
              resynchronisation markers: {:?}",
@@ -672,15 +672,43 @@ impl WorkerTerminal {
     ///
     /// Returns the words of the failure when the deadline passes or the connection ends.
     pub async fn written(&mut self, pattern: &str) -> Result<String, String> {
+        self.waits_until(&format!("{pattern:?}"), |terminal| {
+            terminal.text().contains(pattern)
+        })
+        .await?;
+        Ok(self.text())
+    }
+
+    /// Waits until the worker has sent this terminal a projection of the screen in place of the
+    /// session's output, which a terminal that reads only the output never sees the screen of.
+    ///
+    /// # Errors
+    ///
+    /// Returns the words of the failure when the deadline passes or the connection ends.
+    pub async fn waits_for_projection(&mut self) -> Result<(), String> {
+        self.waits_until("the worker to project this terminal", |terminal| {
+            terminal
+                .taken
+                .frames
+                .contains_key("session.projection.reset")
+        })
+        .await
+    }
+
+    async fn waits_until(
+        &mut self,
+        what: &str,
+        done: impl Fn(&Self) -> bool,
+    ) -> Result<(), String> {
         let started = tokio::time::Instant::now();
         let deadline = started + LIVENESS_DEADLINE;
-        while !self.text().contains(pattern) {
+        while !done(self) {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             match tokio::time::timeout(remaining, self.client.recv()).await {
                 Ok(Ok(frame)) => self.take(frame).await,
                 Ok(Err(error)) => {
                     return Err(format!(
-                        "waited {:?} for {pattern:?} and the connection ended ({error}): {}",
+                        "waited {:?} for {what} and the connection ended ({error}): {}",
                         started.elapsed(),
                         self.text()
                     ));
@@ -690,14 +718,14 @@ impl WorkerTerminal {
                     let written = self.seen.len();
                     let held = self.what_the_worker_holds().await;
                     return Err(format!(
-                        "waited {waited:?} for {pattern:?}; the session wrote {written} bytes: \
+                        "waited {waited:?} for {what}; the session wrote {written} bytes: \
                          {:?}; {held}",
                         self.seen
                     ));
                 }
             }
         }
-        Ok(self.text())
+        Ok(())
     }
 }
 

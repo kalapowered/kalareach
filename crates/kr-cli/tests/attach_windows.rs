@@ -3079,3 +3079,52 @@ async fn a_terminal_is_given_the_sessions_output_after_the_worker_asks_it_to_res
         String::from_utf8_lossy(&closed.stderr)
     );
 }
+
+/// A terminal that waits for output the worker will not send it is told, in the words of its
+/// failure, that the worker projected it and why.
+///
+/// A console title past the bound of what the worker keeps for one moves every terminal of the
+/// session from the raw stream to a projection of the screen. The terminal here reads only the
+/// stream, as a case's typist does, so it would otherwise wait out its deadline for words it is
+/// never sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_terminal_the_worker_projects_is_told_why_when_it_stops_waiting_for_output() {
+    let host = WorkerHost::start().await;
+    let (session_id, dimensions) = host
+        .kr_new(&["--shell-mode", "native_compat", "--shell", &command_shell()])
+        .await
+        .session();
+    let environment = host.tree.environment();
+    let mut typist = WorkerTerminal::attach(&environment, session_id, dimensions).await;
+    typist.type_line("echo kr-bef^ore").await;
+    typist
+        .shown("kr-before", "the shell answers before its title is set")
+        .await;
+    // The shell's own command sets the console's title to what follows it.
+    typist
+        .type_line(&format!("title {}", "t".repeat(1100)))
+        .await;
+    let projected = typist.waits_for_projection().await;
+    assert!(
+        projected.is_ok(),
+        "the worker did not project the terminal when the console's title passed its bound: {}",
+        projected.as_ref().err().map_or("", String::as_str)
+    );
+    let words = typist.what_the_worker_holds().await;
+    assert!(
+        kr_protocol::projection::ProjectionResetReason::ALL
+            .iter()
+            .any(|reason| words.contains(&format!(
+                "the worker projected this terminal: {}",
+                reason.as_str()
+            ))),
+        "the words of a stall do not say why the worker projected the terminal: {words}"
+    );
+    let closed = host.kr(&["close", &session_id.to_string()], &[]).await;
+    assert!(
+        closed.status.success(),
+        "kr close: {}{}",
+        String::from_utf8_lossy(&closed.stdout),
+        String::from_utf8_lossy(&closed.stderr)
+    );
+}
