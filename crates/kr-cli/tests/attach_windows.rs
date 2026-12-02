@@ -3112,10 +3112,18 @@ async fn a_terminal_whose_worker_does_not_answer_ends_its_wait_with_the_words_of
         ))
         .await;
     typist.gives_its_exchanges(Duration::ZERO);
+    let started = Instant::now();
     let words = typist
         .written("kr-never-written")
         .await
         .expect_err("the shell never writes the words the terminal waits for");
+    let waited = started.elapsed();
+    let well_under_the_deadline = Duration::from_secs(30);
+    assert!(
+        waited < well_under_the_deadline,
+        "the wait did not end at once when the worker was not answering: it took {waited:?}, \
+         and the liveness deadline is {LIVENESS_DEADLINE:?}: {words}"
+    );
     assert!(
         words.contains("did not answer the terminal's subscription again"),
         "the words of the wait do not name the subscription the worker did not answer: {words}"
