@@ -600,9 +600,30 @@ impl WorkerTerminal {
                         Err(error) => format!("a marker that was not decoded ({error})"),
                     },
                 );
+                self.subscribe_again().await;
             }
             _ => {}
         }
+    }
+
+    /// Subscribes to the session's output again from where it is now, which asks the worker for a
+    /// fresh screen, sent as ordinary output on the same stream.
+    async fn subscribe_again(&mut self) {
+        let mut streams = kr_protocol::scalars::CanonicalSet::new();
+        streams.insert(kr_protocol::recovery::EventStream::Output);
+        self.client
+            .request(
+                kr_protocol::method::Method::EventsSubscribe,
+                &kr_protocol::recovery::EventsSubscribeParams {
+                    session_id: self.session_id,
+                    attachment_id: self.attachment_id,
+                    streams,
+                    from_cursor: Nullable::null(),
+                },
+            )
+            .await
+            .expect("the call reaches the worker")
+            .expect("the worker subscribes the terminal again");
     }
 
     /// What this terminal took and what the session's worker holds of its output, for the words of
