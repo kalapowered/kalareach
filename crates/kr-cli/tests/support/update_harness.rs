@@ -1625,12 +1625,6 @@ impl Drop for Host {
             self.remove_the_standalone_start();
             forget_the_keys(self.tree.environment_id());
         }
-        // An installed release is sealed, and the tree goes whole: on Unix its directories are
-        // opened to removal first, and on Windows the store is removed as a release is.
-        #[cfg(unix)]
-        writable(self.store.root());
-        #[cfg(windows)]
-        let _ = kr_ipc::install::remove_sealed_tree(self.store.root());
     }
 }
 
