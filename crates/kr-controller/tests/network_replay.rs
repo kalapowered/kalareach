@@ -24,8 +24,8 @@ use kr_protocol::sharing::{
     GrantRedeemParams, GrantRedeemResult, RoleSelection, SessionRole, share_identities,
 };
 use net_support::{
-    Device, Host, an_open_session, connect, local_session, on_the_host, on_the_session, recipient,
-    share_with,
+    Device, Host, an_open_session, connect, local_session, on_the_host, on_the_session,
+    reach_the_worker_of, recipient, share_with,
 };
 
 const TTL: DurationMs = DurationMs::new(120_000);
@@ -70,6 +70,7 @@ async fn kr_req_09_08_a_share_asked_again_on_another_connection_is_answered_from
     let host = Host::start(&owner).await;
     let (_device, record) = recipient(&host, &owner).await;
     let (session_id, _) = an_open_session(&host);
+    reach_the_worker_of(&host, session_id).await;
     let (first, uid) = local_session(&host).await;
     let (second, _) = local_session(&host).await;
     let action = ActionId::new(kr_ipc::new_uuid());
@@ -187,6 +188,7 @@ async fn kr_req_23_49_a_repeat_while_the_action_runs_is_told_so_and_a_later_repe
     let host = Host::start(&owner).await;
     let (device, record): (Device, DeviceRecord) = recipient(&host, &owner).await;
     let (session_id, _) = an_open_session(&host);
+    reach_the_worker_of(&host, session_id).await;
     let issued = share_with(
         &host,
         session_id,
@@ -349,6 +351,7 @@ async fn kr_req_09_08_a_request_from_a_record_is_repeated_only_where_the_hosts_r
     let host = Host::start(&owner).await;
     let (device, record) = recipient(&host, &owner).await;
     let (session_id, _) = an_open_session(&host);
+    reach_the_worker_of(&host, session_id).await;
     let (first, _) = local_session(&host).await;
     let (second, _) = local_session(&host).await;
     let action = ActionId::new(kr_ipc::new_uuid());
@@ -459,6 +462,7 @@ async fn kr_req_23_49_a_second_send_of_a_held_action_is_refused_locally_and_is_n
     let host = Host::start(&owner).await;
     let (_device, record) = recipient(&host, &owner).await;
     let (session_id, _) = an_open_session(&host);
+    reach_the_worker_of(&host, session_id).await;
     let (first, _) = local_session(&host).await;
     let action = ActionId::new(kr_ipc::new_uuid());
     let composed = first

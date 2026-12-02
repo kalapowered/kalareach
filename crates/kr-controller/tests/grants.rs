@@ -4584,7 +4584,7 @@ fn share_params(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_share_whose_record_was_never_written_is_answered_from_what_it_wrote_after_a_restart() {
     let host = Serving::start().await;
-    let session = open_session(&host);
+    let session = open_session(&host).await;
     host.controller
         .devices()
         .commit(&paired_record(device_id(0xf3)))
@@ -5405,7 +5405,7 @@ async fn an_unfinished_key_registration_is_not_answered_with_another_actions_reg
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_delegation_is_not_refused_as_expired_on_a_reading_this_host_could_not_write() {
     let host = Serving::start().await;
-    let session = open_session(&host);
+    let session = open_session(&host).await;
     let host_device = DeviceId::new(host.temp.environment_id().get());
     let now_ms = kr_ipc::now_ms().get();
     let parent = Grant {
@@ -5484,8 +5484,9 @@ async fn a_delegation_is_not_refused_as_expired_on_a_reading_this_host_could_not
         .expect("the fault is cleared");
 }
 
-/// A session this host's registry holds as open, with no worker behind it: what a share is about.
-fn open_session(host: &Serving) -> SessionId {
+/// A session this host's registry holds as open and whose worker the daemon has reached, with no
+/// worker running behind it: what a share is about.
+async fn open_session(host: &Serving) -> SessionId {
     use kr_controller::registry::{LaunchPhase, Registry};
 
     let mut registry = Registry::open(
@@ -5505,7 +5506,9 @@ fn open_session(host: &Serving) -> SessionId {
     registry
         .set_phase(admitted.reservation.reservation_id, LaunchPhase::Live)
         .expect("the session is live");
-    admitted.reservation.session_id
+    let session = admitted.reservation.session_id;
+    host.controller.list_worker_for_tests(session).await;
+    session
 }
 
 /// A paired device's record, as this host commits one when a pairing completes.

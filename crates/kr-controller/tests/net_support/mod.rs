@@ -3435,7 +3435,9 @@ pub async fn share_with(
     selection: RoleSelection,
     lifetime_ms: Option<u64>,
 ) -> Result<GrantCreateResult, ProtocolError> {
-    host.client()
+    let listed = reach_the_worker_of(host, session_id).await;
+    let answer = host
+        .client()
         .await
         .mutate(
             Method::GrantCreate,
@@ -3452,8 +3454,9 @@ pub async fn share_with(
             },
         )
         .await
-        .expect("the call reaches the daemon")
-        .map(|answer| answer.to_typed().expect("decodes"))
+        .expect("the call reaches the daemon");
+    let_the_worker_go(host, session_id, listed).await;
+    answer.map(|answer| answer.to_typed().expect("decodes"))
 }
 
 /// A client session on the host's own local socket, with the operating-system user the host
@@ -3492,6 +3495,23 @@ pub fn an_open_session(host: &Host) -> (SessionId, kr_protocol::session::Display
         admitted.reservation.session_id,
         admitted.reservation.display_number,
     )
+}
+
+/// Lists a worker for `session_id` in the host's directory, as the worker a daemon has reached is,
+/// unless the directory holds one for it already. A share is issued only for a session whose worker
+/// the daemon holds, which the registry's row for an open session does not show. Nothing runs behind
+/// the listed worker, so a revision waits for an acknowledgement it never gives while it is listed:
+/// a case that goes on to revise lets it go again ([`let_the_worker_go`]) when this call listed it.
+pub async fn reach_the_worker_of(host: &Host, session_id: SessionId) -> bool {
+    host.controller().list_worker_for_tests(session_id).await
+}
+
+/// Takes the worker that [`reach_the_worker_of`] listed out of the directory again, as a closure
+/// does, when `listed`.
+pub async fn let_the_worker_go(host: &Host, session_id: SessionId, listed: bool) {
+    if listed {
+        host.controller().forget_worker_for_tests(session_id).await;
+    }
 }
 
 /// Ends a session made by [`an_open_session`], as the registry records an ended one.
@@ -3546,6 +3566,7 @@ pub async fn shared_as(
     role: SessionRole,
 ) -> (GrantCreateResult, RawDevice) {
     let selection = RoleSelection::plain(role);
+    let listed = reach_the_worker_of(host, session_id).await;
     let created: GrantCreateResult = host
         .client()
         .await
@@ -3580,6 +3601,7 @@ pub async fn shared_as(
         )
         .await
         .expect("the share is redeemed");
+    let_the_worker_go(host, session_id, listed).await;
     (created, connection)
 }
 
@@ -3605,6 +3627,7 @@ pub async fn delegated(
     record: &DeviceRecord,
 ) -> (kr_protocol::grant::Grant, RawDevice) {
     let selection = RoleSelection::plain(SessionRole::Owner);
+    let listed = reach_the_worker_of(host, session_id).await;
     let created: GrantCreateResult = issuing
         .mutate(
             Method::GrantCreate,
@@ -3637,5 +3660,6 @@ pub async fn delegated(
         )
         .await
         .expect("the delegated share is redeemed");
+    let_the_worker_go(host, session_id, listed).await;
     (created.grant, connection)
 }

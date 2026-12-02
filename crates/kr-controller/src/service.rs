@@ -1798,6 +1798,58 @@ impl Controller {
         self.directory.lock().await.remove(session_id);
     }
 
+    /// Lists a worker for `session_id` in the directory, standing for a worker that the shipped
+    /// path reached, for this host's own tests that share a session no worker runs behind. A
+    /// session whose worker the directory already holds keeps it, and the answer says whether this
+    /// call listed one. Nothing runs behind the listed worker: a share that names no approval and
+    /// no question asks it nothing, and a revision that it must acknowledge waits for it.
+    #[cfg(feature = "testing")]
+    pub async fn list_worker_for_tests(&self, session_id: SessionId) -> bool {
+        use kr_protocol::ids::SessionEpoch;
+        use kr_protocol::session::DisplayNumber;
+
+        let mut directory = self.directory.lock().await;
+        if directory.get(session_id).is_some() {
+            return false;
+        }
+        let display_number = DisplayNumber::new(1);
+        let identity = kr_ipc::verify::WorkerIdentity::generate(
+            session_id,
+            SessionEpoch::V1,
+            kr_ipc::identity::boot_identity().expect("a boot identity"),
+            kr_ipc::identity::process_start_identity(std::process::id())
+                .expect("this process's start identity"),
+            kr_protocol::hello::PROTOCOL_VERSION,
+        )
+        .expect("a worker identity");
+        let endpoint = self
+            .paths
+            .worker_endpoint(display_number)
+            .expect("a worker endpoint");
+        directory.insert(
+            crate::directory::KnownWorker {
+                level: kr_protocol::retained::Level::this(),
+                release: None,
+                descriptor: kr_protocol::worker::WorkerDescriptor {
+                    session_id,
+                    session_epoch: SessionEpoch::V1,
+                    environment_id: self.paths.environment_id(),
+                    display_number,
+                    boot_identity: identity.boot_identity().clone(),
+                    process_start_identity: identity.process_start_identity().clone(),
+                    protocol_version: kr_protocol::hello::PROTOCOL_VERSION,
+                    endpoint: endpoint.as_text(),
+                    worker_public_key: *identity.public_key(),
+                    worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+                    published_at_ms: kr_ipc::now_ms(),
+                },
+                endpoint,
+            },
+            None,
+        );
+        true
+    }
+
     /// Closes the worker's one connection and leaves its slot empty, as an exchange that failed
     /// leaves it, so that the next ask opens a link, for this host's own tests.
     #[cfg(feature = "testing")]

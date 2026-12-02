@@ -51,14 +51,17 @@ async fn create(
     from: &RawDevice,
     params: &GrantCreateParams,
 ) -> Result<GrantCreateResult, ProtocolError> {
-    from.mutate(
-        Method::GrantCreate,
-        ActionId::new(kr_ipc::new_uuid()),
-        on_the_session(host, params.session_id),
-        params,
-    )
-    .await
-    .map(|answer| answer.to_typed().expect("decodes"))
+    let listed = net_support::reach_the_worker_of(host, params.session_id).await;
+    let answer = from
+        .mutate(
+            Method::GrantCreate,
+            ActionId::new(kr_ipc::new_uuid()),
+            on_the_session(host, params.session_id),
+            params,
+        )
+        .await;
+    net_support::let_the_worker_go(host, params.session_id, listed).await;
+    answer.map(|answer| answer.to_typed().expect("decodes"))
 }
 
 /// Sends `grant.revoke` from a device and returns what the host answered.

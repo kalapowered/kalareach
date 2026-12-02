@@ -27,6 +27,7 @@ async fn a_delegation_whose_answer_cannot_be_kept_is_told_the_outcome_is_unknown
     let (_friend, friend_record) = recipient(&host, &owner).await;
     let session = an_open_session(&host).0;
     let (above, boss_connection) = owned_by(&host, session, &boss, &boss_record).await;
+    net_support::reach_the_worker_of(&host, session).await;
     let delegation = || {
         let selection = RoleSelection::plain(SessionRole::Owner);
         GrantCreateParams {

@@ -957,6 +957,7 @@ async fn kr_req_25_10_a_pairing_that_runs_out_while_the_share_waits_takes_no_sha
     let (_device, record) =
         net_support::recipient_ending_in(&host, &owner, Duration::from_secs(70)).await;
     let session_id = net_support::an_open_session(&host).0;
+    net_support::reach_the_worker_of(&host, session_id).await;
     let selection = RoleSelection::plain(SessionRole::Viewer);
     let params = GrantCreateParams {
         session_id,
