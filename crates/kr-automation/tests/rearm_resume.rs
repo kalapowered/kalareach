@@ -1060,3 +1060,98 @@ async fn a_run_with_a_review_node_and_a_ceiling_node_is_skipped_whole() {
     assert_eq!(chain.events_of_run_after(position, run), 0);
     assert!(chain.start_all(1_400).is_empty());
 }
+
+/// KR-REQ-25.17: a definition that cannot be read ends the rearm, and a repeat goes on.
+///
+/// The host admits no session, so the rearm reads the definition of a run it considers resuming.
+/// The document of that run's workflow is made unreadable. The rearm ends with the read's error
+/// and changes nothing: the budget, the run, its nodes, the version and the event stream are as
+/// they were. With the document restored the rearm goes on and leaves the run, which holds a node
+/// that creates a session, as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_definition_that_cannot_be_read_ends_the_rearm_and_a_repeat_goes_on() {
+    let mut plan = two_notices();
+    plan.sessions = 0;
+    plan.nodes = &[
+        ("a", WorkflowActionKind::AttentionNotice),
+        ("b", WorkflowActionKind::RunTests),
+    ];
+    plan.actions_left = None;
+    plan.plant = vec![(0, spend_refusal)];
+    let chain = paused_chain(&plan).await;
+    let run = chain.run_id;
+    assert_eq!(chain.status(run), WorkflowRunStatus::Paused);
+    assert!(
+        chain
+            .service
+            .store()
+            .get_budget(chain.root)
+            .unwrap()
+            .unwrap()
+            .exhausted
+    );
+    let workflow = chain.target.workflow_id.to_string();
+    let document: String = chain
+        .connection()
+        .query_row(
+            "SELECT definition_json FROM workflow_definitions WHERE workflow_id = ?1",
+            rusqlite::params![workflow],
+            |row| row.get(0),
+        )
+        .expect("the installed document");
+    let set_document = |text: &str| {
+        chain
+            .connection()
+            .execute(
+                "UPDATE workflow_definitions SET definition_json = ?1 WHERE workflow_id = ?2",
+                rusqlite::params![text, workflow],
+            )
+            .expect("the document is written");
+    };
+    let text = chain.node_error(run, "a");
+    let position = chain.position();
+    let version: i64 = chain.rows("PRAGMA user_version");
+
+    set_document("this is not a definition");
+    let error = chain
+        .service
+        .submit_rearm(chain.root, grant_id(1), 0, 1_300)
+        .expect_err("the rearm ends with the read's error");
+    assert!(
+        matches!(error, kr_automation::AutomationError::JsonError(_)),
+        "{error:?}"
+    );
+    let budget = chain
+        .service
+        .store()
+        .get_budget(chain.root)
+        .unwrap()
+        .unwrap();
+    assert!(budget.exhausted);
+    assert_eq!(budget.generation, 0);
+    assert_eq!(chain.status(run), WorkflowRunStatus::Paused);
+    assert_eq!(chain.generation(run), 0);
+    assert_eq!(chain.node_error(run, "a"), text);
+    assert_eq!(chain.position(), position);
+    assert_eq!(chain.rows("PRAGMA user_version"), version);
+
+    set_document(&document);
+    chain.rearm(1_400);
+    assert_eq!(chain.status(run), WorkflowRunStatus::Paused);
+    assert_eq!(
+        chain.generation(run),
+        0,
+        "the run holds a node that needs a session"
+    );
+    assert_eq!(chain.node_error(run, "a"), text);
+    assert_eq!(
+        chain
+            .service
+            .store()
+            .get_budget(chain.root)
+            .unwrap()
+            .unwrap()
+            .generation,
+        1
+    );
+}
