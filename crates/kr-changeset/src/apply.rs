@@ -4077,11 +4077,10 @@ mod tests {
     /// path the apply would have written and by the class of the entry.
     #[test]
     fn a_directory_that_does_not_propagate_is_refused_by_the_path_and_the_class() {
-        let text = refusal_text(
-            &kr_transfer::DestinationDirectory::DoesNotPropagate,
-            "src/lib.rs",
-        )
-        .expect("a directory that does not propagate is refused");
+        let answer = kr_transfer::DestinationDirectory::DoesNotPropagate;
+        let Some(text) = refusal_text(&answer, "src/lib.rs") else {
+            panic!("a directory that does not propagate is refused, and the apply went on");
+        };
         assert!(text.contains("src/lib.rs"), "it names the path: {text}");
         assert!(
             text.contains("holds an entry that reaches a file made directly in the directory"),
@@ -4097,11 +4096,10 @@ mod tests {
     /// refused with the cause, because the copy cannot be said to carry what a file made there does.
     #[test]
     fn a_directory_that_could_not_be_opened_or_read_is_refused_with_its_cause() {
-        let opened = refusal_text(
-            &kr_transfer::DestinationDirectory::Unopenable("src is a link".to_owned()),
-            "src/lib.rs",
-        )
-        .expect("a directory that could not be opened is refused");
+        let answer = kr_transfer::DestinationDirectory::Unopenable("src is a link".to_owned());
+        let Some(opened) = refusal_text(&answer, "src/lib.rs") else {
+            panic!("a directory that could not be opened is refused, and the apply went on");
+        };
         assert!(opened.contains("src/lib.rs"), "it names the path: {opened}");
         assert!(
             opened.contains("src is a link"),
@@ -4112,11 +4110,10 @@ mod tests {
             "it says that a retry may succeed: {opened}"
         );
 
-        let read = refusal_text(
-            &kr_transfer::DestinationDirectory::Unreadable("access denied".to_owned()),
-            "src/lib.rs",
-        )
-        .expect("a directory whose list could not be read is refused");
+        let answer = kr_transfer::DestinationDirectory::Unreadable("access denied".to_owned());
+        let Some(read) = refusal_text(&answer, "src/lib.rs") else {
+            panic!("a directory whose list could not be read is refused, and the apply went on");
+        };
         assert!(read.contains("src/lib.rs"), "it names the path: {read}");
         assert!(read.contains("access denied"), "it gives the cause: {read}");
     }
@@ -4131,7 +4128,9 @@ mod tests {
             kr_transfer::DestinationDirectory::Unopenable(cause.to_owned()),
             kr_transfer::DestinationDirectory::Unreadable(cause.to_owned()),
         ] {
-            let text = refusal_text(&answer, "src/lib.rs").expect("the directory is refused");
+            let Some(text) = refusal_text(&answer, "src/lib.rs") else {
+                panic!("the directory is refused for {answer:?}, and the apply went on");
+            };
             assert!(
                 text.contains("src/lib.rs"),
                 "it still names the path for {answer:?}: {text}"
