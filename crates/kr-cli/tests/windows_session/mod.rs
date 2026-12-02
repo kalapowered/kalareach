@@ -848,11 +848,6 @@ impl WorkerTerminal {
         let started = tokio::time::Instant::now();
         let deadline = started + how_long;
         while !done(self) {
-            // A terminal the worker did not answer is sent nothing more, so waiting on would only
-            // wait out the deadline.
-            if self.taken.exchange.is_some() {
-                return Err(self.words_of_a_wait(what, started.elapsed()).await);
-            }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             match tokio::time::timeout(remaining, self.client.recv()).await {
                 Ok(Ok(frame)) => self.take(frame).await,
