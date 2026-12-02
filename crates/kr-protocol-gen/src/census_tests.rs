@@ -2161,6 +2161,9 @@ fn census_names_what_it_does_not_see() {
     assert!(says(&["keyword"]), "{unseen:?}");
     assert!(says(&["wire crate", "no pattern"]), "{unseen:?}");
     assert!(says(&["another crate"]), "{unseen:?}");
+    assert!(says(&["limit constant", "not plain pub"]), "{unseen:?}");
+    assert!(says(&["pub limit constant", "attribute"]), "{unseen:?}");
+    assert!(says(&["names another constant"]), "{unseen:?}");
 }
 
 #[test]
