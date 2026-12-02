@@ -36,6 +36,7 @@ mod public_majors;
 mod releases;
 mod retained;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -292,8 +293,13 @@ fn invocation(arguments: &[String]) -> Invocation {
     };
     // The two command-line files are accepted and held: no input reads them yet.
     let (mut cli_base, mut cli_head) = (false, false);
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut walk = arguments.iter();
     while let Some(argument) = walk.next() {
+        let is_census_flag = argument == "--census" || CENSUS_FLAGS.contains(&argument.as_str());
+        if is_census_flag && !seen.insert(argument.as_str()) {
+            return Invocation::Refused(format!("{argument} is given twice"));
+        }
         match argument.as_str() {
             "--census" => {}
             "--complete" => options.complete = true,
