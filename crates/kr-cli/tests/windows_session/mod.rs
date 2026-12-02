@@ -24,6 +24,23 @@ use crate::teardown;
 /// How long a wait for the daemon or the session is given before the test calls it a failure.
 pub const LIVENESS_DEADLINE: Duration = Duration::from_secs(120);
 
+/// How long a terminal gives the worker to answer one call it makes beside a wait: a worker that
+/// holds its session answers nothing, and the failure's words must still come.
+pub const EXCHANGE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// The answer to `exchange`, or the words of why there is none: the worker did not answer `what`
+/// within `bound`. An exchange that is given up is dropped, so a connection that carried one is
+/// not asked anything more.
+async fn within<T>(
+    bound: Duration,
+    what: &str,
+    exchange: impl std::future::Future<Output = T>,
+) -> Result<T, String> {
+    tokio::time::timeout(bound, exchange)
+        .await
+        .map_err(|_| format!("the worker did not answer {what} within {bound:?}"))
+}
+
 /// The build identity `kr` and a test present to the daemon.
 pub fn build() -> BuildId {
     BuildId::new("kr-test/0").expect("a build identifier")
@@ -257,11 +274,13 @@ struct Taken {
     /// The resynchronisation markers the worker sent, each with its reason and the cursors it
     /// named.
     markers: Vec<String>,
-    /// Whether a marker has come that the terminal has not yet answered by subscribing again.
-    resync_wanted: bool,
     /// The reason of each projection reset the worker sent: the terminal was moved from the
     /// session's output to a projection of its screen, which it does not read.
     projections: Vec<String>,
+    /// The first exchange of the terminal with the worker that was refused or not answered in
+    /// time, in words. Once there is one the terminal asks the worker nothing more: an answer that
+    /// comes late would be read as the answer to the next question.
+    exchange: Option<String>,
 }
 
 impl WorkerTerminal {
@@ -378,8 +397,9 @@ impl WorkerTerminal {
             .expect("decodes");
         let mut streams = CanonicalSet::new();
         streams.insert(kr_protocol::recovery::EventStream::Output);
-        // The subscription is the last call: a client drops what arrives while it waits for an
-        // answer of its own, and the screen it is drawn is queued the moment it subscribes.
+        // The subscription is the last call: a client holds what arrives while it waits for an
+        // answer of its own and gives it back in the order it came, and the screen the terminal is
+        // drawn is queued the moment it subscribes.
         client
             .request(
                 Method::EventsSubscribe,
@@ -404,7 +424,7 @@ impl WorkerTerminal {
             sequence: 0,
             seen: String::new(),
             taken: Taken::default(),
-            exchange_bound: LIVENESS_DEADLINE,
+            exchange_bound: EXCHANGE_DEADLINE,
         }
     }
 
@@ -421,11 +441,12 @@ impl WorkerTerminal {
     ///
     /// # Panics
     ///
-    /// Panics when the worker refuses.
+    /// Panics, with what the worker holds, when the worker refuses or does not answer in time.
     pub async fn resize(&mut self, dimensions: kr_protocol::session::Dimensions) {
-        let _ = self
-            .client
-            .mutate(
+        let answer = within(
+            self.exchange_bound,
+            "the session's resize",
+            self.client.mutate(
                 kr_protocol::method::Method::TerminalResize,
                 kr_protocol::ids::ActionId::new(kr_ipc::new_uuid()),
                 self.target.clone(),
@@ -434,10 +455,20 @@ impl WorkerTerminal {
                     dimensions,
                     expected_geometry_epoch: self.geometry_epoch,
                 },
-            )
-            .await
-            .expect("the call reaches the worker")
-            .expect("the worker resizes the session for the terminal that owns its size");
+            ),
+        )
+        .await;
+        let resized = match answer {
+            Ok(Ok(Ok(resized))) => resized,
+            Ok(Ok(Err(refused))) => panic!(
+                "the worker refuses to resize the session for the terminal that owns its size: \
+                 {refused:?}"
+            ),
+            Ok(Err(error)) => panic!("the call to resize the session fails: {error}"),
+            Err(words) => panic!("{words}: {}", self.what_the_worker_holds().await),
+        };
+        let resized: kr_protocol::attachment::GeometryResult = resized.to_typed().expect("decodes");
+        self.geometry_epoch = resized.geometry.epoch;
     }
 
     /// The resynchronisation markers the worker has sent this terminal, each with its reason.
@@ -629,7 +660,9 @@ impl WorkerTerminal {
                         Err(error) => format!("a marker that was not decoded ({error})"),
                     },
                 );
-                self.subscribe_again().await;
+                if self.taken.exchange.is_none() {
+                    self.subscribe_again().await;
+                }
             }
             _ => {}
         }
@@ -637,22 +670,36 @@ impl WorkerTerminal {
 
     /// Subscribes to the session's output again from where it is now, which asks the worker for a
     /// fresh screen, sent as ordinary output on the same stream.
+    ///
+    /// A refusal, a failed call and an answer that does not come within the terminal's bound are
+    /// kept in what the terminal has taken, for the words of the wait that ends because of them.
     async fn subscribe_again(&mut self) {
         let mut streams = kr_protocol::scalars::CanonicalSet::new();
         streams.insert(kr_protocol::recovery::EventStream::Output);
-        self.client
-            .request(
-                kr_protocol::method::Method::EventsSubscribe,
-                &kr_protocol::recovery::EventsSubscribeParams {
-                    session_id: self.session_id,
-                    attachment_id: self.attachment_id,
-                    streams,
-                    from_cursor: Nullable::null(),
-                },
-            )
-            .await
-            .expect("the call reaches the worker")
-            .expect("the worker subscribes the terminal again");
+        let params = kr_protocol::recovery::EventsSubscribeParams {
+            session_id: self.session_id,
+            attachment_id: self.attachment_id,
+            streams,
+            from_cursor: Nullable::null(),
+        };
+        let answer = within(
+            self.exchange_bound,
+            "the terminal's subscription again",
+            self.client
+                .request(kr_protocol::method::Method::EventsSubscribe, &params),
+        )
+        .await;
+        let failure = match answer {
+            Ok(Ok(Ok(_))) => return,
+            Ok(Ok(Err(refused))) => {
+                format!("the worker refused the terminal's subscription again: {refused:?}")
+            }
+            Ok(Err(error)) => {
+                format!("the call for the terminal's subscription again failed: {error}")
+            }
+            Err(words) => words,
+        };
+        self.taken.exchange = Some(failure);
     }
 
     /// What this terminal took and what the session's worker holds of its output, for the words of
@@ -667,21 +714,35 @@ impl WorkerTerminal {
                 self.taken.projections.join(", ")
             )
         };
+        let failed = self
+            .taken
+            .exchange
+            .as_ref()
+            .map_or_else(String::new, |failure| {
+                format!("an exchange with the worker failed: {failure}; ")
+            });
         let report = format!(
-            "{projected}this terminal took {:?}; {} output events were not decoded; the worker \
-             sent it {} resynchronisation markers: {:?}",
+            "{failed}{projected}this terminal took {:?}; {} output events were not decoded; the \
+             worker sent it {} resynchronisation markers: {:?}",
             self.taken.frames,
             self.taken.undecoded,
             self.taken.markers.len(),
             self.taken.markers
         );
-        match snapshot_of(&self.environment, self.session_id).await {
-            Ok(snapshot) => format!(
+        let snapshot = within(
+            self.exchange_bound,
+            "the snapshot",
+            snapshot_of(&self.environment, self.session_id),
+        )
+        .await;
+        match snapshot {
+            Ok(Ok(snapshot)) => format!(
                 "{report}; the worker's output cursor is {} and it retains from {}",
                 snapshot.cursor.get(),
                 snapshot.oldest_retained_cursor.get()
             ),
-            Err(error) => format!("{report}; the worker's snapshot: {error:?}"),
+            Ok(Err(error)) => format!("{report}; the worker's snapshot: {error:?}"),
+            Err(words) => format!("{report}; {words}"),
         }
     }
 
@@ -735,6 +796,11 @@ impl WorkerTerminal {
         let started = tokio::time::Instant::now();
         let deadline = started + LIVENESS_DEADLINE;
         while !done(self) {
+            // A terminal the worker did not answer is sent nothing more, so waiting on would only
+            // wait out the deadline.
+            if self.taken.exchange.is_some() {
+                return Err(self.words_of_a_wait(what, started.elapsed()).await);
+            }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             match tokio::time::timeout(remaining, self.client.recv()).await {
                 Ok(Ok(frame)) => self.take(frame).await,
@@ -745,19 +811,21 @@ impl WorkerTerminal {
                         self.text()
                     ));
                 }
-                Err(_) => {
-                    let waited = started.elapsed();
-                    let written = self.seen.len();
-                    let held = self.what_the_worker_holds().await;
-                    return Err(format!(
-                        "waited {waited:?} for {what}; the session wrote {written} bytes: \
-                         {:?}; {held}",
-                        self.seen
-                    ));
-                }
+                Err(_) => return Err(self.words_of_a_wait(what, started.elapsed()).await),
             }
         }
         Ok(())
+    }
+
+    /// The words of a wait that ended before it was satisfied: what it waited for and for how long,
+    /// what the session wrote, and what the worker holds.
+    async fn words_of_a_wait(&self, what: &str, waited: Duration) -> String {
+        let held = self.what_the_worker_holds().await;
+        format!(
+            "waited {waited:?} for {what}; the session wrote {} bytes: {:?}; {held}",
+            self.seen.len(),
+            self.seen
+        )
     }
 }
 
