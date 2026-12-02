@@ -1369,6 +1369,83 @@ fn lock_range_names_a_store_only_where_a_line_of_its_own_differs() {
     );
 }
 
+/// A store's `promise` prints a line for each item of it, keyed by the item's name, and its
+/// `permitted` prints one line, both keyed after the store's own key as a known member and never as
+/// a member the census does not know.
+#[test]
+fn census_prints_the_pin_of_a_store_on_its_own_lines() {
+    let key = "store:environment/registry";
+    let mut pinned = store("environment", "registry", 27, 1, Some(28));
+    pinned["promise"] = json!({ "ddl": "d1", "kept:Record": "k1", "owned": "o1" });
+    pinned["permitted"] = json!({ "item": "kept:Record", "digest": "k2" });
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut head = pinned.clone();
+        change(&mut head);
+        census_of(
+            "pin",
+            lock(vec![pinned.clone()], vec![]),
+            lock(vec![head], vec![]),
+        )
+    };
+    let promise = |item: &str| format!("{key}#promise/{item}");
+    let permitted = format!("{key}#permitted");
+
+    let report = changed(&|head: &mut Value| head["promise"]["kept:Record"] = json!("k3"));
+    assert_eq!(
+        keyed(&report),
+        vec![(promise("kept:Record").as_str(), "changed")]
+    );
+    let report = changed(&|head: &mut Value| head["permitted"]["digest"] = json!("k4"));
+    assert_eq!(keyed(&report), vec![(permitted.as_str(), "changed")]);
+    let report = changed(&|head: &mut Value| head["promise"]["kept:Other"] = json!("k5"));
+    assert_eq!(
+        keyed(&report),
+        vec![(promise("kept:Other").as_str(), "added")]
+    );
+    let report = changed(&|head: &mut Value| {
+        head["promise"]
+            .as_object_mut()
+            .expect("promise")
+            .remove("owned");
+    });
+    assert_eq!(keyed(&report), vec![(promise("owned").as_str(), "removed")]);
+    let report = changed(&|head: &mut Value| {
+        head.as_object_mut().expect("record").remove("permitted");
+    });
+    assert_eq!(keyed(&report), vec![(permitted.as_str(), "removed")]);
+
+    // A store that gains its pin prints one line for each item and one for `permitted`.
+    let plain = store("environment", "registry", 27, 1, Some(28));
+    let report = census_of(
+        "pin-new",
+        lock(vec![plain], vec![]),
+        lock(vec![pinned.clone()], vec![]),
+    );
+    let mut lines = keyed(&report);
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        vec![
+            (permitted.as_str(), "added"),
+            (promise("ddl").as_str(), "added"),
+            (promise("kept:Record").as_str(), "added"),
+            (promise("owned").as_str(), "added"),
+        ]
+    );
+
+    // A promise that is no object is no lock.
+    let mut broken = pinned.clone();
+    broken["promise"] = json!(["d1"]);
+    let fixture = lock_pair(
+        "pin-no-object",
+        lock(vec![pinned], vec![]),
+        lock(vec![broken], vec![]),
+    );
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 2, "{}", report.text);
+    assert!(names_an_input(&report, "lock"), "{:?}", report.errors);
+}
+
 #[test]
 fn lock_range_refuses_a_store_name_that_cannot_stand_in_a_line() {
     let repo = Repo::new("lock-range-store-name");
