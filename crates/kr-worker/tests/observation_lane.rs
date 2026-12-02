@@ -1947,9 +1947,10 @@ fn kr_req_24_24_a_loss_is_counted_and_recorded_in_one_section() {
     assert_eq!(holes_of(&lane, binding).len(), 1);
 }
 
-/// KR-REQ-24.24: the writers an offer ends in write nothing under a registration that has been
-/// replaced, and act under the one that follows; and a snapshot's outcome carries the number the
-/// client answered under, and records nothing where it is not the ticket's.
+/// KR-REQ-24.24: the writers an offer ends in, the snapshot's outcome writers, the forget and a
+/// replay's refill write nothing under a registration that has been replaced, and act under the one
+/// that follows; and a snapshot's outcome carries the number the client answered under, and records
+/// nothing where it is not the ticket's.
 #[test]
 fn kr_req_24_24_a_terminal_writer_under_a_replaced_registration_writes_nothing() {
     let now = tokio::time::Instant::now();
@@ -1998,6 +1999,46 @@ fn kr_req_24_24_a_terminal_writer_under_a_replaced_registration_writes_nothing()
         Some(1)
     );
 
+    // The snapshot's outcome writers and the forget, called with the replaced registration's own
+    // ticket and number, write nothing: the ticket alone says that registration is gone.
+    let owed = view(&lane).owes().expect("the loss is owed");
+    assert_eq!(
+        lane.snapshot_answered(&older, older.number(), owed),
+        None,
+        "the older registration's answer was taken"
+    );
+    assert_eq!(
+        view(&lane).owes(),
+        Some(owed),
+        "the older registration's answer marked the loss answered"
+    );
+    lane.snapshot_failed(&older, older.number(), now);
+    assert!(
+        view(&lane).snapshot_retry.is_none(),
+        "the older registration's failure was taken"
+    );
+    lane.forget_for(&older);
+    assert!(
+        lane.view(binding).is_some(),
+        "the older registration forgot the newer one's view"
+    );
+    lane.snapshot_failed(&fresh, fresh.number(), now);
+    assert!(
+        view(&lane).snapshot_retry.is_some(),
+        "the registration that stands records its failure"
+    );
+    assert!(
+        lane.snapshot_answered(&fresh, fresh.number(), owed)
+            .is_some(),
+        "the registration that stands records its answer"
+    );
+    assert_eq!(view(&lane).owes(), None);
+    lane.forget_for(&fresh);
+    assert!(
+        lane.view(binding).is_none(),
+        "the registration that stands forgets its view"
+    );
+
     // A snapshot's outcome under another number than the ticket's records nothing.
     let other = binding_of(90);
     let (lane, ticket) = ready_lane_with_ticket(other);
@@ -2025,6 +2066,35 @@ fn kr_req_24_24_a_terminal_writer_under_a_replaced_registration_writes_nothing()
             .is_some()
     );
     assert_eq!(lane.view(other).and_then(|view| view.owes()), None);
+
+    // A replay's refill under the replaced registration's ticket leaves the room of the replay
+    // that replaced it as it was.
+    let replayed = binding_of(91);
+    let (lane, ..) = restored(replayed);
+    let older = replaying_ticket(&lane, replayed);
+    let fresh = lane.set_ready_for_replay(replayed, lane.connection(), registration(3), 0, 0);
+    let replay = lane.replay_of(replayed).expect("a replay");
+    lane.replay_stepped(
+        &fresh,
+        Stepped {
+            number: fresh.number(),
+            progress: replay.progress,
+            last: replay.last,
+            sent: Sent::default(),
+            free: 0,
+            complete: false,
+        },
+    );
+    let room = || lane.replay_of(replayed).expect("a replay").free;
+    assert_eq!(room(), 0, "the step left no room");
+    lane.replay_refilled(&older);
+    assert_eq!(
+        room(),
+        0,
+        "the older registration refilled the newer replay"
+    );
+    lane.replay_refilled(&fresh);
+    assert_ne!(room(), 0, "the registration that stands is refilled");
 }
 
 /// KR-REQ-24.24: the lane counts a notification taken while the plugin runtime is away, or while a
