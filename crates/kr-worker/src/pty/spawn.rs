@@ -80,12 +80,22 @@ fn open_directory(path: &std::path::Path) -> std::io::Result<OwnedFd> {
     let open = rustix::fs::OFlags::from_bits_retain(libc::O_SEARCH as _);
     #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
     let open = rustix::fs::OFlags::RDONLY;
-    rustix::fs::open(
+    let directory = rustix::fs::open(
         path,
         open | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
         rustix::fs::Mode::empty(),
-    )
-    .map_err(Into::into)
+    )?;
+    // A descriptor opened for the path alone needs no right to search the directory, and the
+    // child's change into it would fail later, in the child, with an error that names no
+    // directory. The right is asked of the system here, before any process exists.
+    #[cfg(target_os = "linux")]
+    rustix::fs::accessat(
+        &directory,
+        ".",
+        rustix::fs::Access::EXEC_OK,
+        rustix::fs::AtFlags::EACCESS,
+    )?;
+    Ok(directory)
 }
 
 /// Starts `command` on `terminal` in `directory`, as a session leader with the terminal for its
