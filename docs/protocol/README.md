@@ -1344,4 +1344,7 @@ vitest suite runs it, so `pnpm -r test` fails when the types are stale.
 Changing a wire type means: edit the Rust type, run the generator, run the TypeScript generator,
 and commit everything they write together. Adding a method also means deciding which section
 describes it, in `described_in` in `crates/kr-protocol-gen/src/method_index.rs`; the
-match there covers every method, so the generator does not build until that is decided.
+match there covers every method, so the generator does not build until that is decided. A new
+method changes the digest that the narrower table's account of `described_in` records in
+`crates/kr-cli/tests/retained_surface/narrower_table.rs`; the case
+`the_entries_of_the_narrower_table_hold` prints the digest to write.
