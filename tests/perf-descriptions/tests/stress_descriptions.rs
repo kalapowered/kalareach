@@ -699,9 +699,14 @@ async fn setup_shown(client: &mut LocalClient) -> Result<DescriptionSetup, Strin
 
 // Setup.
 
+/// A path as a shell reads it: in single quotes.
+fn quoted(path: &Path) -> String {
+    format!("'{}'", path.display())
+}
+
 /// The command line that starts the writer, as a person types it into a shell.
 fn writer_command(writer: &Path) -> String {
-    format!("'{}' {WRITER_RATE}\n", writer.display())
+    format!("{} {WRITER_RATE}\n", quoted(writer))
 }
 
 /// Records the install of zsh's startup entry for the sessions' home, as `kr shell install` leaves
@@ -815,8 +820,8 @@ async fn prepare(staged: &Staged, needs: &Needs, lines: &mut Vec<String>) -> Res
         .join(",");
     let text = format!(
         "#!/bin/sh\nexec {} -c {cpus} {} \"$@\"\n",
-        taskset.display(),
-        real.display()
+        quoted(&taskset),
+        quoted(&real)
     );
     lines.push(format!("  wrapper text: {text:?}"));
     // The daemon looks for the program beside its worker.
@@ -947,10 +952,14 @@ async fn settle_and_raise(
             }
             if began.elapsed() >= SETTLE_GUARD {
                 return Err(format!(
-                    "W2: no settled host within {}: reason in force {:?}, assets held {:?}, setup offered {offered}",
+                    "W2: no settled host within {}: reason in force {}, assets held {}, setup offered {offered}",
                     seconds(SETTLE_GUARD),
-                    figures.map(|figures| figures.reason_in_force.map(|reason| reason.as_str())),
-                    figures.map(|figures| figures.assets_held),
+                    figures.map_or("no reading", |figures| figures
+                        .reason_in_force
+                        .map_or("none", |reason| reason.as_str())),
+                    figures.map_or("no reading".to_owned(), |figures| figures
+                        .assets_held
+                        .to_string()),
                 ));
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1294,7 +1303,7 @@ fn pause_findings(
     }
     if holding_description != 0 {
         wrong.push(format!(
-            "{holding_description} sessions show a description that no job made"
+            "{holding_description} sessions show a description while the host is paused"
         ));
     }
     if wrong.is_empty() {
@@ -1596,6 +1605,13 @@ async fn measure(run: &mut CountRun, host: &Host, sessions: usize) {
     end_everything(run, host, &poller, &mut sessions_run, sessions).await;
 }
 
+/// The end of a count whose daemon runs but whose setup did not finish: no session exists.
+async fn end_alone(run: &mut CountRun, host: &Host, sessions: usize) {
+    let poller = Poller::start(Arc::clone(&host.controller));
+    let mut sessions_run = Run::default();
+    end_everything(run, host, &poller, &mut sessions_run, sessions).await;
+}
+
 /// One count: everything from setup to the end, with each guard recorded and no panic.
 async fn count_run(sessions: usize, needs: &Needs) -> CountRun {
     let mut run = CountRun::new();
@@ -1630,8 +1646,17 @@ async fn count_run(sessions: usize, needs: &Needs) -> CountRun {
         outcome.map_err(|why| format!("W1: {why}")),
     );
     match std::mem::replace(&mut run.tree, Kept::Nothing) {
-        Kept::Host(host) if started => {
-            measure(&mut run, &host, sessions).await;
+        Kept::Host(host) => {
+            if started {
+                measure(&mut run, &host, sessions).await;
+            } else {
+                // The daemon runs although setup did not finish. No session exists, but the end
+                // runs on every path that has a daemon.
+                for id in ["W2", "W3a", "W3", "W4", "G4"] {
+                    run.skip(id, "W1 failed");
+                }
+                end_alone(&mut run, &host, sessions).await;
+            }
             run.tree = Kept::Host(host);
         }
         tree => {
@@ -1649,7 +1674,7 @@ async fn count_run(sessions: usize, needs: &Needs) -> CountRun {
 fn write_record(sessions: usize, run: &CountRun) {
     let intro = [
         format!("  {sessions} managed zsh sessions with a typed writer, and the keystroke session."),
-        "  This step's daemon is a test build: the controller's `testing` feature turns on the testing features of kr-client, kr-describe, kr-ipc, kr-transport and kr-voice, kr-worker's `manager-stand-in` and kr-project's `git-fixtures`, and two seams run in the measured path, a creation note at each process start and a pause check at each turn that publishes a description.".to_owned(),
+        "  This step's daemon is a test build: `kr-controller`'s `testing` feature turns on the testing features of kr-client, kr-describe, kr-ipc, kr-transport and kr-voice, kr-worker's `manager-stand-in` and kr-project's `git-fixtures`, and two seams run in the measured path, a creation note at each process start and a pause check at each turn that publishes a description.".to_owned(),
     ];
     for (section, heading, figures) in [
         (
@@ -1777,10 +1802,10 @@ async fn a_host_with_no_model_files_enters_the_pause_for_them_once() {
     .await
     .unwrap_or_else(|failure| panic!("the daemon starts: {failure}"));
     let began = Instant::now();
-    let figures = loop {
+    loop {
         let figures = figures_of(&host.controller).unwrap_or_else(|why| panic!("{why}"));
         if figures.reason_in_force.map(|reason| reason.as_str()) == Some("not_downloaded") {
-            break figures;
+            break;
         }
         assert!(
             began.elapsed() < SETTLE_GUARD,
@@ -1789,7 +1814,24 @@ async fn a_host_with_no_model_files_enters_the_pause_for_them_once() {
             figures.reason_in_force.map(|reason| reason.as_str())
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
-    };
+    }
+    // A further turn of the host, which the missing files must leave counted once: the missing-files
+    // branch comes before the resource policy, so a new setting changes nothing else.
+    host.controller.set_description_reserve(None);
+    assert!(
+        host.controller
+            .descriptions()
+            .until_host_has_taken_what_was_posted_within(SETTLE_GUARD)
+            .await,
+        "the host did not take a further setting within {}",
+        seconds(SETTLE_GUARD)
+    );
+    let figures = figures_of(&host.controller).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(
+        figures.reason_in_force.map(|reason| reason.as_str()),
+        Some("not_downloaded"),
+        "the pause for missing files ended"
+    );
     assert_eq!(
         figures.not_downloaded, 1,
         "the pause for missing files was counted {} times",
