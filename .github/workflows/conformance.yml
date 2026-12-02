@@ -82,6 +82,9 @@ jobs:
       # both, so here a runner without them fails those cases.
       KR_REQUIRE_SECOND_GROUP: "1"
       KR_REQUIRE_CONTAINER_RUNTIME: "1"
+      # The checks that mount a user-space filesystem stand down with a printed reason where this
+      # account cannot place one. Here a mount that cannot be placed fails them.
+      KR_REQUIRE_FUSE: "1"
       # The evidence directory: inside the platform's temporary directory, new for the run.
       KR_TEST_ARTIFACTS_DIR: /tmp/kr-conformance-evidence
     steps:
@@ -110,12 +113,17 @@ jobs:
       # retained_surface suite checks: the build scripts of `ring`, `aws-lc-sys`, `libsqlite3-sys`
       # and the companion application need `x86_64-w64-mingw32-gcc` and
       # `x86_64-w64-mingw32-windres`. The last two packages are what the login item's cases read the
-      # autostart entry with. The packages come to 160 MB. A mirror has answered at 50 kB/s, which
-      # is 53 minutes of download, and apt has no rate below which it gives up, so the script
-      # retries the update and the download, each under a bound, for 30 minutes at most and
-      # installs from what it fetched; a mirror that slow ends the step at its deadline unless the
-      # cache holds most of the archives. The step's 35 minutes are those 30, the install itself,
-      # and a margin.
+      # autostart entry with. `fuse3` is for the checks that mount a user-space filesystem on a
+      # directory and look at it from the code under test: the mount is made through the setuid
+      # helper it installs, which opens the control device as root, and each check stands down with
+      # a printed reason where this account cannot place a mount. The runner image carries the
+      # helper; the package is a no-op there, and the step fails if the helper is still not setuid
+      # or the device is not there, so that the report's environment can require them. The packages
+      # come to 160 MB. A mirror has answered at 50 kB/s, which is 53 minutes of download, and apt
+      # has no rate below which it gives up, so the script retries the update and the download,
+      # each under a bound, for 30 minutes at most and installs from what it fetched; a mirror that
+      # slow ends the step at its deadline unless the cache holds most of the archives. The step's
+      # 35 minutes are those 30, the install itself, and a margin.
       # The archives of these packages are kept in the Actions cache as the landing workflow keeps
       # its own: the script checks each against the package index, and a run on the default branch
       # saves the set. The two cache steps' 2 minutes each stand outside the install step's 35.
@@ -136,7 +144,10 @@ jobs:
           bash scripts/apt-install.sh --deadline 1800 --archive ~/.cache/kalareach/apt/conformance-linux \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
             libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libncurses-dev gcc-mingw-w64-x86-64 \
-            desktop-file-utils python3-gi
+            desktop-file-utils python3-gi fuse3
+          ls -l "$(command -v fusermount3)" /dev/fuse
+          test -u "$(command -v fusermount3)"
+          test -c /dev/fuse
 
       # Part 1 alone saves them, so that the two parts do not save under one key.
       - name: Save the build packages' archives

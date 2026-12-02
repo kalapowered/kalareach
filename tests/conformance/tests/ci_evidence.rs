@@ -3316,16 +3316,18 @@ fn the_linux_runs_of_the_workspace_tests_require_a_user_service_manager() {
     );
 }
 
-/// The cases that give a document to a second group of the account, and the cases that start real
-/// containers, stand down, and pass, on a machine that lacks what they need. The Linux runs that
-/// report on the workspace's tests set `KR_REQUIRE_SECOND_GROUP` and `KR_REQUIRE_CONTAINER_RUNTIME`,
-/// which turn that standing down into a failure: the hosted Linux runner has both, so a runner that
-/// loses one does not report those cases as passed without having run them. The landing workflow's
-/// `rust` job reads both, through `kr-ipc`, so its Test step sets both; the case that derives each
-/// job's variables from the packages that read them holds the two legs.
+/// The cases that mount a user-space filesystem, the cases that give a document to a second group
+/// of the account, and the cases that start real containers, stand down, and pass, on a machine
+/// that lacks what they need. The Linux runs that report on the workspace's tests set
+/// `KR_REQUIRE_FUSE`, `KR_REQUIRE_SECOND_GROUP` and `KR_REQUIRE_CONTAINER_RUNTIME`, which turn that
+/// standing down into a failure: the hosted Linux runner has all three, so a runner that loses one
+/// does not report those cases as passed without having run them. The landing workflow's `rust`
+/// job reads all three, through `kr-ipc` and `kr-transfer`, so its Test step sets all three; the
+/// case that derives each job's variables from the packages that read them holds the two legs.
 #[test]
-fn the_linux_runs_of_the_workspace_tests_require_a_second_group_and_a_container_runtime() {
+fn the_linux_runs_of_the_workspace_tests_require_fuse_a_second_group_and_a_container_runtime() {
     let variables = [
+        "KR_REQUIRE_FUSE: \"1\"",
         "KR_REQUIRE_SECOND_GROUP: \"1\"",
         "KR_REQUIRE_CONTAINER_RUNTIME: \"1\"",
     ];
