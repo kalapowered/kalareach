@@ -438,6 +438,11 @@ jobs:
           # runtime, or where the sandbox refuses it a user namespace, and pass. Here a runner whose
           # runtime cannot run them fails them.
           KR_REQUIRE_CONTAINER_RUNTIME: "1"
+          # The protocol generator's limits case compares the retained release's record with the wire
+          # crate's source at the release's commit, which a checkout of one commit does not have, and
+          # stands down with a printed reason there. This job checks out the whole history, so a
+          # missing release commit fails the case.
+          KR_REQUIRE_RELEASE_HISTORY: "1"
         run: >-
           cargo test --locked -p companion-platform -p companion-preview -p companion-tauri
           -p kr-attention -p kr-automation -p kr-backup-integration -p kr-boundary-windows
