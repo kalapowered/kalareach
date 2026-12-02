@@ -114,8 +114,9 @@ pub fn settle(owner: u32, count: u32, read: Read<'_>) -> bool {
     }
 }
 
-/// As [`users_where_possible`], for the user map in the file at `path`: a file that cannot be read
-/// fails the case, whether or not the run requires the users.
+/// As `users_where_possible`, which only a Linux build has, for the user map in the file at `path`:
+/// a file that cannot be read fails the case, whether or not the run requires the users, and the
+/// failure names the file.
 ///
 /// # Panics
 ///
@@ -124,7 +125,11 @@ pub fn settle(owner: u32, count: u32, read: Read<'_>) -> bool {
 pub fn users_where_possible_at(path: &Path, owner: u32, count: u32) -> bool {
     match std::fs::read_to_string(path) {
         Ok(map) => settle(owner, count, Read::Map(&map)),
-        Err(error) => settle(owner, count, Read::Unreadable(error.to_string())),
+        Err(error) => settle(
+            owner,
+            count,
+            Read::Unreadable(format!("{}: {error}", path.display())),
+        ),
     }
 }
 

@@ -91,8 +91,9 @@ pub fn settle(read: Read<'_>) -> bool {
     }
 }
 
-/// As [`whole_process_view_where_possible`], for the namespace link at `path`: a link that cannot
-/// be read fails the case, whether or not the run requires the whole table.
+/// As `whole_process_view_where_possible`, for the namespace link at `path`: a link that cannot be
+/// read fails the case, whether or not the run requires the whole table, and the failure names the
+/// link.
 ///
 /// # Panics
 ///
@@ -101,7 +102,7 @@ pub fn settle(read: Read<'_>) -> bool {
 pub fn whole_process_view_where_possible_at(path: &Path) -> bool {
     match std::fs::read_link(path) {
         Ok(name) => settle(Read::Name(&name.to_string_lossy())),
-        Err(error) => settle(Read::Unreadable(error.to_string())),
+        Err(error) => settle(Read::Unreadable(format!("{}: {error}", path.display()))),
     }
 }
 

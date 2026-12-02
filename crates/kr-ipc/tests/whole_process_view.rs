@@ -130,6 +130,22 @@ fn the_fixture_of_a_namespace_link_that_is_not_there() {
     panic!("the case's assertions were reached where the namespace link is not there");
 }
 
+/// What a child runs: a case that reads its namespace from a private link that names the initial
+/// namespace, which goes on.
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a child of the case that reads what it writes"]
+fn the_fixture_of_a_namespace_link_that_names_the_initial_namespace() {
+    let folder = kr_ipc::testing::PrivateTempDir::create();
+    let link = folder.path().join("pid");
+    std::os::unix::fs::symlink(INITIAL_PID_NAMESPACE, &link)
+        .expect("the link is made in the private folder");
+    assert!(
+        whole_process_view_where_possible_at(&link),
+        "the case does not go on where the link names the initial namespace"
+    );
+}
+
 /// The name of a fixture of this program, whole.
 macro_rules! fixture {
     ($name:literal) => {
@@ -212,8 +228,26 @@ fn a_case_whose_namespace_link_cannot_be_read_fails_and_does_not_stand_down() {
     }
 }
 
+/// A case that reads its namespace from a link that names the initial namespace goes on, with the
+/// variable set and unset, and writes no line that says it stood down.
+#[cfg(unix)]
+#[test]
+fn a_case_that_reads_a_link_that_names_the_initial_namespace_reaches_its_assertions() {
+    let program = std::env::current_exe().expect("this test program's path");
+    for required in [None, Some(OsStr::new("1"))] {
+        let run = run_fixture_as(
+            &program,
+            fixture!("the_fixture_of_a_namespace_link_that_names_the_initial_namespace"),
+            &[(REQUIRE_VARIABLE, required)],
+        );
+        assert!(run.passed, "{}", run.log);
+        assert!(!run.log.contains("stood down "), "{}", run.log);
+    }
+}
+
 /// A case that reads its namespace from a link that is not there fails with the variable set and
-/// unset, says that the namespace cannot be read, and never writes a line that says it stood down.
+/// unset, says that the namespace cannot be read and which link it is, and never writes a line that
+/// says it stood down.
 #[test]
 fn a_case_whose_namespace_link_is_not_there_fails_and_does_not_stand_down() {
     let program = std::env::current_exe().expect("this test program's path");
@@ -225,8 +259,9 @@ fn a_case_whose_namespace_link_is_not_there_fails_and_does_not_stand_down() {
         );
         assert!(!run.passed, "{}", run.log);
         assert!(
-            run.log
-                .contains("the process namespace of this process cannot be read"),
+            run.log.contains(
+                "the process namespace of this process cannot be read: /no/such/ns/pid: "
+            ),
             "{}",
             run.log
         );

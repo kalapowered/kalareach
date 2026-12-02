@@ -208,6 +208,20 @@ fn the_fixture_of_a_user_map_file_that_is_not_there() {
     panic!("the case's assertions were reached where the user map file is not there");
 }
 
+/// What a child runs: a case that reads a user map that holds all forty users from a private file,
+/// which goes on.
+#[test]
+#[ignore = "run by a child of the case that reads what it writes"]
+fn the_fixture_of_a_user_map_file_that_holds_the_users() {
+    let folder = kr_ipc::testing::PrivateTempDir::create();
+    let map = folder.path().join("uid_map");
+    std::fs::write(&map, MAPS_ALL).expect("the map is written to the private file");
+    assert!(
+        users_where_possible_at(&map, OWNER, USERS),
+        "the case does not go on where the file's map holds all the users"
+    );
+}
+
 /// The name of a fixture of this program, whole.
 macro_rules! fixture {
     ($name:literal) => {
@@ -290,8 +304,25 @@ fn a_case_on_a_host_whose_map_cannot_be_read_fails_and_does_not_stand_down() {
     }
 }
 
+/// A case that reads its map from a file that holds all forty users goes on, with the variable set
+/// and unset, and writes no line that says it stood down.
+#[test]
+fn a_case_that_reads_a_map_file_that_holds_the_users_reaches_its_assertions() {
+    let program = std::env::current_exe().expect("this test program's path");
+    for required in [None, Some(OsStr::new("1"))] {
+        let run = run_fixture_as(
+            &program,
+            fixture!("the_fixture_of_a_user_map_file_that_holds_the_users"),
+            &[(REQUIRE_VARIABLE, required)],
+        );
+        assert!(run.passed, "{}", run.log);
+        assert!(!run.log.contains("stood down "), "{}", run.log);
+    }
+}
+
 /// A case that reads its map from a file that is not there fails with the variable set and unset,
-/// says that the map cannot be read, and never writes a line that says it stood down.
+/// says that the map cannot be read and which file it is, and never writes a line that says it stood
+/// down.
 #[test]
 fn a_case_whose_user_map_file_is_not_there_fails_and_does_not_stand_down() {
     let program = std::env::current_exe().expect("this test program's path");
@@ -304,7 +335,7 @@ fn a_case_whose_user_map_file_is_not_there_fails_and_does_not_stand_down() {
         assert!(!run.passed, "{}", run.log);
         assert!(
             run.log
-                .contains("the user map of this process cannot be read"),
+                .contains("the user map of this process cannot be read: /no/such/uid_map: "),
             "{}",
             run.log
         );
