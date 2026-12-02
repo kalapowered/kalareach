@@ -395,10 +395,10 @@ impl Drop for PrivateTempDir {
     /// The tree is removed as a store removes a sealed release, with
     /// [`remove_sealed_tree`](crate::install::remove_sealed_tree): a tree that holds a release a
     /// store installed holds files and directories that were sealed, and a plain recursive removal
-    /// stops at the first of them that it is refused, on Windows the manifest, which is read-only
-    /// and whose list denies its owner the right to change attributes, and leaves everything it had
-    /// not reached. The removal here gives each sealed directory and file back to its owner before it
-    /// deletes it, and goes on past what a running program holds.
+    /// stops at the first sealed name that it meets and leaves everything it had not reached. A
+    /// sealed file is read-only and its list denies its owner the right to change attributes. The
+    /// removal here gives each sealed directory and file back to its owner before it deletes it, and
+    /// goes on past what a running program holds.
     ///
     /// The removal is refused when another thread makes a file in the tree while it is removed, as
     /// the drop of a listener does when a task that was aborted is cancelled on another thread
@@ -1061,10 +1061,10 @@ mod tests {
 
     /// A private directory that holds a release a store sealed is removed whole when it is dropped.
     /// The seal makes a file read-only and denies its owner the right to change its attributes,
-    /// which a plain recursive removal needs to delete it, so such a removal stops at the sealed
-    /// manifest and leaves everything it had not reached, however large. Another directory sorts
-    /// after the release here, with a file in it, to be the part that a removal that stopped would
-    /// leave.
+    /// which a plain recursive removal needs to delete it, so such a removal stops at the first
+    /// sealed name that it meets and leaves everything it had not reached, however large. Another
+    /// directory sorts after the release here, with a file in it, to be the part that a removal that
+    /// stopped would leave.
     #[cfg(windows)]
     #[test]
     fn a_directory_that_holds_a_sealed_release_is_removed_whole() {
