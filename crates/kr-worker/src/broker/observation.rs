@@ -699,10 +699,14 @@ impl Inner {
         }
     }
 
-    /// Returns true when the lane holds a view of the ticket's binding. The registration that the
-    /// ticket names is not compared yet.
+    /// Returns true when the registration the ticket names is the current one: the lane holds a view
+    /// of the binding, the view is ready, and its number is the number the ticket carries. A view
+    /// that is not ready is between registrations, and a view with another number is a registration
+    /// that replaced the one the ticket was issued for.
     fn current(&self, ticket: &Ticket) -> bool {
-        self.views.contains_key(&ticket.binding)
+        self.views
+            .get(&ticket.binding)
+            .is_some_and(|view| view.ready && view.number == ticket.number)
     }
 }
 
@@ -1368,7 +1372,7 @@ impl ObservationLane {
     pub fn rebuild_owed_on(&self, ticket: &Ticket) -> bool {
         self.with_current(ticket, |section| {
             let view = section.view()?;
-            Some(view.ready && view.rebuild_owed)
+            Some(view.rebuild_owed)
         })
         .unwrap_or(false)
     }
@@ -1388,9 +1392,7 @@ impl ObservationLane {
             return None;
         }
         self.with_current(ticket, |section| {
-            let view = section
-                .view()
-                .filter(|view| view.ready && view.rebuild_owed)?;
+            let view = section.view().filter(|view| view.rebuild_owed)?;
             view.rebuild_owed = false;
             view.recorded_from = boundary;
             Some(std::mem::take(&mut view.outage))
@@ -1459,8 +1461,7 @@ impl ObservationLane {
     /// the registration is not the current one.
     pub fn lose(&self, ticket: &Ticket, what: String) -> Option<u64> {
         let seq = self.with_current(ticket, |section| {
-            let view = section.view().filter(|view| view.ready)?;
-            Some(Self::record_loss(view, what))
+            Some(Self::record_loss(section.view()?, what))
         })?;
         self.wake.notify_one();
         Some(seq)
@@ -2155,8 +2156,12 @@ impl ObservationLane {
     /// Records one step of the replay of the registration the ticket names, in one section: how far
     /// it has got, the last piece it sent of each source, what it has sent and the room the host's
     /// queue has left, and when the step ended the sending, the time. Nothing is recorded where the
-    /// registration is not the current one, or has no replay.
+    /// registration is not the current one, or has no replay, or where the step's last call to the
+    /// client was made under another registration number than the ticket's.
     pub fn replay_stepped(&self, ticket: &Ticket, stepped: Stepped) {
+        if stepped.number != ticket.number {
+            return;
+        }
         self.with_current(ticket, |section| {
             let replay = section.view()?.replay.as_mut()?;
             replay.progress = stepped.progress;
