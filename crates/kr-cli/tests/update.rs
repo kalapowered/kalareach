@@ -13618,7 +13618,12 @@ async fn a_first_install_over_a_build_run_in_place_is_started_by_the_repaired_ta
             format!("kr-worker/{version}"),
             "the build run in place serves"
         );
+        let loose_worker = host.worker_process(session);
         host.close(&loose_kr, &display);
+        // The worker ends some seconds after the close is accepted. A daemon that starts while it
+        // is ending reads a process it cannot read as work left in another login session and does
+        // not start, so the case goes on only once the worker has gone.
+        host.worker_ended(&loose_worker).await;
         if !left_running {
             assert!(
                 host.stop_the_daemon().await,
