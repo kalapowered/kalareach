@@ -81,7 +81,18 @@
         "HostTimeState",
         "words of attention sources",
         "words of attention rules"
-      ]
+      ],
+      "promise": {
+        "ddl": "8b009eb3f3b480624fc49038f7bd9350c1f6ac634bf238e90887ef1dbc643157",
+        "kept:AttentionAcknowledgeResult": "5321f97b2b8b384fa00dc29552b68812b84cd33513613bf912588ceaadb7e3fb",
+        "kept:AttentionQuietHoursResult": "9483833b3a9ef49e7607b9e356990f01efc67f39c8dd9381f0c357badf9d10ea",
+        "kept:HostTimeState": "77641c84e2dc6a0d10b917724bd810d41e1110a7d68671042b39bb2be91e16cb",
+        "kept:ReviewAcknowledgeResult": "07608615d0cfa6f1bbef486d2e66e2d4662303ed84104236131ebea30f1ba4b4",
+        "kept:VisitAcknowledgeResult": "c44b76487598ae5a59f09119910aabdeac8a80bbf49fdc3643f86c1019d458bf",
+        "kept:words of attention rules": "cc6efe8fe67d2abb38a829afb1d2d151a2b05028adfc04a22d47b37384015a50",
+        "kept:words of attention sources": "2fb485b56de92d25679f3ca3e2bf8f634f7e55cfed00d54c3a858cb116548bfc",
+        "owned": "09fbe30d9c328b8a539a8581cdabef50a0bf0ece42dc74f3d9622375df79c907"
+      }
     },
     {
       "entry": {
@@ -99,7 +110,12 @@
       "digest": "48f8d9eab9aa9ab622a2725a33beea08446e058e191888e278e88fcc7d325200",
       "kept": [
         "ArchiveDescriptor"
-      ]
+      ],
+      "promise": {
+        "ddl": "8bde11445f20b2515903c44e99e3c447e911657acd5ef3431d09697b2d3f3cc2",
+        "kept:ArchiveDescriptor": "3f92981931f7d19ffe0f21291397fdf002bb6d468e8f6d9dc6f461131c7d09fb",
+        "owned": "234f73b3056b54e339fe450722f8040b818795384df262c61ca272272e546889"
+      }
     },
     {
       "entry": {
@@ -236,7 +252,23 @@
           "level": 10,
           "digest": "636b52ecfba59feb2a5a9fe53b5099dcbe537507678380fc68144d062bbecde2"
         }
-      ]
+      ],
+      "promise": {
+        "ddl": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "kept:ConfigurationDocument": "eacc22ba6b7e1a53a2dda979abbd264568fd0340bc297437b6fbd9c863cb05a3",
+        "level": 10,
+        "members:acp": "b5509de593368e2fc7b8d7e69541c01dec47f59cbb0a9067cebf9ae7fcad7d48",
+        "members:authority": "fdc59ee468d321d5f1a22179935e8e077ee6f083040f6c6e63fe3b3cb9f7b07f",
+        "members:automation": "f3d2b37b64a64a6699f4ec147823034b85c3b94d4d2bee3253ff84d70d3db6af",
+        "members:mailbox": "4b04002e9f508cbdaf5330c6d417ddd644ec6eba2953941ae6f4d15716beabea",
+        "members:own_voice": "fc07d79d75fcd19d8edebeb491c2ee29ffff7d9548c744afc3cae53c584d9149",
+        "members:push": "b5f746ace495d8a3dc1bda8038540a0faec4642aaa5ec1a50bbc8cf7462064b2",
+        "members:relay": "cf6fc76989ed3b4348f192408cecc951d9b16c236c9e26a12b51e37b83bff85c",
+        "members:shell": "a246983594903f26b6ea824e86e371083a5ee8c803ec7e66358bcafd89de7de0",
+        "members:updates": "d0f5f2c26f3b692fd0ab5c9c0e64710d7dc2e0f02c1dcaa9d6f95f7f4e761a27",
+        "near_miss": 2,
+        "owned": "a8d90e6bc43e38358e403e8758f830491316f453b0c9d8b7bb2630c434d3d069"
+      }
     },
     {
       "entry": {
@@ -325,7 +357,13 @@
       "kept": [
         "Record, Pending, Operation (crates/kr-cli/src/login_item/record.rs)",
         "Kind (crates/kr-cli/src/login_item/render.rs)"
-      ]
+      ],
+      "promise": {
+        "ddl": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "kept:Kind (crates/kr-cli/src/login_item/render.rs)": "befe8c827e7d86c37c419c2693f6f6f1a281c9b2c98136e9a20e7c80a726b62a",
+        "kept:Record, Pending, Operation (crates/kr-cli/src/login_item/record.rs)": "8d393045bd5dbda8d9f37f5fa87de92721efe2f7f9b3d1577ba4b15c9325208e",
+        "owned": "d3ae95385e8ad9bf4ef48c5e9b2955860169d7029ea3ad32575d69e9b70f23ee"
+      }
     },
     {
       "entry": {
@@ -700,7 +738,74 @@
         "InvitationState (crates/kr-pairing/src/platform.rs)",
         "words of host owner kinds",
         "HostOwner (crates/kr-controller/src/net/invitations.rs)"
-      ]
+      ],
+      "promise": {
+        "ddl": "9134a1879ce5016166510fb80383c5f4ed393d94b57be047d6f253a5bab49192",
+        "kept:AccountSignInStarted": "4c582a489bd5ec4347e20b6f0015386ef7ffc4912739e649b28d88b2cc4bc382",
+        "kept:AccountSignedOut": "1c02b8aa44a0f9f364e09cf7cfcb8c9dad9ac89a63d9294a4bd7a4c019f97442",
+        "kept:ClientBundle": "5a5f7a11c4a723dbed6a2036b3e178a043479b1fba2bf832f8a72e8549754b68",
+        "kept:ClosureRecord": "e90651145c7320b4bfd2c88fb4481c9a80ccd57fc01bc7ac4dc3e65055d53c13",
+        "kept:ConfigurationDocument": "eacc22ba6b7e1a53a2dda979abbd264568fd0340bc297437b6fbd9c863cb05a3",
+        "kept:DeliveryDestinationConfigureResult": "481a136e9e840abc8d93a11972f41ad975655e3d98deb982819a8113c3f4f1b7",
+        "kept:DeliveryDestinationRemoveResult": "16a90c0562fa5ae4906d61e674153bf59c316d30abc54ec5ecc79b08e019c443",
+        "kept:DeliveryDestinationSecretSetResult": "7e42aec33f5a7268d9be57d2d354b4cc851e08a130d89430d98104be3c2c4c53",
+        "kept:DescriptionSetup": "8ba498cbe7eb06a54b8574f4228f984cc1639567863034b35b7f8a4176e26f72",
+        "kept:DeviceKeysCompleteResult": "9fea19ca8cf3d928d42bc35d6b12ea9b60bdb436cdc797a1d50eed2ae45e728d",
+        "kept:DevicePreviewKeyUpdateResult": "f138fb1494484385bebc6eb8ffc25e62d12845815c5140758c8c474871a2b15b",
+        "kept:DevicePublicKeys": "a4a908abbd01f0e01b9e41265b30c82b901bf23271b5156c97c5bf06007da604",
+        "kept:DevicePushRegisterResult": "e9aaf057c87c511242039f5fde45cea281a56cb916155865a10b0886c91b16e8",
+        "kept:EnvironmentEnrolResult": "3eb4302c748c84b5bcab7b7574a679c467c724731e5ca050220b3e4e7c7cb8ea",
+        "kept:EnvironmentForgetResult": "e272573f7b9fc996da5193d518004c36cb03bf95545ce1eac3579b89c1d586ed",
+        "kept:EnvironmentRefreshResult": "64d30dbbfe9ee9d78404d2a2f004b683c8d46675a209606032c8341dbad54468",
+        "kept:ErrorCode": "e470b4174c25bb36721a501dd1a69b5f41358d300bce4cb415376a282d55dba6",
+        "kept:Grant": "ed42ebef622c1d5ebf77ad248f5408e4598cc21ac8c9d2965a84b9442678abfc",
+        "kept:GrantCreateResult": "6deb9c5e6156693c245d9bf81ffab258b02960119a0e5dda53a134aeee621422",
+        "kept:GrantRedeemResult": "4c15b68f2b5b26f3e79fca6126124edda99be13f79bee01cdc0a5a76b23dda93",
+        "kept:GrantTransferResult": "30149ba642e897909ede63d09043eacdb6752356c9caad0a56b5d87ee1624ab6",
+        "kept:HostOwner (crates/kr-controller/src/net/invitations.rs)": "304bc2827e06808e5805bab479decf4db5ef50ac309cea764c88aaebccea5177",
+        "kept:HostUpdateHandoverResult": "b216ad57793ff4fb71dd5829f786381e2498baac9c3b9193b20dae2100949e0e",
+        "kept:InvitationPreview": "463c9e0514e01c8f6216058675b1ac60d50a907a290a82f59aaa40326423d5f6",
+        "kept:InvitationState (crates/kr-pairing/src/platform.rs)": "77b65f836b6be272c20431e6857846d6db252cf87de0e7e464d36f8907f644c8",
+        "kept:KeyDeclaration (crates/kr-controller/src/net/devices.rs)": "b6c10a9378ffaac3585eb4bb498cef6e9bb25dac6b1100641d68022cfdd74a0b",
+        "kept:MachineStepResult": "89017fe8a7cd0e16c9acf1ea921adc76344ee595cb18bb61aa6c9cb0cb4f548e",
+        "kept:OfflineValidityPolicy": "2de9e423e33e137cf44fce90d9474ebeff021e6fcb25eb1c85f55ed13a581c04",
+        "kept:OrganisationChangeMarker": "9741625e118da5c9f77fe525f989d88bf1df14de0be3556b3765a589aad5a2ea",
+        "kept:OrganisationEnrolResult": "14728d1592b6b61dc71ad08060b1965045a4c6a33c98b5ee0bb08cb04542b37e",
+        "kept:OrganisationExclusiveSetResult": "56f936a91e9ec1b5d42803fd3137c01448be8b9dd3fd3a12fbf06b6220d1d026",
+        "kept:OwnerConfirmationProof": "d741f56e20ef7b6475439e1ff172d2a46d722c7e1db40be4a6a240c7fa4cb73b",
+        "kept:OwnerConfirmationRequest": "2e060e5a80264498dcd5443a3008dea088f0d4bed307d0bfe434e624aa74b6e6",
+        "kept:PairingConsumedReason": "e4fca36638a62ebb3d9d4e9317741d46cb92ecd7964975d002cd8bfeaf95ab0e",
+        "kept:PairingSecurityEvent": "50de2ae65b71e4415a6573473b6f1ae474916bd5c05073117b5e084302d6177b",
+        "kept:PolicyAuthorityLink": "d9aab1ca1f34156f2a5541e55f6bbef63516ea7073ac3ca2f44cc250a20fdc19",
+        "kept:PresenceAssertion": "781799f54c4ebb75eb23ffac118017631acd1455e25d35dea5250b0db180e144",
+        "kept:PresenceSignerDeclaration": "7c489e651c5fed99f92604ded78dc63a69a64c935dd39b27b1246c50ebf5368b",
+        "kept:PrivacyReport": "dadfdbb0172fc9bd6a888204d9f6902bb6c3c2b62e9f1746f27c65413b46f070",
+        "kept:ProcessStartSource": "9cc04dc86b97f91b55155fe61811bbbc9063773871311035d7fa5bf7c2fe15e3",
+        "kept:ProposedGrant": "9f9b7667a7d609186639a05a23abeea6c869c9329759eca726b7e2c464a5b9cf",
+        "kept:RevocationRequest": "9c4f06edcd64ab8b33dc62ae19587459c4ac85394fbf981eb50284d686d0eeef",
+        "kept:RevocationResult": "3d9e266fa46c4d29c043c45aca2efe172335bb2fcf164f8c75f5b38782566fd3",
+        "kept:SessionCreateParams": "114439b7dc06be3696db6e72bca3fb24055a47cb743b04d4e8e5a08ee3a011b0",
+        "kept:SessionRenameResult": "8647db2b73068c496d6d6fc3a923e0bf3b2838d05c6926b0052c937115003c2b",
+        "kept:Stored, StoredWorker (crates/kr-controller/src/authority/reads.rs)": "87e42d38adc7a90d64623e061dde3a987635a82508d5a86d8bbd198dad9a7854",
+        "kept:StoredCommitment (crates/kr-controller/src/net/invitations.rs)": "e90ff6fe0eee1bb8c6afc96bbd97a755f209cee74e6e1b38bd62d613dceeae2a",
+        "kept:StoredPolicy, StoredFeed, StoredEnrolment, StoredBinding, StoredLeaseRecord, StoredRevocation, StoredRemoval (crates/kr-controller/src/grants/durable.rs)": "f7a42f3dfdda273d6eb5cb97a38480a8938b8659ce2868b5c96e58ec85b41dd5",
+        "kept:VoiceContextSendResult": "7728be74b985b60db0f3ba33ab0608f422e5e838890b85bc2d8b4cce90d6cf5d",
+        "kept:VoiceControlResult": "3a27a920ce016580ea3c32cf6ec9b06a2c0f3ad00a0b98ecd2e21b38e792416e",
+        "kept:VoiceCredentialForgetCallsResult": "e180d22b217c3058c182ae3ad277f928e32644104ef0113b3a172091c55fae44",
+        "kept:VoiceCredentialRemoveResult": "a86f86ee2b458a82be65173a992ecfccc8f5575881e606b86525ec89e5c133fb",
+        "kept:VoiceCredentialSetResult": "839d9050e3bece92a014116bddbc8ca82dfed422fc6839d489b4dd37c7ccae36",
+        "kept:VoiceDelegateResult": "39ce5928607f24cb0eac3dce261f887dc66da9b8e9526fb8223fadd7c9e43e2d",
+        "kept:VoiceGrantResult": "0ff8bb066e6409b5f0eeaccb58e3d6df583e32986edee3d89184f441abfde6a6",
+        "kept:VoiceStartResult": "34577fe87241d08278d45fb5ea49848bbb3521a2a2fe40f6a1c955a8b61784d4",
+        "kept:VoiceStopResult": "c9902a0587b449548eea4c3a5414d1b80feb86aa52b4f812585f4a0e6ef2ea4f",
+        "kept:words of host owner kinds": "a9d8c484279994ab98b2c545c9654ad710961b09596f2ade6f87dfbe24187aba",
+        "kept:words of invitation states": "7934c7a008c7e1f6c17dba132c9a0d5ea045292a2e0aea249879e2ce401513df",
+        "kept:words of launch phases": "1f2fc5cbf319659f820b9c2ded6becb2af036e3964a7add6c650cf717ec4da24",
+        "kept:words of methods a recorded pairing action names": "54ecf525ace8564b048a831dc215119fec455d05f3c5ae17c59f0d2fc4a32a10",
+        "kept:words of presence signer algorithm, application and label limit": "f6433ac3b437b929b1ede909649b1f41f5e1422ff7a6387f64060ddcb7223102",
+        "kept:words of process start sources": "15d202f8f72fe6e3a3183e0454462e53a19ae06445785daa887695fb7b361cc9",
+        "owned": "4ce6961102021d6ec4ff54cf8c3d92920f3e90da3c8b22ddbaff61680c67188a"
+      }
     },
     {
       "entry": {
@@ -833,7 +938,19 @@
         "DraftUpdateResult",
         "AgentDraftAddAttachmentResult",
         "AttachmentPreview"
-      ]
+      ],
+      "promise": {
+        "ddl": "06c4805305c4f61cf9ac0be9d3d965dc24bd9f71fd8aa39d26ac441a310cceb8",
+        "kept:AgentDraftAddAttachmentResult": "d53a8902b62701e5405c48916d9368410b4735f77b68c77609ffac0a7ee6ddd4",
+        "kept:AttachmentPreview": "f9841d5daadcde2827471f91157d51d4c4d8719cff5bfe35c76a9616b8d9d3ce",
+        "kept:DraftCreateResult": "00ea3f1e5a505a1a94bc6b62054f4f7bb072091eaced13b2aff1d18121306d72",
+        "kept:DraftUpdateResult": "00ea3f1e5a505a1a94bc6b62054f4f7bb072091eaced13b2aff1d18121306d72",
+        "kept:UploadBeginResult": "906e133e175f3c8baddbaa001123378e53a476ca8001c2d5d9a73150dc477290",
+        "kept:UploadCancelResult": "67e5b724959ad89cfa5ea7111445710f523032ff6f249539fb43e0d633a894ed",
+        "kept:UploadChunkResult": "ed9eee2fbd965597150cf1f3739283a969271056f21dfbac0d4eb6340ace550a",
+        "kept:UploadFinishResult": "f372935cc3e4bf4837d196acec9e635515d93ce87b94270ce03a0008e0be7f5d",
+        "owned": "b28d3b02da609378747db461e813f150c9af4915b43e02c7737ff94f321005bd"
+      }
     },
     {
       "entry": {
