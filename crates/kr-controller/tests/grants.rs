@@ -4720,7 +4720,7 @@ fn with_the_span(
 async fn a_share_request_of_the_earlier_shape_is_taken_and_its_repeat_is_answered_from_the_kept_answer()
  {
     let host = Serving::start().await;
-    let session = open_session(&host);
+    let session = open_session(&host).await;
     host.controller
         .devices()
         .commit(&paired_record(device_id(0xf3)))
@@ -4772,7 +4772,7 @@ async fn a_share_request_of_the_earlier_shape_is_taken_and_its_repeat_is_answere
 async fn a_share_request_whose_selection_carries_a_null_earlier_history_span_is_refused_and_writes_nothing()
  {
     let host = Serving::start().await;
-    let session = open_session(&host);
+    let session = open_session(&host).await;
     host.controller
         .devices()
         .commit(&paired_record(device_id(0xf3)))
