@@ -25,11 +25,14 @@
 //! A member the census does not know, at any level above a value it prints whole, is a line of kind
 //! `member`. Its key is the member's location: `/<member>` for the lock, `/stores[<key>]/<member>`
 //! for a store, `/stores[<key>]/entry/<member>` for the store's entry and `/named[<key>]/<member>`
-//! for a named entry. The value of each side enters the digest as `{"present": false}` where the
+//! for a named entry. In a location each name (a member, a scope, a store, a path) is written with
+//! `%`, `/`, `[` and `]` as `%25`, `%2F`, `%5B` and `%5D`, so that two places never give one text. The value of each side enters the digest as `{"present": false}` where the
 //! member is absent and as `{"present": true, "value": <the value>}` where it is there, so that a
 //! member that is absent and one that is `null` are never one identity. A line of a known member
 //! reads an absent side as `null`, and its kind (`added`, `removed` or `changed`) says which side
-//! lacks it.
+//! lacks it. A `reason` is the one member whose kind is `text` in every case, so its kind cannot say
+//! that: where a named entry has a `reason` it must be a text, and a `null` or another value makes
+//! the lock unreadable (exit 2).
 //!
 //! The input `reach` reads the lock of every release of the base's level, as `kept` lists them, and
 //! puts the releases whose stores have the same version, `migrates_from` and `reads_through` in one
@@ -46,7 +49,12 @@
 //!   group's release finds a store that the head cannot read.
 //!
 //! The digest of each is over the group's range and the head's, so a decision about one group does
-//! not carry over to another. This is numerical reach. It is not the whole check that an update or a
+//! not carry over to another. The group ids follow the order of the releases' tags, which for tags of
+//! one version is the order of their commit hashes and says nothing of their age: a new tag can
+//! renumber the groups, so an id means something within one run only. Each test reads one end of a
+//! range: `reach` compares the head's version with the highest version the group reads, and `update`
+//! compares the group's version with the head's range, and neither asks whether the head's own
+//! version lies below the group's `migrates_from`. This is numerical reach. It is not the whole check that an update or a
 //! return makes, which also reads the paths a target keeps, the way a store records its version and
 //! the policies of an organisation.
 //!
@@ -54,8 +62,11 @@
 //! release between them: the lines of the input `lock`, then one line `# store <scope>/<store>
 //! <added|removed|changed> version <version> migrates_from <number> reads_through <number or none>
 //! digest <digest>` for each store that differs, which gives the values at the head (at the base for
-//! a store that is gone), and the counts. It exits 2 when a commit is not a commit, when the lock is
-//! absent at either or cannot be read, and when two lines share an identity.
+//! a store that is gone), and the counts. A store is named where one of its own lines differs: the
+//! order of the rows of a document's members alone is no difference. It exits 2 when a commit is not
+//! a commit, when the lock is absent at either or cannot be read, when two lines share an identity,
+//! and when a value of that line (a store's name, version, `migrates_from`, `reads_through` or digest)
+//! is empty or holds a space or a control character, since it could end the line.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -69,7 +80,7 @@ use super::{
 use crate::in_level::LOCK_PATH;
 use crate::releases::file_at;
 
-/// The members of a store's entry that print, in the order of the output.
+/// The members of a store's entry that print.
 const ENTRY_MEMBERS: [&str; 6] = [
     "scope",
     "path",
@@ -115,15 +126,25 @@ impl Flat {
         }
     }
 
-    /// Notes each member of `map` that is not in `known`.
+    /// Notes each member of `map` that is not in `known`. A location is written so that two
+    /// places never give one text, which `part` sees to, and so none is lost to another.
     fn note_unknown(&mut self, location: &str, map: &Map<String, Value>, known: &[&str]) {
         for (name, value) in map {
             if !known.contains(&name.as_str()) {
                 self.unknown
-                    .insert(format!("{location}/{name}"), value.clone());
+                    .insert(format!("{location}/{}", part(name)), value.clone());
             }
         }
     }
+}
+
+/// A name as one part of a location: `%`, `/`, `[` and `]` are written as `%` and two hexadecimal
+/// digits, so that no name can hold the separators of a location.
+fn part(name: &str) -> String {
+    name.replace('%', "%25")
+        .replace('/', "%2F")
+        .replace('[', "%5B")
+        .replace(']', "%5D")
 }
 
 fn object<'a>(value: &'a Value, what: &str) -> Result<&'a Map<String, Value>, String> {
@@ -154,13 +175,18 @@ fn records<'a>(
         .collect()
 }
 
+/// The scope and the name of a store, from its entry.
+fn store_parts(entry: &Map<String, Value>) -> Result<(&str, &str), String> {
+    Ok((
+        text_of(entry, "scope", "a store's entry")?,
+        text_of(entry, "store", "a store's entry")?,
+    ))
+}
+
 /// The key of a store, from its entry: `<scope>/<store>`.
 fn store_key(entry: &Map<String, Value>) -> Result<String, String> {
-    Ok(format!(
-        "{}/{}",
-        text_of(entry, "scope", "a store's entry")?,
-        text_of(entry, "store", "a store's entry")?
-    ))
+    let (scope, store) = store_parts(entry)?;
+    Ok(format!("{scope}/{store}"))
 }
 
 fn entry_of(record: &Map<String, Value>) -> Result<&Map<String, Value>, String> {
@@ -178,7 +204,8 @@ fn flatten(lock: &Value) -> Result<Flat, String> {
     let (mut store_keys, mut named_keys) = (BTreeSet::new(), BTreeSet::new());
     for record in records(root, "stores")? {
         let entry = entry_of(record)?;
-        let key = store_key(entry)?;
+        let (scope, name) = store_parts(entry)?;
+        let key = format!("{scope}/{name}");
         if !store_keys.insert(key.clone()) {
             return Err(format!("the lock names the store {key} twice"));
         }
@@ -192,18 +219,24 @@ fn flatten(lock: &Value) -> Result<Flat, String> {
                 flat.put(format!("store:{key}#{name}"), value, false)?;
             }
         }
+        // The record as the lines see it: the rows of its members by member, so that their order
+        // alone is no difference.
+        let mut seen = record.clone();
         if let Some(rows) = record.get("members") {
             let rows = rows
                 .as_array()
                 .ok_or_else(|| format!("the members of {key} are not a list"))?;
+            let mut by_member = Map::new();
             for row in rows {
                 let member = row.get("member").and_then(Value::as_str).ok_or_else(|| {
                     format!("a row of the members of {key} has no member that is a text")
                 })?;
                 flat.put(format!("store:{key}#members:{member}"), row, false)?;
+                by_member.insert(member.to_owned(), row.clone());
             }
+            seen.insert("members".to_owned(), Value::Object(by_member));
         }
-        let location = format!("/stores[{key}]");
+        let location = format!("/stores[{}/{}]", part(scope), part(name));
         flat.note_unknown(
             &location,
             record,
@@ -212,23 +245,35 @@ fn flatten(lock: &Value) -> Result<Flat, String> {
         let mut known = vec!["store"];
         known.extend(ENTRY_MEMBERS);
         flat.note_unknown(&format!("{location}/entry"), entry, &known);
-        flat.stores.insert(key, Value::Object(record.clone()));
+        flat.stores.insert(key, Value::Object(seen));
     }
     for record in records(root, "named")? {
-        let key = format!(
-            "{}/{}",
+        let (scope, path) = (
             text_of(record, "scope", "a named entry")?,
-            text_of(record, "path", "a named entry")?
+            text_of(record, "path", "a named entry")?,
         );
+        let key = format!("{scope}/{path}");
         if !named_keys.insert(key.clone()) {
             return Err(format!("the lock names {key} twice"));
+        }
+        // A reason is a text for a person. Where it is there it is a text, so that a reason that is
+        // absent and one that is `null` are never two readings of one line.
+        if record
+            .get("reason")
+            .is_some_and(|reason| !reason.is_string())
+        {
+            return Err(format!("the reason of the named entry {key} is not a text"));
         }
         for name in NAMED_MEMBERS {
             if let Some(value) = record.get(name) {
                 flat.put(format!("named:{key}#{name}"), value, name == "reason")?;
             }
         }
-        flat.note_unknown(&format!("/named[{key}]"), record, &NAMED_MEMBERS);
+        flat.note_unknown(
+            &format!("/named[{}/{}]", part(scope), part(path)),
+            record,
+            &NAMED_MEMBERS,
+        );
     }
     Ok(flat)
 }
@@ -279,35 +324,55 @@ fn lock_lines(old: &Flat, new: &Flat) -> Vec<CensusLine> {
     lines
 }
 
-/// What a store's record says of itself, for the line that `--lock-range` prints.
-fn summary(key: &str, kind: &str, record: &Value) -> String {
-    let show = |value: Option<&Value>| match value {
-        Some(Value::String(text)) => text.clone(),
-        Some(other) => other.to_string(),
-        None => "none".to_owned(),
-    };
+/// What a store's record says of itself, for the line that `--lock-range` prints. A value that is
+/// empty or holds a space or a control character cannot stand in a line of words, and is refused:
+/// it could end the line and begin another.
+fn summary(key: &str, kind: &str, record: &Value) -> Result<String, String> {
     let entry = record.get("entry");
     let of = |member: &str| entry.and_then(|entry| entry.get(member));
-    format!(
+    let fits =
+        |text: &str| !text.is_empty() && !text.chars().any(|c| c.is_whitespace() || c.is_control());
+    if !fits(key) {
+        return Err(format!(
+            "the store {key:?} cannot stand in a line of the range"
+        ));
+    }
+    let show = |what: &str, value: Option<&Value>| {
+        let text = match value {
+            Some(Value::String(text)) => text.clone(),
+            Some(other) => other.to_string(),
+            None => "none".to_owned(),
+        };
+        if fits(&text) {
+            Ok(text)
+        } else {
+            Err(format!(
+                "the {what} of the store {key} cannot stand in a line of the range: {text:?}"
+            ))
+        }
+    };
+    Ok(format!(
         "# store {key} {kind} version {} migrates_from {} reads_through {} digest {}",
-        show(of("version")),
-        show(of("migrates_from")),
-        show(of("reads_through")),
-        show(record.get("digest")),
-    )
+        show("version", of("version"))?,
+        show("migrates_from", of("migrates_from"))?,
+        show("reads_through", of("reads_through"))?,
+        show("digest", record.get("digest"))?,
+    ))
 }
 
-/// A line for each store that `old` and `new` have differently.
-fn store_summaries(old: &Flat, new: &Flat) -> Vec<String> {
+/// A line for each store that `old` and `new` have differently, as their lines see them.
+fn store_summaries(old: &Flat, new: &Flat) -> Result<Vec<String>, String> {
     let keys: BTreeSet<&String> = old.stores.keys().chain(new.stores.keys()).collect();
-    keys.into_iter()
-        .filter_map(|key| match (old.stores.get(key), new.stores.get(key)) {
-            (None, Some(record)) => Some(summary(key, "added", record)),
-            (Some(record), None) => Some(summary(key, "removed", record)),
-            (Some(before), Some(after)) if before != after => Some(summary(key, "changed", after)),
+    let mut lines = Vec::new();
+    for key in keys {
+        lines.extend(match (old.stores.get(key), new.stores.get(key)) {
+            (None, Some(record)) => Some(summary(key, "added", record)?),
+            (Some(record), None) => Some(summary(key, "removed", record)?),
+            (Some(before), Some(after)) if before != after => Some(summary(key, "changed", after)?),
             _ => None,
-        })
-        .collect()
+        });
+    }
+    Ok(lines)
 }
 
 /// What a store's versions say: the lowest version it reads, the version it writes and, for a store
@@ -389,8 +454,8 @@ impl Commits<'_> {
         Ok((text, lock))
     }
 
-    /// The lines of the lock, the line for each store that differs, and the detail of the read.
-    fn lock_difference(&self) -> Result<(ReadInput, Vec<String>), String> {
+    /// The lines of the lock and the detail of the read, and what each commit's lock holds.
+    fn lock_difference(&self) -> Result<(ReadInput, Flat, Flat), String> {
         let (old_text, old) = self.lock_at(self.base, "base")?;
         let (new_text, new) = self.lock_at(self.head, "head")?;
         let (old, new) = (flatten(&old)?, flatten(&new)?);
@@ -400,11 +465,11 @@ impl Commits<'_> {
             comments: Vec::new(),
             headers: Vec::new(),
         };
-        Ok((read, store_summaries(&old, &new)))
+        Ok((read, old, new))
     }
 
     pub(super) fn lock(&self) -> Result<ReadInput, String> {
-        self.lock_difference().map(|(read, _)| read)
+        self.lock_difference().map(|(read, ..)| read)
     }
 
     /// The reach of the head's stores over the releases of the base's level.
@@ -491,7 +556,11 @@ pub fn lock_range(repository: &Path, base: &str, head: &str) -> CensusReport {
         releases: &[],
     };
     let mut out = vec![format!("== lock-range base {base} head {head}")];
-    let (read, stores) = match commits.lock_difference() {
+    let found = commits.lock_difference().and_then(|(read, old, new)| {
+        let stores = store_summaries(&old, &new)?;
+        Ok((read, stores))
+    });
+    let (read, stores) = match found {
         Ok(found) => found,
         Err(error) => {
             out.push("== input lock failed".to_owned());
