@@ -894,21 +894,21 @@ pub const NARROWER: &[Narrower] = &[
                 name: "broken_links",
                 kinds: &[SightKind::Names],
                 now: "110b961ff3075e77ffce3bbe41f975ca07e08f89e95ad52e0752e81e4c635074",
-                why: "Lists the documents of the method index whose links do not resolve; it reads the method table and builds no request.",
+                why: "Lists the links of the method index whose document or heading is missing, or whose section does not name the method; it reads the method table and builds no request.",
             },
             Account {
                 krate: "kr_protocol_gen",
                 name: "described_in",
                 kinds: &[SightKind::Names],
                 now: "7ec92e5c05142e393464c16c6beed066d58b5e9f2ef49c53e0c610746b9e130d",
-                why: "Finds the heading of the method index that describes a method; it reads the method table and builds no request.",
+                why: "Gives, for each method, the section of a guide that describes it and that the method index links to; it names the methods and builds no request.",
             },
             Account {
                 krate: "kr_protocol_gen",
                 name: "plain_method_names",
                 kinds: &[SightKind::Names],
                 now: "080106e49a41e0dc7bd8bc0957f10e3b819ac3ceaf16d524991423425bc6021b",
-                why: "Lists the method names of the table for the method index's check of its own page; it reads the method table and builds no request.",
+                why: "Reads the names of a schema's `Method` definition for the public contract and checks each with `MethodName::new`; it builds no request.",
             },
             Account {
                 krate: "kr_protocol_gen",
@@ -922,7 +922,7 @@ pub const NARROWER: &[Narrower] = &[
                 name: "unnamed_methods",
                 kinds: &[SightKind::Names],
                 now: "f7236e270f67ed1f9888359be5fcad2336ec7711f99e2abc1cb72e7b6bb60eb1",
-                why: "Lists the methods of the table that the method index page does not name; it reads the method table and builds no request.",
+                why: "Lists the methods of the table that no document under `docs/` other than the index names; it reads the method table and builds no request.",
             },
             Account {
                 krate: "kr_protocol_gen",
