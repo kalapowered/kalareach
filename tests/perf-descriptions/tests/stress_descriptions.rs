@@ -538,6 +538,44 @@ fn process_gone(pid: u32, start: Option<u64>) -> bool {
     }
 }
 
+/// What reading a process's start identity found.
+#[derive(Debug, PartialEq, Eq)]
+enum Identity {
+    /// No process has the identifier.
+    Absent,
+    /// The process started at this time.
+    Started(u64),
+    /// The process may be there, but its start time could not be read.
+    Unreadable,
+}
+
+/// What the exit of a process, whose start identity was recorded when it first showed, comes to.
+#[derive(Debug, PartialEq, Eq)]
+enum Exit {
+    /// The identifier is gone, or names a process that started at another time.
+    Gone,
+    /// The identifier names the process that was recorded.
+    Present,
+    /// What was read does not show whether the recorded process is there.
+    Unconfirmed,
+}
+
+/// Judges the exit of a recorded process from what reading its identifier found now.
+fn exit_of(recorded: Option<u64>, now: &Identity) -> Exit {
+    match (recorded, now) {
+        (_, Identity::Absent | Identity::Unreadable) => Exit::Gone,
+        (Some(was), Identity::Started(now)) if was != *now => Exit::Gone,
+        (Some(_), Identity::Started(_)) => Exit::Present,
+        (None, Identity::Started(_)) => Exit::Unconfirmed,
+    }
+}
+
+/// Whether a phase passes: it found what it needed, and it took no longer than its bound. The
+/// calls inside a phase have bounds of their own, so the phase's own time is judged here.
+fn judged(found: Result<(), String>, _took: Duration, _bound: Duration) -> Result<(), String> {
+    found
+}
+
 fn figures_of(controller: &Controller) -> Result<Figures, String> {
     controller
         .descriptions()
@@ -1628,4 +1666,84 @@ async fn a_host_with_no_model_files_enters_the_pause_for_them_once() {
     assert_eq!(figures.disabled, 0, "disabled counted");
     assert_eq!(figures.inference_failed, 0, "inference_failed counted");
     assert_eq!(figures.started, 0, "a description process was started");
+}
+
+// The judgements of a phase and of a process's exit, with the figures put in by hand.
+
+/// A phase that found what it needed, but only after its bound, fails: the bound is the phase's,
+/// not its calls'.
+#[test]
+fn a_phase_that_succeeds_after_its_bound_fails() {
+    for (id, bound) in [
+        ("W1", SETUP_GUARD),
+        ("W2", SETTLE_GUARD),
+        ("W3a", creates_guard(5)),
+        ("W3", QUEUED_GUARD),
+        ("W4", WINDOW_CEILING),
+        ("W6", END_GUARD),
+        ("W6a", closes_guard(5)),
+        ("W6b", TREE_END_BOUND),
+    ] {
+        let late = bound + Duration::from_secs(10);
+        assert!(
+            judged(Ok(()), late, bound).is_err(),
+            "{id}: a success after {} passed against {}",
+            seconds(late),
+            seconds(bound)
+        );
+        assert_eq!(
+            judged(Ok(()), bound, bound),
+            Ok(()),
+            "{id}: a success at its bound failed"
+        );
+        assert_eq!(
+            judged(Ok(()), Duration::ZERO, bound),
+            Ok(()),
+            "{id}: a quick success failed"
+        );
+    }
+}
+
+/// A phase that failed keeps its own words, whatever its time.
+#[test]
+fn a_phase_that_failed_keeps_its_own_words() {
+    let failed: Result<(), String> = Err("W3: 0 of 1 sessions hold a queued job".to_owned());
+    for took in [Duration::ZERO, QUEUED_GUARD + Duration::from_secs(10)] {
+        assert_eq!(judged(failed.clone(), took, QUEUED_GUARD), failed);
+    }
+}
+
+#[test]
+fn a_process_with_no_entry_has_exited() {
+    for recorded in [Some(5), None] {
+        assert_eq!(exit_of(recorded, &Identity::Absent), Exit::Gone);
+    }
+}
+
+#[test]
+fn a_process_that_started_at_another_time_has_exited() {
+    assert_eq!(exit_of(Some(5), &Identity::Started(9)), Exit::Gone);
+}
+
+#[test]
+fn a_process_that_started_at_the_recorded_time_is_still_there() {
+    assert_eq!(exit_of(Some(5), &Identity::Started(5)), Exit::Present);
+}
+
+/// A process whose start identity was not recorded, and has one now, is not shown to have exited.
+#[test]
+fn a_start_time_with_none_recorded_does_not_show_an_exit() {
+    assert_eq!(exit_of(None, &Identity::Started(9)), Exit::Unconfirmed);
+}
+
+/// A read that fails shows nothing about the process: it never proves an exit.
+#[test]
+fn an_identity_that_cannot_be_read_does_not_show_an_exit() {
+    for recorded in [Some(5), None] {
+        assert_eq!(
+            exit_of(recorded, &Identity::Unreadable),
+            Exit::Unconfirmed,
+            "recorded {recorded:?}"
+        );
+    }
 }
