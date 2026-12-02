@@ -4105,6 +4105,16 @@ fn exhaust(journal: &kr_automation::WorkflowStore, root: CausalRootId) -> u64 {
     newest_record(journal)
 }
 
+/// Re-arms an exhausted chain's budget at `now_ms`, which records the record that ends the chain's
+/// item, and does not read the journal back (see [`pause_unread`]).
+fn rearm(journal: &kr_automation::WorkflowStore, root: CausalRootId, leaves: u64, now_ms: u64) {
+    journal
+        .guarded(&|| Ok(()), |journal| {
+            journal.rearm_budget(root, leaves, now_ms, |_, _, _| Ok(None::<()>))
+        })
+        .expect("the chain is re-armed");
+}
+
 /// How far the journal records the attention store as having read.
 fn journal_position(journal: &kr_automation::WorkflowStore) -> u64 {
     journal
@@ -4643,6 +4653,80 @@ async fn a_revision_enabled_again_leaves_the_inbox() {
     assert!(
         revision_of(&again).is_some_and(|revision| revision > latest),
         "{again:?}"
+    );
+}
+
+/// KR-REQ-25.17: re-arming an exhausted chain ends the chain's item, and only its item: a revision
+/// paused beside it stays. A chain that runs out again is outstanding again, under a later
+/// revision of the item.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chain_re_armed_leaves_the_inbox() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let reach = TestReach::default();
+    let journal = workflow_journal(&temp);
+    let definition = workflow(&journal, GrantId::new(kr_ipc::new_uuid()));
+    pause(&journal, &definition);
+    let root = run(&journal, &definition);
+    exhaust(&journal, root);
+    let module = store_at(&temp);
+    module
+        .take_automation(&journal)
+        .await
+        .expect("the store takes the journal's records");
+    let raised = inbox(&module, &reach).await.items;
+    assert_eq!(
+        automation_subjects(&raised),
+        sorted(vec![workflow_subject(&definition), chain_subject(root)])
+    );
+
+    let rearmed_at =
+        kr_ipc::now_ms().get() + kr_protocol::automation::DEFAULT_CAUSAL_LIFETIME_MS + 2;
+    rearm(&journal, root, 0, rearmed_at);
+    module
+        .take_automation(&journal)
+        .await
+        .expect("the store takes the journal's records");
+    let items = inbox(&module, &reach).await.items;
+    assert_eq!(
+        automation_subjects(&items),
+        vec![workflow_subject(&definition)],
+        "the chain's item ended and the paused revision's did not"
+    );
+    assert!(
+        journal
+            .pending_attention()
+            .expect("the journal reads")
+            .is_empty(),
+        "the journal knows the ending was taken"
+    );
+
+    journal
+        .reserve_budget_action(
+            root,
+            1,
+            0,
+            rearmed_at + kr_protocol::automation::DEFAULT_CAUSAL_LIFETIME_MS + 1,
+        )
+        .expect_err("the new budget runs out too");
+    module
+        .take_automation(&journal)
+        .await
+        .expect("the store takes the journal's records");
+    let again = inbox(&module, &reach).await.items;
+    assert_eq!(
+        automation_subjects(&again),
+        sorted(vec![workflow_subject(&definition), chain_subject(root)])
+    );
+    let chain_revision = |items: &[AttentionItem]| {
+        of_rule(items, AttentionRule::AutomationPaused)
+            .into_iter()
+            .find(|item| item.automation == Nullable::some(chain_subject(root)))
+            .map(|item| item.revision.get())
+            .expect("the chain's item")
+    };
+    assert!(
+        chain_revision(&again) > chain_revision(&raised),
+        "outstanding again under a later revision: {again:?}"
     );
 }
 
