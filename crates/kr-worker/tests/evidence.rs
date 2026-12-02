@@ -1368,34 +1368,68 @@ fn host_held(journal: &Journal, sequence: u64) -> Option<(u64, u64)> {
         .map(|evidence| (evidence.boot_epoch(), evidence.boot_ms()))
 }
 
-/// Shows what the host events at the listed sequences read as, each with the reading its stamp
-/// holds or none: as the journal that wrote them reads them, after the feed is replayed, from the
-/// file's own cells (both present or both NULL), and from the journal opened anew once the writer
-/// is gone.
-fn assert_host_stamps(journal: Journal, path: &Path, expected: &[(u64, Option<u64>)]) {
-    let check = |journal: &Journal, when: &str| {
-        for &(sequence, reading) in expected {
-            assert_eq!(
-                host_held(journal, sequence),
-                reading.map(|reading| (ORDER_STAMP_BOOT_EPOCH, reading)),
-                "{when}: the host event at sequence {sequence}"
-            );
-        }
+/// What the host events at sequences 1, 2, and so on read as. The case compares one of these with
+/// the one it expects, so a failed comparison is the case's own assertion.
+#[derive(Debug, PartialEq)]
+struct HostStamps {
+    /// The reading of each event's stamp as the journal that wrote it reads it.
+    as_written: Vec<Option<(u64, u64)>>,
+    /// The same after the feed is replayed.
+    after_a_replay: Vec<Option<(u64, u64)>>,
+    /// How many events the replayed feed holds.
+    events_in_the_feed: usize,
+    /// For each event, whether the file's own cell of the epoch and of the reading is NULL (both
+    /// or neither: the reader's `None` also means cells that are malformed or half filled).
+    null_cells: Vec<(bool, bool)>,
+    /// The same readings from the journal opened anew once the writer is gone.
+    after_a_close: Vec<Option<(u64, u64)>>,
+}
+
+/// Reads the host events at sequences 1 to `count`: as the journal that wrote them reads them,
+/// after the feed is replayed, from the file's own cells, and from the journal opened anew once
+/// the writer is gone.
+fn observed_host_stamps(journal: Journal, path: &Path, count: u64) -> HostStamps {
+    let sequences = 1..=count;
+    let read = |journal: &Journal| -> Vec<Option<(u64, u64)>> {
+        sequences
+            .clone()
+            .map(|sequence| host_held(journal, sequence))
+            .collect()
     };
-    check(&journal, "as written");
-    let replayed = journal.host_events().expect("the feed replays");
-    assert_eq!(replayed.len(), expected.len(), "the feed holds every event");
-    check(&journal, "after a replay");
-    for &(sequence, reading) in expected {
-        assert_eq!(
-            null_cells(path, "host_events", sequence),
-            (reading.is_none(), reading.is_none()),
-            "the row at sequence {sequence} holds both cells or neither"
-        );
-    }
+    let as_written = read(&journal);
+    let events_in_the_feed = journal.host_events().expect("the feed replays").len();
+    let after_a_replay = read(&journal);
+    let cells = sequences
+        .clone()
+        .map(|sequence| null_cells(path, "host_events", sequence))
+        .collect();
     drop(journal);
     let reopened = Journal::open_existing(path).expect("the closed journal opens again");
-    check(&reopened, "after a read of the closed journal");
+    HostStamps {
+        as_written,
+        after_a_replay,
+        events_in_the_feed,
+        null_cells: cells,
+        after_a_close: read(&reopened),
+    }
+}
+
+/// What `observed_host_stamps` returns for events whose stamps hold the listed readings, or none.
+fn host_stamps_holding(readings: &[Option<u64>]) -> HostStamps {
+    let held: Vec<Option<(u64, u64)>> = readings
+        .iter()
+        .map(|reading| reading.map(|reading| (ORDER_STAMP_BOOT_EPOCH, reading)))
+        .collect();
+    HostStamps {
+        as_written: held.clone(),
+        after_a_replay: held.clone(),
+        events_in_the_feed: readings.len(),
+        null_cells: readings
+            .iter()
+            .map(|reading| (reading.is_none(), reading.is_none()))
+            .collect(),
+        after_a_close: held,
+    }
 }
 
 /// A broker with an in-memory ledger, and the admissions and package sources it is handed, as a
@@ -1563,13 +1597,14 @@ fn the_stamps_of_a_revocation_and_its_clearance_are_stored_and_read_back() {
     let path = directory.path().join("journal.sqlite");
     let mut journal = Journal::open(&path).expect("the journal opens");
     write_adapter_notices(&mut journal, &notices);
-    assert_host_stamps(
-        journal,
-        &path,
-        &[
-            (1, Some(WatchedClock::FIRST_READING)),
-            (2, Some(WatchedClock::FIRST_READING + 1)),
-        ],
+    assert_eq!(
+        observed_host_stamps(journal, &path, 2),
+        host_stamps_holding(&[
+            Some(WatchedClock::FIRST_READING),
+            Some(WatchedClock::FIRST_READING + 1),
+        ]),
+        "each notice's row holds the reading its decision made, as written, after a replay, in its \
+         own cells and after a read of the closed journal"
     );
 }
 
@@ -1607,14 +1642,44 @@ fn a_notification_and_the_notices_made_where_no_clock_was_set_read_no_stamp() {
     journal
         .record_session_event(&turn, 0, TimestampMs::new(1_000), Some(order_stamp(55)))
         .expect("the stamped turn is recorded");
-    assert_host_stamps(
-        journal,
-        &path,
-        &[(1, None), (2, None), (3, None), (4, Some(55))],
+    assert_eq!(
+        observed_host_stamps(journal, &path, 4),
+        host_stamps_holding(&[None, None, None, Some(55)]),
+        "the notification and the two notices made with no stamp read none, and the stamped turn \
+         beside them reads its own"
     );
 }
 
 // The stamps of the turn that ended and the command that failed, and the two writers.
+
+/// Runs `write` on a journal that is held once its statement is committed, and returns the journal
+/// with what a journal opened anew reads of the host event at `sequence` while the writer is held:
+/// what a worker that ended there leaves is the committed file.
+fn host_row_while_held(
+    mut journal: Journal,
+    path: &Path,
+    write: Box<dyn FnOnce(&mut Journal) + Send>,
+    sequence: u64,
+) -> (Journal, Option<(u64, u64)>) {
+    let (arrived, let_go) = journal.stall_after_event_write();
+    let writer = std::thread::spawn(move || {
+        write(&mut journal);
+        journal
+    });
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a runtime")
+        .block_on(async { tokio::time::timeout(Duration::from_secs(60), arrived).await })
+        .expect("the writer reached the point after its statement")
+        .expect("the writer reports its arrival");
+    let row = host_held(
+        &Journal::open_existing(path).expect("the journal opens anew"),
+        sequence,
+    );
+    drop(let_go);
+    (writer.join().expect("the writer ends"), row)
+}
 
 #[test]
 fn a_committed_turn_row_and_a_committed_revocation_row_hold_both_columns_when_the_writer_stops() {
@@ -1622,34 +1687,9 @@ fn a_committed_turn_row_and_a_committed_revocation_row_hold_both_columns_when_th
     let path = directory.path().join("journal.sqlite");
     let journal = Journal::open(&path).expect("the journal opens");
 
-    // The writer is held once its row is committed. What a worker that ended here leaves is the
-    // committed file, read by a journal opened anew.
-    let held_after = |mut journal: Journal,
-                      write: Box<dyn FnOnce(&mut Journal) + Send>,
-                      sequence: u64|
-     -> (Journal, Option<(u64, u64)>) {
-        let (arrived, let_go) = journal.stall_after_event_write();
-        let writer = std::thread::spawn(move || {
-            write(&mut journal);
-            journal
-        });
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .expect("a runtime")
-            .block_on(async { tokio::time::timeout(Duration::from_secs(60), arrived).await })
-            .expect("the writer reached the point after its statement")
-            .expect("the writer reports its arrival");
-        let row = host_held(
-            &Journal::open_existing(&path).expect("the journal opens anew"),
-            sequence,
-        );
-        drop(let_go);
-        (writer.join().expect("the writer ends"), row)
-    };
-
-    let (journal, turn) = held_after(
+    let (journal, turn) = host_row_while_held(
         journal,
+        &path,
         Box::new(|journal| {
             journal
                 .record_session_event(
@@ -1669,8 +1709,9 @@ fn a_committed_turn_row_and_a_committed_revocation_row_hold_both_columns_when_th
         Some((ORDER_STAMP_BOOT_EPOCH, 9_100)),
         "the row the turn's statement committed holds both columns"
     );
-    let (_journal, revocation) = held_after(
+    let (_journal, revocation) = host_row_while_held(
         journal,
+        &path,
         Box::new(|journal| {
             journal
                 .record_adapter_event(
@@ -1938,7 +1979,12 @@ async fn the_stamp_of_a_turn_that_ended_on_the_stream_is_stored_and_read_back() 
     journal
         .record_session_event(&notice, 0, TimestampMs::new(1_000), stamp)
         .expect("the turn is recorded");
-    assert_host_stamps(journal, &path, &[(1, Some(WatchedClock::FIRST_READING))]);
+    assert_eq!(
+        observed_host_stamps(journal, &path, 1),
+        host_stamps_holding(&[Some(WatchedClock::FIRST_READING)]),
+        "the turn's row holds the reading its decision made, as written, after a replay, in its \
+         own cells and after a read of the closed journal"
+    );
 }
 
 // The notices of a service that owns a session.
