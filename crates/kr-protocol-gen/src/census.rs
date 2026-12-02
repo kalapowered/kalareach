@@ -114,7 +114,7 @@ mod lock;
 pub use lock::lock_range;
 
 const WORKER_PATH: &str = "crates/kr-protocol/worker-surface.json";
-const AUTHORITY_PATH: &str = "packages/protocol/schema/method-authority.json";
+pub(crate) const AUTHORITY_PATH: &str = "packages/protocol/schema/method-authority.json";
 const WIT_PATH: &str = "packages/plugin-sdk/wit/kalareach-plugin.wit";
 const MAJORS_PATH: &str = "crates/kr-protocol/src/hello.rs";
 
@@ -359,7 +359,7 @@ const NAMED: [&str; 4] = [
 /// `node` without its annotations, by the rule the surface comparison uses: only a `description` or
 /// a `title` whose value is a text is one, the values of `default`, `const`, `enum` and `examples`
 /// are kept whole, and in a keyword that maps names to schemas a name is not a keyword (`names`).
-fn strip(node: &Value, names: bool) -> Value {
+pub(crate) fn strip(node: &Value, names: bool) -> Value {
     match node {
         Value::Object(members) if names => Value::Object(
             members

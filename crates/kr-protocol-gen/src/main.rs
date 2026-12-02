@@ -19,6 +19,7 @@
 //! kr-protocol-gen --public-contract               report what a client of an earlier release cannot read of this commit's schema, and fail on it once public 1.0 is frozen
 //! kr-protocol-gen --census --base TAG --head COMMIT [--complete] [--content] [--strict-base] [--cli-base FILE --cli-head FILE]
 //!                                                 print one keyed line for every difference between the release TAG and COMMIT, and fail when an input cannot be read or two lines share an identity; --complete also fails on an input the census does not read yet, --content prints the lines alone, --strict-base also fails when TAG is not the release the head's record names
+//! kr-protocol-gen --guard --head COMMIT          compare COMMIT with every release of its level by ten classes of permitted change, and fail on every other line
 //! kr-protocol-gen --lock-range BASE HEAD         print the lock's lines and one line for each store that differs between the two commits, which need be no release; fail when a commit or the lock cannot be read
 //! ```
 
@@ -30,6 +31,9 @@ mod census_tests;
 mod command_line;
 #[cfg(all(test, unix))]
 mod command_line_tests;
+mod guard;
+#[cfg(test)]
+mod guard_tests;
 mod in_level;
 #[cfg(test)]
 mod level_tests;
@@ -97,6 +101,7 @@ fn main() -> ExitCode {
     match invocation(&arguments) {
         Invocation::Census(options) => return run_census(&options),
         Invocation::LockRange { base, head } => return run_lock_range(&base, &head),
+        Invocation::Guard { head } => return run_guard(&head),
         Invocation::Refused(reason) => {
             eprintln!("{reason}");
             return ExitCode::from(2);
@@ -266,6 +271,8 @@ enum Invocation {
     Census(census::CensusOptions),
     /// The lock alone over two commits.
     LockRange { base: String, head: String },
+    /// The guard for a commit.
+    Guard { head: String },
     /// No census: the other modes read the arguments themselves.
     Other,
     /// Arguments that cannot be a census, and why.
@@ -301,6 +308,19 @@ fn invocation(arguments: &[String]) -> Invocation {
             _ => Invocation::Refused(
                 "--lock-range takes a base commit and a head commit and no other argument"
                     .to_owned(),
+            ),
+        };
+    }
+    if arguments.iter().any(|argument| argument == "--guard") {
+        // A mode of its own: the flag, `--head` and a commit, and nothing else.
+        return match arguments {
+            [flag, head_flag, head]
+                if flag == "--guard" && head_flag == "--head" && !head.starts_with('-') =>
+            {
+                Invocation::Guard { head: head.clone() }
+            }
+            _ => Invocation::Refused(
+                "--guard takes --head and a commit and no other argument".to_owned(),
             ),
         };
     }
@@ -370,6 +390,16 @@ fn run_census(options: &census::CensusOptions) -> ExitCode {
 }
 
 fn print_report(report: &census::CensusReport) -> ExitCode {
+    print!("{}", report.text);
+    for error in &report.errors {
+        eprintln!("{error}");
+    }
+    ExitCode::from(report.exit)
+}
+
+/// Prints the guard's report for `head` and exits 0, 1 or 2.
+fn run_guard(head: &str) -> ExitCode {
+    let report = guard::at_commit(&retained::repository(), head);
     print!("{}", report.text);
     for error in &report.errors {
         eprintln!("{error}");
