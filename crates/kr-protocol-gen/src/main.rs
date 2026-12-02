@@ -27,6 +27,8 @@ mod arrival_tests;
 mod census;
 #[cfg(test)]
 mod census_tests;
+#[cfg(all(test, unix))]
+mod command_line_tests;
 mod in_level;
 #[cfg(test)]
 mod level_tests;
