@@ -71,19 +71,23 @@ pub async fn within<T>(
 }
 
 /// Finds one of the release build's programs beside this test.
-fn built(name: &str) -> PathBuf {
+fn built(name: &str) -> Result<PathBuf, Failure> {
     let mut directory = std::env::current_exe().expect("this test's own path");
     directory.pop();
     if directory.file_name().is_some_and(|last| last == "deps") {
         directory.pop();
     }
     let program = directory.join(name);
-    assert!(
-        program.is_file(),
-        "{} is not built: build the workspace's release profile first (scripts/bench-all.sh does)",
-        program.display()
-    );
-    program
+    if !program.is_file() {
+        return Err(failed(
+            "finding the programs",
+            format!(
+                "{} is not built: build the workspace's release profile first (scripts/bench-all.sh does)",
+                program.display()
+            ),
+        ));
+    }
+    Ok(program)
 }
 
 pub struct Host {
@@ -96,55 +100,130 @@ pub struct Host {
     pub plugin_host: PathBuf,
 }
 
-pub async fn host(writer_program: &Path) -> Host {
+/// What the host is staged with.
+pub struct Options<'a> {
+    /// The writer program, which is placed beside the worker.
+    pub writer: &'a Path,
+    /// The prefix of the shell packages the daemon gives managed sessions, when it has one.
+    pub shell_packages: Option<&'a Path>,
+}
+
+/// A step of the host's start that failed, and why.
+pub struct Failure {
+    /// The step, in words a person reads.
+    pub step: &'static str,
+    /// What the step reported.
+    pub detail: String,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.step, self.detail)
+    }
+}
+
+/// A failure prints as it reads, so a panic that carries one says what failed and why.
+impl std::fmt::Debug for Failure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, formatter)
+    }
+}
+
+fn failed(step: &'static str, error: impl std::fmt::Display) -> Failure {
+    Failure {
+        step,
+        detail: error.to_string(),
+    }
+}
+
+/// The host's tree with its programs placed, before its daemon starts.
+pub struct Staged {
+    /// The host tree, which ends every process its daemon started before it goes.
+    pub temp: teardown::Tree,
+    pub worker: PathBuf,
+    pub writer: PathBuf,
+    pub plugin_host: PathBuf,
+    pub echo_root: PathBuf,
+    shell_packages: Option<PathBuf>,
+}
+
+/// Makes the host's tree and places in it the worker, the writer, the plugin host and the echoing
+/// root program, so that a caller can do its own steps before the daemon starts.
+pub async fn stage(options: Options<'_>) -> Result<Staged, Failure> {
     let temp = teardown::Tree::create();
-    let environment = temp.environment();
-    let environment_id = temp.environment_id();
     // Every program on the internal disk, and each started once here, where nothing is measured,
     // so the operating system's check of a new executable is in no figure below.
     let worker = temp.root().join("kr-worker");
-    kr_ipc::testing::place_and_start_once(&built("kr-worker"), &worker, &["--version"]);
+    kr_ipc::testing::place_and_start_once(&built("kr-worker")?, &worker, &["--version"]);
     let writer = temp.root().join("kr-perf-writer");
-    kr_ipc::testing::place_and_start_once(writer_program, &writer, &["--version"]);
+    kr_ipc::testing::place_and_start_once(options.writer, &writer, &["--version"]);
     let plugin_host = temp.root().join("kr-plugin-host");
-    kr_ipc::testing::place_program(&built("kr-plugin-host"), &plugin_host);
+    kr_ipc::testing::place_program(&built("kr-plugin-host")?, &plugin_host);
     let echo_root = temp.root().join("echo-root");
     kr_ipc::testing::place_script(&echo_root, ECHO_ROOT);
-    let secrets = environment.secrets_dir();
-    let controller = Controller::start(ControllerSetup {
-        paths: environment.clone(),
-        environment_id,
-        identity: Box::new(move || {
-            let store = open_store_in(&secrets).expect("a secret store");
-            Ok(
-                ControllerIdentity::open(store.store.as_ref(), environment_id, false)
-                    .expect("an identity"),
-            )
-        }),
-        secret_store: StoreSelection::File,
-        boot_identity: kr_ipc::identity::boot_identity().expect("a boot identity"),
-        supervisor: temp.supervisor(Box::new(DetachedSupervisor::new())),
-        worker_program: worker,
-        build_id: build(),
-        release: "0".to_owned(),
-        shell_packages: None,
-        terminal: Box::new(kr_controller::supervision::NoTerminal),
-    })
-    .await
-    .expect("the daemon starts");
-    let rendezvous = Listener::bind(&environment.rendezvous_endpoint().expect("an endpoint"))
-        .expect("binds the rendezvous");
-    let clients = Listener::bind(&environment.controller_endpoint().expect("an endpoint"))
-        .expect("binds the client endpoint");
-    tokio::spawn(Arc::clone(&controller).serve_rendezvous(rendezvous));
-    tokio::spawn(Arc::clone(&controller).serve_clients(clients));
-    Host {
+    Ok(Staged {
         temp,
-        environment_id,
-        controller,
+        worker,
         writer,
-        echo_root,
         plugin_host,
+        echo_root,
+        shell_packages: options.shell_packages.map(Path::to_path_buf),
+    })
+}
+
+impl Staged {
+    /// Starts the daemon in this process and serves its two listeners.
+    pub async fn start(self) -> Result<Host, Failure> {
+        let Self {
+            temp,
+            worker,
+            writer,
+            plugin_host,
+            echo_root,
+            shell_packages,
+        } = self;
+        let environment = temp.environment();
+        let environment_id = temp.environment_id();
+        let secrets = environment.secrets_dir();
+        let controller = Controller::start(ControllerSetup {
+            paths: environment.clone(),
+            environment_id,
+            identity: Box::new(move || {
+                let store = open_store_in(&secrets).expect("a secret store");
+                Ok(
+                    ControllerIdentity::open(store.store.as_ref(), environment_id, false)
+                        .expect("an identity"),
+                )
+            }),
+            secret_store: StoreSelection::File,
+            boot_identity: kr_ipc::identity::boot_identity()
+                .map_err(|error| failed("starting the daemon", error))?,
+            supervisor: temp.supervisor(Box::new(DetachedSupervisor::new())),
+            worker_program: worker,
+            build_id: build(),
+            release: "0".to_owned(),
+            shell_packages,
+            terminal: Box::new(kr_controller::supervision::NoTerminal),
+        })
+        .await
+        .map_err(|error| failed("starting the daemon", error))?;
+        let bound = |endpoint: Result<Endpoint, _>| {
+            endpoint
+                .and_then(|endpoint| Listener::bind(&endpoint))
+                .map_err(|error| failed("binding the daemon's endpoints", error))
+        };
+        let rendezvous = bound(environment.rendezvous_endpoint())?;
+        let clients = bound(environment.controller_endpoint())?;
+        tokio::spawn(Arc::clone(&controller).serve_rendezvous(rendezvous));
+        tokio::spawn(Arc::clone(&controller).serve_clients(clients));
+        Ok(Host {
+            temp,
+            environment_id,
+            controller,
+            writer,
+            echo_root,
+            plugin_host,
+        })
     }
 }
 

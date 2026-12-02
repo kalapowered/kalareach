@@ -64,8 +64,8 @@ use kr_protocol::session::SessionState;
 mod stress_harness;
 
 use stress_harness::{
-    Host, KEYSTROKES, LIVENESS, Processes, Reader, Run, View, host, keystrokes, listed, median,
-    percentile, root_and_worker, teardown, within,
+    Host, KEYSTROKES, LIVENESS, Options, Processes, Reader, Run, View, keystrokes, listed, median,
+    percentile, root_and_worker, stage, teardown, within,
 };
 
 /// How many sessions section 27's stress run names.
@@ -449,7 +449,15 @@ struct Figures {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "runs for several minutes by design; scripts/bench-all.sh runs it"]
 async fn fifty_sessions_with_sustained_output() {
-    let host = host(Path::new(env!("CARGO_BIN_EXE_kr-perf-writer"))).await;
+    let host = stage(Options {
+        writer: Path::new(env!("CARGO_BIN_EXE_kr-perf-writer")),
+        shell_packages: None,
+    })
+    .await
+    .expect("the host is staged")
+    .start()
+    .await
+    .expect("the daemon starts");
     let mut run = Run::default();
     let mut plugin_host = None;
     let measured = stress(&host, &mut run, &mut plugin_host).await;
