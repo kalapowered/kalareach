@@ -282,8 +282,12 @@ fn a_raise_above_the_version_the_promise_reads_through_is_not_held() {
     assert!(said(&refused).contains("kept:Added"), "{refused:?}");
 
     let raised = store(9, Some(10), &borrowed(&added), None);
-    let written = write(Some(&first), &[raised], &[])
-        .expect("the same item is written at a raise above that version");
+    let written = write(Some(&first), &[raised], &[]);
+    assert!(
+        written.is_ok(),
+        "the same item is written at a raise above that version: {written:?}"
+    );
+    let written = written.expect("checked above");
     let promise = &written.stores[0].promise;
     assert_eq!(promise.get("kept:Added"), Some(&json!("a1")), "{promise:?}");
     assert_eq!(promise.len(), ITEMS.len() + 1, "{promise:?}");
@@ -298,10 +302,13 @@ fn a_raise_above_the_version_the_promise_reads_through_is_not_held() {
     assert_eq!(unwritten.len(), 1, "{unwritten:?}");
     assert!(unwritten[0].contains("write the lock"), "{unwritten:?}");
 
-    let changed = write(Some(&first), &[at(9, &with("ddl", "d2"), None)], &[])
-        .expect("a changed item is written at a raise above that version");
+    let changed = write(Some(&first), &[at(9, &with("ddl", "d2"), None)], &[]);
     assert!(
-        changed.stores[0].promise.is_empty(),
+        changed.is_ok(),
+        "a changed item is written at a raise above that version: {changed:?}"
+    );
+    assert!(
+        changed.expect("checked above").stores[0].promise.is_empty(),
         "a store that is no longer read through promises nothing"
     );
 }
