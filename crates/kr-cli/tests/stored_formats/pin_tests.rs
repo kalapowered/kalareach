@@ -141,8 +141,9 @@ fn an_item_that_permitted_does_not_name_fails_when_it_differs() {
         "{refused:?}"
     );
 
+    // The digest that `permitted` names does not excuse another item.
     let mut other = with("kept:words of rules", "w2");
-    other[0].1 = "d2".to_owned();
+    other[0].1 = "w2".to_owned();
     let refused = write(Some(&first), &[at(8, &other)], &[])
         .expect_err("an item that permitted does not name differs");
     assert!(said(&refused).contains("ddl"), "{refused:?}");
