@@ -781,7 +781,41 @@ fn a_climb_that_reaches_its_limit_places_nothing_and_leaves_a_tree_that_deep_unr
     );
     assert!(service.directory_chain(&shallow).is_some());
 
-    // The climb goes up at most 256 parents, and the directory is deeper than that.
+    // The climb goes up at most 256 parents: a directory with 255 or 256 of them is placed, with
+    // the identity of each parent and of the top, and one with a parent more is not.
+    let level_parents = std::fs::canonicalize(nested(0))
+        .expect("the first level")
+        .components()
+        .count()
+        - 1;
+    for (parents, placed) in [(255, true), (256, true), (257, false)] {
+        let path = nested(parents - level_parents);
+        let chain = service.directory_chain(&path);
+        let place = service.session_place(Some(&named(&path)));
+        if placed {
+            assert_eq!(
+                chain.map(|chain| chain.len()),
+                Some(parents + 1),
+                "a climb of {parents} parents reaches the top"
+            );
+            assert!(
+                matches!(place, SessionPlace::Chain(_)),
+                "a directory with {parents} parents is placed"
+            );
+        } else {
+            assert_eq!(
+                chain, None,
+                "a climb of {parents} parents is past its limit"
+            );
+            assert_eq!(
+                place,
+                SessionPlace::Unknown,
+                "{parents} parents are too many"
+            );
+        }
+    }
+
+    // A directory far deeper than that is not placed either.
     let deep = nested(300);
     assert_eq!(
         service.session_place(Some(&named(&deep))),

@@ -600,7 +600,8 @@ fn identity_chain(
         .map_err(|_| ChainStop::NothingOpens)?;
     let mut chain = vec![here.identity()];
     let mut at_the_top = false;
-    for _ in 0..MAX_CLIMB {
+    // One pass more than the parents: the last of them is the one that finds the top above itself.
+    for _ in 0..=MAX_CLIMB {
         // A directory is opened from its own handle where the platform can do that, so a rename
         // above it while this climbs changes nothing; where it cannot, each parent is opened by the
         // name the canonical path gives it.
