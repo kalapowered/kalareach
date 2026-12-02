@@ -391,7 +391,7 @@ impl Record {
             }
             Rule::MissingReason => !self.state.is_usable() && self.disabled_reason.is_none(),
         };
-        broken.then(|| match rule {
+        broken.then_some(match rule {
             Rule::UnqualifiedSource => Violation::UnqualifiedSource {
                 evidence_source: self.source,
             },
