@@ -26,7 +26,8 @@
 //! the version the entry's `reads_through` names, the one after the version the release writes. Up
 //! to that version [`write`] and [`findings`] hold the code to it: an item that is gone, an item
 //! that differs, an item the promise lacks and a level or distance that went down are refused,
-//! except the one item that the promise's `permitted` names with the digest it names. Above that
+//! except the one item that the promise's `permitted` names with the digest it names, and the
+//! `permitted` the table declares is the one the lock holds. Above that
 //! version the pin stops: a raise past it may change any item, and the lock then promises what the
 //! code has at that raise. A promise is made once and kept as it is up to the version it is about.
 //!
@@ -1530,7 +1531,9 @@ fn pinned_items(now: &Observed) -> BTreeMap<String, Value> {
 
 /// Why the code breaks the promise that the lock holds for a store: an item that is gone, a floor
 /// that went down, an item that differs, and an item the promise lacks, unless `permitted` names
-/// the item with the digest it has now. A section that is new is not held by the promise: the
+/// the item with the digest it has now, and a `permitted` the table declares that the lock does
+/// not hold, or the lock holds that the table does not declare. A section that is new is not held
+/// by the promise: the
 /// rules of the levels hold it, to the level the lock records, and so are a new `level` or
 /// `near_miss`.
 ///
@@ -1547,6 +1550,13 @@ fn pin_refusals(name: &str, now: &Observed, locked: &Locked) -> Vec<String> {
         })
     };
     let mut refused = Vec::new();
+    if now.permitted != locked.permitted {
+        refused.push(format!(
+            "the `permitted` change of the store {name} is {} in the code and {} in the lock: the two are the same while the pin holds, and another one is written at a raise above version {through} or by removing the store's promise from the lock by hand, in a change that shows it",
+            permitted_words(now.permitted.as_ref()),
+            permitted_words(locked.permitted.as_ref())
+        ));
+    }
     for (item, promised) in &locked.promise {
         match items.get(item) {
             None => refused.push(format!(
@@ -1574,6 +1584,19 @@ fn pin_refusals(name: &str, now: &Observed, locked: &Locked) -> Vec<String> {
         }
     }
     refused
+}
+
+/// The permitted change of a store, in words.
+fn permitted_words(permitted: Option<&Permitted>) -> String {
+    permitted.map_or_else(
+        || "none".to_owned(),
+        |permitted| {
+            format!(
+                "the item {} at the digest {}",
+                permitted.item, permitted.digest
+            )
+        },
+    )
 }
 
 /// The promise and the permitted change a written lock holds for a store: the committed ones, which

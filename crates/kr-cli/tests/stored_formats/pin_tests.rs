@@ -306,6 +306,42 @@ fn a_raise_above_the_version_the_promise_reads_through_is_not_held() {
     );
 }
 
+/// The change the table declares as `permitted` is the one the lock holds while the pin holds: a
+/// table that declares one the lock lacks, lacks one the lock holds, or declares another, is
+/// refused by the writer and named by the findings. A raise above the version the promise is
+/// about writes the one the table declares.
+#[test]
+fn a_permitted_change_that_the_table_and_the_lock_do_not_share_fails() {
+    let declared = Some(("kept:Added", "a1"));
+    let other = Some(("kept:Added", "a2"));
+    let held = write(None, &[store(7, Some(8), &ITEMS, declared)], &[]).expect("a first lock");
+    let bare = write(None, &[store(7, Some(8), &ITEMS, None)], &[]).expect("a first lock");
+
+    for (lock, table) in [(&bare, declared), (&held, None), (&held, other)] {
+        let refused = write(Some(lock), &[at(8, &with("ddl", "d1"), table)], &[])
+            .expect_err("a permitted change that the lock does not hold is not written");
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(said(&refused).contains("permitted"), "{refused:?}");
+        let found = findings(lock, &[store(7, Some(8), &ITEMS, table)], &[]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("permitted"), "{found:?}");
+    }
+
+    write(Some(&held), &[at(8, &with("ddl", "d1"), declared)], &[])
+        .expect("the permitted change the lock holds is written");
+    assert!(findings(&held, &[store(7, Some(8), &ITEMS, declared)], &[]).is_empty());
+
+    let raised = write(Some(&bare), &[store(9, Some(10), &ITEMS, declared)], &[])
+        .expect("a raise above the version the promise is about writes the declared change");
+    assert_eq!(
+        raised.stores[0].permitted,
+        Some(Permitted {
+            item: "kept:Added".to_owned(),
+            digest: "a1".to_owned()
+        })
+    );
+}
+
 /// The final job writes the lock again and compares it with the committed file; a committed file
 /// the code no longer makes fails, and the failure names both digests.
 #[test]
