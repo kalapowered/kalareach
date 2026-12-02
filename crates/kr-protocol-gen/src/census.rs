@@ -61,7 +61,8 @@
 //! plugin host names and the table of public majors are read from the source at each commit. The
 //! limits are the wire crate's `pub const` items whose name starts with `MAX_`, ends with `_MAX` or
 //! contains `LIMIT`, read from its source at each commit: a line is keyed by the constant's name, and
-//! its value is the item's token text, never a number.
+//! its value is the item's token text, never a number. A name that more than one item defines has
+//! the text of each definition, in path order, so a change to any of them prints `changed`.
 //!
 //! The inputs `lock` and `reach` read `stored-formats.lock`: the module `lock` says how they print,
 //! and what `--lock-range` prints.
@@ -780,13 +781,17 @@ fn majors_lines(old: &str, new: &str) -> Result<Vec<CensusLine>, String> {
     Ok(lines)
 }
 
-/// A line for each limit constant that one side's wire crate lacks or has with other token text.
-fn limit_lines(old: &BTreeMap<String, String>, new: &BTreeMap<String, String>) -> Vec<CensusLine> {
+/// A line for each limit constant that one side's wire crate lacks or has with other token text. The
+/// value of a name is the text of each of its definitions, one on each line.
+fn limit_lines(
+    old: &BTreeMap<String, Vec<String>>,
+    new: &BTreeMap<String, Vec<String>>,
+) -> Vec<CensusLine> {
     let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
     let mut lines = Vec::new();
     for name in names {
-        let before = old.get(name).map(|text| Value::from(text.as_str()));
-        let after = new.get(name).map(|text| Value::from(text.as_str()));
+        let before = old.get(name).map(|texts| Value::from(texts.join("\n")));
+        let after = new.get(name).map(|texts| Value::from(texts.join("\n")));
         if let Some(kind) = change_kind(Group::Plain, before.as_ref(), after.as_ref()) {
             lines.push(CensusLine::new(
                 "limits",
