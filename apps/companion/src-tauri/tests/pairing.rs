@@ -5172,7 +5172,10 @@ async fn w2_a_settle_that_finds_the_file_full_is_asked_again_at_growing_gaps() {
             .all(|(gap, delay)| *gap >= delay),
         "a gap is shorter than its delay {BACK_OFF:?}: {spaced:?}"
     );
-    // A stall check, not a rate: no row needs it, and a loaded runner does not reach it.
+    // A stall check, not a rate: it fails only a watcher that stalls. The first gap has the least
+    // room, 400 ms over its 200 ms delay for the cycle's wait, a dial and the request. A dial on a
+    // loaded debug runner can take up to `DIAL_SLACK`, which that margin does not cover, so a
+    // runner that loaded can fail a correct watcher here.
     assert!(
         spaced
             .iter()
@@ -5203,8 +5206,9 @@ async fn w2_a_settle_that_finds_the_file_full_is_asked_again_at_growing_gaps() {
 
 /// KR-REQ-20.12: a checkpoints file that cannot be looked at, here a directory where the file is,
 /// sends no request to the host while it stands, and the host is asked once the directory is gone.
-/// The bound on that ask is a stall check of three times the longest delay: no row needs it, and a
-/// loaded runner does not reach it.
+/// The bound on that ask is a stall check of three times the longest delay, which leaves 1,600 ms
+/// over it: it fails only a watcher that stalls. The case shows no lower bound on that ask: a failed
+/// look sends nothing, so no instant in the host's log marks the delay that the look held.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w12_a_checkpoints_file_that_cannot_be_looked_at_sends_no_request_until_it_can() {
     let unwatched = Unwatched::start(Step::Checkpoint(a_checkpoint(1, 1))).await;
@@ -5255,7 +5259,11 @@ async fn w12_a_checkpoints_file_that_cannot_be_looked_at_sends_no_request_until_
 /// sooner than its delay after the third, whether or not the list was unreadable meanwhile: a cycle
 /// that took the failed read for an empty list would have forgotten the host, which is then due at
 /// once. The list is overwritten with text that is no list, and written back, so that the file is
-/// never absent, which reads as no host.
+/// never absent, which reads as no host. The case sees that a cycle read the broken list by the end
+/// of the connection that carried the last visit: a cycle that cannot read the list lets go of its
+/// sessions, as `retain_current` of an empty list does. A later change that keeps the sessions over
+/// a failed read ends no connection, and the case then fails with no cycle seen while the watcher
+/// still meets the rule; the case would have to see the failed cycle another way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w12_a_list_of_hosts_that_cannot_be_read_visits_nothing_and_removes_no_delay() {
     let watched = Watched::start(Step::PermissionDenied).await;
@@ -5312,7 +5320,8 @@ async fn w12_a_list_of_hosts_that_cannot_be_read_visits_nothing_and_removes_no_d
         "the host was asked again {gap:?} after the third ask, sooner than {:?}",
         BACK_OFF[2]
     );
-    // A stall check, not a rate: no row needs it, and a loaded runner does not reach it.
+    // A stall check, not a rate: it fails only a watcher that stalls, and it leaves 1,600 ms over
+    // the delay.
     let stalled = BACK_OFF[2] * 3;
     assert!(
         gap <= stalled,
@@ -5451,12 +5460,14 @@ async fn attempts_ended(host: &ScriptedHost) -> bool {
 }
 
 /// KR-REQ-20.12: an answer that comes after the pairing was replaced settles nothing for the
-/// replacing pairing, and the replacing pairing is asked only after the earlier ask has ended. The
-/// host holds the earlier pairing's answer; the pairing is forgotten and the host paired again as
-/// another identity. While the answer is held the host is asked on no second connection, whatever
-/// the later pairing's visits do. Once the answer is released the earlier pairing's settle is
-/// superseded, the later pairing is asked as itself on a connection of its own after the earlier
-/// one ended, still owes a checkpoint while its own answer is held, and is settled by that answer.
+/// replacing pairing. The host holds the earlier pairing's answer; the pairing is forgotten and the
+/// host paired again as another identity. While the answer is held the host is asked for its
+/// checkpoint on no second connection, whatever the later pairing's visits do. Once the answer is
+/// released the earlier pairing's connection ends, the later pairing is asked as itself on a
+/// connection of its own, still owes a checkpoint while its own answer is held, and is settled by
+/// that answer. The case does not show that the later pairing is asked only after the earlier
+/// connection ended, because the host logs that end from a task of its own and the log cannot order
+/// it against the next connection's first request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w7_an_answer_that_comes_after_the_pairing_was_replaced_settles_nothing_for_the_later_one()
 {
@@ -5670,7 +5681,9 @@ async fn w11_a_restart_asks_the_pairings_that_owe_a_checkpoint_and_no_settled_on
     );
     // At its first visit: the bound runs from that host's first visit of the second watcher, which
     // the host's own log shows, and not from the start, which the dials of the visits before it
-    // would also count.
+    // would also count. The ask's own dial still lies inside the bound, and a dial on a loaded debug
+    // runner can take up to `DIAL_SLACK`, more than `SLACK`: such a runner can fail a correct
+    // watcher here.
     let at_once = WATCH_RATES.visit_every + SLACK;
     let owed_after = owed_asks[before[2]]
         .at
