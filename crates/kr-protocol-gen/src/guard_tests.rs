@@ -706,6 +706,9 @@ fn a_method_whose_row_or_count_is_missing_fails() {
 fn a_definition_that_a_later_release_has_and_the_landing_changes_fails() {
     let first = Tree::level();
     let mut second = Tree::level();
+    // Only the first release lacks this peer root, so only a comparison with it refuses the
+    // landing's table; the tags sort by their commits, so neither release is the one that runs first.
+    second.worker["peer_roots"] = json!(["PeerParams", "PeerResult", "ForwardedMutation"]);
     second.schema["$defs"]["WriteParams"] = json!({
         "type": "object",
         "properties": { "path": { "type": "string" } },
@@ -731,6 +734,18 @@ fn a_definition_that_a_later_release_has_and_the_landing_changes_fails() {
     );
     assert!(
         !refuses(&report, "1", "protocol", "WriteParams", "definition added"),
+        "{}",
+        report.text
+    );
+    // The second release's table is the landing's: against the first release the root list differs.
+    assert!(
+        refuses(
+            &report,
+            "none",
+            "worker-table",
+            "peer_roots:ForwardedMutation",
+            "added"
+        ),
         "{}",
         report.text
     );
@@ -819,7 +834,9 @@ fn a_read_through_raise_beside_a_permitted_section_passes() {
     let tree = Tree::level()
         .with_reads_through("configuration", 6)
         .with_section("updates", 10);
-    passes(&landing("raise-and-section", &tree).run());
+    let report = landing("raise-and-section", &tree).run();
+    assert_eq!(report.exit, 0, "{}", report.text);
+    assert!(failures(&report).is_empty(), "{}", report.text);
 }
 
 #[test]
@@ -993,7 +1010,9 @@ fn a_new_limit_passes_and_a_changed_one_fails() {
 #[test]
 fn an_added_plugin_host_name_passes() {
     let tree = Tree::level().with_host("fixture-host/4");
-    passes(&landing("host-added", &tree).run());
+    let report = landing("host-added", &tree).run();
+    assert_eq!(report.exit, 0, "{}", report.text);
+    assert!(failures(&report).is_empty(), "{}", report.text);
 }
 
 #[test]
