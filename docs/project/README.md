@@ -1028,9 +1028,11 @@ was named, stands for the directory it would be in. Any other error ends the loo
 replaced by the directory above: a mount whose server has stopped fails every look at once, and
 so does a directory the host may not search. A `session.create` in such a directory is turned
 away while any reservation stands, and a session started there counts against every reservation
-until it closes or a later start places it. A daemon that starts opens
-the directories of the sessions it finds alive together and waits five seconds at most for all
-of them before it goes on to serve. A session whose directory is still silent after that, such
+until it closes or a later start places it. The start of a session whose directory does not open
+is refused, and the session counts only until its worker has ended. A climb that stops at a parent
+the host cannot open, or that goes past 256 parents, places nothing and counts against every
+reservation. A daemon that starts opens the directories of the sessions it finds alive together
+and waits five seconds at most for all of them before it goes on to serve. A session whose directory is still silent after that, such
 as one on a network mount that does not answer, counts against every reservation as well, until
 it closes or a later start places it.
 

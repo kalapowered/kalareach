@@ -773,8 +773,9 @@ configured startup, and says what to set up when none is configured. A listing, 
 
 Sessions started in this way will have an initial working directory of the home directory of the
 user that the kr helper process is running as in the environment, or of the root where the
-destination has none, unless `--cwd` is specified with a path that exists in the environment. A
-session the person is shown (`--attach`) starts with a small allowlisted subset of the environment
+destination has none, unless `--cwd` is specified with a directory of the environment. A `--cwd`
+that is not there, is not a directory or cannot be entered fails the create; the session is not
+started in the home directory instead. A session the person is shown (`--attach`) starts with a small allowlisted subset of the environment
 variables that the kr helper process itself has access to, with the `HOME` environment variable set
 to the resolved path to that user's home directory, or to the root where the destination has none. A
 session created with `--invisible` sends no variables with the create: it starts with the
