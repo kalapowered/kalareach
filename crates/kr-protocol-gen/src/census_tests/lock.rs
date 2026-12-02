@@ -1120,3 +1120,251 @@ fn lock_range_is_a_mode_of_its_own() {
         assert!(is_refused(arguments), "{arguments:?}");
     }
 }
+
+#[test]
+fn census_keeps_unknown_members_of_different_places_apart() {
+    let key = "environment/agent-tools";
+    // A name that holds the separators of a location is not a place of its own: a member of the
+    // record named `entry/flavour` is not the member `flavour` of its entry, and a member of the
+    // lock named like the location of a record's member is not that member.
+    let with = |values: [i64; 4]| {
+        let mut lock = lock(
+            vec![store("environment", "agent-tools", 1, 0, None)],
+            vec![],
+        );
+        lock["stores"][0]["entry/flavour"] = json!(values[0]);
+        lock["stores"][0]["entry"]["flavour"] = json!(values[1]);
+        lock["stores"][0]["flavour"] = json!(values[2]);
+        lock[format!("stores[{key}]/flavour")] = json!(values[3]);
+        lock
+    };
+    let base = with([1, 2, 3, 4]);
+    // Each place changes alone, and prints its own line.
+    let places: [(&str, [i64; 4], &str); 4] = [
+        (
+            "record-slash",
+            [5, 2, 3, 4],
+            "/stores[environment/agent-tools]/entry%2Fflavour",
+        ),
+        (
+            "entry",
+            [1, 5, 3, 4],
+            "/stores[environment/agent-tools]/entry/flavour",
+        ),
+        (
+            "record",
+            [1, 2, 5, 4],
+            "/stores[environment/agent-tools]/flavour",
+        ),
+        (
+            "top",
+            [1, 2, 3, 5],
+            "/stores%5Benvironment%2Fagent-tools%5D%2Fflavour",
+        ),
+    ];
+    for (label, head, location) in places {
+        let report = census_of(&format!("places-{label}"), base.clone(), with(head));
+        assert_eq!(
+            keyed(&report),
+            vec![(location, "member")],
+            "{label}: {}",
+            report.text
+        );
+    }
+    // The key of a named path holds a separator of its own, and is written the same way.
+    let named_with = |value: i64| {
+        let mut lock = lock(
+            vec![],
+            vec![named("environment", "agent-tools/*.json", "r")],
+        );
+        lock["named"][0]["flavour"] = json!(value);
+        lock
+    };
+    let report = census_of("places-named", named_with(1), named_with(2));
+    assert_eq!(
+        keyed(&report),
+        vec![("/named[environment/agent-tools%2F*.json]/flavour", "member")],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_exits_2_for_a_reason_that_is_no_text() {
+    let absent = {
+        let mut entry = named("environment", "a", "r");
+        entry.as_object_mut().expect("entry").remove("reason");
+        lock(vec![], vec![entry])
+    };
+    let with = |reason: Value| {
+        let mut entry = named("environment", "a", "r");
+        entry["reason"] = reason;
+        lock(vec![], vec![entry])
+    };
+    // An absent reason and a null one never share an identity: the second is no lock.
+    let refused: [(&str, Value, Value); 5] = [
+        ("absent-to-null", absent.clone(), with(Value::Null)),
+        ("null-to-absent", with(Value::Null), absent.clone()),
+        ("null-to-text", with(Value::Null), with(json!("a"))),
+        ("absent-to-number", absent.clone(), with(json!(7))),
+        ("text-to-list", with(json!("a")), with(json!(["a"]))),
+    ];
+    for (label, base, head) in refused {
+        let fixture = lock_pair(&format!("reason-{label}"), base, head);
+        let report = run_pair(&fixture);
+        assert_eq!(report.exit, 2, "{label}: {}", report.text);
+        assert!(
+            names_an_input(&report, "lock"),
+            "{label}: {:?}",
+            report.errors
+        );
+        assert!(records(&report).is_empty(), "{label}: {}", report.text);
+    }
+    // The control: a reason that is there or absent, as text, prints its one line.
+    let report = census_of("reason-absent-to-text", absent, with(json!("a")));
+    assert_eq!(
+        keyed(&report),
+        vec![("named:environment/a#reason", "text")],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn lock_range_refuses_a_value_that_cannot_fit_its_line() {
+    let repo = Repo::new("lock-range-values");
+    let first = repo.commit(
+        &Tree {
+            lock: Some(lock(vec![store("environment", "kept", 1, 0, None)], vec![])),
+            ..Tree::at("0.78.0")
+        },
+        "the first",
+    );
+    let ghost = "aa\n# store environment/ghost added version 1 migrates_from 0 reads_through none digest bb";
+    let places: [(&str, &str, &str); 6] = [
+        ("digest-newline", "digest", ghost),
+        ("digest-space", "digest", "aa bb"),
+        ("digest-empty", "digest", ""),
+        ("version-newline", "version", ghost),
+        ("migrates-from-space", "migrates_from", "1 2"),
+        ("reads-through-tab", "reads_through", "1\t2"),
+    ];
+    for (label, member, value) in places {
+        let mut head = store("environment", "kept", 1, 0, None);
+        if member == "digest" {
+            head["digest"] = json!(value);
+        } else {
+            head["entry"][member] = json!(value);
+        }
+        let second = repo.commit(
+            &Tree {
+                lock: Some(lock(vec![head], vec![])),
+                ..Tree::at("0.78.0")
+            },
+            label,
+        );
+        let report = lock_range(&repo.directory, &first, &second);
+        assert_eq!(report.exit, 2, "{label}: {}", report.text);
+        assert!(
+            report.errors.iter().any(|error| error.contains(member)),
+            "{label}: {:?}",
+            report.errors
+        );
+        // No line of the lock, no store line and no line that the value could add.
+        assert!(records(&report).is_empty(), "{label}: {}", report.text);
+        assert!(!report.text.contains("# store"), "{label}: {}", report.text);
+        assert!(
+            !report.text.contains("environment/ghost"),
+            "{label}: {}",
+            report.text
+        );
+        assert_eq!(
+            report.text.lines().last(),
+            Some("== lock-range end exit 2"),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn lock_range_exits_2_for_a_key_that_cannot_be_printed() {
+    let repo = Repo::new("lock-range-tab");
+    let first = repo.commit(
+        &Tree {
+            lock: Some(lock(vec![], vec![])),
+            ..Tree::at("0.78.0")
+        },
+        "the first",
+    );
+    let second = repo.commit(
+        &Tree {
+            lock: Some(lock(vec![store("environment", "a\tb", 1, 0, None)], vec![])),
+            ..Tree::at("0.78.0")
+        },
+        "a store with a tab in its name",
+    );
+    let report = lock_range(&repo.directory, &first, &second);
+    assert_eq!(report.exit, 2, "{}", report.text);
+    assert!(records(&report).is_empty(), "{}", report.text);
+    assert!(!report.text.contains("# store"), "{}", report.text);
+    assert_eq!(report.text.lines().last(), Some("== lock-range end exit 2"));
+}
+
+#[test]
+fn lock_range_names_a_store_only_where_a_line_of_its_own_differs() {
+    let mut document = store("configuration", "configuration", 5, 1, Some(6));
+    document["members"] = json!([
+        { "member": "authority", "level": 2, "digest": "aa" },
+        { "member": "mailbox", "level": 3, "digest": "bb" },
+    ]);
+    let range = |name: &str, head: Value| {
+        let repo = Repo::new(&format!("lock-range-{name}"));
+        let first = repo.commit(
+            &Tree {
+                lock: Some(lock(vec![document.clone()], vec![])),
+                ..Tree::at("0.78.0")
+            },
+            "the first",
+        );
+        let second = repo.commit(
+            &Tree {
+                lock: Some(lock(vec![head], vec![])),
+                ..Tree::at("0.78.0")
+            },
+            name,
+        );
+        let report = lock_range(&repo.directory, &first, &second);
+        assert_eq!(report.exit, 0, "{name}: {:?}", report.errors);
+        report
+    };
+    // The rows in another order are no difference of any line, and so of no store.
+    let mut reversed = document.clone();
+    reversed["members"] = json!([
+        { "member": "mailbox", "level": 3, "digest": "bb" },
+        { "member": "authority", "level": 2, "digest": "aa" },
+    ]);
+    let report = range("reversed", reversed);
+    assert!(keyed(&report).is_empty(), "{}", report.text);
+    assert!(!report.text.contains("# store"), "{}", report.text);
+    // The control: a row that changes prints its line and the store.
+    let mut changed = document.clone();
+    changed["members"][1]["level"] = json!(4);
+    let report = range("changed", changed);
+    assert_eq!(
+        keyed(&report),
+        vec![(
+            "store:configuration/configuration#members:mailbox",
+            "changed"
+        )],
+        "{}",
+        report.text
+    );
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|line| line.starts_with("# store configuration/configuration changed ")),
+        "{}",
+        report.text
+    );
+}

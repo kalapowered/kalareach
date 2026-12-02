@@ -1465,6 +1465,8 @@ fn census_prints_nothing_for_the_title_and_description_of_a_schemas_own_root() {
         );
         schema["title"] = json!(root_text);
         schema["description"] = json!(root_text);
+        // The same texts inside another keyword of the root.
+        schema["allOf"] = json!([{ "title": root_text, "description": root_text }]);
         schema
     };
     let tree = |version: &'static str, text: &str, definition_text: &str| Tree {
