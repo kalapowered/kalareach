@@ -1989,13 +1989,16 @@ async fn the_stamp_of_a_turn_that_ended_on_the_stream_is_stored_and_read_back() 
 
 // The notices of a service that owns a session.
 
-/// A worker's service over a session whose shell waits, with the shared clock the caller gives
-/// the runtime, which the service reads its order counter from.
+/// A worker's service over a session whose shell waits, serving its endpoint as the worker does
+/// (so the task that writes the broker's notices to the journal runs), with the shared clock the
+/// caller gives the runtime, which the service reads its order counter from. The fields end in the
+/// order they stand in: the runtime is closed, the serving ends, then the service and the session.
 struct Served {
+    _closing: kr_worker::testing::ClosedOnDrop,
+    _serving: kr_ipc::testing::Serving,
     service: Arc<WorkerService>,
     runtime: Arc<SessionRuntime>,
     journal: PathBuf,
-    _closing: kr_worker::testing::ClosedOnDrop,
     _host: kr_ipc::testing::TempHost,
 }
 
@@ -2048,6 +2051,7 @@ fn service_over_a_waiting_session(clock: Arc<dyn SharedClock>) -> Served {
         time: kr_worker::action::time::TimeSources::system(),
     };
     let mut session = Session::open(config).expect("opens the session");
+    let listener = Listener::bind(&endpoint).expect("binds the endpoint");
     session.launch().expect("launches the shell");
     let runtime = Arc::new(SessionRuntime::start(session, clock).expect("starts the runtime"));
     let service = Arc::new(
@@ -2066,13 +2070,38 @@ fn service_over_a_waiting_session(clock: Arc<dyn SharedClock>) -> Served {
         )
         .expect("a worker service"),
     );
+    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     let closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     Served {
+        _closing: closing,
+        _serving: serving,
         service,
         runtime,
         journal: journal_path,
-        _closing: closing,
         _host: temp,
+    }
+}
+
+/// What the journal at `path` says about the stamp of the first host event of `kind`, once the
+/// service has written it: the stamp of that row, read as the journal reads a row. The wait is
+/// for the ROW, so a row that holds no stamp is returned as it is, and a service that writes none
+/// returns `None` after the bound.
+fn written_host_event(path: &Path, kind: &str) -> Option<Option<(u64, u64)>> {
+    let journal = Journal::open_existing(path).expect("the journal opens");
+    let began = Instant::now();
+    loop {
+        if let Some((sequence, _)) = journal
+            .host_events_after(0, 100)
+            .expect("the feed reads")
+            .into_iter()
+            .find(|(_, event)| event.kind == kind)
+        {
+            return Some(host_held(&journal, sequence));
+        }
+        if began.elapsed() > Duration::from_secs(60) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 
@@ -2095,16 +2124,19 @@ async fn the_notices_a_service_makes_hold_both_columns() {
     let clock = WatchedClock::new(None);
     let served = service_over_a_waiting_session(Arc::clone(&clock) as Arc<dyn SharedClock>);
 
-    // A package's revocation, which the service's own broker decides.
+    // A package's revocation, which the service's own broker decides and the service's own task
+    // writes to the journal: nothing here takes the notice out of the broker.
     let admitting = Admitting::around(Arc::clone(served.service.broker()));
     let package = admitting.bound();
     admitting.revoke(2, &package);
-    let revoked = served.service.broker().take_notices();
-    assert_eq!(revoked.len(), 1, "the broker queued its notice");
-    let stamp = revoked[0].stamp;
+    let revocation = written_host_event(&served.journal, kr_worker::journal::ADAPTER_REVOKED);
     assert!(
-        stamp.is_some(),
-        "a revocation the service's broker decided holds a stamp"
+        revocation.is_some_and(|stored| stored
+            .is_some_and(|(epoch, reading)| epoch == ORDER_STAMP_BOOT_EPOCH
+                && clock.reads().iter().any(|read| read.reading == reading))),
+        "a revocation the service's broker decided is written by the service with a reading of \
+         the service's clock: {revocation:?} of {:?}",
+        clock.reads()
     );
 
     // A command that failed, which the service's session decides: its journal takes it at once.
@@ -2113,12 +2145,13 @@ async fn the_notices_a_service_makes_hold_both_columns() {
         .runtime
         .session()
         .feed_command_block(a_failed_command(session_id));
-    let journal = Journal::open_existing(&served.journal).expect("the journal opens");
-    let reading = host_held(&journal, 1).map(|(_, reading)| reading);
+    let command = written_host_event(&served.journal, kr_worker::journal::COMMAND_COMPLETED);
     assert!(
-        reading.is_some_and(|reading| clock.reads().iter().any(|read| read.reading == reading)),
+        command.is_some_and(|stored| stored
+            .is_some_and(|(epoch, reading)| epoch == ORDER_STAMP_BOOT_EPOCH
+                && clock.reads().iter().any(|read| read.reading == reading))),
         "a command that failed in the service's session holds a reading of the service's clock: \
-         {reading:?} of {:?}",
+         {command:?} of {:?}",
         clock.reads()
     );
 }
