@@ -313,6 +313,45 @@ fn a_raise_above_the_version_the_promise_reads_through_is_not_held() {
     );
 }
 
+/// The lock that a raise to the promised version writes has an entry that no longer reads through
+/// and still holds the promise. The version the promise is about is then the entry's own: the pin
+/// holds the code at it, an unchanged store is written as it is, and a raise above it ends the pin.
+#[test]
+fn a_promise_whose_entry_no_longer_reads_through_holds_at_the_entrys_version() {
+    let first =
+        write(None, &[store(7, Some(8), &ITEMS, None)], &[]).expect("a first lock is written");
+    let written = write(Some(&first), &[at(8, &with("ddl", "d1"), None)], &[])
+        .expect("the raise to the promised version is written");
+    assert_eq!(written.stores[0].entry.reads_through, None);
+    assert_eq!(
+        written.stores[0].promise, first.stores[0].promise,
+        "the promise is carried"
+    );
+
+    let moved = with("kept:Document", "k2");
+    let refused = write(Some(&written), &[at(8, &moved, None)], &[])
+        .expect_err("an item that moved is not written at the version the promise is about");
+    assert!(said(&refused).contains("kept:Document"), "{refused:?}");
+    let found = findings(&written, &[at(8, &moved, None)], &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("kept:Document"), "{found:?}");
+
+    let same = write(Some(&written), &[at(8, &with("ddl", "d1"), None)], &[])
+        .expect("a store that changed nothing is written");
+    assert_eq!(same, written);
+    assert!(findings(&written, &[at(8, &with("ddl", "d1"), None)], &[]).is_empty());
+
+    let raised = write(Some(&written), &[at(9, &moved, None)], &[]);
+    assert!(
+        raised.is_ok(),
+        "a changed item is written at a raise above that version: {raised:?}"
+    );
+    assert!(
+        raised.expect("checked above").stores[0].promise.is_empty(),
+        "a store that is no longer read through promises nothing"
+    );
+}
+
 /// The change the table declares as `permitted` is the one the lock holds while the pin holds: a
 /// table that declares one the lock lacks, lacks one the lock holds, or declares another, is
 /// refused by the writer and named by the findings. A raise above the version the promise is
