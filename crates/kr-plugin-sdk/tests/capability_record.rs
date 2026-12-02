@@ -283,6 +283,121 @@ fn the_sdk_view_refuses_what_it_cannot_carry() {
     );
 }
 
+/// The SDK's whole conversion table, each pair written out: every state, source and trigger the SDK
+/// names reads as the record's value, and the record's value writes back as the SDK's.
+#[test]
+fn the_sdk_view_converts_each_state_source_and_trigger_both_ways() {
+    let states = [
+        (
+            CapabilityState::QualifiedAvailable,
+            State::QualifiedAvailable,
+        ),
+        (CapabilityState::VersionQualified, State::VersionQualified),
+        (
+            CapabilityState::MissingInstallation,
+            State::MissingInstallation,
+        ),
+        (
+            CapabilityState::PermissionRequired,
+            State::PermissionRequired,
+        ),
+        (CapabilityState::Incompatible, State::Incompatible),
+        (
+            CapabilityState::TemporarilyUnavailable,
+            State::TemporarilyUnavailable,
+        ),
+        (CapabilityState::NotTested, State::NotTested),
+    ];
+    for (view, record) in states {
+        let mut read = evidence();
+        read.state = view;
+        assert_eq!(
+            Record::from(&read).state,
+            record,
+            "{view:?} reads as {record:?}"
+        );
+        let mut written = Record::from(&evidence());
+        written.state = record;
+        assert_eq!(
+            CapabilityEvidence::try_from(&written).map(|written| written.state),
+            Ok(view),
+            "{record:?} writes as {view:?}"
+        );
+    }
+
+    let sources = [
+        (EvidenceSource::HostProbe, Source::HostProbe),
+        (EvidenceSource::LiveBinding, Source::LiveBinding),
+        (EvidenceSource::SignedRecord, Source::SignedRecord),
+        (
+            EvidenceSource::PackageDeclaration,
+            Source::PackageDeclaration,
+        ),
+    ];
+    for (view, record) in sources {
+        let mut read = evidence();
+        read.source = view;
+        assert_eq!(
+            Record::from(&read).source,
+            record,
+            "{view:?} reads as {record:?}"
+        );
+        let mut written = Record::from(&evidence());
+        written.source = record;
+        assert_eq!(
+            CapabilityEvidence::try_from(&written).map(|written| written.source),
+            Ok(view),
+            "{record:?} writes as {view:?}"
+        );
+    }
+
+    // The SDK's two questions about its sources answer as the record's do.
+    for (source, qualified, version_qualified) in [
+        (EvidenceSource::HostProbe, true, true),
+        (EvidenceSource::LiveBinding, true, true),
+        (EvidenceSource::SignedRecord, false, true),
+        (EvidenceSource::PackageDeclaration, false, false),
+    ] {
+        assert_eq!(source.can_establish_qualified(), qualified, "{source:?}");
+        assert_eq!(
+            source.can_establish_version_qualified(),
+            version_qualified,
+            "{source:?}"
+        );
+    }
+
+    let triggers = [
+        (InvalidationTrigger::BinaryChanged, Trigger::BinaryChanged),
+        (InvalidationTrigger::BindingChanged, Trigger::BindingChanged),
+        (InvalidationTrigger::SchemaChanged, Trigger::SchemaChanged),
+        (
+            InvalidationTrigger::OsPermissionChanged,
+            Trigger::OsPermissionChanged,
+        ),
+        (
+            InvalidationTrigger::DesktopGenerationChanged,
+            Trigger::DesktopGenerationChanged,
+        ),
+        (InvalidationTrigger::ProfileChanged, Trigger::ProfileChanged),
+    ];
+    for (view, record) in triggers {
+        let mut read = evidence();
+        read.invalidated_by = CanonicalSet::from_iter([view]);
+        assert_eq!(
+            Record::from(&read).invalidated_by,
+            vec![record],
+            "{view:?} reads as {record:?}"
+        );
+        let mut written = Record::from(&evidence());
+        written.invalidated_by = vec![record];
+        assert_eq!(
+            CapabilityEvidence::try_from(&written).map(|written| written.invalidated_by),
+            Ok(CanonicalSet::from_iter([view])),
+            "{record:?} writes as {view:?}"
+        );
+    }
+}
+
 /// Records that break two rules or more, and the first the SDK reports.
 #[test]
 fn the_sdk_validate_reports_the_first_broken_rule_in_its_own_order() {
@@ -380,6 +495,20 @@ fn the_sdk_validate_reports_the_first_broken_rule_in_its_own_order() {
         "no trigger alone",
         record,
         EvidenceError::NoInvalidationTrigger,
+    ));
+
+    // A usable state from a package declaration with no trigger: the overreach comes before the
+    // missing trigger. A usable state needs no reason.
+    let mut record = evidence();
+    record.state = CapabilityState::QualifiedAvailable;
+    record.invalidated_by = CanonicalSet::new();
+    record.disabled_reason = Nullable::null();
+    cases.push((
+        "the overreach before no trigger",
+        record,
+        EvidenceError::UnqualifiedSource {
+            source_name: "package declaration",
+        },
     ));
 
     for (name, record, expected) in cases {

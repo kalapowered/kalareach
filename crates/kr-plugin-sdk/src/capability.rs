@@ -315,7 +315,7 @@ impl EvidenceSource {
     /// Returns true when this source can establish that a capability works on this host.
     #[must_use]
     pub const fn can_establish_qualified(self) -> bool {
-        matches!(self, Self::HostProbe | Self::LiveBinding)
+        record_source(self).can_establish_qualified()
     }
 
     /// Returns true when this source can establish that a version was qualified.
@@ -324,10 +324,7 @@ impl EvidenceSource {
     /// under review, not evidence for it.
     #[must_use]
     pub const fn can_establish_version_qualified(self) -> bool {
-        matches!(
-            self,
-            Self::HostProbe | Self::LiveBinding | Self::SignedRecord
-        )
+        record_source(self).can_establish_version_qualified()
     }
 }
 
@@ -482,11 +479,10 @@ impl CapabilityEvidence {
             Some(Violation::MissingProfileIdentity) => Err(EvidenceError::MissingProfileIdentity),
             Some(Violation::UnqualifiedSource { .. }) => Err(EvidenceError::UnqualifiedSource {
                 source_name: match self.source {
+                    EvidenceSource::HostProbe => "host probe",
+                    EvidenceSource::LiveBinding => "live binding",
                     EvidenceSource::SignedRecord => "signed catalogue",
                     EvidenceSource::PackageDeclaration => "package declaration",
-                    EvidenceSource::HostProbe | EvidenceSource::LiveBinding => unreachable!(
-                        "a host probe and a live binding can establish a qualified state"
-                    ),
                 },
             }),
             Some(Violation::MissingReason { .. }) => {
@@ -607,10 +603,6 @@ impl From<&CapabilityEvidence> for Record {
             observed_at: evidence.observed_at,
         }
     }
-}
-
-const fn state_name(state: State) -> CapabilityState {
-    state_of(state)
 }
 
 const fn source_of(source: Source) -> Option<EvidenceSource> {
@@ -740,7 +732,7 @@ impl TryFrom<&Record> for CapabilityEvidence {
                 binding_revision: Nullable(identity.binding_revision.map(CapabilityRevision::new)),
             },
             revision: record.revision,
-            state: state_name(record.state),
+            state: state_of(record.state),
             source: source_of(record.source).ok_or(ViewError::Source {
                 view,
                 evidence_source: record.source,
