@@ -26,6 +26,7 @@ mod arrival_tests;
 mod census;
 #[cfg(test)]
 mod census_tests;
+mod command_line;
 #[cfg(all(test, unix))]
 mod command_line_tests;
 mod in_level;
@@ -291,9 +292,9 @@ fn invocation(arguments: &[String]) -> Invocation {
         complete: false,
         content: false,
         strict_base: false,
+        command_line: None,
     };
-    // The two command-line files are accepted and held: no input reads them yet.
-    let (mut cli_base, mut cli_head) = (false, false);
+    let (mut cli_base, mut cli_head): (Option<PathBuf>, Option<PathBuf>) = (None, None);
     let mut walk = arguments.iter();
     while let Some(argument) = walk.next() {
         match argument.as_str() {
@@ -309,8 +310,8 @@ fn invocation(arguments: &[String]) -> Invocation {
                 match argument.as_str() {
                     "--base" => options.base.clone_from(value),
                     "--head" => options.head.clone_from(value),
-                    "--cli-base" => cli_base = true,
-                    _ => cli_head = true,
+                    "--cli-base" => cli_base = Some(PathBuf::from(value)),
+                    _ => cli_head = Some(PathBuf::from(value)),
                 }
             }
             // Another mode, or an argument no mode knows, never runs beside a census.
@@ -320,8 +321,12 @@ fn invocation(arguments: &[String]) -> Invocation {
     if options.base.is_empty() || options.head.is_empty() {
         return Invocation::Refused("--census needs --base and --head".to_owned());
     }
-    if cli_base != cli_head {
-        return Invocation::Refused("--cli-base and --cli-head go together".to_owned());
+    match (cli_base, cli_head) {
+        (Some(base), Some(head)) => {
+            options.command_line = Some(command_line::Crawls { base, head })
+        }
+        (None, None) => {}
+        _ => return Invocation::Refused("--cli-base and --cli-head go together".to_owned()),
     }
     Invocation::Census(options)
 }

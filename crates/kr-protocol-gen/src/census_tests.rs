@@ -7,6 +7,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use crate::census::{CensusOptions, CensusReport, census, check_identities};
+use crate::command_line::Crawls;
 use crate::public_contract::DIALECT;
 use crate::{Invocation, invocation};
 
@@ -374,6 +375,7 @@ fn options(base: &str, head: &str) -> CensusOptions {
         complete: false,
         content: false,
         strict_base: false,
+        command_line: None,
     }
 }
 
@@ -1334,7 +1336,7 @@ fn census_complete_exits_2_while_an_input_is_not_implemented() {
     let fixture = pair("complete", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
     let report = run_pair(&fixture);
     assert_eq!(report.exit, 0, "{:?}", report.errors);
-    for input in ["lock", "limits", "command-line"] {
+    for input in ["lock", "limits"] {
         let line = format!("== input {input} not implemented");
         assert!(
             report.text.lines().any(|found| found == line),
@@ -1350,13 +1352,245 @@ fn census_complete_exits_2_while_an_input_is_not_implemented() {
         },
     );
     assert_eq!(complete.exit, 2, "{}", complete.text);
-    for input in ["lock", "limits", "command-line"] {
+    for input in ["lock", "limits"] {
         assert!(
             names_an_input(&complete, input),
             "{input}: {:?}",
             complete.errors
         );
     }
+}
+
+/// A crawl file for `commit`: its first line, the line of the command `kr`, and `rows`.
+fn crawl_text(commit: &str, rows: &[&str]) -> String {
+    let mut text = format!(
+        "== crawl commit {commit} binary-sha256 {} platform x86_64-unknown-linux-gnu profile release width none\n\
+         command\tkr\t-\n",
+        "0".repeat(64)
+    );
+    for row in rows {
+        text.push_str(row);
+        text.push('\n');
+    }
+    text
+}
+
+/// The census of `fixture` with the crawl files that hold `base` and `head`.
+fn crawled(fixture: &Pair, base: &str, head: &str) -> CensusReport {
+    let root = fixture.repo.directory.parent().expect("a root");
+    let (base_file, head_file) = (root.join("crawl-base.txt"), root.join("crawl-head.txt"));
+    std::fs::write(&base_file, base).expect("a crawl file");
+    std::fs::write(&head_file, head).expect("a crawl file");
+    crawled_files(fixture, base_file, head_file)
+}
+
+fn crawled_files(fixture: &Pair, base: PathBuf, head: PathBuf) -> CensusReport {
+    census(
+        &fixture.repo.directory,
+        &CensusOptions {
+            command_line: Some(Crawls { base, head }),
+            ..options(&fixture.tag, &fixture.head)
+        },
+    )
+}
+
+const LIST_FLAG: &str = "option\tkr list --include-closed\t-\t-\t-";
+const EXPORT_FORMAT: &str = "option\tkr export --format\t-\t<FORMAT>\tjson";
+
+#[test]
+fn census_prints_a_planted_flag_of_the_command_line() {
+    let fixture = pair("cli-planted", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let planted = "option\tkr list --planted\t-\t<WHAT>\t-";
+    let report = crawled(
+        &fixture,
+        &crawl_text(&fixture.base, &[LIST_FLAG]),
+        &crawl_text(&fixture.head, &[LIST_FLAG, planted]),
+    );
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert_eq!(
+        lines_of(&report, "command-line"),
+        [(
+            "option kr list --planted",
+            "added",
+            digest12(r#"{"after":"-\t<WHAT>\t-","before":null,"kind":"added"}"#).as_str()
+        )],
+        "{}",
+        report.text
+    );
+    let detail = format!(
+        "== input command-line read the crawls of kr at {} and {} (2 and 3 lines)",
+        &fixture.base[..12],
+        &fixture.head[..12]
+    );
+    assert!(
+        report.text.lines().any(|line| line == detail),
+        "{}",
+        report.text
+    );
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|line| line == "== count command-line added 1"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_a_changed_default_of_the_command_line() {
+    let fixture = pair("cli-default", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let report = crawled(
+        &fixture,
+        &crawl_text(&fixture.base, &[LIST_FLAG, EXPORT_FORMAT]),
+        &crawl_text(
+            &fixture.head,
+            &[
+                LIST_FLAG,
+                "option\tkr export --format\t-\t<FORMAT>\tasciicast",
+            ],
+        ),
+    );
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert_eq!(
+        lines_of(&report, "command-line"),
+        [(
+            "option kr export --format",
+            "changed",
+            digest12(
+                r#"{"after":"-\t<FORMAT>\tasciicast","before":"-\t<FORMAT>\tjson","kind":"changed"}"#
+            )
+            .as_str()
+        )],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_prints_a_removed_flag_of_the_command_line() {
+    let fixture = pair("cli-removed", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let report = crawled(
+        &fixture,
+        &crawl_text(&fixture.base, &[LIST_FLAG, EXPORT_FORMAT]),
+        &crawl_text(&fixture.head, &[EXPORT_FORMAT]),
+    );
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert_eq!(
+        lines_of(&report, "command-line"),
+        [(
+            "option kr list --include-closed",
+            "removed",
+            digest12(r#"{"after":null,"before":"-\t-\t-","kind":"removed"}"#).as_str()
+        )],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_exits_2_when_a_crawl_names_another_commit() {
+    let fixture = pair("cli-commit", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let other = "f".repeat(40);
+    // Each file is right for the other side of the pair, or for neither.
+    for (base, head) in [
+        (&fixture.head, &fixture.head),
+        (&fixture.base, &fixture.base),
+        (&fixture.base, &other),
+        (&other, &fixture.head),
+    ] {
+        let report = crawled(
+            &fixture,
+            &crawl_text(base, &[LIST_FLAG]),
+            &crawl_text(head, &[LIST_FLAG, EXPORT_FORMAT]),
+        );
+        assert_eq!(report.exit, 2, "{base} {head}: {}", report.text);
+        assert!(
+            names_an_input(&report, "command-line"),
+            "{:?}",
+            report.errors
+        );
+        assert!(
+            lines_of(&report, "command-line").is_empty(),
+            "{}",
+            report.text
+        );
+    }
+    let right = crawled(
+        &fixture,
+        &crawl_text(&fixture.base, &[LIST_FLAG]),
+        &crawl_text(&fixture.head, &[LIST_FLAG]),
+    );
+    assert_eq!(right.exit, 0, "{:?}", right.errors);
+}
+
+#[test]
+fn census_exits_2_for_a_crawl_it_cannot_read() {
+    let fixture = pair("cli-unreadable", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let good = crawl_text(&fixture.head, &[LIST_FLAG]);
+    let base = crawl_text(&fixture.base, &[LIST_FLAG]);
+    let unreadable = [
+        // The first line lacks the width.
+        good.replacen(" width none", "", 1),
+        // A commit that is not a full hash.
+        good.replacen(&fixture.head, &fixture.head[..12], 1),
+        // A line that is not a command, an option or an argument.
+        format!("{good}flag\tkr list --x\t-\n"),
+        // A flag without its three cells.
+        format!("{good}option\tkr list --x\t-\n"),
+        // Two lines of one key.
+        format!("{good}{LIST_FLAG}\n"),
+        // No line for the command kr.
+        good.replacen("command\tkr\t-\n", "", 1),
+        String::new(),
+    ];
+    for head in unreadable {
+        let report = crawled(&fixture, &base, &head);
+        assert_eq!(report.exit, 2, "{head:?}: {}", report.text);
+        assert!(
+            names_an_input(&report, "command-line"),
+            "{:?}",
+            report.errors
+        );
+    }
+    let root = fixture.repo.directory.parent().expect("a root");
+    let missing = crawled_files(&fixture, root.join("no-base.txt"), root.join("no-head.txt"));
+    assert_eq!(missing.exit, 2, "{}", missing.text);
+    assert!(
+        names_an_input(&missing, "command-line"),
+        "{:?}",
+        missing.errors
+    );
+}
+
+#[test]
+fn census_without_crawls_does_not_see_the_command_line() {
+    let fixture = pair("cli-not-seen", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let report = run_pair(&fixture);
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|line| line == "== input command-line not seen"),
+        "{}",
+        report.text
+    );
+    assert!(lines_of(&report, "command-line").is_empty());
+    // The inputs that are not read yet still fail a complete census, and this one does not.
+    let complete = census(
+        &fixture.repo.directory,
+        &CensusOptions {
+            complete: true,
+            ..options(&fixture.tag, &fixture.head)
+        },
+    );
+    assert_eq!(complete.exit, 2, "{}", complete.text);
+    assert!(
+        !names_an_input(&complete, "command-line"),
+        "{:?}",
+        complete.errors
+    );
 }
 
 #[test]
@@ -2053,6 +2287,11 @@ fn census_refuses_a_flag_where_a_value_is_required() {
     };
     assert!(options.complete && options.strict_base && !options.content);
     assert_eq!(options.head, "HEAD");
+    let crawls = options.command_line.expect("two crawl files");
+    assert_eq!(
+        (crawls.base, crawls.head),
+        (PathBuf::from("base.txt"), PathBuf::from("head.txt"))
+    );
 }
 
 #[test]

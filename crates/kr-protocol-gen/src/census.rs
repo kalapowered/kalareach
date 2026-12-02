@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! kr-protocol-gen --census --base TAG --head COMMIT [--complete] [--content] [--strict-base]
+//!                  [--cli-base FILE --cli-head FILE]
 //! ```
 //!
 //! The base is a release tag (`packages/v<version>+<commit>`) and the head is any commit. Eight
@@ -57,6 +58,13 @@
 //! one line and then its unified diff as lines that begin `# `, which are no line of the census. The
 //! plugin host names and the table of public majors are read from the source at each commit.
 //!
+//! The command line is read from two crawl files that `scripts/cli-census.sh` made from `kr` at the
+//! base and at the head, not from git. Its lines are keyed by the kind of the crawl's line and the
+//! command path, and a line of a command, a flag or an argument is added, removed or changed (the
+//! value name, the short form and the default are what a changed line holds). Each file's first
+//! line has to name the commit it is for, or the census exits 2. Without `--cli-base` and
+//! `--cli-head` the input prints `not seen`, and `--complete` does not fail on it.
+//!
 //! The census exits 2 when an input is absent at either commit or cannot be read, when two lines
 //! share an identity or a key cannot be printed unambiguously, when the base is no release tag or is
 //! above the head's level, and when this checkout's release tags are not origin's (the census never
@@ -70,6 +78,7 @@ use kr_protocol::retained::{Difference, DifferenceKind};
 use kr_protocol::update::CompatibilityLevel;
 use serde_json::{Map, Value, json};
 
+use crate::command_line::{self, Crawl, Crawls};
 use crate::in_level::{SCHEMA_PATH, SDK_CONTRACT_PATH, SDK_SCHEMA_PATH};
 use crate::public_contract::all_differences;
 use crate::releases::{
@@ -83,7 +92,7 @@ const WIT_PATH: &str = "packages/plugin-sdk/wit/kalareach-plugin.wit";
 const MAJORS_PATH: &str = "crates/kr-protocol/src/hello.rs";
 
 /// The inputs the census does not read.
-const NOT_IMPLEMENTED: [&str; 3] = ["lock", "limits", "command-line"];
+const NOT_IMPLEMENTED: [&str; 2] = ["lock", "limits"];
 
 /// What the census does not see, in the words the output prints.
 const NOT_SEEN: [&str; 6] = [
@@ -107,6 +116,8 @@ pub struct CensusOptions {
     pub content: bool,
     /// Also fail when the base is not the release the head's record names.
     pub strict_base: bool,
+    /// The two crawls of the command line, when the census is given them.
+    pub command_line: Option<Crawls>,
 }
 
 /// What a census printed and how it ended.
@@ -730,6 +741,7 @@ struct Commits<'a> {
     repository: &'a Path,
     base: &'a str,
     head: &'a str,
+    command_line: Option<&'a Crawls>,
 }
 
 /// What reading one input gave.
@@ -743,6 +755,8 @@ struct ReadInput {
 
 enum InputState {
     NotImplemented,
+    /// An input that is read only where the census is given its files.
+    NotSeen,
     Read(ReadInput),
     Failed(String),
 }
@@ -899,6 +913,59 @@ impl Commits<'_> {
         })
     }
 
+    /// The crawl of `side` read from `path`, which has to name `commit`.
+    fn crawl(path: &Path, side: &str, commit: &str) -> Result<Crawl, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("the {side} crawl cannot be read: {error}"))?;
+        let crawl =
+            command_line::parse(&text).map_err(|error| format!("the {side} crawl: {error}"))?;
+        if crawl.commit != commit {
+            return Err(format!(
+                "the {side} crawl names commit {} and not the {side} {}",
+                short(&crawl.commit),
+                short(commit)
+            ));
+        }
+        Ok(crawl)
+    }
+
+    fn command_line(&self, crawls: &Crawls) -> Result<ReadInput, String> {
+        let old = Self::crawl(&crawls.base, "base", self.base)?;
+        let new = Self::crawl(&crawls.head, "head", self.head)?;
+        let lines = command_line::differences(&old, &new)
+            .into_iter()
+            .map(|difference| {
+                let kind = match (difference.before, difference.after) {
+                    (None, _) => CensusKind::Added,
+                    (_, None) => CensusKind::Removed,
+                    _ => CensusKind::Changed,
+                };
+                let (before, after) = (
+                    difference.before.map(Value::from),
+                    difference.after.map(Value::from),
+                );
+                CensusLine::new(
+                    "command-line",
+                    difference.key.to_owned(),
+                    kind,
+                    before.as_ref(),
+                    after.as_ref(),
+                )
+            })
+            .collect();
+        Ok(ReadInput {
+            detail: format!(
+                "the crawls of kr at {} and {} ({} and {} lines)",
+                short(self.base),
+                short(self.head),
+                old.rows.len(),
+                new.rows.len()
+            ),
+            lines,
+            comments: Vec::new(),
+        })
+    }
+
     /// Every input, in the order of the output.
     fn inputs(&self) -> Vec<InputReport> {
         let mut inputs = vec![
@@ -924,6 +991,13 @@ impl Commits<'_> {
             name,
             state: InputState::NotImplemented,
         }));
+        inputs.push(match self.command_line {
+            Some(crawls) => report_of("command-line", self.command_line(crawls)),
+            None => InputReport {
+                name: "command-line",
+                state: InputState::NotSeen,
+            },
+        });
         inputs
     }
 }
@@ -1121,6 +1195,7 @@ fn gather(repository: &Path, options: &CensusOptions) -> Result<Gathered, String
         repository,
         base: &release.commit,
         head: &head,
+        command_line: options.command_line.as_ref(),
     }
     .inputs();
     Ok(Gathered {
@@ -1180,7 +1255,7 @@ fn finish(options: &CensusOptions, gathered: Gathered) -> CensusReport {
                 "{}: the census does not read this input",
                 input.name
             )),
-            InputState::NotImplemented => {}
+            InputState::NotImplemented | InputState::NotSeen => {}
             InputState::Read(read) => records.extend(read.lines.iter().map(CensusLine::render)),
         }
     }
@@ -1216,6 +1291,7 @@ fn finish(options: &CensusOptions, gathered: Gathered) -> CensusReport {
                 InputState::NotImplemented => {
                     out.push(format!("== input {} not implemented", input.name));
                 }
+                InputState::NotSeen => out.push(format!("== input {} not seen", input.name)),
                 InputState::Failed(_) => out.push(format!("== input {} failed", input.name)),
                 InputState::Read(read) => {
                     out.push(format!("== input {} read {}", input.name, read.detail));
