@@ -90,7 +90,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use kr_plugin_sdk::limits::OBSERVATION_QUEUE_BYTES;
 use kr_plugin_service::client::{
     Admitted, Handoff, MAX_OFFERED_EVENT_BYTES, PluginClient, RegistrationNo, Under,
 };
@@ -105,7 +104,7 @@ use crate::broker::component::ComponentNote;
 use crate::broker::observation::Pause;
 use crate::broker::observation::{
     Audience, Entry, Finish, LaneLoss, NativeFrame, NotRestored, ObservationLane, Offer, Owed,
-    PIECE_BYTES, REPLAY_STEP_BYTES, Seen, Source, Tally, Ticket, dropped_note,
+    PIECE_BYTES, REPLAY_STEP_BYTES, Seen, Source, Stepped, Tally, Ticket, dropped_note,
 };
 use crate::broker::rebuild::{Recovery, Stop};
 use crate::broker::window::{Broken, Piece, Place, Stream};
@@ -652,7 +651,7 @@ async fn replay(broker: &Broker, lane: &ObservationLane, ticket: Ticket) -> bool
             }
             Finish::More => {
                 // What was sent has been consumed, so the queue holds none of it.
-                lane.update_replay(binding, |replay| replay.free = OBSERVATION_QUEUE_BYTES);
+                lane.replay_refilled(&ticket);
                 true
             }
             Finish::Unproved if lane.replay_overdue(binding, Instant::now()) => {
@@ -681,6 +680,8 @@ async fn replay(broker: &Broker, lane: &ObservationLane, ticket: Ticket) -> bool
     let mut last = state.last;
     let mut sent = state.sent;
     let mut free = state.free;
+    // The registration number of the step's last call, which is the ticket's where it made none.
+    let mut number = ticket.number();
     let mut moved = false;
     let mut stopped = false;
     let mut room = true;
@@ -732,12 +733,11 @@ async fn replay(broker: &Broker, lane: &ObservationLane, ticket: Ticket) -> bool
         }
         // The connection's words are withheld before the hand-over, not after the answer.
         lane.expose(binding, piece.entry.private);
-        let answer = held_under(
-            client
-                .deliver_paced(service_id(binding), ticket.number(), &event)
-                .await,
-            ticket.number(),
-        );
+        let result = client
+            .deliver_paced(service_id(binding), ticket.number(), &event)
+            .await;
+        number = under_of(&result);
+        let answer = held_under(result, ticket.number());
         if !current(broker, &client) {
             stopped = true;
             break;
@@ -792,15 +792,17 @@ async fn replay(broker: &Broker, lane: &ObservationLane, ticket: Ticket) -> bool
         return true;
     }
     let done = !stopped && (room && step.complete || !room);
-    lane.update_replay(binding, |replay| {
-        replay.progress = progress;
-        replay.last = last;
-        replay.sent = sent;
-        replay.free = free;
-        if done {
-            replay.done_at = Some(Instant::now());
-        }
-    });
+    lane.replay_stepped(
+        &ticket,
+        Stepped {
+            number,
+            progress,
+            last,
+            sent,
+            free,
+            complete: done,
+        },
+    );
     moved || done
 }
 

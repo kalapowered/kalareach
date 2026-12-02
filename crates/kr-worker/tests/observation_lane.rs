@@ -22,7 +22,8 @@ use kr_protocol::scalars::{Digest256, Uuid};
 use kr_worker::broker::PackageIdentity;
 use kr_worker::broker::observation::{
     CHECKPOINT_EVERY, CheckpointTicket, Entry, Finish, NativeFrame, NotRestored, ObservationLane,
-    ObservationPrivacy, Offer, Outage, PROOF_WAIT, QUIET_BEFORE_CHECKPOINT, Sent, Tally, Ticket,
+    ObservationPrivacy, Offer, Outage, PROOF_WAIT, QUIET_BEFORE_CHECKPOINT, Sent, Stepped, Tally,
+    Ticket,
 };
 use kr_worker::broker::window::{
     Broken, Cursor, FIXED_BYTES, Held, Hole, NoRestore, Place, Stream, WINDOWS_BYTES,
@@ -1514,20 +1515,34 @@ fn restored(binding: BrokerBindingId) -> (ObservationLane, [SourceEventHandle; 2
     (lane, covered, above)
 }
 
+/// The ticket of the replay `binding` is owed now.
+fn replaying_ticket(lane: &ObservationLane, binding: BrokerBindingId) -> Ticket {
+    lane.replaying()
+        .into_iter()
+        .find(|ticket| ticket.binding() == binding)
+        .expect("the binding is owed a replay")
+}
+
 /// Sends what the window holds above the state, as the pump does, and says so to the lane.
 fn send_all(lane: &ObservationLane, binding: BrokerBindingId, sent: Sent) {
+    let ticket = replaying_ticket(lane, binding);
     let mut progress = lane.replay_start(binding);
     let step = lane
         .replay_step(binding, &mut progress, u64::MAX)
         .expect("the window holds everything above the state");
     assert!(step.complete);
-    let now = tokio::time::Instant::now();
-    lane.update_replay(binding, |replay| {
-        replay.progress = progress;
-        replay.last = progress;
-        replay.sent = sent;
-        replay.done_at = Some(now);
-    });
+    let free = lane.replay_of(binding).expect("a replay").free;
+    lane.replay_stepped(
+        &ticket,
+        Stepped {
+            number: ticket.number(),
+            progress,
+            last: progress,
+            sent,
+            free,
+            complete: true,
+        },
+    );
 }
 
 /// KR-REQ-24.24: a step that was made for a registration whose replay has since been replaced does
@@ -1536,6 +1551,7 @@ fn send_all(lane: &ObservationLane, binding: BrokerBindingId, sent: Sent) {
 fn kr_req_24_24_a_stale_update_does_not_move_a_newer_replay() {
     let binding = binding_of(73);
     let (lane, ..) = restored(binding);
+    let older = replaying_ticket(&lane, binding);
     // The runtime is lost again and the component restored once more, under a new registration.
     lane.all_not_ready();
     lane.set_ready_for_replay(binding, lane.connection(), registration(3), 2, 1);
@@ -1546,7 +1562,18 @@ fn kr_req_24_24_a_stale_update_does_not_move_a_newer_replay() {
     assert_ne!(far, start, "the step moves");
 
     // The step that the first registration's replay made is written back late.
-    lane.update_replay(binding, |replay| replay.progress = far);
+    let newer = lane.replay_of(binding).expect("the newer replay stands");
+    lane.replay_stepped(
+        &older,
+        Stepped {
+            number: older.number(),
+            progress: far,
+            last: newer.last,
+            sent: newer.sent,
+            free: newer.free,
+            complete: false,
+        },
+    );
 
     let replay = lane.replay_of(binding).expect("the newer replay stands");
     assert_eq!(

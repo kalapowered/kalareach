@@ -330,6 +330,26 @@ pub struct Replay {
     pub during: Outage,
 }
 
+/// What one step of a replay came to: a plain value the pump builds from the step it made, which
+/// [`ObservationLane::replay_stepped`] applies in one section.
+#[derive(Clone, Copy, Debug)]
+pub struct Stepped {
+    /// The registration number of the step's last call to the client, or the ticket's where the
+    /// step made none: an empty replay, or a step that only skipped requests no longer pending.
+    pub number: RegistrationNo,
+    /// How far the replay has got.
+    pub progress: Progress,
+    /// The last piece of each source it sent.
+    pub last: Progress,
+    /// What it has sent.
+    pub sent: Sent,
+    /// How many bytes the host's queue said it can still take.
+    pub free: u64,
+    /// Whether the step ended the sending: the window's last piece was admitted, or the queue has
+    /// no room for the next one.
+    pub complete: bool,
+}
+
 /// What a binding's component did not see while the plugin runtime was away and it was started
 /// again, counted from the moment the runtime was lost until its baseline has been given. Bytes are
 /// the payload bytes, without the lane's own cost for an entry.
@@ -2132,16 +2152,31 @@ impl ObservationLane {
         Ticket { binding, number }
     }
 
-    /// Changes what the lane holds of a binding's replay, where it has one.
-    pub fn update_replay(&self, binding: BrokerBindingId, change: impl FnOnce(&mut Replay)) {
-        if let Some(replay) = self
-            .inner()
-            .views
-            .get_mut(&binding)
-            .and_then(|view| view.replay.as_mut())
-        {
-            change(replay);
-        }
+    /// Records one step of the replay of the registration the ticket names, in one section: how far
+    /// it has got, the last piece it sent of each source, what it has sent and the room the host's
+    /// queue has left, and when the step ended the sending, the time. Nothing is recorded where the
+    /// registration is not the current one, or has no replay.
+    pub fn replay_stepped(&self, ticket: &Ticket, stepped: Stepped) {
+        self.with_current(ticket, |section| {
+            let replay = section.view()?.replay.as_mut()?;
+            replay.progress = stepped.progress;
+            replay.last = stepped.last;
+            replay.sent = stepped.sent;
+            replay.free = stepped.free;
+            if stepped.complete {
+                replay.done_at = Some(Instant::now());
+            }
+            Some(())
+        });
+    }
+
+    /// Records, for the registration the ticket names, that what its replay sent has been consumed,
+    /// so that the host's queue holds none of it.
+    pub fn replay_refilled(&self, ticket: &Ticket) {
+        self.with_current(ticket, |section| {
+            section.view()?.replay.as_mut()?.free = OBSERVATION_QUEUE_BYTES;
+            Some(())
+        });
     }
 
     /// Returns a copy of a binding's replay, where it has one.
