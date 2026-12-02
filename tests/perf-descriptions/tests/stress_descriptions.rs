@@ -13,6 +13,9 @@
 //! gap between them, inside a measured window, and the host's own counts are read before and
 //! after. The case then ends the host through the person's own `description.configure` call,
 //! closes the sessions, and keeps the host tree only when the model's end cannot be confirmed.
+//!
+//! A separate case starts a daemon with no model files on the machine and shows that the host
+//! enters the pause for them once.
 
 #![cfg(unix)]
 
@@ -1576,4 +1579,52 @@ async fn descriptions_under_stress_at_05_sessions() {
     assert!(run.passed("W6"), "{}", run.said("W6"));
     assert!(run.passed("W6a"), "{}", run.said("W6a"));
     end_the_tree(run);
+}
+
+/// A daemon with no model files, no inference program and no session pauses for the missing files,
+/// and the pause is counted once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "starts a daemon; runs on the build host in a namespace of its own"]
+async fn a_host_with_no_model_files_enters_the_pause_for_them_once() {
+    if cfg!(target_os = "macos") {
+        println!("skipped: not run here, this host does not run the inference program");
+        return;
+    }
+    let writer = built("kr-perf-writer").unwrap_or_else(|failure| panic!("{failure}"));
+    let host = stage(Options {
+        writer: &writer,
+        shell_packages: None,
+    })
+    .await
+    .unwrap_or_else(|failure| panic!("the host is staged: {failure}"))
+    .start()
+    .await
+    .unwrap_or_else(|failure| panic!("the daemon starts: {failure}"));
+    let began = Instant::now();
+    let figures = loop {
+        let figures = figures_of(&host.controller).unwrap_or_else(|why| panic!("{why}"));
+        if figures.reason_in_force.map(|reason| reason.as_str()) == Some("not_downloaded") {
+            break figures;
+        }
+        assert!(
+            began.elapsed() < SETTLE_GUARD,
+            "the host showed no pause for missing files within {}: reason in force {:?}",
+            seconds(SETTLE_GUARD),
+            figures.reason_in_force.map(|reason| reason.as_str())
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(
+        figures.not_downloaded, 1,
+        "the pause for missing files was counted {} times",
+        figures.not_downloaded
+    );
+    assert_eq!(figures.memory_reserve, 0, "memory_reserve counted");
+    assert_eq!(figures.memory_pressure, 0, "memory_pressure counted");
+    assert_eq!(figures.thermal, 0, "thermal counted");
+    assert_eq!(figures.battery, 0, "battery counted");
+    assert_eq!(figures.signal_unqualified, 0, "signal_unqualified counted");
+    assert_eq!(figures.disabled, 0, "disabled counted");
+    assert_eq!(figures.inference_failed, 0, "inference_failed counted");
+    assert_eq!(figures.started, 0, "a description process was started");
 }
