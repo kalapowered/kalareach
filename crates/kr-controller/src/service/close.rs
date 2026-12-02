@@ -1567,11 +1567,7 @@ impl Controller {
     pub(super) async fn register_the_sessions_found_alive(&self) -> Result<()> {
         use crate::registry::LaunchPhase;
         let project = Arc::clone(self.project().service());
-        let mut to_place: Vec<(SessionId, Option<String>)> = Vec::new();
-        // The sessions whose recorded request cannot be read, which are registered and have no
-        // directory to be placed by.
-        let mut unreadable = 0_usize;
-        {
+        let (to_place, unreadable) = {
             let registry = self.registry.lock().await;
             let mut open = Vec::new();
             let mut unaccounted = Vec::new();
@@ -1601,28 +1597,24 @@ impl Controller {
                     unaccounted.push((reservation, identity));
                 }
             }
-            for reservation in &open {
+            for reservation in open
+                .iter()
+                .chain(unaccounted.iter().map(|(reservation, _)| reservation))
+            {
                 project.holds().adopt_session(
                     reservation.session_id,
                     kr_project::holds::SessionPlace::Unknown,
                 );
-                match directory_of(reservation) {
-                    Some(found) => to_place.push(found),
-                    None => unreadable += 1,
-                }
             }
+            let asked = directories_asked_for(
+                open.iter()
+                    .chain(unaccounted.iter().map(|(reservation, _)| reservation)),
+            );
             for (reservation, identity) in unaccounted {
-                project.holds().adopt_session(
-                    reservation.session_id,
-                    kr_project::holds::SessionPlace::Unknown,
-                );
-                match directory_of(&reservation) {
-                    Some(found) => to_place.push(found),
-                    None => unreadable += 1,
-                }
                 self.end_session_when_ended(reservation.session_id, identity, false);
             }
-        }
+            asked
+        };
         let directories: BTreeSet<Option<String>> = to_place
             .iter()
             .map(|(_, directory)| directory.clone())
@@ -1947,6 +1939,23 @@ fn directory_of(reservation: &crate::registry::Reservation) -> Option<(SessionId
     Some((reservation.session_id, create.cwd.as_ref().cloned()))
 }
 
+/// The directories that live sessions ask to start in, by session, and how many of those sessions
+/// have none: a session whose recorded request cannot be read is registered and has no directory
+/// to be placed by.
+fn directories_asked_for<'a>(
+    reservations: impl IntoIterator<Item = &'a crate::registry::Reservation>,
+) -> (Vec<(SessionId, Option<String>)>, usize) {
+    let mut asked = Vec::new();
+    let mut unreadable = 0_usize;
+    for reservation in reservations {
+        match directory_of(reservation) {
+            Some(found) => asked.push(found),
+            None => unreadable += 1,
+        }
+    }
+    (asked, unreadable)
+}
+
 /// What the daemon says at its start about the directories that live sessions started in and that
 /// it did not place, and about the live sessions whose recorded request could not be read, which
 /// have no directory to be placed by (`unreadable` of them). `None` when it placed them all and
@@ -2126,8 +2135,75 @@ mod the_notice_of_directories_that_were_not_placed {
     use std::collections::{BTreeMap, BTreeSet};
 
     use kr_project::holds::{SessionPlace, session_place_in};
+    use kr_protocol::scalars::Nullable;
+    use kr_protocol::session::SessionCreateParams;
 
-    use super::unplaced_notice;
+    use super::{directories_asked_for, unplaced_notice};
+    use crate::service::a_create_that_launches_nothing::create_params;
+
+    /// A reservation of a live session that recorded `intent` as its request, and nothing else.
+    fn reservation_recording(intent: Option<Vec<u8>>) -> crate::registry::Reservation {
+        crate::registry::Reservation {
+            reservation_id: kr_protocol::worker::ReservationId::new(kr_ipc::new_uuid()),
+            actor_id: kr_protocol::ids::ActorId::new("local:1000").expect("a principal"),
+            create_token: kr_ipc::new_uuid(),
+            payload_digest: kr_protocol::scalars::Digest256::from_bytes([1; 32]),
+            create_intent: intent,
+            session_id: kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()),
+            display_number: kr_protocol::session::DisplayNumber::new(1),
+            phase: crate::registry::LaunchPhase::Live,
+            launcher_identity: None,
+            claimed_key: None,
+            created_at_ms: kr_protocol::scalars::TimestampMs::new(1),
+        }
+    }
+
+    /// KR-REQ-14.32: of the sessions found alive at the daemon's start, those whose recorded
+    /// request is missing or cannot be read are counted, since they have no directory to be
+    /// placed by, and the others are asked for the directory their request names, in the order
+    /// they came, with no directory for a request that names none.
+    #[test]
+    fn the_sessions_with_no_readable_request_are_counted_and_the_others_ask_for_their_directory() {
+        let environment = kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid());
+        let recorded = |directory: Option<&str>| {
+            kr_cbor::to_canonical_vec(&SessionCreateParams {
+                cwd: directory.map_or_else(Nullable::null, |directory| {
+                    Nullable::some(directory.to_owned())
+                }),
+                ..create_params(environment)
+            })
+            .expect("encodes")
+        };
+        let named = reservation_recording(Some(recorded(Some("/a/directory"))));
+        let unnamed = reservation_recording(Some(recorded(None)));
+        let nothing_recorded = reservation_recording(None);
+        let not_a_record = reservation_recording(Some(b"not a record".to_vec()));
+
+        let (asked, unreadable) =
+            directories_asked_for([&named, &nothing_recorded, &unnamed, &not_a_record]);
+        assert_eq!(unreadable, 2, "the two requests that cannot be read");
+        assert_eq!(
+            asked,
+            [
+                (named.session_id, Some("/a/directory".to_owned())),
+                (unnamed.session_id, None)
+            ],
+            "the others, as they came"
+        );
+
+        let (asked, unreadable) = directories_asked_for([&named]);
+        assert_eq!(
+            (asked.len(), unreadable),
+            (1, 0),
+            "a readable one is not counted"
+        );
+        let (asked, unreadable) = directories_asked_for([&not_a_record]);
+        assert_eq!(
+            (asked.len(), unreadable),
+            (0, 1),
+            "one that cannot be read is"
+        );
+    }
 
     /// KR-REQ-14.32: a directory that answers at once without a place, as one that cannot be looked
     /// at does, is counted beside one that does not answer within the budget, and the notice is not
@@ -2193,22 +2269,24 @@ mod the_notice_of_directories_that_were_not_placed {
         let Some(alone) = unplaced_notice(&only_placed, &placed_answers, 1, budget) else {
             panic!("one session has no readable request, though every directory was placed");
         };
-        assert!(
-            alone.contains("1 live session with no readable request"),
-            "{alone}"
-        );
-        assert!(
-            !alone.contains("directories"),
-            "no directory was left unplaced: {alone}"
+        assert_eq!(
+            alone,
+            "kr-controller: 1 live session with no readable request could not be placed, so it \
+             counts against every capture until it closes",
+            "one session, and no directory was left unplaced"
         );
 
         let both: BTreeSet<Option<String>> = [placed, unplaceable].into_iter().collect();
         let notice = unplaced_notice(&both, &answers, 2, budget)
             .expect("a directory was not placed and two sessions have no request");
         assert!(notice.contains("1 of 2"), "{notice}");
-        assert!(
-            notice.contains("2 live sessions with no readable request"),
-            "{notice}"
+        assert_eq!(
+            notice.lines().last(),
+            Some(
+                "kr-controller: 2 live sessions with no readable request could not be placed, so \
+                 they count against every capture until they close"
+            ),
+            "the many sessions are told after the directories: {notice}"
         );
         assert_eq!(
             unplaced_notice(&only_placed, &placed_answers, 0, budget),
