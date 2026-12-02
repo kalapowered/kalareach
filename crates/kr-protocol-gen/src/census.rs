@@ -63,10 +63,11 @@
 //! and what `--lock-range` prints.
 //!
 //! The census exits 2 when an input is absent at either commit, does not parse as the kind of file it
-//! is, or cannot be read; when the head's record of the release below its level does not parse; when
-//! two lines share an identity or a key cannot be printed unambiguously; when the base is no release
-//! tag or is above the head's level; and when this checkout's release tags are not origin's (the
-//! census never fetches). It then prints no line of any input. `--complete` also exits 2 for an
+//! is, or cannot be read; when a release of the base's level has no lock, or one that is not JSON or
+//! has a version that is no number; when the head's record of the release below its level does not
+//! parse; when two lines share an identity or a key cannot be printed unambiguously; when the base is
+//! no release tag or is above the head's level; and when this checkout's release tags are not
+//! origin's (the census never fetches). It then prints no line of any input. `--complete` also exits 2 for an
 //! input the census does not read yet, and `--strict-base` for a base that is not the release the
 //! head names.
 //!

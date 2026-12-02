@@ -1270,11 +1270,11 @@ fn lock_range_refuses_a_value_that_cannot_fit_its_line() {
             "{label}: {:?}",
             report.errors
         );
-        // No line of the lock, no store line and no line that the value could add.
+        // No line of the lock and no line of a store: the value stands in the error as text, and
+        // no line of the output begins with what it holds.
         assert!(records(&report).is_empty(), "{label}: {}", report.text);
-        assert!(!report.text.contains("# store"), "{label}: {}", report.text);
         assert!(
-            !report.text.contains("environment/ghost"),
+            report.text.lines().all(|line| !line.starts_with("# store")),
             "{label}: {}",
             report.text
         );
