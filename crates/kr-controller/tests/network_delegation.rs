@@ -259,6 +259,9 @@ async fn a_delegation_of_the_earlier_shape_is_issued_and_its_repeat_is_answered_
     };
     let action = ActionId::new(kr_ipc::new_uuid());
 
+    // A share is issued only for a session whose worker the host holds, for the first call and the
+    // repeat alike.
+    let listed = net_support::reach_the_worker_of(&host, session_id).await;
     let first: GrantCreateResult = boss_connection
         .mutate(
             Method::GrantCreate,
@@ -291,6 +294,7 @@ async fn a_delegation_of_the_earlier_shape_is_issued_and_its_repeat_is_answered_
         .expect("decodes");
     assert_eq!(again, first, "answered from the kept answer, as it was");
     assert_eq!(issued().await, 1, "nothing was issued again");
+    net_support::let_the_worker_go(&host, session_id, listed).await;
     host.stop().await;
 }
 
