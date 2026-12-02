@@ -3238,6 +3238,76 @@ mod tests {
         );
     }
 
+    /// KR-REQ-07.58: a reading that would begin after the bound is not begun in the middle of a
+    /// pass either: the processes that the pass did not reach stay unresolved and are refused,
+    /// and the one that the kernel reports ended is the only one let go.
+    #[test]
+    fn a_reading_that_would_begin_after_the_bound_is_not_begun_and_its_process_stays_refused() {
+        // Each reading takes 700 ms. The two processes are read at 0 and 700 ms, the pass after
+        // one pause begins at 1450 ms, and its first reading ends at 2150 ms, after the bound.
+        let run = settling(
+            &[recorded(10), recorded(11)],
+            Duration::from_millis(700),
+            |_, _| Some((ProcessState::Running, None)),
+        );
+        let reads_at = |run: &Trace| {
+            run.reads
+                .iter()
+                .map(|(pid, _, at)| (*pid, *at))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            reads_at(&run),
+            [(10, 0), (11, 700), (10, 1450)].map(|(pid, ms)| (pid, Duration::from_millis(ms))),
+            "the second process is not read in the pass that crossed the bound"
+        );
+        assert_eq!(run.pauses, vec![Duration::from_millis(50)]);
+        assert!(
+            run.settled.elsewhere.is_empty(),
+            "{:?}",
+            run.settled.elsewhere
+        );
+        assert_eq!(
+            run.settled.unread,
+            vec!["10".to_owned(), "11".to_owned()],
+            "the process that was not reached is refused with the one that was"
+        );
+
+        let ended = settling(
+            &[recorded(10), recorded(11)],
+            Duration::from_millis(700),
+            |identity, earlier| match (identity.pid.get(), earlier) {
+                (10, 1..) => None,
+                _ => Some((ProcessState::Running, None)),
+            },
+        );
+        assert_eq!(
+            reads_at(&ended),
+            reads_at(&run),
+            "the process that ended is the last that is read"
+        );
+        assert_eq!(
+            ended.settled.unread,
+            vec!["11".to_owned()],
+            "only the process that the kernel reported ended is let go"
+        );
+    }
+
+    /// KR-REQ-07.58: a process that had ended at its first reading is not work, is not read
+    /// again, and is not said in the daemon's log, which says what a later reading decided.
+    #[test]
+    fn a_process_that_ended_at_its_first_reading_is_not_work_and_is_not_logged() {
+        let run = single(&[None], None);
+        assert!(
+            run.settled.elsewhere.is_empty(),
+            "{:?}",
+            run.settled.elsewhere
+        );
+        assert!(run.settled.unread.is_empty(), "{:?}", run.settled.unread);
+        assert_eq!((run.reads.len(), run.pauses.len()), (1, 0));
+        assert!(run.settled.decided.is_empty(), "{:?}", run.settled.decided);
+    }
+
     /// KR-REQ-07.58: a later reading is made of the processes that are unresolved and of no
     /// others, whatever else is recorded under the same number.
     #[test]
