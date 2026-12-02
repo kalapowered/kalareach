@@ -1,0 +1,117 @@
+# Shows what the whole set of cases of the protocol generator does about the release commit that its
+# limits case reads. In a clone of one commit, which lacks that commit, every case passes and the
+# limits case stands down. In the same clone with KR_REQUIRE_RELEASE_HISTORY set, the limits case is
+# the one case that fails. In a clone of the whole history with the variable set, every case passes
+# and the limits case compares. A push to a `proof/**` branch starts only the two jobs below, and each
+# command and its result are printed.
+name: proof-release-history-whole
+
+on:
+  push:
+    branches: ["proof/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-release-history-whole-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  one-commit:
+    name: one-commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out one commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Print the clone and the release commit
+        run: |
+          git rev-parse HEAD
+          echo "commits in the clone: $(git rev-list --count HEAD)"
+          release=$(sed -n 's/^commit=//p' crates/kr-protocol/retained/0.78/RELEASE)
+          echo "release commit: $release"
+          if git cat-file -e "$release^{commit}"; then
+            echo "the clone has the release commit"
+            exit 1
+          fi
+          echo "the clone does not have the release commit"
+
+      - name: Build the crate's tests
+        run: cargo test --locked -p kr-protocol-gen --no-run
+
+      - name: Without the variable every case passes and the limits case stands down
+        run: |
+          cargo test --locked -p kr-protocol-gen -- --nocapture > out.txt 2>&1 || { cat out.txt; exit 1; }
+          grep -E '^test |^test result|stood down' out.txt
+          grep -F 'stood down: this checkout does not have the release commit' out.txt
+          grep -E '^test result: ok\. [0-9]+ passed; 0 failed' out.txt
+          if grep -E '^test .* FAILED$' out.txt; then
+            exit 1
+          fi
+
+      - name: With the variable the limits case is the one case that fails
+        env:
+          KR_REQUIRE_RELEASE_HISTORY: "1"
+        run: |
+          code=0
+          cargo test --locked -p kr-protocol-gen --no-fail-fast -- --nocapture > out.txt 2>&1 || code=$?
+          grep -E '^test .* FAILED$|^test result|^failures:|KR_REQUIRE_RELEASE_HISTORY' out.txt
+          echo "the run exited $code"
+          test "$code" -ne 0
+          test "$(grep -cE '^test .* FAILED$' out.txt)" -eq 1
+          grep -F 'test limits_tests::the_text_of_the_head_equals_the_retained_record_for_every_limit ... FAILED' out.txt
+          grep -F 'KR_REQUIRE_RELEASE_HISTORY is set, and this checkout does not have the release commit' out.txt
+          grep -E '^test result: FAILED\. [0-9]+ passed; 1 failed' out.txt
+
+  full-clone:
+    name: full-clone
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out the whole history
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Print the clone and the release commit
+        run: |
+          git rev-parse HEAD
+          echo "commits in the clone: $(git rev-list --count HEAD)"
+          release=$(sed -n 's/^commit=//p' crates/kr-protocol/retained/0.78/RELEASE)
+          echo "release commit: $release"
+          git cat-file -e "$release^{commit}"
+          echo "the clone has the release commit"
+
+      - name: Build the crate's tests
+        run: cargo test --locked -p kr-protocol-gen --no-run
+
+      - name: With the variable every case passes and the limits case compares
+        env:
+          KR_REQUIRE_RELEASE_HISTORY: "1"
+        run: |
+          cargo test --locked -p kr-protocol-gen -- --nocapture > out.txt 2>&1 || { cat out.txt; exit 1; }
+          grep -E '^test |^test result|stood down' out.txt
+          grep -F 'test limits_tests::the_text_of_the_head_equals_the_retained_record_for_every_limit ... ok' out.txt
+          grep -E '^test result: ok\. [0-9]+ passed; 0 failed' out.txt
+          if grep -F 'stood down' out.txt; then
+            exit 1
+          fi
