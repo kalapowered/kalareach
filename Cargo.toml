@@ -29,6 +29,7 @@ members = [
     "crates/kr-plugin-service",
     "crates/kr-project",
     "crates/kr-protocol",
+    "crates/kr-protocol-gen",
     "crates/kr-release",
     "crates/kr-release-matrix-check",
     "crates/kr-shell-integration",

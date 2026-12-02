@@ -2117,7 +2117,7 @@ fn this_trees_retained_source_reads_as_the_build_has_it() {
     use crate::public_majors::string_list;
     use crate::retained::plugin_host_from_source;
     use kr_protocol::retained::{PLUGIN_HOST_PROTOCOLS, SURFACE_ROOTS};
-    let source = include_str!("../../retained.rs");
+    let source = include_str!("../../kr-protocol/src/retained.rs");
     assert_eq!(
         string_list(source, "SURFACE_ROOTS").expect("read"),
         Some(
