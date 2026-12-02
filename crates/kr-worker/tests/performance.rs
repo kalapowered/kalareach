@@ -122,8 +122,9 @@ const WORKERS_HELD_ALARM_STEP_KIB: u64 = 4 * 1024;
 /// commit of the level before and at the head that sets this level: 37,761 KiB at that commit and
 /// 38,356 KiB at this head, a gain of about 600 KiB on disk across many changes (`.text` 235 KiB,
 /// `.gcc_except_table` 63, `.eh_frame` 38, `.rodata` 24, `.rela.dyn` 20, and about 200 KiB in
-/// sections not listed here). The figure of the level before was read on another tree of the same
-/// changes; this build reads 37,761 KiB at the main-line commit that records it.
+/// sections not listed here). The figure of the level before was read on another tree, whose code
+/// differs from the main-line commit's; this build reads 37,761 KiB at the main-line commit that
+/// records it.
 ///
 /// The level before was 37,467 KiB, read on a 64-processor Linux machine on 2026-11-25, on the
 /// `worker file` line of the verification of each commit: the program is 37,022 KiB at commit
