@@ -624,33 +624,47 @@ fn judged(found: Result<(), String>, took: Duration, bound: Duration) -> Result<
 }
 
 /// W1's outcome: setup finished, and in time.
-fn setup_outcome(outcome: Result<(), String>, _took: Duration) -> Result<(), String> {
-    outcome.map_err(|why| format!("W1: {why}"))
+fn setup_outcome(outcome: Result<(), String>, took: Duration) -> Result<(), String> {
+    outcome
+        .and_then(|()| judged(Ok(()), took, SETUP_GUARD).map_err(|why| format!("setup took {why}")))
+        .map_err(|why| format!("W1: {why}"))
 }
 
 /// W3a's outcome: the sessions were created, and in time.
 fn creates_outcome(
     created: Result<(), String>,
-    _took: Duration,
-    _sessions: usize,
+    took: Duration,
+    sessions: usize,
 ) -> Result<(), String> {
-    created.map_err(|why| format!("W3a: {why}"))
+    created.map_err(|why| format!("W3a: {why}")).and_then(|()| {
+        judged(Ok(()), took, creates_guard(sessions))
+            .map_err(|why| format!("W3a: the creates took {why}"))
+    })
 }
 
 /// W2's outcome: the host settled and took the raised reserve, each within its own guard.
 fn settle_outcome(
     settled: Result<(), String>,
-    _settled_in: Duration,
+    settled_in: Duration,
     taken: bool,
-    _raised_in: Duration,
+    raised_in: Duration,
 ) -> Result<(), String> {
-    settled.and_then(|()| {
-        if taken {
-            Ok(())
-        } else {
-            Err("W2: the host did not take the raised reserve".to_owned())
-        }
-    })
+    settled
+        .and_then(|()| {
+            judged(Ok(()), settled_in, SETTLE_GUARD)
+                .map_err(|why| format!("W2: the settle took {why}"))
+        })
+        .and_then(|()| {
+            if taken {
+                judged(Ok(()), raised_in, RAISE_GUARD)
+                    .map_err(|why| format!("W2: the raise took {why}"))
+            } else {
+                Err(format!(
+                    "W2: the host did not take the raised reserve within {}",
+                    seconds(RAISE_GUARD)
+                ))
+            }
+        })
 }
 
 /// W3's outcome: the probe attached, every managed session held its queued job and nothing moved,
@@ -658,13 +672,17 @@ fn settle_outcome(
 fn queued_outcome(
     probe: Result<(), String>,
     held: bool,
-    _queued_in: Duration,
+    queued_in: Duration,
 ) -> Result<(), String> {
     match (probe, held) {
         (Ok(()), true) => Ok(()),
         (Ok(()), false) => Err("W3".to_owned()),
         (Err(why), _) => Err(format!("W3: the keystroke probe: {why}")),
     }
+    .and_then(|()| {
+        judged(Ok(()), queued_in, QUEUED_GUARD)
+            .map_err(|why| format!("W3: the queued jobs took {why}"))
+    })
 }
 
 /// W4's outcome: the probe wrote every keystroke, the reserve's pause held at every poll, and the
@@ -673,7 +691,7 @@ fn window_outcome(
     written: &Result<usize, String>,
     polls: usize,
     reserve_polls: usize,
-    _measured: Duration,
+    measured: Duration,
 ) -> Result<(), String> {
     match written {
         Err(why) => Err(format!("W4: {why}")),
@@ -683,20 +701,26 @@ fn window_outcome(
         }
         Ok(_) => Ok(()),
     }
+    .and_then(|()| {
+        judged(Ok(()), measured, WINDOW_CEILING)
+            .map_err(|why| format!("W4: the window measured {why}"))
+    })
 }
 
 /// W6's outcome when the model is gone: the end took no longer than its guard.
-fn end_outcome(_took: Duration) -> Result<(), String> {
-    Ok(())
+fn end_outcome(took: Duration) -> Result<(), String> {
+    judged(Ok(()), took, END_GUARD).map_err(|why| format!("W6: the end took {why}"))
 }
 
 /// W6a's outcome: every close was made, and within the closes' guard.
 fn closes_outcome(
     closed: Result<(), String>,
-    _took: Duration,
-    _guard: Duration,
+    took: Duration,
+    guard: Duration,
 ) -> Result<(), String> {
-    closed.map_err(|why| format!("W6a: closes: {why}"))
+    closed
+        .map_err(|why| format!("W6a: closes: {why}"))
+        .and_then(|()| judged(Ok(()), took, guard).map_err(|why| format!("W6a: closes took {why}")))
 }
 
 /// What came of ending the host tree.
@@ -714,23 +738,31 @@ enum TreeEnd {
 /// W6b's verdict words, figure and outcome. A tree that was not ended here is "not run": nothing
 /// was measured.
 fn tree_verdict(end: &TreeEnd) -> (&'static str, String, Result<(), String>) {
-    let took = match end {
-        TreeEnd::Dropped(took) => *took,
-        TreeEnd::NotKept | TreeEnd::Held => Duration::ZERO,
-        TreeEnd::Panicked(text) => {
-            let _ = text.as_str();
-            Duration::ZERO
-        }
+    let not_run = |why: &str| {
+        (
+            "not run",
+            format!("not run because {why}"),
+            Err(format!("W6b: not run because {why}")),
+        )
     };
-    (
-        "tree end",
-        format!(
-            "the host tree ended in {} of {}",
-            seconds(took),
-            seconds(TREE_END_BOUND)
+    match end {
+        TreeEnd::NotKept => not_run("no host tree was kept"),
+        TreeEnd::Held => not_run("the host tree is held"),
+        TreeEnd::Panicked(text) => (
+            "tree end",
+            format!("the host tree's end panicked: {text}"),
+            Err(format!("W6b: the end panicked: {text}")),
         ),
-        judged(Ok(()), took, TREE_END_BOUND).map_err(|why| format!("W6b: the end took {why}")),
-    )
+        TreeEnd::Dropped(took) => (
+            "tree end",
+            format!(
+                "the host tree ended in {} of {}",
+                seconds(*took),
+                seconds(TREE_END_BOUND)
+            ),
+            judged(Ok(()), *took, TREE_END_BOUND).map_err(|why| format!("W6b: the end took {why}")),
+        ),
+    }
 }
 
 /// What dropping a kept value came to.
@@ -757,10 +789,12 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 /// the panic's words so that the record and the verdicts are still written.
 fn dropped<T>(kept: T) -> Dropped {
     let began = Instant::now();
-    drop(kept);
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(kept)))
+        .err()
+        .map(|payload| panic_text(payload.as_ref()));
     Dropped {
         took: began.elapsed(),
-        panic: None,
+        panic,
     }
 }
 
@@ -860,7 +894,7 @@ async fn setup_shown(client: &mut LocalClient) -> Result<DescriptionSetup, Strin
 /// A path as a shell reads it: in single quotes, each single quote in the path closed, escaped and
 /// opened again.
 fn quoted(path: &Path) -> String {
-    format!("'{}'", path.display())
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
 }
 
 /// The command line that starts the writer, as a person types it into a shell.
