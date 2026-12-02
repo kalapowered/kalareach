@@ -7,15 +7,18 @@
 //! is the record: values are never evaluated or compared as numbers. A name is a limit when it
 //! starts with `MAX_`, ends with `_MAX` or contains `LIMIT`. A name that more than one item defines
 //! has the text of each definition, in path order and then source order: the retained record keeps
-//! the last of them, and a change to any of them is a change of the name's value. Code under
-//! `#[cfg(test)]` is not read, and a constant of any other crate is not in this input.
+//! the last of them, and a change to any of them is a change of the name's value. Test code is not
+//! read: an item or a module under `#[cfg(test)]` or `#[cfg(all(.., test, ..))]`, the file of an
+//! out-of-line module under one, a file whose own attributes say so, and the folders under those. A
+//! constant of any other crate is not in this input.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
 use quote::ToTokens as _;
 use syn::ext::IdentExt as _;
+use syn::punctuated::Punctuated;
 
 use crate::releases::git_in;
 
@@ -60,14 +63,79 @@ fn without_docs(stream: TokenStream) -> TokenStream {
     out.into_iter().collect()
 }
 
-/// Whether a `cfg` among `attributes` is `#[cfg(test)]`, which no product build reads.
+/// Whether `condition`, the argument of a `cfg`, is false in every build that is no test build:
+/// `test`, or an `all` with such a condition among its arguments.
+fn is_test_condition(condition: &syn::Meta) -> bool {
+    match condition {
+        syn::Meta::Path(path) => path.is_ident("test"),
+        syn::Meta::List(list) if list.path.is_ident("all") => list
+            .parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+            .is_ok_and(|arguments| arguments.iter().any(is_test_condition)),
+        _ => false,
+    }
+}
+
+/// Whether a `cfg` among `attributes` makes what it marks code that only a test build reads.
 fn is_test_only(attributes: &[syn::Attribute]) -> bool {
     attributes.iter().any(|attribute| {
         attribute.path().is_ident("cfg")
             && attribute
-                .parse_args::<syn::Path>()
-                .is_ok_and(|path| path.is_ident("test"))
+                .parse_args::<syn::Meta>()
+                .is_ok_and(|condition| is_test_condition(&condition))
     })
+}
+
+/// The folder that holds the files of the modules that the file at `path` declares.
+fn module_folder(path: &Path) -> PathBuf {
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some("mod.rs" | "lib.rs" | "main.rs") => path.parent().unwrap_or(Path::new("")).to_owned(),
+        _ => path.with_extension(""),
+    }
+}
+
+/// The files of the wire crate that only test code lives in: those of the out-of-line modules that
+/// a test-only declaration names, the files whose own attributes say `cfg(test)`, and the folders
+/// under them. Their constants are no product constants.
+#[derive(Default)]
+struct TestFiles {
+    files: BTreeSet<PathBuf>,
+    folders: Vec<PathBuf>,
+}
+
+impl TestFiles {
+    /// Adds what the file at `path`, parsed as `file`, declares or is.
+    fn add(&mut self, path: &Path, file: &syn::File) {
+        let folder = module_folder(path);
+        let whole = is_test_only(&file.attrs);
+        if whole {
+            self.files.insert(path.to_owned());
+            self.folders.push(folder.clone());
+        }
+        self.add_modules(&file.items, &folder, whole);
+    }
+
+    /// Adds the out-of-line modules among `items` that are test code, the modules of `folder`.
+    fn add_modules(&mut self, items: &[syn::Item], folder: &Path, in_test: bool) {
+        for item in items {
+            let syn::Item::Mod(module) = item else {
+                continue;
+            };
+            let in_test = in_test || is_test_only(&module.attrs);
+            let own = folder.join(module.ident.unraw().to_string());
+            match &module.content {
+                Some((_, inner)) => self.add_modules(inner, &own, in_test),
+                None if in_test => {
+                    self.files.insert(own.with_extension("rs"));
+                    self.folders.push(own);
+                }
+                None => {}
+            }
+        }
+    }
+
+    fn covers(&self, path: &Path) -> bool {
+        self.files.contains(path) || self.folders.iter().any(|folder| path.starts_with(folder))
+    }
 }
 
 fn attributes_of(item: &syn::Item) -> &[syn::Attribute] {
@@ -130,11 +198,22 @@ pub fn limits_at(repository: &Path, commit: &str) -> Result<BTreeMap<String, Vec
         return Err(format!("{SOURCE_DIR} holds no source file at {commit}"));
     }
     files.sort();
-    let mut found = BTreeMap::new();
+    let mut parsed = Vec::new();
     for path in files {
         let shown = path.display().to_string();
         let text = git_in(repository, &["show", &format!("{commit}:{shown}")])?;
         let file = syn::parse_file(&text).map_err(|error| format!("{shown}: {error}"))?;
+        parsed.push((path, file));
+    }
+    let mut tests = TestFiles::default();
+    for (path, file) in &parsed {
+        tests.add(path, file);
+    }
+    let mut found = BTreeMap::new();
+    for (path, file) in &parsed {
+        if tests.covers(path) {
+            continue;
+        }
         collect(&file.items, &mut found);
     }
     Ok(found)
