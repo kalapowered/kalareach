@@ -2142,7 +2142,7 @@ fn required_names(text: &str) -> Vec<String> {
 }
 
 /// The `KR_REQUIRE_*` names that the sources of the crates, the tests and the applications hold and
-/// that no Linux job's Test step sets, each with the reason. The seven that the undivided Test step
+/// that no Linux job's Test step sets, each with the reason. The eight that the undivided Test step
 /// set are derived in the case that reads this list, from the packages that read them; a source that
 /// names any other fails that case until the name stands here with its reason or a job sets it.
 const NOT_SET_BY_A_LINUX_TEST_STEP: [(&str, &str); 12] = [
@@ -2205,7 +2205,7 @@ fn leg_packages(job: &str, part: &str) -> Vec<String> {
     packages_after_p(&leg.packages)
 }
 
-/// Each job sets up what its packages read and no more. Variables: for each of the seven
+/// Each job sets up what its packages read and no more. Variables: for each of the eight
 /// `KR_REQUIRE_*` variables that the undivided Test step set, every `.rs` file under `apps`,
 /// `crates` and `tests` (the folders that hold the workspace's members, less this suite's own file)
 /// that names it belongs to the package of the nearest manifest above it, that package is in one of
@@ -2251,6 +2251,7 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
         "KR_REQUIRE_SEGMENTATION",
         "KR_REQUIRE_SECOND_GROUP",
         "KR_REQUIRE_CONTAINER_RUNTIME",
+        "KR_REQUIRE_RELEASE_HISTORY",
     ];
     let jobs = [
         ("the rust job", rust_packages(&workflow), rust_test.clone()),
@@ -2272,7 +2273,7 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
         rust_sources(&repository().join(folder), &mut sources);
     }
     sources.retain(|path| !path.ends_with("tests/conformance/tests/ci_evidence.rs"));
-    // Every name the sources hold is one of the seven above, or on the list of names no Linux Test
+    // Every name the sources hold is one of the eight above, or on the list of names no Linux Test
     // step sets, and nothing on that list is set by a Linux Test step or is held by no source.
     let mut names: Vec<String> = sources
         .iter()
@@ -2286,7 +2287,7 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
                 || NOT_SET_BY_A_LINUX_TEST_STEP
                     .iter()
                     .any(|(listed, _)| listed == name),
-            "a source names {name}, which is not one of the seven variables whose job is derived and is on no list of names that no Linux Test step sets: say which job sets it, or why none does"
+            "a source names {name}, which is not one of the eight variables whose job is derived and is on no list of names that no Linux Test step sets: say which job sets it, or why none does"
         );
     }
     for (listed, reason) in NOT_SET_BY_A_LINUX_TEST_STEP {
