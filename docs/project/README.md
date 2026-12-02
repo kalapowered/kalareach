@@ -1386,8 +1386,10 @@ directly in the directory but not a file made inside a directory made there, whi
 is staged, would reach the destination and never the copy. An apply into a directory that holds one
 is refused before any write, and the refusal names the path, not the account. A directory the apply
 cannot open or read is refused the same way, since it cannot say what the copy would lack; the
-refusal names the cause, and a retry may succeed. No apply reaches this on Windows, because this host
-runs no repository tool there. Content is written byte for byte, so a line ending is whatever the
+refusal names the cause, and a retry may succeed. The directory is read once, before anything is
+written, so an entry added after that read is not seen, and neither is one in a directory another
+writer makes before the install. No apply reaches this on Windows, because this host runs no
+repository tool there. Content is written byte for byte, so a line ending is whatever the
 version holds.
 
 An apply comes to one of five classes. **A preflight conflict is an error, not a result**:

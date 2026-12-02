@@ -2107,8 +2107,9 @@ jobs:
       # tool, which the Windows repository boundary refuses to run, so they are ignored.
       # `--all-targets` above compiles them; each runs with `--ignored` on a Windows host whose
       # boundary runs a repository tool, which no host does yet. The one case that needs no
-      # checkout classifies flag bytes and does run. `--nocapture` prints its result and the
-      # ignored cases rather than hiding that they did not run.
+      # checkout classifies flag bytes and does run. The test report lists each ignored case by
+      # name, so a case that did not run is visible rather than counted as a pass; `--nocapture`
+      # only adds what a case prints itself.
       - name: Test what an apply carries across
         if: ${{ !cancelled() && matrix.part == 'second' }}
         run: cargo test --locked -p kr-changeset --test apply -- --nocapture
