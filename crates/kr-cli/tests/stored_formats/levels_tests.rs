@@ -5,6 +5,8 @@
 //! stores of their own. The eligibility tests (what the real reader and writer say of a section)
 //! go through `observe` over the real configuration document, with a release of the test's own.
 
+use std::collections::BTreeMap;
+
 use kr_protocol::hostinfo::configuration::{
     ConfigurationDocument, Levelled, NEAR_MISS, Release, VERSION,
 };
@@ -100,6 +102,8 @@ fn observed(version: u32, base: &str, document: &Value, release: &Release) -> Ob
         digest: base.to_owned(),
         kept: vec!["ConfigurationDocument".to_owned()],
         levels: Some(levels_view(document, release)),
+        items: BTreeMap::new(),
+        permitted: None,
     }
 }
 
@@ -772,4 +776,136 @@ fn a_definition_a_base_section_shares_stays_in_the_base_digest() {
         .expect("a digest")
     };
     assert_ne!(base(&schema), base(&changed));
+}
+
+/// What the code says of the configuration document as a release that reads the version after its
+/// own through.
+fn read_through(mut observed: Observed) -> Observed {
+    observed.entry.reads_through = Some(observed.entry.version + 1);
+    observed
+}
+
+/// The lock a release that reads the configuration document through writes: the document at
+/// `release`, with the pin.
+fn pinned(schema: &Value, release: &Release) -> Lock {
+    write(
+        None,
+        &[read_through(observed(
+            VERSION as u32,
+            "aa",
+            schema,
+            release,
+        ))],
+        &[],
+    )
+    .expect("a first lock is written")
+}
+
+/// A row new above the level the released document was at arrives with no raise of the version
+/// the lock promises, and the promise is carried as it was.
+#[test]
+fn a_new_configuration_row_above_the_level_passes() {
+    let schema = document();
+    let first = pinned(&schema, &release(1, &[]));
+    assert_eq!(first.stores[0].promise.get("level"), Some(&json!(1)));
+    assert!(
+        first.stores[0]
+            .promise
+            .keys()
+            .all(|item| !item.starts_with("members:")),
+        "{:?}",
+        first.stores[0].promise
+    );
+
+    let next = [observed(
+        VERSION as u32 + 1,
+        "bb",
+        &schema,
+        &release(2, &[TELEMETRY]),
+    )];
+    let written =
+        write(Some(&first), &next, &[]).expect("a row above the level of the released document");
+    assert_eq!(written.stores[0].promise, first.stores[0].promise);
+    assert_eq!(written.stores[0].members.len(), 1);
+}
+
+/// A row of the released document is pinned by its member, its level and its digest: a row that
+/// changed fails, though the version was raised, which would let any other section change.
+#[test]
+fn a_changed_row_of_the_released_document_fails() {
+    let schema = document();
+    let two = release(2, &[TELEMETRY]);
+    let first = pinned(&schema, &two);
+    assert!(first.stores[0].promise.contains_key("members:telemetry"));
+
+    let mut changed = schema.clone();
+    changed["$defs"]["Telemetry"]["properties"]["origin"] = nullable(json!({ "type": "integer" }));
+    let now = [observed(VERSION as u32 + 1, "bb", &changed, &two)];
+    let refused = write(Some(&first), &now, &[]).expect_err("a released row does not change");
+    assert!(
+        messages(&refused).contains("members:telemetry"),
+        "{refused:?}"
+    );
+}
+
+/// A row of the released document does not leave it, with the version raised or not.
+#[test]
+fn a_removed_row_of_the_released_document_fails() {
+    let schema = document();
+    let first = pinned(&schema, &release(2, &[TELEMETRY]));
+    assert!(first.stores[0].promise.contains_key("members:telemetry"));
+
+    let now = [observed(
+        VERSION as u32 + 1,
+        "bb",
+        &schema,
+        &release(2, &[]),
+    )];
+    let refused = write(Some(&first), &now, &[]).expect_err("a released row does not leave");
+    assert!(
+        messages(&refused).contains("members:telemetry"),
+        "{refused:?}"
+    );
+}
+
+/// The level the released document was read at is a floor that the promise keeps even where the
+/// lock's own record of it has been edited.
+#[test]
+fn a_lowered_level_fails() {
+    let schema = document();
+    let mut by_hand = pinned(&schema, &release(2, &[]));
+    assert_eq!(by_hand.stores[0].promise.get("level"), Some(&json!(2)));
+    by_hand.stores[0].level = Some(1);
+
+    let now = [observed(
+        VERSION as u32 + 1,
+        "bb",
+        &schema,
+        &release(1, &[]),
+    )];
+    let refused = write(Some(&by_hand), &now, &[]).expect_err("a level below the promise");
+    assert!(
+        messages(&refused).contains("level") && messages(&refused).contains("promises"),
+        "{refused:?}"
+    );
+}
+
+/// The distance at which a name is taken for a misspelling is a floor of the promise too.
+#[test]
+fn a_lowered_near_miss_fails() {
+    let schema = document();
+    let two = release(2, &[]);
+    let mut released = observed(VERSION as u32, "aa", &schema, &two);
+    released.levels.as_mut().expect("levels").near_miss = 3;
+    let mut by_hand = write(None, &[read_through(released)], &[]).expect("a first lock");
+    assert_eq!(by_hand.stores[0].promise.get("near_miss"), Some(&json!(3)));
+    by_hand.stores[0].near_miss = Some(1);
+
+    let mut now = observed(VERSION as u32 + 1, "bb", &schema, &two);
+    now.levels.as_mut().expect("levels").near_miss = 2;
+    let refused = write(Some(&by_hand), &[now], &[]).expect_err("a distance below the promise");
+    assert!(
+        messages(&refused).contains("near_miss") && messages(&refused).contains("promises"),
+        "{refused:?}"
+    );
 }
