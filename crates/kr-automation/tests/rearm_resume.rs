@@ -923,7 +923,14 @@ async fn a_rearm_whose_resumed_runs_were_not_started_before_a_restart_continues_
 
 /// Asserts what a rearm leaves of a run it must not resume: the run, its nodes and their texts are
 /// as before, the chain's continuation ran on the new budget and nothing exhausted it again.
-async fn assert_left_alone(chain: &Chain, paused: &[(&str, &str)]) {
+///
+/// `rearm` makes the rearm and answers it: the case does it, so that what it claims of the run
+/// right after the rearm is asserted in the case's own body.
+async fn assert_left_alone(
+    chain: &Chain,
+    paused: &[(&str, &str)],
+    rearm: impl FnOnce() -> kr_automation::Rearmed,
+) {
     let run = chain.run_id;
     let before: Vec<Option<String>> = paused
         .iter()
@@ -947,7 +954,7 @@ async fn assert_left_alone(chain: &Chain, paused: &[(&str, &str)]) {
 
     // The rearm admits the continuation and a free slot starts it at once; the case keeps the
     // handle, executes every run `start_queued` returns, and only then the continuation.
-    let mut rearmed = chain.rearm(1_300);
+    let mut rearmed = rearm();
     let continuation = rearmed.started.remove(0);
     let continuation_id = continuation.run_id();
     for handle in chain.start_all(1_400) {
@@ -1047,7 +1054,16 @@ async fn a_run_the_new_budget_can_never_carry_stays_paused_and_the_rest_of_the_r
         ],
     );
     let position = chain.position();
-    assert_left_alone(&chain, &[("s", "paused")]).await;
+    assert_left_alone(&chain, &[("s", "paused")], || {
+        let rearmed = chain.rearm(1_300);
+        assert_eq!(
+            chain.status(chain.run_id),
+            WorkflowRunStatus::Paused,
+            "the rearm leaves the run paused: nothing can give it a session"
+        );
+        rearmed
+    })
+    .await;
     assert_eq!(chain.status(planted), WorkflowRunStatus::Paused);
     assert_eq!(chain.generation(planted), 0);
     assert_eq!(chain.node(planted, "s"), NodeStatus::Paused);
@@ -1087,7 +1103,16 @@ async fn a_run_with_a_later_session_node_in_a_chain_that_admits_no_session_stays
             .contains("causal limit exhausted"),
     );
     assert_eq!(chain.node(run, "b"), NodeStatus::Pending);
-    assert_left_alone(&chain, &[("a", "paused"), ("b", "pending")]).await;
+    assert_left_alone(&chain, &[("a", "paused"), ("b", "pending")], || {
+        let rearmed = chain.rearm(1_300);
+        assert_eq!(
+            chain.status(chain.run_id),
+            WorkflowRunStatus::Paused,
+            "the rearm leaves the run paused: its later node needs a session nothing can give"
+        );
+        rearmed
+    })
+    .await;
 }
 
 /// KR-REQ-25.17: a run that the chain's lifetime paused is resumed.
@@ -1884,7 +1909,13 @@ async fn a_missing_definition_or_node_skips_the_run_and_the_rearm_succeeds() {
     }
 
     let position = chain.position();
-    chain.rearm(1_300);
+    let rearmed = chain
+        .service
+        .submit_rearm(chain.root, grant_id(1), 0, 1_300);
+    assert!(
+        rearmed.is_ok(),
+        "the rearm succeeds and skips what it cannot decide for: {rearmed:?}"
+    );
     for run in [missing_revision, unknown_node] {
         assert_eq!(chain.status(run), WorkflowRunStatus::Paused);
         assert_eq!(chain.generation(run), 0);
