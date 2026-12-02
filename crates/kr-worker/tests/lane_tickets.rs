@@ -93,9 +93,15 @@ fn declared(line: &str) -> Option<(String, bool)> {
     let public = trimmed.starts_with("pub ") || trimmed.starts_with("pub(");
     let mut rest = trimmed;
     if public {
-        rest = rest.split_once(' ').map_or("", |(_, rest)| rest);
+        // `pub` stands alone or carries a path to its closing parenthesis: `pub(in crate::broker)`.
+        rest = match rest.strip_prefix("pub(") {
+            Some(restricted) => restricted
+                .split_once(')')
+                .map_or("", |(_, rest)| rest.trim_start()),
+            None => rest.strip_prefix("pub ").unwrap_or(rest),
+        };
     }
-    for qualifier in ["async ", "const "] {
+    for qualifier in ["async ", "const ", "unsafe "] {
         rest = rest.strip_prefix(qualifier).unwrap_or(rest);
     }
     let name = rest.strip_prefix("fn ")?;
@@ -103,31 +109,67 @@ fn declared(line: &str) -> Option<(String, bool)> {
     Some((name[..end].to_owned(), public))
 }
 
-/// Every function of `source` outside the `guard` module, at the top level or in an `impl` block,
-/// with its signature and its text up to the next function.
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// The type that an `impl` line is for, by the last segment of its path: `impl super::ObservationLane {`
+/// and `impl Debug for ObservationLane {` are both for `ObservationLane`.
+fn impl_type(line: &str) -> Option<String> {
+    let mut rest = line.trim_start().strip_prefix("impl")?;
+    if !(rest.starts_with(' ') || rest.starts_with('<')) {
+        return None;
+    }
+    if rest.starts_with('<') {
+        rest = rest.split_once('>')?.1;
+    }
+    let rest = rest.split('{').next().unwrap_or("");
+    let named = rest.rsplit_once(" for ").map_or(rest, |(_, ty)| ty);
+    let word = named.split_whitespace().next()?;
+    let path = word.split('<').next().unwrap_or(word);
+    Some(path.rsplit("::").next().unwrap_or(path).to_owned())
+}
+
+/// For each line, the `impl` block it is in, as the block's indent and the type it is for. A block is
+/// read at any indent: a child module's `impl super::ObservationLane` is a block of the lane.
+fn impl_context(lines: &[&str]) -> Vec<Option<(usize, String)>> {
+    let mut open: Option<(usize, String)> = None;
+    let mut context = Vec::with_capacity(lines.len());
+    for line in lines {
+        if let Some(ty) = impl_type(line) {
+            open = Some((indent_of(line), ty));
+        }
+        context.push(open.clone());
+        if open
+            .as_ref()
+            .is_some_and(|(indent, _)| line.trim() == "}" && indent_of(line) == *indent)
+        {
+            open = None;
+        }
+    }
+    context
+}
+
+/// Every function of `source` outside the `guard` module, at any indent, with its signature and its
+/// text up to the next function. A function is a method of the lane when it stands one level inside
+/// an `impl` block for the lane.
 fn functions(source: &str) -> Vec<Function> {
     let lines: Vec<&str> = source.lines().collect();
     let (guard_start, guard_end) = guard_region(&lines);
-    let mut lane = false;
+    let context = impl_context(&lines);
     let mut starts = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         if index >= guard_start && index <= guard_end {
             continue;
         }
-        if !line.starts_with(' ') && line.starts_with("impl") {
-            lane = line
-                .strip_prefix("impl ")
-                .map(|rest| rest.split_whitespace().next().unwrap_or(""))
-                .is_some_and(|ty| ty.rsplit("::").next() == Some("ObservationLane"));
-        }
-        let indent = line.len() - line.trim_start().len();
-        if indent <= 4
-            && let Some((name, public)) = declared(line)
-        {
+        if let Some((name, public)) = declared(line) {
             let gated = lines[index.saturating_sub(3)..index]
                 .iter()
                 .any(|before| before.contains("cfg(feature = \"testing\")"));
-            starts.push((index, name, public, lane && indent == 4, gated));
+            let lane = context[index].as_ref().is_some_and(|(indent, ty)| {
+                ty == "ObservationLane" && indent_of(line) == indent + 4
+            });
+            starts.push((index, name, public, lane, gated));
         }
     }
     let mut found = Vec::new();
@@ -311,11 +353,37 @@ fn made_by(line: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// A ticket is made by the functions of `ISSUERS` and nowhere else.
+/// Whether a line makes a value of its own `impl` block's type by `Self {`. A signature that returns
+/// `Self` is no literal.
+fn makes_self(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("//") {
+        return false;
+    }
+    let text = trimmed.replace("-> Self {", "");
+    text.match_indices("Self {").any(|(at, _)| {
+        !text[..at]
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    })
+}
+
+/// A ticket is made by the functions of `ISSUERS` and nowhere else. A ticket type's own `impl`
+/// block makes one by `Self {` as well as by its name.
 fn tickets_made(source: &str, all: &[Function]) -> Vec<String> {
     let mut found = Vec::new();
-    for (index, line) in source.lines().enumerate() {
-        for kind in made_by(line) {
+    let lines: Vec<&str> = source.lines().collect();
+    let context = impl_context(&lines);
+    for (index, line) in lines.iter().enumerate() {
+        let mut kinds = made_by(line);
+        let of_a_ticket = context[index].as_ref().is_some_and(|(_, ty)| {
+            ["Ticket", "CheckpointTicket", "RestoreTicket"].contains(&ty.as_str())
+        });
+        if of_a_ticket && makes_self(line) {
+            kinds.push("Self {");
+        }
+        for kind in kinds {
             let enclosing = all
                 .iter()
                 .take_while(|function| function.line <= index + 1)
