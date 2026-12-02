@@ -1162,14 +1162,18 @@ impl AutomationService {
             .pending_attention()?
             .into_iter()
             .filter(|record| {
-                whole
-                    || match record.subject {
-                        AttentionSubject::Workflow {
-                            workflow_id,
-                            revision,
-                        } => revisions.contains(&(workflow_id, revision)),
-                        AttentionSubject::CausalRoot(root) => roots.contains(&root),
-                    }
+                // The record that ends a chain's item stays in the journal for the attention
+                // state to take. It is not an alert of its own, so no read lists it, whatever it
+                // selects.
+                !is_causal_ending(record)
+                    && (whole
+                        || match record.subject {
+                            AttentionSubject::Workflow {
+                                workflow_id,
+                                revision,
+                            } => revisions.contains(&(workflow_id, revision)),
+                            AttentionSubject::CausalRoot(root) => roots.contains(&root),
+                        })
             })
             .map(|record| alert(&record))
             .collect::<Vec<_>>();
@@ -1591,6 +1595,11 @@ fn chain_acts_under(journal: &Journal<'_>, run: &StoredRunRecord, grant: GrantId
 }
 
 /// An attention record as `workflow.read` shows it.
+/// Whether `record` ends the item of an exhausted chain.
+fn is_causal_ending(record: &crate::store::AttentionOutboxRecord) -> bool {
+    record.ends_condition && matches!(record.subject, AttentionSubject::CausalRoot(_))
+}
+
 fn alert(record: &crate::store::AttentionOutboxRecord) -> WorkflowAlert {
     let (kind, workflow_id, revision, causal_root_id) = match record.subject {
         AttentionSubject::CausalRoot(root) => (

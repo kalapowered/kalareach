@@ -1846,7 +1846,7 @@ fn put_the_changesets_back(path: &Path, listed: i64) {
 ///
 /// Remove it when the release before lists the store at the version this release writes.
 fn put_the_workflows_back(path: &Path, listed: i64) {
-    use kr_automation::store::{WORKFLOW_BASE_SCHEMA_VERSION, WORKFLOW_SCHEMA_VERSION};
+    use kr_automation::store::{WORKFLOW_BASE_SCHEMA_VERSION, WORKFLOW_HOLD_SCHEMA_VERSION};
     let mut connection = rusqlite::Connection::open(path).expect("the workflow journal opens");
     connection
         .busy_timeout(Duration::from_secs(30))
@@ -1857,7 +1857,7 @@ fn put_the_workflows_back(path: &Path, listed: i64) {
     let found: i64 = transaction
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("the version");
-    if found == i64::from(WORKFLOW_SCHEMA_VERSION) {
+    if found >= i64::from(WORKFLOW_HOLD_SCHEMA_VERSION) {
         return;
     }
     assert_eq!(
@@ -6495,7 +6495,7 @@ async fn a_stored_apply_node_is_held_across_an_update_and_the_rollback_is_refuse
         message.contains("workflows")
             && message.contains(&format!(
                 "schema version {}",
-                kr_automation::store::WORKFLOW_SCHEMA_VERSION
+                kr_automation::store::WORKFLOW_HOLD_SCHEMA_VERSION
             ))
             && message.contains("reads versions"),
         "the refusal names the workflows store, its version and what the release before reads: {said}"

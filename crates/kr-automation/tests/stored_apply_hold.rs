@@ -304,7 +304,7 @@ async fn every_stored_apply_revision_that_is_enabled_is_paused_when_the_journal_
         );
         assert_eq!(
             version_of(directory.path()),
-            kr_automation::store::WORKFLOW_SCHEMA_VERSION,
+            kr_automation::store::WORKFLOW_HOLD_SCHEMA_VERSION,
             "v{version}: the journal is raised"
         );
 
@@ -411,7 +411,7 @@ async fn a_journal_is_raised_only_when_it_holds_or_is_given_an_apply_node() {
         .expect("the install");
     assert_eq!(
         version_of(directory.path()),
-        kr_automation::store::WORKFLOW_SCHEMA_VERSION,
+        kr_automation::store::WORKFLOW_HOLD_SCHEMA_VERSION,
         "the first apply revision raises the journal"
     );
     service

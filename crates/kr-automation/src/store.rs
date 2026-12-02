@@ -66,8 +66,14 @@ pub const WORKFLOW_DB_NAME: &str = "workflows.db";
 /// the hold on stored `apply_diff` nodes: every revision that carried one, enabled, was paused when
 /// the journal was first opened by a release that carries the kind out. A journal is raised to it
 /// only when it holds such a node or is given one, so a host that never used the kind stays at the
-/// base.
-pub const WORKFLOW_SCHEMA_VERSION: u32 = 9;
+/// base. Version 10 is a journal in which an authorised rearm ended a chain's attention item: the
+/// stream holds the record that says so, which a release that does not know it cannot read. It has
+/// no table or column change, and a journal is raised to it by its first rearm and never before.
+pub const WORKFLOW_SCHEMA_VERSION: u32 = 10;
+
+/// The version that says the hold on stored `apply_diff` nodes was made. A journal at it or above
+/// is left as it is by the hold.
+pub const WORKFLOW_HOLD_SCHEMA_VERSION: u32 = 9;
 
 /// The version a new journal is made at, and the highest a journal can be at without the hold on
 /// its stored `apply_diff` nodes having been made.
@@ -157,6 +163,9 @@ pub const ATTENTION_CAUSAL_LIMIT: &str = "attention.causal_limit";
 pub const ATTENTION_WORKFLOW_PAUSED: &str = "attention.workflow_paused";
 /// The event type that ends the condition [`ATTENTION_WORKFLOW_PAUSED`] raised.
 pub const ATTENTION_WORKFLOW_RESUMED: &str = "attention.workflow_resumed";
+/// The event type that ends the condition [`ATTENTION_CAUSAL_LIMIT`] raised: the chain's budget
+/// was rearmed.
+pub const ATTENTION_CAUSAL_REARMED: &str = "attention.causal_rearmed";
 /// The event type of an accepted trigger and the run it started.
 pub const EVENT_RUN_ADMITTED: &str = "workflow.run_admitted";
 /// The event type of a dispatched node's settled outcome.
@@ -167,6 +176,7 @@ pub const EVENT_RUN_SETTLED: &str = "workflow.run_settled";
 /// The event types that raise an attention item or end one.
 pub const ATTENTION_EVENTS: &[&str] = &[
     ATTENTION_CAUSAL_LIMIT,
+    ATTENTION_CAUSAL_REARMED,
     ATTENTION_WORKFLOW_PAUSED,
     ATTENTION_WORKFLOW_RESUMED,
 ];
@@ -230,6 +240,14 @@ pub enum JournalEventKind {
         causal_root_id: CausalRootId,
         /// Which ceiling was reached.
         reason: String,
+    },
+    /// A chain's budget was rearmed under an authorised request, which ends the condition that
+    /// [`Self::CausalLimit`] raised. A chain that runs out again raises a new one.
+    CausalRearmed {
+        /// The chain.
+        causal_root_id: CausalRootId,
+        /// The generation the budget stands on after the rearm.
+        generation: u64,
     },
     /// A workflow revision was paused, because one of its own limits was breached or because its
     /// definition was refused at admission. It owes one attention item.
@@ -303,6 +321,7 @@ impl JournalEventKind {
     pub const fn event_type(&self) -> &'static str {
         match self {
             Self::CausalLimit { .. } => ATTENTION_CAUSAL_LIMIT,
+            Self::CausalRearmed { .. } => ATTENTION_CAUSAL_REARMED,
             Self::WorkflowPaused { .. } => ATTENTION_WORKFLOW_PAUSED,
             Self::WorkflowResumed { .. } => ATTENTION_WORKFLOW_RESUMED,
             Self::RunAdmitted { .. } => EVENT_RUN_ADMITTED,
@@ -639,6 +658,11 @@ impl AttentionOutboxRecord {
                 reason.clone(),
                 false,
             ),
+            JournalEventKind::CausalRearmed { causal_root_id, .. } => (
+                AttentionSubject::CausalRoot(*causal_root_id),
+                "the chain's budget was rearmed".to_owned(),
+                true,
+            ),
             JournalEventKind::WorkflowPaused {
                 workflow_id,
                 revision,
@@ -879,7 +903,24 @@ impl<'c> Journal<'c> {
     }
 
     /// Records that the hold on stored apply nodes has been made.
-    fn raise(&self) -> Result<()> {
+    fn raise_for_hold(&self) -> Result<()> {
+        Ok(self
+            .conn
+            .pragma_update(None, "user_version", WORKFLOW_HOLD_SCHEMA_VERSION)?)
+    }
+
+    /// Records that a rearm ended a chain's item, which a release that does not know the record
+    /// cannot read. A journal below the hold's version has the hold made first, in the same
+    /// transaction, so that the version always says the hold was made. A journal at this build's
+    /// version is left as it is.
+    fn raise_for_ending(&self, now_ms: u64) -> Result<()> {
+        let found = self.version()?;
+        if found >= WORKFLOW_SCHEMA_VERSION {
+            return Ok(());
+        }
+        if found < WORKFLOW_HOLD_SCHEMA_VERSION {
+            self.hold_apply_revisions(now_ms)?;
+        }
         Ok(self
             .conn
             .pragma_update(None, "user_version", WORKFLOW_SCHEMA_VERSION)?)
@@ -942,19 +983,19 @@ impl<'c> Journal<'c> {
         Ok(carried)
     }
 
-    /// After a definition has been stored: a journal still below this build's version that is
+    /// After a definition has been stored: a journal still below the hold's version that is
     /// given an apply node is raised, with the hold made on the other revisions first, in the
     /// transaction that stored it. The hold has nothing left to do after an open that made it, and
     /// this is the second place a journal is raised, so no revision can be enabled in a journal
     /// that says the hold was made and did not make it.
     fn raise_for_apply_node(&self, definition: &WorkflowDefinition, now_ms: u64) -> Result<()> {
         if !crate::definition::carries_an_apply_node(definition)
-            || self.version()? >= WORKFLOW_SCHEMA_VERSION
+            || self.version()? >= WORKFLOW_HOLD_SCHEMA_VERSION
         {
             return Ok(());
         }
         self.hold_apply_revisions(now_ms)?;
-        self.raise()
+        self.raise_for_hold()
     }
 
     /// Sets the enabled state of an installed definition revision.
@@ -1491,7 +1532,9 @@ impl<'c> Journal<'c> {
     /// generation, and is gone from the journal whatever `continue_with` makes of it: a
     /// continuation is single use. A continuation from any earlier generation is discarded
     /// unread. What `continue_with` writes commits with the rearm, and an error from it undoes
-    /// both.
+    /// both. The rearm also writes the record that ends the chain's attention item, before the
+    /// first continuation, and raises the journal's version to the one that says it holds such a
+    /// record, in the same transaction.
     ///
     /// # Errors
     ///
@@ -1534,6 +1577,17 @@ impl<'c> Journal<'c> {
         }
         budget.rearm(now_ms);
         self.save_budget(&budget)?;
+        // The record that ends the chain's item comes before any continuation: a continuation
+        // that runs the new budget out writes its own `CausalLimit` after it, which opens a fresh
+        // item instead of joining the one this ends. The same transaction raises the journal.
+        self.record_event(
+            &JournalEventKind::CausalRearmed {
+                causal_root_id: root_id,
+                generation: budget.generation,
+            },
+            now_ms,
+        )?;
+        self.raise_for_ending(now_ms)?;
         self.move_waiting_runs(root_id, leaves, &budget)?;
         let continuations = self.continuations(root_id, leaves)?;
         self.conn.execute(
@@ -3060,9 +3114,9 @@ impl WorkflowStore {
     /// Holds the apply nodes an earlier release stored, once, when this release first opens the
     /// journal.
     ///
-    /// A journal below this build's version whose revisions include one that carries an
+    /// A journal below the hold's version whose revisions include one that carries an
     /// `apply_diff` node has each enabled, unpaused such revision paused, with a reason in words,
-    /// and is raised to this build's version, all in one transaction. A journal none of whose
+    /// and is raised to the hold's version, all in one transaction. A journal none of whose
     /// revisions carries one is not written, so a host that never stored the kind keeps the version
     /// it has. The owner's enable of a held revision is the act that lets its node
     /// apply. Called before the daemon recovers the runs a stopped daemon left, so no dispatch
@@ -3073,11 +3127,11 @@ impl WorkflowStore {
     /// Returns a storage error when the rows cannot be read or written.
     pub fn hold_stored_apply_nodes(&self, now_ms: u64) -> Result<()> {
         self.write(|journal| {
-            if journal.version()? >= WORKFLOW_SCHEMA_VERSION {
+            if journal.version()? >= WORKFLOW_HOLD_SCHEMA_VERSION {
                 return Ok(());
             }
             if journal.hold_apply_revisions(now_ms)? {
-                journal.raise()?;
+                journal.raise_for_hold()?;
             }
             Ok(())
         })
