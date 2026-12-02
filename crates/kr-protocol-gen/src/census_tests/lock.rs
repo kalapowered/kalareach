@@ -856,6 +856,26 @@ fn census_exits_2_when_a_release_of_the_level_has_no_lock() {
 }
 
 #[test]
+fn census_exits_2_for_a_base_without_a_lock() {
+    // The release's own commit has no lock: the lock input fails, and so does the reach, which
+    // reads that release among the releases of its level.
+    let repo = Repo::new("base-no-lock");
+    let base = repo.commit(
+        &Tree {
+            lock: None,
+            ..Tree::at("0.78.0")
+        },
+        "a release without a lock",
+    );
+    let tag = repo.release("0.78.0", &base);
+    let head = repo.commit(&Tree::at("0.79.0"), "the head");
+    let report = run(&repo, &tag, &head);
+    assert_eq!(report.exit, 2, "{}", report.text);
+    assert!(names_an_input(&report, "lock"), "{:?}", report.errors);
+    assert!(records(&report).is_empty(), "{}", report.text);
+}
+
+#[test]
 fn lock_range_prints_exactly_the_stores_that_differ_between_two_commits() {
     let repo = Repo::new("lock-range");
     let kept = store("environment", "kept", 3, 1, None);
