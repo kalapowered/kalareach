@@ -2142,9 +2142,10 @@ fn required_names(text: &str) -> Vec<String> {
 }
 
 /// The `KR_REQUIRE_*` names that the sources of the crates, the tests and the applications hold and
-/// that no Linux job's Test step sets, each with the reason. The nine that the undivided Test step
-/// set are derived in the case that reads this list, from the packages that read them; a source that
-/// names any other fails that case until the name stands here with its reason or a job sets it.
+/// that no Linux job's Test step sets, each with the reason. The nine that a Linux job sets (the
+/// seven that the undivided Test step set, and two added since) are derived in the case that reads
+/// this list, from the packages that read them; a source that names any other fails that case until
+/// the name stands here with its reason or a job sets it.
 const NOT_SET_BY_A_LINUX_TEST_STEP: [(&str, &str); 12] = [
     (
         "KR_REQUIRE_AGENTS",
@@ -2206,7 +2207,8 @@ fn leg_packages(job: &str, part: &str) -> Vec<String> {
 }
 
 /// Each job sets up what its packages read and no more. Variables: for each of the nine
-/// `KR_REQUIRE_*` variables that the undivided Test step set, every `.rs` file under `apps`,
+/// `KR_REQUIRE_*` variables below (the seven that the undivided Test step set, and two added
+/// since), every `.rs` file under `apps`,
 /// `crates` and `tests` (the folders that hold the workspace's members, less this suite's own file)
 /// that names it belongs to the package of the nearest manifest above it, that package is in one of
 /// the three lists, and the Test step of that list's job sets the variable; no other job's Test step
@@ -2241,7 +2243,8 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
         assert_eq!(held.len(), 1, "the {part} leg has not one Test step");
         held[0].clone()
     };
-    // The variables that the one Test step of the undivided job set for every package. Which job
+    // The seven variables that the one Test step of the undivided job set for every package, and
+    // the two added since. Which job
     // sets each is not written here: it is the job whose list holds a package that reads it.
     let variables = [
         "KR_REQUIRE_SSHD",
