@@ -3080,6 +3080,59 @@ async fn a_terminal_is_given_the_sessions_output_after_the_worker_asks_it_to_res
     );
 }
 
+/// A terminal whose worker does not answer it ends its wait with the words of the exchange that was
+/// not answered, and with what it had taken, instead of waiting on the worker.
+///
+/// The terminal owns the session's size and resizes the session, which has the worker send it a
+/// resynchronisation marker, and a terminal answers a marker by subscribing again. A worker that
+/// holds its session answers nothing, which no case can make a real worker do, so the terminal is
+/// given exchanges with no time left. Its wait for output the shell never writes must end with the
+/// subscription that was not answered and the snapshot that was not answered, and must not panic.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_terminal_whose_worker_does_not_answer_ends_its_wait_with_the_words_of_the_exchange() {
+    let host = WorkerHost::start().await;
+    let (session_id, dimensions) = host
+        .kr_new(&["--shell-mode", "native_compat", "--shell", &command_shell()])
+        .await
+        .session();
+    let environment = host.tree.environment();
+    let mut typist =
+        WorkerTerminal::attach_owning_the_size(&environment, session_id, dimensions).await;
+    typist
+        .resize(Dimensions::new(
+            dimensions.columns.get() + 10,
+            dimensions.rows.get(),
+        ))
+        .await;
+    typist.gives_its_exchanges(Duration::ZERO);
+    let words = typist
+        .written("kr-never-written")
+        .await
+        .expect_err("the shell never writes the words the terminal waits for");
+    assert!(
+        words.contains("did not answer the terminal's subscription again"),
+        "the words of the wait do not name the subscription the worker did not answer: {words}"
+    );
+    assert!(
+        words.contains("did not answer the snapshot"),
+        "the words of the wait do not name the snapshot the worker did not answer: {words}"
+    );
+    assert!(
+        typist
+            .markers()
+            .first()
+            .is_some_and(|marker| words.contains(marker.as_str())),
+        "the words of the wait do not carry the marker the terminal had taken: {words}"
+    );
+    let closed = host.kr(&["close", &session_id.to_string()], &[]).await;
+    assert!(
+        closed.status.success(),
+        "kr close: {}{}",
+        String::from_utf8_lossy(&closed.stdout),
+        String::from_utf8_lossy(&closed.stderr)
+    );
+}
+
 /// A terminal that waits for output the worker will not send it is told, in the words of its
 /// failure, that the worker projected it and why.
 ///

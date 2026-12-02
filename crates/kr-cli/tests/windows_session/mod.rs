@@ -243,6 +243,8 @@ pub struct WorkerTerminal {
     sequence: u64,
     seen: String,
     taken: Taken,
+    /// How long each exchange of this terminal with the worker is given.
+    exchange_bound: Duration,
 }
 
 /// What a terminal has taken from its connection, for the words of a failure.
@@ -402,7 +404,15 @@ impl WorkerTerminal {
             sequence: 0,
             seen: String::new(),
             taken: Taken::default(),
+            exchange_bound: LIVENESS_DEADLINE,
         }
+    }
+
+    /// Gives each exchange this terminal makes with the worker from now on `bound` to be answered.
+    /// A worker that holds its session answers nothing, which no case can make a real worker do,
+    /// so a bound with no time left stands in for it.
+    pub fn gives_its_exchanges(&mut self, bound: Duration) {
+        self.exchange_bound = bound;
     }
 
     /// Resizes the session to `dimensions`, as the terminal that owns its size. The worker then
