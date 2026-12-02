@@ -3705,7 +3705,13 @@ mod native {
         let length = bytes.len();
         bytes[cut..].fill(0);
         std::fs::write(&path, &bytes).unwrap();
-        let (mut journal, found) = Journal::resume(&dir.0, id(), BOOT).unwrap();
+        let resumed = Journal::resume(&dir.0, id(), BOOT);
+        assert!(
+            resumed.is_ok(),
+            "the journal is taken up again: {:?}",
+            resumed.as_ref().err()
+        );
+        let (mut journal, found) = resumed.unwrap();
         assert_eq!(found.damage, None);
         assert_eq!(found.rows, rows[..2]);
         assert_eq!(found.valid_len, cut_row);
