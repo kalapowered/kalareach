@@ -2835,8 +2835,6 @@ fn an_apply_to_a_directory_with_non_propagating_entries_is_refused_before_any_wr
 /// would miss, and the apply is refused by the path it would have written. The same holds two
 /// levels down, for `a/b/c.txt` and the entry on `a/b`. A path whose directory is not there yet is
 /// not refused, though the root holds such an entry: a directory the apply makes carries none.
-///
-/// This case was added for coverage of the descent and was never red at a commit of its own.
 #[cfg(windows)]
 #[test]
 #[ignore = "needs a repository tool, which the repository boundary on Windows refuses to run, so no host runs it yet; run it with --ignored on a Windows host whose boundary runs one"]
