@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use kr_ipc::testing::whole_process_view::whole_process_view_where_possible;
 use kr_perf::machine::{Machine, Times};
 use kr_perf::other_work::{Process, Reading, Row};
 
@@ -100,6 +101,9 @@ fn this_machines_times() -> &'static str {
 
 #[test]
 fn the_machine_counts_this_processs_work_as_busy_in_seconds() {
+    if !whole_process_view_where_possible() {
+        return;
+    }
     let pid = std::process::id();
     let this_process = || HashSet::from([pid]);
     let mut machine = Machine::open().expect("open this machine for reading");
@@ -188,6 +192,9 @@ fn the_machine_counts_this_processs_work_as_busy_in_seconds() {
 
 #[test]
 fn work_outside_the_run_is_read_as_other_work() {
+    if !whole_process_view_where_possible() {
+        return;
+    }
     let mut run = stand_in("30");
     let stop = Arc::new(AtomicBool::new(false));
     let burner = {
@@ -222,6 +229,9 @@ fn work_outside_the_run_is_read_as_other_work() {
 
 #[test]
 fn a_run_whose_process_has_gone_is_unread() {
+    if !whole_process_view_where_possible() {
+        return;
+    }
     let mut run = stand_in("1");
     let output = Command::new(WATCH)
         .args([
@@ -244,6 +254,9 @@ fn a_run_whose_process_has_gone_is_unread() {
 
 #[test]
 fn the_watcher_is_ready_after_its_first_reading_and_stops_when_asked() {
+    if !whole_process_view_where_possible() {
+        return;
+    }
     let directory = tempfile::tempdir().expect("make a directory for the watcher's files");
     let ready = directory.path().join("ready");
     let until = directory.path().join("until");

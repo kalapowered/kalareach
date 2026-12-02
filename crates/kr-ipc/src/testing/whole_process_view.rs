@@ -48,8 +48,27 @@ pub enum Settled {
 /// fails where it would stand down. A namespace that cannot be read fails the case whether or not
 /// the variable is set.
 #[must_use]
-pub fn settle_given(_read: Read<'_>, _required: Option<&OsStr>) -> Settled {
-    Settled::Go
+pub fn settle_given(read: Read<'_>, required: Option<&OsStr>) -> Settled {
+    match read {
+        Read::NotLinux => Settled::Go,
+        Read::Unreadable(error) => Settled::Fail(format!(
+            "the process namespace of this process cannot be read: {error}"
+        )),
+        Read::Name(name) if name == INITIAL_PID_NAMESPACE => Settled::Go,
+        Read::Name(name) => {
+            let reason = format!(
+                "this runs in process namespace {name}, so its process table is not the whole \
+                 machine's"
+            );
+            if required.is_some() {
+                Settled::Fail(format!(
+                    "{REQUIRE_VARIABLE} is set and this host shows no whole process table: {reason}"
+                ))
+            } else {
+                Settled::StandDown(reason)
+            }
+        }
+    }
 }
 
 /// Acts on `read` in the case that calls it: whether the case goes on, after the line that says why
@@ -60,8 +79,15 @@ pub fn settle_given(_read: Read<'_>, _required: Option<&OsStr>) -> Settled {
 /// Panics where the run requires the whole table and this is another namespace, and where the
 /// namespace could not be read.
 #[must_use]
-pub fn settle(_read: Read<'_>) -> bool {
-    true
+pub fn settle(read: Read<'_>) -> bool {
+    match settle_given(read, std::env::var_os(REQUIRE_VARIABLE).as_deref()) {
+        Settled::Go => true,
+        Settled::StandDown(reason) => {
+            super::stand_down(&reason);
+            false
+        }
+        Settled::Fail(message) => panic!("{message}"),
+    }
 }
 
 /// Whether this process is in the initial process namespace, so that its table is the machine's, or
@@ -73,7 +99,10 @@ pub fn settle(_read: Read<'_>) -> bool {
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn whole_process_view_where_possible() -> bool {
-    true
+    match std::fs::read_link("/proc/self/ns/pid") {
+        Ok(name) => settle(Read::Name(&name.to_string_lossy())),
+        Err(error) => settle(Read::Unreadable(error.to_string())),
+    }
 }
 
 /// Whether this process sees the whole machine's table, which a target that is not Linux does by
@@ -85,5 +114,5 @@ pub fn whole_process_view_where_possible() -> bool {
 #[cfg(not(target_os = "linux"))]
 #[must_use]
 pub fn whole_process_view_where_possible() -> bool {
-    true
+    settle(Read::NotLinux)
 }
