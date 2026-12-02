@@ -234,12 +234,27 @@ pub async fn attachments_of(
 /// session's root shell, and what the session writes reaches it.
 pub struct WorkerTerminal {
     client: LocalClient,
+    environment: kr_ipc::paths::EnvironmentPaths,
     target: kr_protocol::envelope::ActionTarget,
     session_id: kr_protocol::ids::SessionId,
     attachment_id: kr_protocol::ids::AttachmentId,
     epoch: kr_protocol::ids::InputLeaseEpoch,
     sequence: u64,
     seen: String,
+    taken: Taken,
+}
+
+/// What a terminal has taken from its connection, for the words of a failure.
+#[derive(Clone, Debug, Default)]
+struct Taken {
+    /// The frames by kind: an event's type, or the frame's own kind.
+    frames: std::collections::BTreeMap<String, usize>,
+    /// The output events whose payload was not an output event.
+    undecoded: usize,
+    /// Where the next output event starts when none was missed.
+    next_cursor: Option<u64>,
+    /// The places the output skipped, as the cursor expected and the cursor that came.
+    gaps: Vec<(u64, u64)>,
 }
 
 impl WorkerTerminal {
@@ -340,12 +355,14 @@ impl WorkerTerminal {
             .expect("the worker subscribes the terminal");
         Self {
             client,
+            environment: environment.clone(),
             target,
             session_id,
             attachment_id,
             epoch: lease.lease.epoch,
             sequence: 0,
             seen: String::new(),
+            taken: Taken::default(),
         }
     }
 
@@ -471,21 +488,106 @@ impl WorkerTerminal {
                 return;
             }
             match tokio::time::timeout(remaining, self.client.recv()).await {
-                Ok(Ok(kr_protocol::envelope::ControlFrame::Notification(notification)))
-                    if notification.event_type.as_str() == "session.output" =>
-                {
-                    if let Ok(event) = notification
-                        .payload
-                        .to_typed::<kr_protocol::recovery::OutputEvent>()
-                    {
-                        self.seen
-                            .push_str(&String::from_utf8_lossy(event.bytes.as_slice()));
-                    }
-                }
-                Ok(Ok(_)) => {}
+                Ok(Ok(frame)) => self.take(frame),
                 Ok(Err(_)) | Err(_) => return,
             }
         }
+    }
+
+    /// Takes one frame from the connection: the session's output is added to what was seen, and
+    /// every frame is counted by kind.
+    fn take(&mut self, frame: kr_protocol::envelope::ControlFrame) {
+        use kr_protocol::envelope::ControlFrame;
+
+        let kind = match &frame {
+            ControlFrame::Notification(notification) => notification.event_type.as_str().to_owned(),
+            ControlFrame::Response(_) => "response".to_owned(),
+            _ => "other frame".to_owned(),
+        };
+        *self.taken.frames.entry(kind).or_default() += 1;
+        let ControlFrame::Notification(notification) = frame else {
+            return;
+        };
+        if notification.event_type.as_str() != "session.output" {
+            return;
+        }
+        let Ok(event) = notification
+            .payload
+            .to_typed::<kr_protocol::recovery::OutputEvent>()
+        else {
+            self.taken.undecoded += 1;
+            return;
+        };
+        let cursor = event.cursor.get();
+        let expected = self.taken.next_cursor.unwrap_or(cursor);
+        if cursor != expected {
+            self.taken.gaps.push((expected, cursor));
+        }
+        let length = u64::try_from(event.bytes.as_slice().len()).unwrap_or(u64::MAX);
+        self.taken.next_cursor = Some(cursor.saturating_add(length));
+        self.seen
+            .push_str(&String::from_utf8_lossy(event.bytes.as_slice()));
+    }
+
+    /// What the session's worker holds of its output, for the words of a failure when `pattern`
+    /// did not come: what this terminal took, the cursor the worker has reached, and whether the
+    /// output the worker retains, asked for again from its oldest cursor, holds `pattern`.
+    async fn what_the_worker_holds(&mut self, pattern: &str) -> String {
+        let mut report = format!(
+            "this terminal took {:?}; {} output events were not decoded; the output skipped at \
+             {:?}; the next output was expected at {:?}",
+            self.taken.frames, self.taken.undecoded, self.taken.gaps, self.taken.next_cursor
+        );
+        let oldest = match snapshot_of(&self.environment, self.session_id).await {
+            Ok(snapshot) => {
+                report = format!(
+                    "{report}; the worker's output cursor is {} and it retains from {}, with {} \
+                     attachments",
+                    snapshot.cursor.get(),
+                    snapshot.oldest_retained_cursor.get(),
+                    snapshot.attachments.len()
+                );
+                snapshot.oldest_retained_cursor
+            }
+            Err(error) => return format!("{report}; the worker's snapshot: {error:?}"),
+        };
+        let mut streams = kr_protocol::scalars::CanonicalSet::new();
+        streams.insert(kr_protocol::recovery::EventStream::Output);
+        let kept = (
+            std::mem::take(&mut self.seen),
+            std::mem::take(&mut self.taken),
+        );
+        let asked = self
+            .client
+            .request(
+                kr_protocol::method::Method::EventsSubscribe,
+                &kr_protocol::recovery::EventsSubscribeParams {
+                    session_id: self.session_id,
+                    attachment_id: self.attachment_id,
+                    streams,
+                    from_cursor: Nullable::some(oldest),
+                },
+            )
+            .await;
+        let outcome = match asked {
+            Ok(Ok(_)) => "accepted".to_owned(),
+            Ok(Err(refusal)) => format!("refused ({refusal:?})"),
+            Err(error) => format!("not made ({error:?})"),
+        };
+        self.watch(Duration::from_secs(3)).await;
+        let holds = if self.text().contains(pattern) {
+            "hold"
+        } else {
+            "do not hold"
+        };
+        report = format!(
+            "{report}; asking again from {} was {outcome}, and the {} bytes it gave {holds} \
+             {pattern:?}",
+            oldest.get(),
+            self.seen.len()
+        );
+        (self.seen, self.taken) = kept;
+        report
     }
 
     /// Waits until the session has written `pattern`, as [`Self::text`] reads it, and returns it all.
@@ -495,29 +597,22 @@ impl WorkerTerminal {
         while !self.text().contains(pattern) {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             match tokio::time::timeout(remaining, self.client.recv()).await {
-                Ok(Ok(kr_protocol::envelope::ControlFrame::Notification(notification)))
-                    if notification.event_type.as_str() == "session.output" =>
-                {
-                    if let Ok(event) = notification
-                        .payload
-                        .to_typed::<kr_protocol::recovery::OutputEvent>()
-                    {
-                        self.seen
-                            .push_str(&String::from_utf8_lossy(event.bytes.as_slice()));
-                    }
-                }
-                Ok(Ok(_)) => {}
+                Ok(Ok(frame)) => self.take(frame),
                 Ok(Err(error)) => panic!(
                     "{what}: waited {:?} for {pattern:?} and the connection ended ({error}): {}",
                     started.elapsed(),
                     self.text()
                 ),
-                Err(_) => panic!(
-                    "{what}: waited {:?} for {pattern:?}; the session wrote {} bytes: {:?}",
-                    started.elapsed(),
-                    self.seen.len(),
-                    self.seen
-                ),
+                Err(_) => {
+                    let waited = started.elapsed();
+                    let written = self.seen.len();
+                    let held = self.what_the_worker_holds(pattern).await;
+                    panic!(
+                        "{what}: waited {waited:?} for {pattern:?}; the session wrote {written} \
+                         bytes: {:?}; {held}",
+                        self.seen
+                    )
+                }
             }
         }
         self.text()
