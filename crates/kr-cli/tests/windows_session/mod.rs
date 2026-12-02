@@ -322,6 +322,11 @@ impl WorkerTerminal {
         let mut requested = CanonicalSet::new();
         requested.insert(AttachmentCapability::ObserveTerminal);
         requested.insert(AttachmentCapability::Input);
+        // A claim to the session's size is held only by an attachment that was granted the right
+        // to it, and the local owner is granted what it asks for.
+        if claim_geometry {
+            requested.insert(AttachmentCapability::Geometry);
+        }
         let attached: kr_protocol::attachment::SessionAttachResult = client
             .mutate(
                 Method::SessionAttach,
@@ -649,31 +654,50 @@ impl WorkerTerminal {
     }
 
     /// Waits until the session has written `pattern`, as [`Self::text`] reads it, and returns it all.
+    ///
+    /// # Panics
+    ///
+    /// Panics, naming `what` the case waited for, when the session does not write it in time.
     pub async fn shown(&mut self, pattern: &str, what: &str) -> String {
+        match self.written(pattern).await {
+            Ok(text) => text,
+            Err(why) => panic!("{what}: {why}"),
+        }
+    }
+
+    /// Waits as [`Self::shown`] does, and says why in an error, with what the worker holds, when
+    /// the session does not write `pattern` in time, so that a case can decide on the answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the words of the failure when the deadline passes or the connection ends.
+    pub async fn written(&mut self, pattern: &str) -> Result<String, String> {
         let started = tokio::time::Instant::now();
         let deadline = started + LIVENESS_DEADLINE;
         while !self.text().contains(pattern) {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             match tokio::time::timeout(remaining, self.client.recv()).await {
                 Ok(Ok(frame)) => self.take(frame).await,
-                Ok(Err(error)) => panic!(
-                    "{what}: waited {:?} for {pattern:?} and the connection ended ({error}): {}",
-                    started.elapsed(),
-                    self.text()
-                ),
+                Ok(Err(error)) => {
+                    return Err(format!(
+                        "waited {:?} for {pattern:?} and the connection ended ({error}): {}",
+                        started.elapsed(),
+                        self.text()
+                    ));
+                }
                 Err(_) => {
                     let waited = started.elapsed();
                     let written = self.seen.len();
                     let held = self.what_the_worker_holds().await;
-                    panic!(
-                        "{what}: waited {waited:?} for {pattern:?}; the session wrote {written} \
-                         bytes: {:?}; {held}",
+                    return Err(format!(
+                        "waited {waited:?} for {pattern:?}; the session wrote {written} bytes: \
+                         {:?}; {held}",
                         self.seen
-                    )
+                    ));
                 }
             }
         }
-        self.text()
+        Ok(self.text())
     }
 }
 
