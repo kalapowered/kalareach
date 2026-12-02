@@ -5,22 +5,22 @@
 //! never lost. The input `lock` prints one line for each member that differs:
 //!
 //! * `format` at the top level;
-//! * for each store, `<scope>/<store>` joined with `#` and the member's name: `#scope`, `#path`,
-//!   `#recording`, `#version`, `#migrates_from`, `#reads_through`, `#digest` and `#kept`, and, for a
-//!   store whose document has levels, `#level`, `#near_miss` and `#members:<member>`, which holds the
-//!   whole row of that member;
-//! * for each `named` entry, `<scope>/<path>` joined with `#` and one of its six fields: `#scope`,
-//!   `#path`, `#reason`, `#children`, `#opaque` and `#databases`. A `reason` is a text for a person
-//!   and no code reads it, so its line has the kind `text`.
+//! * for each store, `store:<scope>/<store>` joined with `#` and the member's name: `#scope`,
+//!   `#path`, `#recording`, `#version`, `#migrates_from`, `#reads_through`, `#digest` and `#kept`,
+//!   and, for a store whose document has levels, `#level`, `#near_miss` and `#members:<member>`,
+//!   which holds the whole row of that member;
+//! * for each `named` entry, `named:<scope>/<path>` joined with `#` and one of its six fields:
+//!   `#scope`, `#path`, `#reason`, `#children`, `#opaque` and `#databases`. A `reason` is a text for
+//!   a person and no code reads it, so its line has the kind `text`.
 //!
 //! `stores` and `named` are containers: they print their keyed records and no line of their own, so a
 //! release that reads a store further (`reads_through`) moves that store's line alone. A store's
 //! `scope` and its name, and a named entry's `scope` and `path`, make the key. A change of one of
 //! them prints the removal of every line of the old record and the addition of every line of the new
 //! one, and no other line; a change of any other member prints exactly its own line. A store and a
-//! named entry can have one key (the committed lock has three such pairs, such as `environment/backup`):
-//! the lines of each stay its own, and the census exits 2, as for any two lines of one identity, only
-//! where both print the same line.
+//! named entry can have one scope and name (the committed lock has three such pairs, such as
+//! `environment/backup`), which is why each key starts with its kind: the lines of the two never
+//! share a key, and the census prints both where both change together.
 //!
 //! A member the census does not know, at any level above a value it prints whole, is a line of kind
 //! `member`. Its key is the member's location: `/<member>` for the lock, `/stores[<key>]/<member>`
@@ -85,15 +85,6 @@ const STORE_MEMBERS: [&str; 4] = ["digest", "kept", "level", "near_miss"];
 /// The members of a named entry.
 const NAMED_MEMBERS: [&str; 6] = ["scope", "path", "reason", "children", "opaque", "databases"];
 
-/// What a member belongs to. A store and a named entry can have one key, and then each keeps its
-/// own members.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Owner {
-    Lock,
-    Store,
-    Named,
-}
-
 /// A member that prints, with its value as the lock holds it.
 struct Member {
     value: Value,
@@ -104,8 +95,8 @@ struct Member {
 /// What one lock prints.
 #[derive(Default)]
 struct Flat {
-    /// The members that print, by owner and key.
-    members: BTreeMap<(Owner, String), Member>,
+    /// The members that print, by key.
+    members: BTreeMap<String, Member>,
     /// The members the census does not know, by location.
     unknown: BTreeMap<String, Value>,
     /// Each store's whole record, by key.
@@ -113,12 +104,12 @@ struct Flat {
 }
 
 impl Flat {
-    fn put(&mut self, owner: Owner, key: String, value: &Value, text: bool) -> Result<(), String> {
+    fn put(&mut self, key: String, value: &Value, text: bool) -> Result<(), String> {
         let member = Member {
             value: value.clone(),
             text,
         };
-        match self.members.insert((owner, key.clone()), member) {
+        match self.members.insert(key.clone(), member) {
             Some(_) => Err(format!("two members of the lock print the key {key}")),
             None => Ok(()),
         }
@@ -181,7 +172,7 @@ fn flatten(lock: &Value) -> Result<Flat, String> {
     let root = object(lock, "the lock")?;
     let mut flat = Flat::default();
     if let Some(format) = root.get("format") {
-        flat.put(Owner::Lock, "format".to_owned(), format, false)?;
+        flat.put("format".to_owned(), format, false)?;
     }
     flat.note_unknown("", root, &["format", "stores", "named"]);
     let (mut store_keys, mut named_keys) = (BTreeSet::new(), BTreeSet::new());
@@ -193,12 +184,12 @@ fn flatten(lock: &Value) -> Result<Flat, String> {
         }
         for name in ENTRY_MEMBERS {
             if let Some(value) = entry.get(name) {
-                flat.put(Owner::Store, format!("{key}#{name}"), value, false)?;
+                flat.put(format!("store:{key}#{name}"), value, false)?;
             }
         }
         for name in STORE_MEMBERS {
             if let Some(value) = record.get(name) {
-                flat.put(Owner::Store, format!("{key}#{name}"), value, false)?;
+                flat.put(format!("store:{key}#{name}"), value, false)?;
             }
         }
         if let Some(rows) = record.get("members") {
@@ -209,7 +200,7 @@ fn flatten(lock: &Value) -> Result<Flat, String> {
                 let member = row.get("member").and_then(Value::as_str).ok_or_else(|| {
                     format!("a row of the members of {key} has no member that is a text")
                 })?;
-                flat.put(Owner::Store, format!("{key}#members:{member}"), row, false)?;
+                flat.put(format!("store:{key}#members:{member}"), row, false)?;
             }
         }
         let location = format!("/stores[{key}]");
@@ -234,12 +225,7 @@ fn flatten(lock: &Value) -> Result<Flat, String> {
         }
         for name in NAMED_MEMBERS {
             if let Some(value) = record.get(name) {
-                flat.put(
-                    Owner::Named,
-                    format!("{key}#{name}"),
-                    value,
-                    name == "reason",
-                )?;
+                flat.put(format!("named:{key}#{name}"), value, name == "reason")?;
             }
         }
         flat.note_unknown(&format!("/named[{key}]"), record, &NAMED_MEMBERS);
@@ -259,7 +245,7 @@ fn presence(value: Option<&Value>) -> Value {
 /// A line for each member that `old` and `new` have differently.
 fn lock_lines(old: &Flat, new: &Flat) -> Vec<CensusLine> {
     let mut lines = Vec::new();
-    let keys: BTreeSet<&(Owner, String)> = old.members.keys().chain(new.members.keys()).collect();
+    let keys: BTreeSet<&String> = old.members.keys().chain(new.members.keys()).collect();
     for key in keys {
         let (before, after) = (old.members.get(key), new.members.get(key));
         let (old_value, new_value) = (before.map(|m| &m.value), after.map(|m| &m.value));
@@ -271,7 +257,7 @@ fn lock_lines(old: &Flat, new: &Flat) -> Vec<CensusLine> {
         }
         lines.push(CensusLine::new(
             "lock",
-            key.1.clone(),
+            key.clone(),
             kind,
             old_value,
             new_value,
