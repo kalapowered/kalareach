@@ -228,6 +228,13 @@ impl WindowsAcl {
         &self.inherited
     }
 
+    /// Returns the inheritance flags of the entries the object carries itself and of the entries it
+    /// inherits, in that order. Not built yet: both lists answer empty.
+    #[must_use]
+    pub fn inheritance_flags(&self) -> (Vec<u8>, Vec<u8>) {
+        (Vec::new(), Vec::new())
+    }
+
     /// Returns the positions of the entries that do not propagate, the entries the object carries
     /// itself first and the entries it inherits after them, so a position past the first list's
     /// length is an inherited entry.

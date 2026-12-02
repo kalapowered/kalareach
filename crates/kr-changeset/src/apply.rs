@@ -1317,6 +1317,16 @@ fn read_reference(
         .map(std::borrow::ToOwned::to_owned))
 }
 
+/// Maps what reading the directory a file would be published into said to the refusal of the apply,
+/// or to `None` when the apply goes on. Not built yet: every answer goes on.
+#[cfg(test)]
+fn refusal_for_destination(
+    _answer: &kr_transfer::DestinationDirectory,
+    _path: &str,
+) -> Option<ChangeSetError> {
+    None
+}
+
 /// Refuses, before anything is written, an apply that would publish a file into a directory that
 /// holds an entry the copy it stages would not carry, or into a directory this host cannot read.
 ///
@@ -4039,6 +4049,107 @@ pub fn read_apply(service: &ChangeSetService, action_id: ActionId) -> Result<Dif
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sentence of the refusal for `answer` and `path`, or `None` when the apply goes on.
+    fn refusal_text(answer: &kr_transfer::DestinationDirectory, path: &str) -> Option<String> {
+        refusal_for_destination(answer, path).map(|error| match error {
+            ChangeSetError::Unsupported { detail } => detail.to_string(),
+            other => panic!("a refusal of the copy is an unsupported capability, not {other:?}"),
+        })
+    }
+
+    /// KR-REQ-14.29: a directory that holds an entry the copy would not carry is refused, by the
+    /// path the apply would have written and by the class of the entry.
+    #[test]
+    fn a_directory_that_does_not_propagate_is_refused_by_the_path_and_the_class() {
+        let text = refusal_text(
+            &kr_transfer::DestinationDirectory::DoesNotPropagate,
+            "src/lib.rs",
+        )
+        .expect("a directory that does not propagate is refused");
+        assert!(text.contains("src/lib.rs"), "it names the path: {text}");
+        assert!(
+            text.contains("holds an entry that reaches a file made directly in the directory"),
+            "it says the entry's class: {text}"
+        );
+        assert!(
+            text.contains("nothing was written"),
+            "it says nothing was written: {text}"
+        );
+    }
+
+    /// KR-REQ-14.29: a directory that could not be opened, or whose list could not be read, is
+    /// refused with the cause, because the copy cannot be said to carry what a file made there does.
+    #[test]
+    fn a_directory_that_could_not_be_opened_or_read_is_refused_with_its_cause() {
+        let opened = refusal_text(
+            &kr_transfer::DestinationDirectory::Unopenable("src is a link".to_owned()),
+            "src/lib.rs",
+        )
+        .expect("a directory that could not be opened is refused");
+        assert!(opened.contains("src/lib.rs"), "it names the path: {opened}");
+        assert!(
+            opened.contains("src is a link"),
+            "it gives the cause: {opened}"
+        );
+        assert!(
+            opened.contains("a retry may succeed"),
+            "it says that a retry may succeed: {opened}"
+        );
+
+        let read = refusal_text(
+            &kr_transfer::DestinationDirectory::Unreadable("access denied".to_owned()),
+            "src/lib.rs",
+        )
+        .expect("a directory whose list could not be read is refused");
+        assert!(read.contains("src/lib.rs"), "it names the path: {read}");
+        assert!(read.contains("access denied"), "it gives the cause: {read}");
+    }
+
+    /// KR-REQ-14.29: a cause that holds a character this host does not repeat is replaced alone: the
+    /// refusal keeps the path and its own words, and shows the cause only as the stand-in that every
+    /// message here carries for such text.
+    #[test]
+    fn a_cause_this_host_does_not_repeat_is_replaced_and_the_rest_of_the_refusal_stays() {
+        let cause = r"C:\work\src: access denied";
+        for answer in [
+            kr_transfer::DestinationDirectory::Unopenable(cause.to_owned()),
+            kr_transfer::DestinationDirectory::Unreadable(cause.to_owned()),
+        ] {
+            let text = refusal_text(&answer, "src/lib.rs").expect("the directory is refused");
+            assert!(
+                text.contains("src/lib.rs"),
+                "it still names the path for {answer:?}: {text}"
+            );
+            assert!(
+                text.contains("nothing was written"),
+                "it still says nothing was written for {answer:?}: {text}"
+            );
+            assert!(
+                text.contains("characters-this-host-does-not-repeat"),
+                "the cause shows as the stand-in for {answer:?}: {text}"
+            );
+            assert!(
+                !text.contains(r"C:\work"),
+                "the cause's own text is not repeated for {answer:?}: {text}"
+            );
+        }
+    }
+
+    /// KR-REQ-14.29: a directory that is not there, and one whose entries all reach the copy, go on.
+    #[test]
+    fn a_directory_the_copy_would_match_goes_on() {
+        for answer in [
+            kr_transfer::DestinationDirectory::Absent,
+            kr_transfer::DestinationDirectory::Matches,
+        ] {
+            assert_eq!(
+                refusal_text(&answer, "src/lib.rs"),
+                None,
+                "{answer:?} is not refused"
+            );
+        }
+    }
 
     /// A destination given other protection after it was carried onto the copy no longer carries
     /// what was carried, which is what the check before every attempt at the rename asks and what

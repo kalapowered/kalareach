@@ -121,7 +121,8 @@ pub use crate::filesystem::{FilesystemId, RecordedIdentity, Settled};
 #[cfg(windows)]
 pub use crate::inheritance::read_destination_directory;
 pub use crate::inheritance::{
-    DestinationDirectory, classify_destination_directory, non_propagating_entries,
+    DestinationDirectory, classify_destination_directory, classify_destination_list,
+    non_propagating_entries,
 };
 pub use crate::service::{
     Recovery, RetainEverything, RetainedOutcome, SessionRetention, Sweep, TransferService,

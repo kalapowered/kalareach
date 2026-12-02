@@ -680,15 +680,22 @@ fn reparse_point(entry: &Entry, root: &Path, path: &Path) -> Result<(), String> 
         return std::os::windows::fs::symlink_file(&target, path)
             .map_err(|error| format!("a file symbolic link could not be made: {error}"));
     }
-    // A directory junction needs no privilege, which is why it is the reparse point this fixture
-    // relies on.
+    junction(path, &target)
+}
+
+/// Makes `link` a directory junction to the directory `target`.
+///
+/// A directory junction needs no privilege, which is why it is the reparse point the fixtures rely
+/// on.
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) -> Result<(), String> {
     let status = std::process::Command::new("cmd")
         .args([
             "/C",
             "mklink",
             "/J",
-            &command_line_path(path),
-            &command_line_path(&target),
+            &command_line_path(link),
+            &command_line_path(target),
         ])
         .status()
         .map_err(|error| format!("mklink could not be run: {error}"))?;
@@ -4546,19 +4553,7 @@ fn make_directory_link(target: &Path, link: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).expect("makes the link");
     #[cfg(windows)]
-    {
-        let status = std::process::Command::new("cmd")
-            .args([
-                "/C",
-                "mklink",
-                "/J",
-                &command_line_path(link),
-                &command_line_path(target),
-            ])
-            .status()
-            .expect("mklink runs");
-        assert!(status.success(), "mklink exited with {status}");
-    }
+    junction(link, target).expect("makes the junction");
 }
 
 /// A reader of a destination directory that records how often it ran, and answers `answer`.
@@ -4600,6 +4595,7 @@ fn a_destination_whose_root_could_not_be_had_is_unopenable_and_never_read() {
 
 /// KR-REQ-14.29: a directory below a link is a destination that cannot be opened, not one that is
 /// not there, and it is never read; the same walk through no link reaches and reads the directory.
+/// A component that is not a name is as unopenable, with the reason the name's own check gave.
 #[test]
 fn a_destination_below_a_link_is_unopenable_and_never_read() {
     use kr_transfer::DestinationDirectory;
@@ -4620,11 +4616,30 @@ fn a_destination_below_a_link_is_unopenable_and_never_read() {
             counting_reader(&reads, DestinationDirectory::Matches),
         );
         assert!(
-            matches!(&answer, DestinationDirectory::Unopenable(reason) if !reason.is_empty()),
-            "a path through a link is unopenable for {parents:?}, and it answered {answer:?}"
+            matches!(
+                &answer,
+                DestinationDirectory::Unopenable(reason) if reason.contains("is a link")
+            ),
+            "a path through a link is unopenable as a link for {parents:?}, and it answered \
+             {answer:?}"
         );
     }
-    assert_eq!(reads.get(), 0, "nothing below a link was read");
+    let answer = kr_transfer::classify_destination_directory(
+        Ok::<_, Escape>(&root),
+        &["real", ".."],
+        counting_reader(&reads, DestinationDirectory::Matches),
+    );
+    let refusal = RelativeName::parse("..").expect_err("a parent segment is no name");
+    assert_eq!(
+        answer,
+        DestinationDirectory::Unopenable(refusal.to_string()),
+        "a component that is not a name is unopenable, with the check's own reason"
+    );
+    assert_eq!(
+        reads.get(),
+        0,
+        "nothing below a link, or past a component that is not a name, was read"
+    );
 
     let answer = kr_transfer::classify_destination_directory(
         Ok::<_, Escape>(&root),
@@ -4723,6 +4738,52 @@ fn the_directory_a_walk_reaches_is_the_one_its_reader_is_given() {
         assert_eq!(answer, given, "the reader's answer is the walk's answer");
         assert_eq!(reads.get(), 1, "the reader ran once");
     }
+}
+
+/// KR-REQ-14.29: a list that could not be read is a directory that cannot be said to match, with
+/// the reason the read gave, and is never taken for one that matches.
+#[test]
+fn a_list_that_could_not_be_read_is_unreadable_with_its_reason() {
+    use kr_transfer::DestinationDirectory;
+
+    let answer = kr_transfer::classify_destination_list(Err::<(&[u8], &[u8]), _>(
+        "the list could not be read: access denied",
+    ));
+    let DestinationDirectory::Unreadable(reason) = answer else {
+        panic!("a list that could not be read is unreadable, and it answered {answer:?}");
+    };
+    assert!(
+        reason.contains("access denied"),
+        "the reason is the read's own: {reason}"
+    );
+}
+
+/// KR-REQ-14.29: a list is classified in the entries the object carries itself and in the entries
+/// it inherits together: an entry that does not propagate counts in either, and entries that all
+/// reach the copy count for nothing.
+#[test]
+fn a_list_is_classified_in_its_own_entries_and_in_its_inherited_ones() {
+    use kr_transfer::DestinationDirectory::{DoesNotPropagate, Matches};
+
+    let answer = |own: &[u8], inherited: &[u8]| {
+        kr_transfer::classify_destination_list(Ok::<_, Escape>((own, inherited)))
+    };
+    assert_eq!(answer(&[], &[]), Matches, "an empty list matches");
+    assert_eq!(
+        answer(&[0x05], &[]),
+        DoesNotPropagate,
+        "an entry of its own that does not propagate"
+    );
+    assert_eq!(
+        answer(&[], &[0x05]),
+        DoesNotPropagate,
+        "an inherited entry that does not propagate, alone"
+    );
+    assert_eq!(
+        answer(&[0x01], &[0x0b]),
+        Matches,
+        "entries that reach the copy, own and inherited, match"
+    );
 }
 
 /// The account the current user is, read from a file made in `directory`.
@@ -4824,12 +4885,13 @@ fn a_directory_that_holds_an_entry_marked_not_to_propagate_is_told_apart_by_its_
     }
 }
 
-/// KR-REQ-14.29: the entries of a list are classified together, the entries the object carries
-/// itself and the entries it inherits, in that order; an inherited entry that does not propagate
-/// counts, which the platform never makes but a descriptor on disk may hold.
+/// KR-REQ-14.29: a list gives the inheritance flags of the entries the object carries itself and
+/// of the entries it inherits, each in the order they were read and the two kept apart, so an
+/// inherited entry that does not propagate reaches the classifier, which the platform never makes
+/// but a descriptor on disk may hold.
 #[cfg(windows)]
 #[test]
-fn a_list_is_searched_in_its_own_entries_and_in_its_inherited_ones() {
+fn a_list_gives_the_flags_of_its_own_entries_and_of_its_inherited_ones() {
     use kr_transfer::{AclEntry, WindowsAcl};
 
     let scratch = kr_ipc::testing::PrivateTempDir::create();
@@ -4840,25 +4902,28 @@ fn a_list_is_searched_in_its_own_entries_and_in_its_inherited_ones() {
             .map(|flags| AclEntry::new(0, *flags, 0x0000_0018, account.clone()))
             .collect()
     };
-    let positions = |explicit: &[u8], inherited: &[u8]| -> Vec<usize> {
-        WindowsAcl::new(false, entries(explicit), entries(inherited)).non_propagating_entries()
+    let flags = |explicit: &[u8], inherited: &[u8]| -> (Vec<u8>, Vec<u8>) {
+        WindowsAcl::new(false, entries(explicit), entries(inherited)).inheritance_flags()
     };
 
     assert_eq!(
-        positions(&[], &[]),
-        Vec::<usize>::new(),
+        flags(&[], &[]),
+        (Vec::new(), Vec::new()),
         "an empty list holds none"
     );
     assert_eq!(
-        positions(&[0x01, 0x02, 0x03], &[0x01, 0x0b]),
-        Vec::<usize>::new(),
-        "entries that all reach the copy hold none"
+        flags(&[0x05], &[]),
+        (vec![0x05], Vec::new()),
+        "an entry of its own"
     );
-    assert_eq!(positions(&[0x05], &[]), vec![0], "an entry of its own");
-    assert_eq!(positions(&[], &[0x05]), vec![0], "an inherited entry alone");
     assert_eq!(
-        positions(&[0x01], &[0x05, 0x02, 0x07]),
-        vec![1, 3],
-        "own entries first, then inherited ones, positions running on"
+        flags(&[], &[0x05]),
+        (Vec::new(), vec![0x05]),
+        "an inherited entry alone"
+    );
+    assert_eq!(
+        flags(&[0x01], &[0x05, 0x02, 0x07]),
+        (vec![0x01], vec![0x05, 0x02, 0x07]),
+        "own entries and inherited ones apart, each in the order read"
     );
 }
