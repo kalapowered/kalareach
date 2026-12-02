@@ -201,20 +201,30 @@ impl Program {
         Self { directory }
     }
 
-    /// The crawl of this program, with the width the caller names in `COLUMNS` or none.
-    fn crawl(&self, columns: Option<&str>) -> Output {
+    /// A program whose root page changes with the width in `COLUMNS`, as clap's does under
+    /// `wrap_help`.
+    fn reading_columns(self) -> Self {
+        let program = self.directory.join("kr");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\ndirectory=$(dirname \"$0\")\ncat \"$directory/pages/$(printf '%s_' \"$@\")\"\n\
+             [ \"${COLUMNS:-}\" = 80 ] && [ $# -eq 1 ] && echo \"      --narrow  Print less\"\nexit 0\n",
+        )
+        .expect("the program");
+        self
+    }
+
+    /// The crawl of this program, without a width in `COLUMNS`.
+    fn crawl(&self) -> Output {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/cli-census.sh");
-        let mut command = Command::new("bash");
-        command
+        Command::new("bash")
             .arg(script)
             .arg(self.directory.join("kr"))
             .arg(COMMIT)
-            .arg("debug");
-        match columns {
-            Some(columns) => command.env("COLUMNS", columns),
-            None => command.env_remove("COLUMNS"),
-        };
-        command.output().expect("bash runs")
+            .arg("debug")
+            .env_remove("COLUMNS")
+            .output()
+            .expect("bash runs")
     }
 }
 
@@ -235,7 +245,7 @@ fn crawl_lines(output: &Output) -> (String, Vec<String>) {
 #[test]
 fn the_crawl_prints_every_command_flag_value_name_and_default() {
     let program = Program::new("golden", &pages());
-    let output = program.crawl(None);
+    let output = program.crawl();
     assert!(
         output.status.success(),
         "{}",
@@ -269,7 +279,7 @@ fn the_crawl_prints_a_line_for_a_planted_flag() {
         })
         .collect();
     let changed = Program::new("planted", &planted);
-    let (before, after) = (plain.crawl(None), changed.crawl(None));
+    let (before, after) = (plain.crawl(), changed.crawl());
     assert!(
         before.status.success() && after.status.success(),
         "{}{}",
@@ -284,14 +294,54 @@ fn the_crawl_prints_a_line_for_a_planted_flag() {
 }
 
 #[test]
-fn the_crawl_is_the_same_at_two_widths() {
-    let program = Program::new("widths", &pages());
-    let (narrow, wide) = (program.crawl(Some("80")), program.crawl(Some("200")));
+fn the_crawl_refuses_a_binary_whose_help_depends_on_the_width() {
+    let steady = Program::new("steady", &pages());
+    let output = steady.crawl();
     assert!(
-        narrow.status.success() && wide.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&narrow.stderr),
-        String::from_utf8_lossy(&wide.stderr)
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(narrow.stdout, wide.stdout);
+    let wrapping = Program::new("wrapping", &pages()).reading_columns();
+    let output = wrapping.crawl();
+    assert!(
+        !output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("COLUMNS"));
+}
+
+/// Whether a `Cargo.lock` holds the package `name`.
+fn lock_holds_package(lock: &str, name: &str) -> bool {
+    let wanted = format!("name = \"{name}\"");
+    lock.lines().any(|line| line == wanted)
+}
+
+#[test]
+fn the_width_guard_sees_the_package_that_reads_the_terminal_width() {
+    let planted = "[[package]]\nname = \"clap_builder\"\nversion = \"4.6.7\"\n\n\
+                   [[package]]\nname = \"terminal_size\"\nversion = \"0.4.2\"\n";
+    let control = planted.replace("terminal_size", "terminal_sizes");
+    assert!(lock_holds_package(planted, "terminal_size"));
+    assert!(!lock_holds_package(&control, "terminal_size"));
+}
+
+/// Clap reads the width of a terminal, and then `COLUMNS`, only with its `wrap_help` feature, which
+/// pulls in `terminal_size`. While no package of the workspace's lock is that one, the header of a
+/// crawl can say `width none`.
+#[test]
+fn the_workspace_holds_no_package_that_reads_the_terminal_width() {
+    let lock =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"))
+            .expect("the workspace lock");
+    assert!(
+        lock_holds_package(&lock, "clap_builder"),
+        "the lock was not read"
+    );
+    assert!(
+        !lock_holds_package(&lock, "terminal_size"),
+        "a build of kr can read the terminal width: the crawl's header has to name it"
+    );
 }
