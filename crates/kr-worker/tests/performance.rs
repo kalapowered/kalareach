@@ -67,55 +67,72 @@ const RESIDENT_BOUND_KIB: u64 = 500 * 1024;
 
 /// Where the memory the twenty session workers hold stands on a 64-processor Linux host, in
 /// kibibytes: the first figure of the session workers on the `by class` line, each resident page
-/// counted once for the class. Read on 2026-11-26 at the commit that completes the input lane, on
-/// top of commit 1f65b491bd, in 10 valid readings of that one commit, each of which said `1 passed`
-/// or `1 failed` by an alarm alone: 115,436 to 116,640 KiB, a spread of 1,204 KiB and a mean of
-/// 115,849 KiB. A reading is low when the memory the group holds is under 168,000 KiB, which is
-/// where mapped pages were taken back (the file pages of the worker program and of the test program
-/// read lower in the same readings); none of the 10 was low (the group held 178,236 to 179,572
-/// KiB), and a low reading stays out of every mean. The level is set at 115,849 KiB. It is 4,463
-/// KiB above the level before: main's own readings rose by about 1,500 to 2,500 KiB after that
-/// level was set, and the input lane adds about 2,000 to 3,000 KiB more, about 100 to 150 KiB of
-/// private memory in each of the twenty workers. The growth is not traced to a commit.
+/// counted once for the class. The level is 121,268 KiB, the first of two readings of the sources
+/// as they stand (121,268 and 121,004 KiB), taken in one job beside two readings of the same
+/// sources with the attention page's receipt read left out (119,040 and 118,896 KiB, a mean of
+/// 118,968 KiB). It is 5,419 KiB above the level before. About 3,100 KiB of that is the growth of
+/// other changes since the level before, which the readings with the receipt read left out show;
+/// about 2,200 KiB is the one-time cost of each worker's first read of its receipt records, about
+/// 100 kB of private memory in each of the twenty workers. The growth of a worker's private memory
+/// in 100 seconds of idle is the same with the read and without it, 19 to 24 kB.
 /// A growth of private memory in a worker shows in it once for each of the twenty workers. See
 /// [`WORKERS_HELD_ALARM_STEP_KIB`].
 ///
-/// The level before was 111,386 KiB, read on 2026-11-16 at commit 3ace455c69 in 13 valid readings
-/// of that one commit, each of which said `1 passed` or `1 failed` by an alarm alone: 110,816 to
-/// 111,892 KiB, a spread of 1,076 KiB and a mean of 111,386 KiB; none of the 13 was low. Across the
-/// 25 normal readings (those 13, and 12 rows from the verifications of 12 earlier commits made from
-/// 2026-11-12 to 2026-11-15, one batch of commits verified together having two verifications of two
-/// commits, 6efe9e867b and 4edf69f761; two further commits read low and are kept out) the figure
-/// spanned 1,284 KiB, where the sum spanned 13,932 KiB over 21 of them. Main's later readings on
+/// The level before was 115,849 KiB, read on 2026-11-26 at the commit that completes the input
+/// lane, on top of commit 1f65b491bd, in 10 valid readings of that one commit, each of which said
+/// `1 passed` or `1 failed` by an alarm alone: 115,436 to 116,640 KiB, a spread of 1,204 KiB and a
+/// mean of 115,849 KiB. A reading is low when the memory the group holds is under 168,000 KiB,
+/// which is where mapped pages were taken back (the file pages of the worker program and of the
+/// test program read lower in the same readings); none of the 10 was low (the group held 178,236
+/// to 179,572 KiB), and a low reading stays out of every mean. It was 4,463 KiB above the level
+/// before it: main's own readings rose by about 1,500 to 2,500 KiB after that level was set, and
+/// the input lane added about 2,000 to 3,000 KiB more, about 100 to 150 KiB of private memory in
+/// each of the twenty workers. The growth is not traced to a commit.
+///
+/// The level before that was 111,386 KiB, read on 2026-11-16 at commit 3ace455c69 in 13 valid
+/// readings of that one commit, each of which said `1 passed` or `1 failed` by an alarm alone:
+/// 110,816 to 111,892 KiB, a spread of 1,076 KiB and a mean of 111,386 KiB; none of the 13 was low.
+/// Across the 25 normal readings (those 13, and 12 rows from the verifications of 12 earlier
+/// commits made from 2026-11-12 to 2026-11-15, one batch of commits verified together having two
+/// verifications of two commits, 6efe9e867b and 4edf69f761; two further commits read low and are
+/// kept out) the figure spanned 1,284 KiB, where the sum spanned 13,932 KiB over 21 of them.
+/// Main's later readings on
 /// the same machine, with the level at 111,386 KiB: 112,840 KiB at commit 40c0b885d1, 113,832 KiB
 /// at commit 931d1229e4 and 108,400 KiB at commit 280664f5ed (its group figure, 168,464 KiB, was
 /// just above the line of a low reading).
-const WORKERS_HELD_RECORDED_KIB: u64 = 115_849;
+const WORKERS_HELD_RECORDED_KIB: u64 = 121_268;
 
 /// How far the session workers' held figure may rise above [`WORKERS_HELD_RECORDED_KIB`] before the
 /// idle measurement fails, so that a ruling is asked for. The step is 4,096 KiB: 205 KiB of private
 /// memory in each of the twenty workers, and more than three times the 1,284 KiB spread of the 25
-/// normal readings. At the level of 115,849 KiB the step is also more than three times the 1,204
-/// KiB spread of its 10 readings (3,612 KiB). The failure is an alarm that what the workers hold
-/// has grown, and no reading of the requirement, which the figure that counts each resident page
-/// once for the group holds. A low reading is no alarm: only a rise is. This figure and the
+/// normal readings. At the level before, 115,849 KiB, the step was also more than three times the
+/// 1,204 KiB spread of its 10 readings (3,612 KiB). The failure is an alarm that what the workers
+/// hold has grown, and no reading of the requirement, which the figure that counts each resident
+/// page once for the group holds. A low reading is no alarm: only a rise is. This figure and the
 /// program's size are chosen because they point at the place of a growth; a newly set margin of
 /// 10,240 KiB on the sum would also have passed the 25 normal readings.
 const WORKERS_HELD_ALARM_STEP_KIB: u64 = 4 * 1024;
 
 /// The size on disk of the worker program, in kibibytes: the length of the file the daemon starts
 /// each worker from, divided by 1,024 and rounded down, as `scripts/worker-size.sh` prints a size.
-/// Read on a 64-processor Linux machine on 2026-11-25, on the `worker file` line of the
-/// verification of each commit: the program is 37,022 KiB at commit 931d1229e4 and 37,467 KiB at
-/// the commit that completes the input lane. The level is set at 37,467 KiB. The code of the
+/// The level is 38,356 KiB. It was measured by one build method, the release build of the test
+/// program that this case belongs to, which builds the worker program this case reads, at the
+/// commit of the level before and at the head that sets this level: 37,761 KiB at that commit and
+/// 38,356 KiB at this head, a gain of about 600 KiB of code across many changes (`.text` 235 KiB,
+/// `.gcc_except_table` 63, `.eh_frame` 38, `.rodata` 24, `.rela.dyn` 20). The figure of the level
+/// before came from another build method: this method reads 294 KiB higher at its commit.
+///
+/// The level before was 37,467 KiB, read on a 64-processor Linux machine on 2026-11-25, on the
+/// `worker file` line of the verification of each commit: the program is 37,022 KiB at commit
+/// 931d1229e4 and 37,467 KiB at the commit that completes the input lane. The code of the
 /// workspace build's program grew by 223 KiB between the two, read from the `worker code` line of
 /// that build, which is another build of the same sources: kr_worker 56 KiB, core 37, alloc 30,
 /// kr_protocol 23, tokio 23 and ciborium 9.
 ///
-/// The level before was 36,800 KiB, read on a 64-processor Linux machine on 2026-11-22 at commit
-/// ec97fa24b3: the program that the idle test's build leaves is 37,682,992 bytes, one file, which
-/// is 36,799 KiB rounded down; the level was set at 36,800 KiB. The program is 1,174,072 bytes
-/// larger than the one the same build left at commit 85164cab77, 36,508,920 bytes.
+/// The level before that was 36,800 KiB, read on a 64-processor Linux machine on 2026-11-22 at
+/// commit ec97fa24b3: the program that the idle test's build leaves is 37,682,992 bytes, one file,
+/// which is 36,799 KiB rounded down; the level was set at 36,800 KiB. The program is 1,174,072
+/// bytes larger than the one the same build left at commit 85164cab77, 36,508,920 bytes.
 ///
 /// The level before that was 35,328 KiB (36,176,328 bytes, one file), read on a 64-processor Linux
 /// machine on 2026-11-16: in the 8 of the 13 valid readings of commit 3ace455c69 whose runs
@@ -127,7 +144,7 @@ const WORKERS_HELD_ALARM_STEP_KIB: u64 = 4 * 1024;
 /// commit 3ace455c69, 227 KiB less than this file then. Its sections show where the workspace
 /// build grew, and not this file's; the `worker file` line prints the figure the alarm reads. See
 /// [`WORKER_SIZE_ALARM_STEP_KIB`].
-const WORKER_SIZE_RECORDED_KIB: u64 = 37_467;
+const WORKER_SIZE_RECORDED_KIB: u64 = 38_356;
 
 /// How far the worker program's size may rise above [`WORKER_SIZE_RECORDED_KIB`] before the idle
 /// measurement fails, so that a ruling is asked for. The step is 512 KiB, more than twice the 236
