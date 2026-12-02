@@ -214,17 +214,36 @@ impl Program {
         self
     }
 
-    /// The crawl of this program, without a width in `COLUMNS`.
+    /// A program that styles the word `Usage:` with escape codes unless `NO_COLOR` is set.
+    fn styling_unless_no_colour(self) -> Self {
+        let program = self.directory.join("kr");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\ndirectory=$(dirname \"$0\")\nescape=$(printf '\\033')\n\
+             if [ -n \"${NO_COLOR:-}\" ]; then cat \"$directory/pages/$(printf '%s_' \"$@\")\"; \
+             else sed \"s/^Usage:/${escape}[1mUsage:${escape}[0m/\" \"$directory/pages/$(printf '%s_' \"$@\")\"; fi\n",
+        )
+        .expect("the program");
+        self
+    }
+
+    /// The crawl of this program, without a width in `COLUMNS` and without a choice of colour.
     fn crawl(&self) -> Output {
+        self.crawl_with(|command| command)
+    }
+
+    /// The same crawl, with the command changed by `change` before it runs.
+    fn crawl_with(&self, change: impl FnOnce(&mut Command) -> &mut Command) -> Output {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/cli-census.sh");
-        Command::new("bash")
+        let mut command = Command::new("bash");
+        command
             .arg(script)
             .arg(self.directory.join("kr"))
             .arg(COMMIT)
             .arg("debug")
             .env_remove("COLUMNS")
-            .output()
-            .expect("bash runs")
+            .env_remove("NO_COLOR");
+        change(&mut command).output().expect("bash runs")
     }
 }
 
@@ -343,5 +362,65 @@ fn the_workspace_holds_no_package_that_reads_the_terminal_width() {
     assert!(
         !lock_holds_package(&lock, "terminal_size"),
         "a build of kr can read the terminal width: the crawl's header has to name it"
+    );
+}
+
+/// The script's own refusal: its exit status is 2 and nothing else.
+fn is_refused(output: &Output) -> bool {
+    output.status.code() == Some(2)
+}
+
+#[test]
+fn the_crawl_fails_for_a_help_that_has_no_usage_line() {
+    let mut pages = pages();
+    pages[0].1 = String::new();
+    assert!(is_refused(&Program::new("empty", &pages).crawl()));
+    pages[0].1 = "Nothing to see here\n".to_owned();
+    assert!(is_refused(&Program::new("unrelated", &pages).crawl()));
+}
+
+#[test]
+fn the_crawl_fails_for_a_help_that_lists_no_help_option() {
+    let mut pages = pages();
+    pages[0].1 = pages[0].1.replace("  -h, --help     Print help\n", "");
+    assert!(!pages[0].1.contains("--help"), "the page keeps its option");
+    assert!(is_refused(&Program::new("helpless", &pages).crawl()));
+}
+
+#[test]
+fn the_crawl_asks_for_no_colour() {
+    let program = Program::new("colour", &pages()).styling_unless_no_colour();
+    let output = program.crawl();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (_, lines) = crawl_lines(&output);
+    assert_eq!(lines.join("\n"), EXPECTED.join("\n"));
+}
+
+#[test]
+fn the_crawl_fails_when_the_digest_of_the_binary_cannot_be_made() {
+    let program = Program::new("digest", &pages());
+    let tools = program.directory.join("tools");
+    std::fs::create_dir_all(&tools).expect("a directory");
+    for name in ["sha256sum", "shasum"] {
+        let tool = tools.join(name);
+        std::fs::write(&tool, "#!/bin/sh\necho broken\n").expect("a tool");
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
+            .expect("a tool that runs");
+    }
+    let path = format!(
+        "{}:{}",
+        tools.display(),
+        std::env::var("PATH").expect("a search path")
+    );
+    let output = program.crawl_with(|command| command.env("PATH", path));
+    assert!(
+        is_refused(&output),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
     );
 }
