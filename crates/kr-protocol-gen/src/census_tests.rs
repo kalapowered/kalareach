@@ -2451,8 +2451,10 @@ fn census_prints_a_change_to_an_earlier_definition_of_a_limit_name() {
 fn census_does_not_read_test_code_in_any_form_of_file() {
     // Each file below holds test code that no product build reads, in one of the ways a file can:
     // an out-of-line module under `cfg(test)`, in the two layouts of a module's folder, and under
-    // `cfg(all(.., test, ..))`; a file whose own attributes say `cfg(test)`; and the folders under
-    // those. Each names a limit, and the same name as the product's where it can.
+    // `cfg(all(.., test, ..))`; a file whose own attributes say `cfg(test)`; the module of a
+    // `lib.rs` or a `mod.rs`, whose file lies beside it and not in a folder named for it; a module
+    // inside an inline test module; and the folders under those. Each names a limit, and the same
+    // name as the product's where it can.
     const PRODUCT: &str = "\
 pub const MAX_PRODUCT: usize = 1;
 #[cfg(any(test, unix))]
@@ -2508,6 +2510,21 @@ mod all_checks;
             (
                 "attribute_only/inside.rs",
                 "pub const MAX_BELOW_FILE_ATTRIBUTE: usize = 11;\n",
+            ),
+            ("lib.rs", "#[cfg(test)]\nmod beside_lib;\n"),
+            ("beside_lib.rs", "pub const MAX_BESIDE_LIB: usize = 12;\n"),
+            ("folder/mod.rs", "#[cfg(test)]\nmod beside_mod;\n"),
+            (
+                "folder/beside_mod.rs",
+                "pub const MAX_BESIDE_MOD: usize = 13;\n",
+            ),
+            (
+                "enclosed.rs",
+                "#[cfg(test)]\nmod outer {\n    mod inner;\n}\n",
+            ),
+            (
+                "enclosed/outer/inner.rs",
+                "pub const MAX_IN_ENCLOSED_MODULE: usize = 14;\n",
             ),
         ],
         ..Tree::at("0.79.0")
