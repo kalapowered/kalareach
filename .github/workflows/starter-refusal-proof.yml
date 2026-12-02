@@ -1,0 +1,51 @@
+name: starter-refusal-proof
+
+# Runs on a hosted Windows runner the unit case of the starter that says what became of a start's
+# request when the start stopped on a daemon's refusal: the request withdrawn before a starter took
+# it, taken by a starter, and neither told. The case runs once for a refused bind and once for a
+# refusal to start. It is a proof run of one change: it starts on a branch of its own and is not
+# part of the landing workflow.
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+  # The runner has four processors; the workspace's own Windows job sets the same.
+  CARGO_BUILD_JOBS: "2"
+
+jobs:
+  windows:
+    name: the starter's Windows unit case
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Place libsodium's archives
+        uses: ./.github/actions/libsodium-archive
+
+      - name: A start that stopped on a refusal says what became of its request
+        shell: bash
+        run: |
+          case=a_windows_start_that_stopped_on_a_refusal_says_what_became_of_its_request
+          cargo test --locked -p kr-cli --lib "startup::tests::$case" -- --nocapture --exact --test-threads=1 2>&1 | tee case.log
+          # A filter that matched no case would pass: the one case must have run.
+          grep -F "test startup::tests::$case ... ok" case.log
+          grep -F "test result: ok. 1 passed" case.log
