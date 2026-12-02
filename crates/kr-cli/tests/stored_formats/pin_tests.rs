@@ -352,6 +352,44 @@ fn a_promise_whose_entry_no_longer_reads_through_holds_at_the_entrys_version() {
     );
 }
 
+/// The version the promise is about is the entry's `reads_through`, so while the pin holds a write
+/// may not read through less than the lock does: an entry that dropped or lowered it would end the
+/// pin early and let the next change pass. At the promised version the entry may stop reading
+/// through, and an entry that reads through further keeps the promise the lock has.
+#[test]
+fn a_read_through_that_would_end_the_pin_early_is_refused() {
+    let first =
+        write(None, &[store(7, Some(8), &ITEMS, None)], &[]).expect("a first lock is written");
+    let dropped = || store(7, None, &ITEMS, None);
+
+    let refused = write(Some(&first), &[dropped()], &[])
+        .expect_err("an entry that stops reading through before the promised version is refused");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(said(&refused).contains("`reads_through`"), "{refused:?}");
+    let found = findings(&first, &[dropped()], &[]);
+    assert!(
+        found.iter().any(|line| line.contains("`reads_through`")),
+        "{found:?}"
+    );
+
+    let wide =
+        write(None, &[store(7, Some(9), &ITEMS, None)], &[]).expect("a first lock is written");
+    let refused = write(Some(&wide), &[store(7, Some(8), &ITEMS, None)], &[])
+        .expect_err("an entry that reads through less than the lock does is refused");
+    assert!(said(&refused).contains("`reads_through`"), "{refused:?}");
+
+    let stopped = write(Some(&first), &[at(8, &with("ddl", "d1"), None)], &[])
+        .expect("the entry stops reading through at the promised version");
+    assert_eq!(stopped.stores[0].promise, first.stores[0].promise);
+    let further = write(Some(&first), &[store(8, Some(9), &ITEMS, None)], &[])
+        .expect("an entry that reads through further is written");
+    assert_eq!(further.stores[0].entry.reads_through, Some(9));
+    assert_eq!(
+        further.stores[0].promise, first.stores[0].promise,
+        "the promise the lock has is carried"
+    );
+}
+
 /// The change the table declares as `permitted` is the one the lock holds while the pin holds: a
 /// table that declares one the lock lacks, lacks one the lock holds, or declares another, is
 /// refused by the writer and named by the findings. A raise above the version the promise is
