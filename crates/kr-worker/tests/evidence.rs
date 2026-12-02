@@ -2151,6 +2151,12 @@ fn a_failed_command(session_id: SessionId) -> kr_protocol::root::RootCommandBloc
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_notices_a_service_makes_hold_both_columns() {
     let clock = WatchedClock::new(None);
+    // The epoch the service stamps with is its own boot's, which it takes from the identity its
+    // binding names, as this does.
+    let boot_epoch =
+        kr_ipc::identity::boot_epoch(&kr_ipc::identity::boot_identity().expect("a boot identity"))
+            .expect("a boot epoch")
+            .get();
     let served = service_over_a_waiting_session(Arc::clone(&clock) as Arc<dyn SharedClock>);
 
     // A package's revocation, which the service's own broker decides and the service's own task
@@ -2160,9 +2166,10 @@ async fn the_notices_a_service_makes_hold_both_columns() {
     admitting.revoke(2, &package);
     let revocation = written_host_event(&served.journal, kr_worker::journal::ADAPTER_REVOKED);
     assert!(
-        revocation.is_some_and(|stored| stored
-            .is_some_and(|(epoch, reading)| epoch == ORDER_STAMP_BOOT_EPOCH
-                && clock.reads().iter().any(|read| read.reading == reading))),
+        revocation.is_some_and(
+            |stored| stored.is_some_and(|(epoch, reading)| epoch == boot_epoch
+                && clock.reads().iter().any(|read| read.reading == reading))
+        ),
         "a revocation the service's broker decided is written by the service with a reading of \
          the service's clock: {revocation:?} of {:?}",
         clock.reads()
@@ -2176,9 +2183,10 @@ async fn the_notices_a_service_makes_hold_both_columns() {
         .feed_command_block(a_failed_command(session_id));
     let command = written_host_event(&served.journal, kr_worker::journal::COMMAND_COMPLETED);
     assert!(
-        command.is_some_and(|stored| stored
-            .is_some_and(|(epoch, reading)| epoch == ORDER_STAMP_BOOT_EPOCH
-                && clock.reads().iter().any(|read| read.reading == reading))),
+        command.is_some_and(
+            |stored| stored.is_some_and(|(epoch, reading)| epoch == boot_epoch
+                && clock.reads().iter().any(|read| read.reading == reading))
+        ),
         "a command that failed in the service's session holds a reading of the service's clock: \
          {command:?} of {:?}",
         clock.reads()
