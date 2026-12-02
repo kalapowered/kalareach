@@ -2190,8 +2190,9 @@ mod the_notice_of_directories_that_were_not_placed {
             .filter(|(directory, _)| only_placed.contains(*directory))
             .map(|(directory, place)| (directory.clone(), place.clone()))
             .collect();
-        let alone = unplaced_notice(&only_placed, &placed_answers, 1, budget)
-            .expect("one session has no readable request, though every directory was placed");
+        let Some(alone) = unplaced_notice(&only_placed, &placed_answers, 1, budget) else {
+            panic!("one session has no readable request, though every directory was placed");
+        };
         assert!(
             alone.contains("1 live session with no readable request"),
             "{alone}"
