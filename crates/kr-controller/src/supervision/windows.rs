@@ -1622,21 +1622,9 @@ pub(crate) fn refuse_work_in_another_session(
     // process that still runs.
     left.sort();
     left.dedup();
-    let seen: Vec<Seen> = left
-        .iter()
-        .filter_map(|identity| {
-            let pid = u32::try_from(identity.pid.get()).unwrap_or(u32::MAX);
-            let state = kr_ipc::identity::process_state(identity);
-            // What has ended is not read again.
-            (state != kr_ipc::identity::ProcessState::Ended).then(|| Seen {
-                pid,
-                state,
-                facts: kr_ipc::starter::process_facts(pid)
-                    .map(|facts| (facts.session, facts.same_user)),
-            })
-        })
-        .collect();
-    let (elsewhere, unread) = work_elsewhere(&seen, here);
+    let (elsewhere, unread) = settle_unread(&left, here, read_recorded_process, || {
+        std::thread::sleep(UNREAD_PAUSE);
+    });
     if elsewhere.is_empty() && unread.is_empty() {
         return Ok(());
     }
@@ -1705,6 +1693,76 @@ fn work_elsewhere(seen: &[Seen], here: u32) -> (Vec<String>, Vec<String>) {
         }
     }
     (elsewhere, unread)
+}
+
+/// How long to wait between two readings of a process that runs where this account cannot read
+/// its login session.
+#[cfg(windows)]
+const UNREAD_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// How many times such a process is read again: with [`UNREAD_PAUSE`], two seconds in all.
+#[cfg(any(windows, test))]
+const UNREAD_PAUSES: u32 = 40;
+
+/// Reads the recorded processes as [`work_elsewhere`] judges them, and reads again those that run
+/// where this account cannot read their login session.
+///
+/// A worker that is ending can be refused a reading of its session for the few milliseconds
+/// before the kernel reports it gone, and a process of another account is refused one for as
+/// long as it runs; one reading cannot tell the two apart. So a process that is running and
+/// unreadable is read again, and only that process, [`UNREAD_PAUSE`] apart and [`UNREAD_PAUSES`]
+/// times at most. One that has ended by then is not work, one that can be read is judged by its
+/// session, and one that is still running and unreadable after the last reading is returned as
+/// unread, as a single reading returns it. Work that is readable in another session ends the
+/// readings at once: it is refused whatever else is unread. `read` answers `None` for a process
+/// that has ended, and `pause` waits between two readings.
+#[cfg(any(windows, test))]
+fn settle_unread(
+    left: &[kr_protocol::identity::ProcessStartIdentity],
+    here: u32,
+    mut read: impl FnMut(&kr_protocol::identity::ProcessStartIdentity) -> Option<Seen>,
+    mut pause: impl FnMut(),
+) -> (Vec<String>, Vec<String>) {
+    let mut elsewhere = Vec::new();
+    let mut unread = Vec::new();
+    let mut waiting: Vec<&kr_protocol::identity::ProcessStartIdentity> = left.iter().collect();
+    for reading in 0..=UNREAD_PAUSES {
+        if reading > 0 {
+            pause();
+        }
+        unread.clear();
+        let mut unreadable = Vec::new();
+        for identity in waiting {
+            let Some(one) = read(identity) else {
+                continue;
+            };
+            let (there, unseen) = work_elsewhere(std::slice::from_ref(&one), here);
+            elsewhere.extend(there);
+            if !unseen.is_empty() {
+                unreadable.push(identity);
+                unread.extend(unseen);
+            }
+        }
+        waiting = unreadable;
+        if waiting.is_empty() || !elsewhere.is_empty() {
+            break;
+        }
+    }
+    (elsewhere, unread)
+}
+
+/// What the kernel says of the recorded process `identity` now: `None` when it has ended, and
+/// otherwise its state and the facts of its login session.
+#[cfg(windows)]
+fn read_recorded_process(identity: &kr_protocol::identity::ProcessStartIdentity) -> Option<Seen> {
+    let pid = u32::try_from(identity.pid.get()).unwrap_or(u32::MAX);
+    let state = kr_ipc::identity::process_state(identity);
+    // What has ended is not read again.
+    (state != kr_ipc::identity::ProcessState::Ended).then(|| Seen {
+        pid,
+        state,
+        facts: kr_ipc::starter::process_facts(pid).map(|facts| (facts.session, facts.same_user)),
+    })
 }
 
 #[cfg(windows)]
@@ -2861,6 +2919,120 @@ mod tests {
             unread.is_empty(),
             "a number this account cannot open is not work: {unread:?}"
         );
+    }
+
+    fn recorded(pid: u64) -> kr_protocol::identity::ProcessStartIdentity {
+        kr_protocol::identity::ProcessStartIdentity::new(
+            pid,
+            kr_protocol::identity::ProcessStartSource::WindowsProcessCreationTime,
+            1,
+        )
+    }
+
+    /// One reading of a process: `None` where it has ended, and otherwise its state and, where it
+    /// could be read, its login session and whether it is this account's.
+    type Reading = Option<(ProcessState, Option<(u32, bool)>)>;
+
+    /// What the settling of unreadable processes did with a reader that gave one answer to each
+    /// reading of the process it was asked about, and `last` to every reading after those: the
+    /// verdict, how many readings it took and how many times it waited.
+    fn settled(answers: &[Reading], last: Reading) -> ((Vec<String>, Vec<String>), usize, usize) {
+        let readings = std::cell::Cell::new(0_usize);
+        let pauses = std::cell::Cell::new(0_usize);
+        let verdict = settle_unread(
+            &[recorded(10)],
+            2,
+            |_| {
+                let nth = readings.get();
+                readings.set(nth + 1);
+                let answer = answers.get(nth).cloned().unwrap_or_else(|| last.clone());
+                answer.map(|(state, facts)| seen(10, state, facts))
+            },
+            || pauses.set(pauses.get() + 1),
+        );
+        (verdict, readings.get(), pauses.get())
+    }
+
+    /// KR-REQ-07.58: a worker that is ending is unreadable for a few milliseconds before the
+    /// kernel reports it gone, and a daemon that starts then does not refuse for it. A process
+    /// that is running and unreadable is read again, and one that has ended by then is not work.
+    #[test]
+    fn a_process_that_ends_while_it_is_unreadable_is_not_work() {
+        let ((elsewhere, unread), readings, pauses) =
+            settled(&[Some((ProcessState::Running, None)), None], None);
+        assert!(elsewhere.is_empty(), "{elsewhere:?}");
+        assert!(
+            unread.is_empty(),
+            "a process that ended is not work: {unread:?}"
+        );
+        assert_eq!(
+            (readings, pauses),
+            (2, 1),
+            "it was read again once, after one pause"
+        );
+    }
+
+    /// KR-REQ-07.58: a process that stays running and unreadable is still refused, after the
+    /// readings are used up, and not before: the daemon takes none of what it cannot place.
+    #[test]
+    fn a_process_that_stays_unreadable_is_refused_after_its_last_reading() {
+        let ((elsewhere, unread), readings, pauses) =
+            settled(&[], Some((ProcessState::Running, None)));
+        assert!(elsewhere.is_empty(), "{elsewhere:?}");
+        assert_eq!(unread, vec!["10".to_owned()]);
+        assert_eq!(
+            (readings, pauses),
+            (UNREAD_PAUSES as usize + 1, UNREAD_PAUSES as usize),
+            "one reading and then each of the readings again, a pause before each"
+        );
+    }
+
+    /// KR-REQ-07.58: a process that is unreadable at first and can be read on a later reading is
+    /// judged by its session, so work that runs in another session is refused, and work in this
+    /// daemon's own session is not.
+    #[test]
+    fn a_process_that_becomes_readable_is_judged_by_its_session() {
+        let ((elsewhere, unread), _, _) = settled(
+            &[
+                Some((ProcessState::Running, None)),
+                Some((ProcessState::Running, Some((3, true)))),
+            ],
+            None,
+        );
+        assert_eq!(elsewhere, vec!["10 in session 3".to_owned()]);
+        assert!(unread.is_empty(), "{unread:?}");
+
+        let ((elsewhere, unread), readings, _) = settled(
+            &[
+                Some((ProcessState::Running, None)),
+                Some((ProcessState::Running, Some((2, true)))),
+            ],
+            None,
+        );
+        assert!(elsewhere.is_empty(), "{elsewhere:?}");
+        assert!(unread.is_empty(), "{unread:?}");
+        assert_eq!(readings, 2, "a process in this session is not read again");
+    }
+
+    /// KR-REQ-07.58: work readable in another session is refused at once, with no pause, and a
+    /// process that is unreadable beside it is not waited for.
+    #[test]
+    fn work_in_another_session_is_refused_without_waiting_for_what_is_unreadable() {
+        let pauses = std::cell::Cell::new(0_usize);
+        let (elsewhere, unread) = settle_unread(
+            &[recorded(10), recorded(11)],
+            2,
+            |one| {
+                Some(match one.pid.get() {
+                    10 => seen(10, ProcessState::Running, Some((3, true))),
+                    _ => seen(11, ProcessState::Running, None),
+                })
+            },
+            || pauses.set(pauses.get() + 1),
+        );
+        assert_eq!(elsewhere, vec!["10 in session 3".to_owned()]);
+        assert_eq!(unread, vec!["11".to_owned()]);
+        assert_eq!(pauses.get(), 0);
     }
 
     /// KR-REQ-07.69: the setup step registers a task that logs on as the user in a session where
