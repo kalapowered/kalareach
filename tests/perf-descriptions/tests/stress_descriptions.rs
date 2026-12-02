@@ -317,7 +317,7 @@ struct Guard {
 }
 
 /// Every guard, in the order the case asserts them.
-const GUARD_IDS: [(&str, Section); 8] = [
+const GUARD_IDS: [(&str, Section); 9] = [
     ("W1", Section::SetupAndEnd),
     ("W2", Section::SetupAndEnd),
     ("W3a", Section::SetupAndEnd),
@@ -326,6 +326,7 @@ const GUARD_IDS: [(&str, Section); 8] = [
     ("G4", Section::Pause),
     ("W6", Section::SetupAndEnd),
     ("W6a", Section::SetupAndEnd),
+    ("W6b", Section::SetupAndEnd),
 ];
 
 /// What a count keeps until the case body drops it, which ends the host tree.
@@ -477,7 +478,7 @@ impl Poller {
                     if let Some(pid) = figures.pid
                         && seen.models.last().map(|model| model.0) != Some(pid)
                     {
-                        seen.models.push((pid, start_identity(pid)));
+                        seen.models.push((pid, recorded_identity(pid)));
                     }
                 }
                 if sender.send(Some(figures)).is_err() {
@@ -519,23 +520,43 @@ impl Drop for Poller {
     }
 }
 
-/// The start time of a process, field 22 of its stat line, which with its identifier names it.
-fn start_identity(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+/// The start time in a process's stat line, field 22, which with its identifier names the process.
+fn start_time(stat: &str) -> Option<u64> {
     // The program's name is in brackets and may hold spaces and brackets, so the fields count
     // from the last closing bracket: the third field is the first after it.
     let after = &stat[stat.rfind(')')? + 1..];
     after.split_whitespace().nth(19)?.parse().ok()
 }
 
-/// Whether the process a reading named is gone: its identifier is no longer there, or names a
-/// process that started at another time.
-fn process_gone(pid: u32, start: Option<u64>) -> bool {
-    match (start, start_identity(pid)) {
-        (_, None) => true,
-        (Some(was), Some(now)) => was != now,
-        (None, Some(_)) => false,
+/// Reads a process's start identity. A process that is not there reads as absent; any other
+/// failure to read says nothing about the process.
+fn identity_of(pid: u32) -> Identity {
+    // The error a read gives when the process ends during it.
+    const NO_SUCH_PROCESS: i32 = 3;
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => start_time(&stat).map_or(Identity::Unreadable, Identity::Started),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(NO_SUCH_PROCESS) =>
+        {
+            Identity::Absent
+        }
+        Err(_) => Identity::Unreadable,
     }
+}
+
+/// The start time to record for a process that has just shown, when it can be read.
+fn recorded_identity(pid: u32) -> Option<u64> {
+    match identity_of(pid) {
+        Identity::Started(time) => Some(time),
+        Identity::Absent | Identity::Unreadable => None,
+    }
+}
+
+/// Whether the process a reading named is gone, which only an identifier that is no longer there,
+/// or a start time other than the recorded one, shows.
+fn process_gone(pid: u32, start: Option<u64>) -> bool {
+    exit_of(start, &identity_of(pid)) == Exit::Gone
 }
 
 /// What reading a process's start identity found.
@@ -563,17 +584,39 @@ enum Exit {
 /// Judges the exit of a recorded process from what reading its identifier found now.
 fn exit_of(recorded: Option<u64>, now: &Identity) -> Exit {
     match (recorded, now) {
-        (_, Identity::Absent | Identity::Unreadable) => Exit::Gone,
+        (_, Identity::Absent) => Exit::Gone,
         (Some(was), Identity::Started(now)) if was != *now => Exit::Gone,
         (Some(_), Identity::Started(_)) => Exit::Present,
-        (None, Identity::Started(_)) => Exit::Unconfirmed,
+        (None, Identity::Started(_)) | (_, Identity::Unreadable) => Exit::Unconfirmed,
     }
 }
 
 /// Whether a phase passes: it found what it needed, and it took no longer than its bound. The
 /// calls inside a phase have bounds of their own, so the phase's own time is judged here.
-fn judged(found: Result<(), String>, _took: Duration, _bound: Duration) -> Result<(), String> {
-    found
+fn judged(found: Result<(), String>, took: Duration, bound: Duration) -> Result<(), String> {
+    found?;
+    if took > bound {
+        Err(format!(
+            "{} against its bound of {}",
+            seconds(took),
+            seconds(bound)
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Runs one call of a phase with the time left in the phase's guard, which the call's own bound
+/// may exceed.
+async fn left_in<T>(
+    began: Instant,
+    guard: Duration,
+    what: &str,
+    call: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(guard.saturating_sub(began.elapsed()), call)
+        .await
+        .unwrap_or_else(|_| Err(format!("{what} met the guard of {}", seconds(guard))))
 }
 
 fn figures_of(controller: &Controller) -> Result<Figures, String> {
@@ -874,12 +917,25 @@ async fn settle_and_raise(
     let settled = async {
         // A path a person takes: a host that reads its power as unqualified would pause as
         // `battery`, which hides the pause under test.
-        configure(host, None, Some(true)).await?;
-        let mut client = connect(host).await?;
+        left_in(
+            began,
+            SETTLE_GUARD,
+            "the battery setting",
+            configure(host, None, Some(true)),
+        )
+        .await?;
+        let mut client = left_in(began, SETTLE_GUARD, "the connection", connect(host)).await?;
         let mut quiet_since: Option<Instant> = None;
         loop {
             let figures = poller.latest();
-            let offered = setup_shown(&mut client).await?.offered;
+            let offered = left_in(
+                began,
+                SETTLE_GUARD,
+                "the setup reading",
+                setup_shown(&mut client),
+            )
+            .await?
+            .offered;
             let calm = figures.is_some_and(|figures| {
                 figures.reason_in_force.is_none() && figures.assets_held && offered
             });
@@ -919,16 +975,22 @@ async fn settle_and_raise(
         seconds(raised_in),
         seconds(RAISE_GUARD)
     );
-    let outcome = settled.and_then(|()| {
-        if taken {
-            Ok(())
-        } else {
-            Err(format!(
-                "W2: the host did not take the raised reserve within {}",
-                seconds(RAISE_GUARD)
-            ))
-        }
-    });
+    let outcome = settled
+        .and_then(|()| {
+            judged(Ok(()), settled_in, SETTLE_GUARD)
+                .map_err(|why| format!("W2: the settle took {why}"))
+        })
+        .and_then(|()| {
+            if taken {
+                judged(Ok(()), raised_in, RAISE_GUARD)
+                    .map_err(|why| format!("W2: the raise took {why}"))
+            } else {
+                Err(format!(
+                    "W2: the host did not take the raised reserve within {}",
+                    seconds(RAISE_GUARD)
+                ))
+            }
+        });
     (first, figure, outcome)
 }
 
@@ -978,16 +1040,34 @@ async fn queue_the_jobs(
     sessions: &Sessions,
     created_at: Instant,
     lines: &mut Vec<String>,
-) -> Result<(Vec<Reader>, String, bool), String> {
+) -> Result<(Vec<Reader>, String, bool, Duration), String> {
     let mut readers = Vec::new();
     let command = writer_command(&host.writer);
     for created in &sessions.managed {
-        let mut view = View::attach(host, created, true).await?;
-        view.type_in(command.as_bytes()).await?;
+        let mut view = left_in(
+            created_at,
+            QUEUED_GUARD,
+            "a view's attach",
+            View::attach(host, created, true),
+        )
+        .await?;
+        left_in(
+            created_at,
+            QUEUED_GUARD,
+            "the typing",
+            view.type_in(command.as_bytes()),
+        )
+        .await?;
         readers.push(Reader::spawn(view));
     }
     readers.push(Reader::spawn(
-        View::attach(host, &sessions.echoing, false).await?,
+        left_in(
+            created_at,
+            QUEUED_GUARD,
+            "the echoing view's attach",
+            View::attach(host, &sessions.echoing, false),
+        )
+        .await?,
     ));
     lines.push(format!("  writer command line as typed: {command:?}"));
 
@@ -998,18 +1078,20 @@ async fn queue_the_jobs(
         .collect();
     let echoing = sessions.echoing.session.session_id;
     let expected = managed.len() + 1;
-    let mut client = connect(host).await?;
+    let mut client = left_in(created_at, QUEUED_GUARD, "the connection", connect(host)).await?;
     // Counted from the end of the last create, not from the end of the typing: the attaches and
-    // the typing are inside the guard.
+    // the typing are inside the guard, and a call that ends after the guard is not a success.
     let (queued, tracked) = loop {
         let mut queued = 0;
         for &session_id in &managed {
-            if describe(&mut client, session_id)
-                .await?
-                .queued_age_ms
-                .0
-                .is_some()
-            {
+            let shown = left_in(
+                created_at,
+                QUEUED_GUARD,
+                "a session describe",
+                describe(&mut client, session_id),
+            )
+            .await?;
+            if shown.queued_age_ms.0.is_some() {
                 queued += 1;
             }
         }
@@ -1050,7 +1132,7 @@ async fn queue_the_jobs(
         && tracked == expected
         && !echo_queued
         && replaced_first == replaced_last;
-    Ok((readers, figure, held))
+    Ok((readers, figure, held, queued_in))
 }
 
 /// Attaches the keystroke probe to the echoing session and waits for its ready mark and its quiet,
@@ -1251,7 +1333,13 @@ async fn end_the_model(
     lines: &mut Vec<String>,
 ) -> (String, Result<(), String>) {
     let began = Instant::now();
-    let configured = configure(host, Some(false), None).await;
+    let configured = left_in(
+        began,
+        END_GUARD,
+        "description.configure",
+        configure(host, Some(false), None),
+    )
+    .await;
     let gone = loop {
         let models = poller.models();
         if configured.is_ok()
@@ -1265,6 +1353,7 @@ async fn end_the_model(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    let took = began.elapsed();
     let models = poller.models();
     let shown = if models.is_empty() {
         "no model process was started".to_owned()
@@ -1275,36 +1364,47 @@ async fn end_the_model(
             .collect::<Vec<_>>()
             .join(", ")
     };
+    if gone {
+        // A late end with the model gone keeps no tree.
+        let figure = format!(
+            "the host and the model ended in {} of {} ({shown})",
+            seconds(took),
+            seconds(END_GUARD)
+        );
+        let outcome =
+            judged(Ok(()), took, END_GUARD).map_err(|why| format!("W6: the end took {why}"));
+        return (figure, outcome);
+    }
     let figure = format!(
-        "the host and the model ended in {} of {} ({shown})",
-        seconds(began.elapsed()),
+        "the host and the model were not confirmed ended after {} of {} ({shown})",
+        seconds(took),
         seconds(END_GUARD)
     );
-    if gone {
-        return (figure, Ok(()));
-    }
-    let still: Vec<String> = models
+    let unconfirmed: Vec<String> = models
         .iter()
-        .filter(|&&(pid, start)| !process_gone(pid, start))
-        .map(|(pid, start)| format!("pid {pid} start identity {start:?}"))
+        .filter_map(|&(pid, start)| match exit_of(start, &identity_of(pid)) {
+            Exit::Gone => None,
+            Exit::Present => Some(format!("pid {pid} start identity {start:?} is still there")),
+            Exit::Unconfirmed => Some(format!(
+                "pid {pid} start identity {start:?} could not be confirmed"
+            )),
+        })
         .collect();
-    if still.is_empty() {
-        let why = configured
+    let why = if unconfirmed.is_empty() {
+        configured
             .err()
-            .unwrap_or_else(|| "the host still shows a process".to_owned());
-        return (figure, Err(format!("W6: {why}")));
-    }
+            .unwrap_or_else(|| "the host still shows a process".to_owned())
+    } else {
+        unconfirmed.join(", ")
+    };
     // Nothing here ends or removes anything: the record names what stands and where, and the
-    // tree is kept for a person to look at.
+    // tree is kept for a person to look at, on every path that does not confirm the end.
     lines.push(format!(
-        "  the model was not confirmed gone: {}; the host tree is kept at {}",
-        still.join(", "),
+        "  the model was not confirmed gone: {why}; the host tree is kept at {}",
         host.temp.root().display()
     ));
-    host.temp.hold(format!(
-        "the model was not confirmed gone: {}",
-        still.join(", ")
-    ));
+    host.temp
+        .hold(format!("the model was not confirmed gone: {why}"));
     (figure, Err("the model was not confirmed gone".to_owned()))
 }
 
@@ -1353,7 +1453,7 @@ async fn phases(
         &mut run.figures.setup_and_end,
     )
     .await;
-    let (readers, figure, held) = match queued {
+    let (readers, figure, held, queued_in) = match queued {
         Ok(queued) => queued,
         Err(why) => {
             run.judge(
@@ -1375,7 +1475,11 @@ async fn phases(
         (Ok(_), true) => Ok(()),
         (Ok(_), false) => Err("W3".to_owned()),
         (Err(why), _) => Err(format!("W3: the keystroke probe: {why}")),
-    };
+    }
+    .and_then(|()| {
+        judged(Ok(()), queued_in, QUEUED_GUARD)
+            .map_err(|why| format!("W3: the queued jobs took {why}"))
+    });
     run.judge("W3", "queued jobs", &figure, outcome);
     let Ok(mut probe) = probe else {
         skipped_after("W3", run);
@@ -1411,7 +1515,11 @@ async fn phases(
             Err("W4: the reserve's pause did not hold at every poll".to_owned())
         }
         Ok(_) => Ok(()),
-    };
+    }
+    .and_then(|()| {
+        judged(Ok(()), window.measured, WINDOW_CEILING)
+            .map_err(|why| format!("W4: the window measured {why}"))
+    });
     run.judge("W4", "baseline window", &figure, outcome);
 
     let figure = format!(
@@ -1456,18 +1564,28 @@ async fn end_everything(
     let guard = closes_guard(sessions);
     let began = Instant::now();
     let closed = sessions_run.end(host, Some(guard)).await;
-    let figure = format!(
-        "{} sessions closed in {} of {}",
-        sessions_run.sessions.len(),
-        seconds(began.elapsed()),
-        seconds(guard)
-    );
-    run.judge(
-        "W6a",
-        "closes",
-        &figure,
-        closed.map_err(|why| format!("W6a: closes: {why}")),
-    );
+    let took = began.elapsed();
+    let figure = if closed.is_ok() {
+        format!(
+            "{} sessions closed in {} of {}",
+            sessions_run.sessions.len(),
+            seconds(took),
+            seconds(guard)
+        )
+    } else {
+        format!(
+            "the closes of {} sessions stopped after {} of {}",
+            sessions_run.sessions.len(),
+            seconds(took),
+            seconds(guard)
+        )
+    };
+    let outcome = closed
+        .map_err(|why| format!("W6a: closes: {why}"))
+        .and_then(|()| {
+            judged(Ok(()), took, guard).map_err(|why| format!("W6a: closes took {why}"))
+        });
+    run.judge("W6a", "closes", &figure, outcome);
 }
 
 /// Everything a count does once its daemon runs.
@@ -1484,21 +1602,26 @@ async fn count_run(sessions: usize, needs: &Needs) -> CountRun {
     let mut lines = Vec::new();
     let began = Instant::now();
     let outcome = set_up(needs, &mut run.tree, &mut lines).await;
-    let figure = format!(
-        "programs placed and started once, wrapper written, the model's files linked and the daemon started in {} of {}",
-        seconds(began.elapsed()),
-        seconds(SETUP_GUARD)
-    );
+    let took = began.elapsed();
+    let figure = if outcome.is_ok() {
+        format!(
+            "programs placed and started once, wrapper written, the model's files linked and the daemon started in {} of {}",
+            seconds(took),
+            seconds(SETUP_GUARD)
+        )
+    } else {
+        format!(
+            "setup stopped after {} of {}",
+            seconds(took),
+            seconds(SETUP_GUARD)
+        )
+    };
     run.figures.setup_and_end = lines;
     // A setup that took longer than its guard still has a daemon, and the phases that follow
     // need only that.
     let started = outcome.is_ok();
     let outcome = outcome.and_then(|()| {
-        if began.elapsed() <= SETUP_GUARD {
-            Ok(())
-        } else {
-            Err("setup took longer than its guard".to_owned())
-        }
+        judged(Ok(()), took, SETUP_GUARD).map_err(|why| format!("setup took {why}"))
     });
     run.judge(
         "W1",
@@ -1538,11 +1661,6 @@ fn write_record(sessions: usize, run: &CountRun) {
     ] {
         let mut lines = intro.to_vec();
         lines.extend(figures.iter().cloned());
-        if section == Section::SetupAndEnd
-            && let Some(root) = run.tree.root()
-        {
-            lines.push(format!("  host tree: {}", root.display()));
-        }
         lines.extend(
             run.guards
                 .iter()
@@ -1557,14 +1675,31 @@ fn write_record(sessions: usize, run: &CountRun) {
     }
 }
 
-/// Drops the count, which ends the host tree, and prints the time that took beside its bound.
-fn end_the_tree(run: CountRun) {
+/// Ends the host tree by dropping what the count kept, and judges how long that took. The drop is
+/// synchronous and is not interrupted: its time is judged after it, before the record is written
+/// and whatever a later assertion does.
+fn end_the_tree(run: &mut CountRun) {
+    let root = run.tree.root().map(Path::to_path_buf);
+    let tree = std::mem::replace(&mut run.tree, Kept::Nothing);
     let ending = Instant::now();
-    drop(run);
-    println!(
+    drop(tree);
+    let took = ending.elapsed();
+    if let Some(root) = root {
+        run.figures
+            .setup_and_end
+            .push(format!("  host tree: {}", root.display()));
+    }
+    let figure = format!(
         "the host tree ended in {} of {}",
-        seconds(ending.elapsed()),
+        seconds(took),
         seconds(TREE_END_BOUND)
+    );
+    println!("{figure}");
+    run.judge(
+        "W6b",
+        "tree end",
+        &figure,
+        judged(Ok(()), took, TREE_END_BOUND).map_err(|why| format!("W6b: the end took {why}")),
     );
 }
 
@@ -1581,7 +1716,8 @@ async fn descriptions_under_stress_at_01_sessions() {
     let Some(needs) = needs() else {
         return;
     };
-    let run = count_run(1, &needs).await;
+    let mut run = count_run(1, &needs).await;
+    end_the_tree(&mut run);
     write_record(1, &run);
     assert!(run.passed("W1"), "{}", run.said("W1"));
     assert!(run.passed("W2"), "{}", run.said("W2"));
@@ -1591,7 +1727,7 @@ async fn descriptions_under_stress_at_01_sessions() {
     assert!(run.passed("G4"), "{}", run.said("G4"));
     assert!(run.passed("W6"), "{}", run.said("W6"));
     assert!(run.passed("W6a"), "{}", run.said("W6a"));
-    end_the_tree(run);
+    assert!(run.passed("W6b"), "{}", run.said("W6b"));
 }
 
 /// KR-PERF-009
@@ -1607,7 +1743,8 @@ async fn descriptions_under_stress_at_05_sessions() {
     let Some(needs) = needs() else {
         return;
     };
-    let run = count_run(5, &needs).await;
+    let mut run = count_run(5, &needs).await;
+    end_the_tree(&mut run);
     write_record(5, &run);
     assert!(run.passed("W1"), "{}", run.said("W1"));
     assert!(run.passed("W2"), "{}", run.said("W2"));
@@ -1617,7 +1754,7 @@ async fn descriptions_under_stress_at_05_sessions() {
     assert!(run.passed("G4"), "{}", run.said("G4"));
     assert!(run.passed("W6"), "{}", run.said("W6"));
     assert!(run.passed("W6a"), "{}", run.said("W6a"));
-    end_the_tree(run);
+    assert!(run.passed("W6b"), "{}", run.said("W6b"));
 }
 
 /// A daemon with no model files, no inference program and no session pauses for the missing files,
