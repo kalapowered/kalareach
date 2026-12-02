@@ -257,6 +257,9 @@ struct Taken {
     markers: Vec<String>,
     /// Whether a marker has come that the terminal has not yet answered by subscribing again.
     resync_wanted: bool,
+    /// The reason of each projection reset the worker sent: the terminal was moved from the
+    /// session's output to a projection of its screen, which it does not read.
+    projections: Vec<String>,
 }
 
 impl WorkerTerminal {
@@ -590,6 +593,17 @@ impl WorkerTerminal {
                 self.seen
                     .push_str(&String::from_utf8_lossy(event.bytes.as_slice()));
             }
+            "session.projection.reset" => {
+                self.taken.projections.push(
+                    match notification
+                        .payload
+                        .to_typed::<kr_protocol::projection::ProjectionReset>()
+                    {
+                        Ok(reset) => reset.reason.as_str().to_owned(),
+                        Err(error) => format!("a reset that was not decoded ({error})"),
+                    },
+                );
+            }
             "session.resync" => {
                 self.taken.markers.push(
                     match notification
@@ -632,12 +646,20 @@ impl WorkerTerminal {
     }
 
     /// What this terminal took and what the session's worker holds of its output, for the words of
-    /// a failure: the frames by kind, the markers with their reasons, and the cursor the worker has
-    /// reached.
+    /// a failure: whether and why the worker projected the terminal, the frames by kind, the
+    /// markers with their reasons, and the cursor the worker has reached.
     pub async fn what_the_worker_holds(&self) -> String {
+        let projected = if self.taken.projections.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "the worker projected this terminal: {}; ",
+                self.taken.projections.join(", ")
+            )
+        };
         let report = format!(
-            "this terminal took {:?}; {} output events were not decoded; the worker sent it {} \
-             resynchronisation markers: {:?}",
+            "{projected}this terminal took {:?}; {} output events were not decoded; the worker \
+             sent it {} resynchronisation markers: {:?}",
             self.taken.frames,
             self.taken.undecoded,
             self.taken.markers.len(),
