@@ -144,14 +144,19 @@ mod tests {
         assert!(!line.written().contains('\n'));
         assert_eq!(StartRefusalLine::parse(&line.written()), Some(line));
 
-        let multibyte = "é".repeat(START_REFUSAL_REASON_BOUND);
+        // The place where the cut falls is inside a three-byte character, so the cut must step back
+        // to the character's start.
+        let multibyte = "€".repeat(START_REFUSAL_REASON_BOUND);
+        assert!(
+            !multibyte.is_char_boundary(START_REFUSAL_REASON_BOUND - START_REFUSAL_CUT_MARK.len())
+        );
         let cut = StartRefusalLine::new(1, &multibyte);
         assert!(cut.reason().len() <= START_REFUSAL_REASON_BOUND);
         let kept = cut
             .reason()
             .strip_suffix(START_REFUSAL_CUT_MARK)
             .expect("a cut reason ends with the cut mark");
-        assert!(kept.chars().all(|character| character == 'é'));
+        assert!(!kept.is_empty() && kept.chars().all(|character| character == '€'));
         assert_eq!(StartRefusalLine::parse(&cut.written()), Some(cut));
 
         assert_eq!(StartRefusalLine::new(1, " \n\t ").reason(), NO_REASON);
