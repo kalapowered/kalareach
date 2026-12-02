@@ -545,10 +545,18 @@ fn census_prints_every_store_and_every_named_path_of_the_committed_lock() {
                 expected.insert(format!("store:{key}#{member}"));
             }
         }
-        for member in ["level", "near_miss"] {
+        for member in ["level", "near_miss", "permitted"] {
             if record.get(member).is_some() {
                 expected.insert(format!("store:{key}#{member}"));
             }
+        }
+        for item in record["promise"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(item, _)| item)
+        {
+            expected.insert(format!("store:{key}#promise/{item}"));
         }
         for row in record["members"].as_array().into_iter().flatten() {
             expected.insert(format!(
