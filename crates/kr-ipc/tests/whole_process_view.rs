@@ -6,10 +6,12 @@
 //! test program cannot change its own environment.
 
 use std::ffi::OsStr;
+use std::path::Path;
 
 use kr_ipc::testing::account_launchd::run_fixture_as;
 use kr_ipc::testing::whole_process_view::{
     INITIAL_PID_NAMESPACE, REQUIRE_VARIABLE, Read, Settled, settle, settle_given,
+    whole_process_view_where_possible_at,
 };
 
 /// The name of a process namespace that is not the initial one, and one that is the initial one's
@@ -35,8 +37,9 @@ fn a_process_in_the_initial_namespace_goes_on_whether_or_not_the_run_requires_th
 }
 
 /// A process in another namespace stands the case down for a reason that names the namespace, and a
-/// run that requires the whole table fails the case with that reason and the variable. A name that
-/// only resembles the initial one is another namespace.
+/// run that requires the whole table, whatever value the variable holds, even an empty one, fails
+/// the case with that reason and the variable. A name that only resembles the initial one is
+/// another namespace.
 #[test]
 fn a_run_that_requires_the_table_fails_where_the_case_would_stand_down() {
     for name in [ANOTHER_NAMESPACE, NEAR_MISS, "", "pid:[4026531836] "] {
@@ -45,12 +48,14 @@ fn a_run_that_requires_the_table_fails_where_the_case_would_stand_down() {
             other => panic!("the namespace {name:?} read {other:?}"),
         };
         assert!(reason.contains(name), "{reason}");
-        match settle_given(Read::Name(name), Some(OsStr::new("1"))) {
-            Settled::Fail(message) => {
-                assert!(message.contains(REQUIRE_VARIABLE), "{message}");
-                assert!(message.contains(&reason), "{message}");
+        for required in [OsStr::new("1"), OsStr::new("")] {
+            match settle_given(Read::Name(name), Some(required)) {
+                Settled::Fail(message) => {
+                    assert!(message.contains(REQUIRE_VARIABLE), "{message}");
+                    assert!(message.contains(&reason), "{message}");
+                }
+                other => panic!("a run that requires the table read {other:?} for {name:?}"),
             }
-            other => panic!("a run that requires the table read {other:?} for {name:?}"),
         }
     }
 }
@@ -115,6 +120,16 @@ fn the_fixture_of_a_process_whose_namespace_cannot_be_read() {
     panic!("the case's assertions were reached where the namespace link cannot be read");
 }
 
+/// What a child runs: a case that reads its namespace from a link that is not there, which fails.
+#[test]
+#[ignore = "run by a child of the case that reads what it writes"]
+fn the_fixture_of_a_namespace_link_that_is_not_there() {
+    if !whole_process_view_where_possible_at(Path::new("/no/such/ns/pid")) {
+        return;
+    }
+    panic!("the case's assertions were reached where the namespace link is not there");
+}
+
 /// The name of a fixture of this program, whole.
 macro_rules! fixture {
     ($name:literal) => {
@@ -158,8 +173,8 @@ fn a_case_in_another_namespace_says_why_in_one_line_and_passes() {
     assert_eq!(run.log.matches("stood down ").count(), 1, "{}", run.log);
 }
 
-/// A case in another namespace, with the variable set, fails, and says which variable and why, with
-/// no line that says it stood down.
+/// A case in another namespace, with the variable set to any value, even an empty one, fails, and
+/// says which variable and why, with no line that says it stood down.
 #[test]
 fn a_case_in_another_namespace_fails_where_the_run_requires_the_table() {
     let program = std::env::current_exe().expect("this test program's path");
@@ -167,15 +182,17 @@ fn a_case_in_another_namespace_fails_where_the_run_requires_the_table() {
         panic!("another namespace does not stand the case down");
     };
 
-    let run = run_fixture_as(
-        &program,
-        fixture!("the_fixture_of_a_process_in_another_namespace"),
-        &[(REQUIRE_VARIABLE, Some(OsStr::new("1")))],
-    );
-    assert!(!run.passed, "{}", run.log);
-    assert!(run.log.contains(REQUIRE_VARIABLE), "{}", run.log);
-    assert!(run.log.contains(&reason), "{}", run.log);
-    assert!(!run.log.contains("stood down "), "{}", run.log);
+    for required in [OsStr::new("1"), OsStr::new("")] {
+        let run = run_fixture_as(
+            &program,
+            fixture!("the_fixture_of_a_process_in_another_namespace"),
+            &[(REQUIRE_VARIABLE, Some(required))],
+        );
+        assert!(!run.passed, "{}", run.log);
+        assert!(run.log.contains(REQUIRE_VARIABLE), "{}", run.log);
+        assert!(run.log.contains(&reason), "{}", run.log);
+        assert!(!run.log.contains("stood down "), "{}", run.log);
+    }
 }
 
 /// A case whose namespace link cannot be read fails with the variable set and unset, and never
@@ -191,6 +208,28 @@ fn a_case_whose_namespace_link_cannot_be_read_fails_and_does_not_stand_down() {
         );
         assert!(!run.passed, "{}", run.log);
         assert!(run.log.contains("the link is gone"), "{}", run.log);
+        assert!(!run.log.contains("stood down "), "{}", run.log);
+    }
+}
+
+/// A case that reads its namespace from a link that is not there fails with the variable set and
+/// unset, says that the namespace cannot be read, and never writes a line that says it stood down.
+#[test]
+fn a_case_whose_namespace_link_is_not_there_fails_and_does_not_stand_down() {
+    let program = std::env::current_exe().expect("this test program's path");
+    for required in [None, Some(OsStr::new("1"))] {
+        let run = run_fixture_as(
+            &program,
+            fixture!("the_fixture_of_a_namespace_link_that_is_not_there"),
+            &[(REQUIRE_VARIABLE, required)],
+        );
+        assert!(!run.passed, "{}", run.log);
+        assert!(
+            run.log
+                .contains("the process namespace of this process cannot be read"),
+            "{}",
+            run.log
+        );
         assert!(!run.log.contains("stood down "), "{}", run.log);
     }
 }

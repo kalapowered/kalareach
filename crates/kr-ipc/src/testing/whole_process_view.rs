@@ -13,6 +13,7 @@
 //! case's own matter.
 
 use std::ffi::OsStr;
+use std::path::Path;
 
 /// Set where the process must see the whole machine's table: a host that does not then fails the
 /// cases that need it, rather than saying why they did not run.
@@ -90,6 +91,20 @@ pub fn settle(read: Read<'_>) -> bool {
     }
 }
 
+/// As [`whole_process_view_where_possible`], for the namespace link at `path`: a link that cannot
+/// be read fails the case, whether or not the run requires the whole table.
+///
+/// # Panics
+///
+/// Panics as [`settle`] does.
+#[must_use]
+pub fn whole_process_view_where_possible_at(path: &Path) -> bool {
+    match std::fs::read_link(path) {
+        Ok(name) => settle(Read::Name(&name.to_string_lossy())),
+        Err(error) => settle(Read::Unreadable(error.to_string())),
+    }
+}
+
 /// Whether this process is in the initial process namespace, so that its table is the machine's, or
 /// `false` after the line that says why the case stands down.
 ///
@@ -99,10 +114,7 @@ pub fn settle(read: Read<'_>) -> bool {
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn whole_process_view_where_possible() -> bool {
-    match std::fs::read_link("/proc/self/ns/pid") {
-        Ok(name) => settle(Read::Name(&name.to_string_lossy())),
-        Err(error) => settle(Read::Unreadable(error.to_string())),
-    }
+    whole_process_view_where_possible_at(Path::new("/proc/self/ns/pid"))
 }
 
 /// Whether this process sees the whole machine's table, which a target that is not Linux does by

@@ -12,6 +12,7 @@
 //! and a refusal there fails it.
 
 use std::ffi::OsStr;
+use std::path::Path;
 
 /// Set where the host must map the users a case names: a host that does not then fails the cases
 /// that need them, rather than saying why they did not run.
@@ -113,6 +114,20 @@ pub fn settle(owner: u32, count: u32, read: Read<'_>) -> bool {
     }
 }
 
+/// As [`users_where_possible`], for the user map in the file at `path`: a file that cannot be read
+/// fails the case, whether or not the run requires the users.
+///
+/// # Panics
+///
+/// Panics as [`settle`] does.
+#[must_use]
+pub fn users_where_possible_at(path: &Path, owner: u32, count: u32) -> bool {
+    match std::fs::read_to_string(path) {
+        Ok(map) => settle(owner, count, Read::Map(&map)),
+        Err(error) => settle(owner, count, Read::Unreadable(error.to_string())),
+    }
+}
+
 /// Whether this process's user namespace maps the `count` users above `owner`, which a case that
 /// names them on a file's list needs, or `false` after the line that says why the case stands down.
 ///
@@ -122,8 +137,5 @@ pub fn settle(owner: u32, count: u32, read: Read<'_>) -> bool {
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn users_where_possible(owner: u32, count: u32) -> bool {
-    match std::fs::read_to_string("/proc/self/uid_map") {
-        Ok(map) => settle(owner, count, Read::Map(&map)),
-        Err(error) => settle(owner, count, Read::Unreadable(error.to_string())),
-    }
+    users_where_possible_at(Path::new("/proc/self/uid_map"), owner, count)
 }

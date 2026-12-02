@@ -7,10 +7,12 @@
 #![cfg(unix)]
 
 use std::ffi::OsStr;
+use std::path::Path;
 
 use kr_ipc::testing::account_launchd::run_fixture_as;
 use kr_ipc::testing::mapped_users::{
     REQUIRE_VARIABLE, Read, Settled, first_user_left_out, settle, settle_given, user_is_mapped,
+    users_where_possible_at,
 };
 
 /// A host that maps the whole range, and one that maps its own user alone.
@@ -131,7 +133,8 @@ fn a_host_that_maps_the_users_goes_on_whether_or_not_the_run_requires_them() {
 }
 
 /// A host that maps too few stands the case down for a reason that names the first user it leaves
-/// out, and a run that requires the users fails the case with that reason and the variable.
+/// out, and a run that requires the users, whatever value the variable holds, even an empty one,
+/// fails the case with that reason and the variable.
 #[test]
 fn a_run_that_requires_the_users_fails_where_the_case_would_stand_down() {
     let reason = match settle_given(OWNER, USERS, Read::Map(MAPS_ONE), None) {
@@ -139,12 +142,14 @@ fn a_run_that_requires_the_users_fails_where_the_case_would_stand_down() {
         other => panic!("a host that maps one user read {other:?}"),
     };
     assert!(reason.contains("1001"), "{reason}");
-    match settle_given(OWNER, USERS, Read::Map(MAPS_ONE), Some(OsStr::new("1"))) {
-        Settled::Fail(message) => {
-            assert!(message.contains(REQUIRE_VARIABLE), "{message}");
-            assert!(message.contains(&reason), "{message}");
+    for required in [OsStr::new("1"), OsStr::new("")] {
+        match settle_given(OWNER, USERS, Read::Map(MAPS_ONE), Some(required)) {
+            Settled::Fail(message) => {
+                assert!(message.contains(REQUIRE_VARIABLE), "{message}");
+                assert!(message.contains(&reason), "{message}");
+            }
+            other => panic!("a run that requires the users read {other:?}"),
         }
-        other => panic!("a run that requires the users read {other:?}"),
     }
 }
 
@@ -193,6 +198,16 @@ fn the_fixture_of_a_host_whose_user_map_cannot_be_read() {
     panic!("the case's assertions were reached on a host whose user map cannot be read");
 }
 
+/// What a child runs: a case that reads a user map from a file that is not there, which fails.
+#[test]
+#[ignore = "run by a child of the case that reads what it writes"]
+fn the_fixture_of_a_user_map_file_that_is_not_there() {
+    if !users_where_possible_at(Path::new("/no/such/uid_map"), OWNER, USERS) {
+        return;
+    }
+    panic!("the case's assertions were reached where the user map file is not there");
+}
+
 /// The name of a fixture of this program, whole.
 macro_rules! fixture {
     ($name:literal) => {
@@ -236,8 +251,8 @@ fn a_case_on_a_host_that_maps_one_user_says_why_in_one_line_and_passes() {
     assert_eq!(run.log.matches("stood down ").count(), 1, "{}", run.log);
 }
 
-/// A case on a host that maps one user, with the variable set, fails, and says which variable and
-/// why, with no line that says it stood down.
+/// A case on a host that maps one user, with the variable set to any value, even an empty one, fails,
+/// and says which variable and why, with no line that says it stood down.
 #[test]
 fn a_case_on_a_host_that_maps_one_user_fails_where_the_run_requires_the_users() {
     let program = std::env::current_exe().expect("this test program's path");
@@ -245,15 +260,17 @@ fn a_case_on_a_host_that_maps_one_user_fails_where_the_run_requires_the_users() 
         panic!("a host that maps one user does not stand the case down");
     };
 
-    let run = run_fixture_as(
-        &program,
-        fixture!("the_fixture_of_a_host_that_maps_one_user"),
-        &[(REQUIRE_VARIABLE, Some(OsStr::new("1")))],
-    );
-    assert!(!run.passed, "{}", run.log);
-    assert!(run.log.contains(REQUIRE_VARIABLE), "{}", run.log);
-    assert!(run.log.contains(&reason), "{}", run.log);
-    assert!(!run.log.contains("stood down "), "{}", run.log);
+    for required in [OsStr::new("1"), OsStr::new("")] {
+        let run = run_fixture_as(
+            &program,
+            fixture!("the_fixture_of_a_host_that_maps_one_user"),
+            &[(REQUIRE_VARIABLE, Some(required))],
+        );
+        assert!(!run.passed, "{}", run.log);
+        assert!(run.log.contains(REQUIRE_VARIABLE), "{}", run.log);
+        assert!(run.log.contains(&reason), "{}", run.log);
+        assert!(!run.log.contains("stood down "), "{}", run.log);
+    }
 }
 
 /// A case on a host whose map cannot be read fails with the variable set and unset, and never writes
@@ -269,6 +286,28 @@ fn a_case_on_a_host_whose_map_cannot_be_read_fails_and_does_not_stand_down() {
         );
         assert!(!run.passed, "{}", run.log);
         assert!(run.log.contains("the file is gone"), "{}", run.log);
+        assert!(!run.log.contains("stood down "), "{}", run.log);
+    }
+}
+
+/// A case that reads its map from a file that is not there fails with the variable set and unset,
+/// says that the map cannot be read, and never writes a line that says it stood down.
+#[test]
+fn a_case_whose_user_map_file_is_not_there_fails_and_does_not_stand_down() {
+    let program = std::env::current_exe().expect("this test program's path");
+    for required in [None, Some(OsStr::new("1"))] {
+        let run = run_fixture_as(
+            &program,
+            fixture!("the_fixture_of_a_user_map_file_that_is_not_there"),
+            &[(REQUIRE_VARIABLE, required)],
+        );
+        assert!(!run.passed, "{}", run.log);
+        assert!(
+            run.log
+                .contains("the user map of this process cannot be read"),
+            "{}",
+            run.log
+        );
         assert!(!run.log.contains("stood down "), "{}", run.log);
     }
 }
