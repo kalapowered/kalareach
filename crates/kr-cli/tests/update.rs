@@ -13176,6 +13176,9 @@ async fn a_rollback_is_refused_to_a_release_that_lists_no_store() {
 /// `cargo test -p kr-cli --test update write_the_lock -- --ignored`. On macOS, set
 /// KR_ALLOW_ACCOUNT_LAUNCHD=1 for this command: it starts a daemon and a session, which load a job
 /// into the account's own launchd.
+///
+/// With KR_LOCK_COMPARE set it writes nothing: it fails when the committed file is not the lock
+/// the code makes, to the byte, and names the SHA-256 of both.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "writes stored-formats.lock"]
@@ -13197,6 +13200,11 @@ async fn write_the_lock() {
         &stored_formats::table::named(),
     )
     .unwrap_or_else(|refused| panic!("the lock is not written:\n{}", refused.join("\n")));
+    if std::env::var_os("KR_LOCK_COMPARE").is_some() {
+        let file = std::fs::read(stored_formats::lock_path()).expect("reads the committed lock");
+        stored_formats::lock_is_current(&file, &lock).unwrap_or_else(|error| panic!("{error}"));
+        return;
+    }
     std::fs::write(stored_formats::lock_path(), lock.text()).expect("writes the lock");
 }
 

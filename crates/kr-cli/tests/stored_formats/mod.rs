@@ -408,8 +408,18 @@ fn hex_of(text: &str) -> String {
 ///
 /// Returns both files' sizes and SHA-256 digests where they differ.
 pub fn lock_is_current(committed: &[u8], made: &Lock) -> Result<(), String> {
-    let _ = (committed, made);
-    Ok(())
+    let text = made.text();
+    if committed == text.as_bytes() {
+        return Ok(());
+    }
+    let sha = |bytes: &[u8]| hex(&kr_cbor::sha256(bytes));
+    Err(format!(
+        "stored-formats.lock is not the lock the code makes: the file has {} bytes and SHA-256 {}, the lock the code makes has {} bytes and SHA-256 {}",
+        committed.len(),
+        sha(committed),
+        text.len(),
+        sha(text.as_bytes())
+    ))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1258,6 +1268,15 @@ pub fn findings(lock: &Lock, observed: &[Observed], named: &[Named]) -> Vec<Stri
             ));
         }
         found.extend(level_findings(name, now, locked));
+        if locked.promise.is_empty() {
+            if now.entry.reads_through.is_some() {
+                found.push(format!(
+                    "the store {name} is read through and its entry in the lock promises nothing: write the lock"
+                ));
+            }
+        } else {
+            found.extend(pin_refusals(name, now, locked));
+        }
     }
     for locked in &lock.stores {
         if !observed
@@ -1414,6 +1433,7 @@ pub fn write(
                     now.entry.version
                 ));
             }
+            refused.extend(pin_refusals_of(name, now, locked));
             match &now.levels {
                 Some(levels) => refused.extend(level_refusals(name, now, levels, locked)),
                 None if locked.level.is_some()
@@ -1433,25 +1453,28 @@ pub fn write(
     }
     let mut stores: Vec<Locked> = observed
         .iter()
-        .map(|now| Locked {
-            entry: now.entry.clone(),
-            digest: now.digest.clone(),
-            kept: now.kept.clone(),
-            level: now.levels.as_ref().map(|levels| levels.level),
-            near_miss: now.levels.as_ref().map(|levels| levels.near_miss),
-            members: now.levels.as_ref().map_or_else(Vec::new, |levels| {
-                levels
-                    .members
-                    .iter()
-                    .map(|member| LockedMember {
-                        member: member.member.clone(),
-                        level: member.level,
-                        digest: member.digest.clone(),
-                    })
-                    .collect()
-            }),
-            promise: BTreeMap::new(),
-            permitted: None,
+        .map(|now| {
+            let (promise, permitted) = promise_of(committed, now);
+            Locked {
+                entry: now.entry.clone(),
+                digest: now.digest.clone(),
+                kept: now.kept.clone(),
+                level: now.levels.as_ref().map(|levels| levels.level),
+                near_miss: now.levels.as_ref().map(|levels| levels.near_miss),
+                members: now.levels.as_ref().map_or_else(Vec::new, |levels| {
+                    levels
+                        .members
+                        .iter()
+                        .map(|member| LockedMember {
+                            member: member.member.clone(),
+                            level: member.level,
+                            digest: member.digest.clone(),
+                        })
+                        .collect()
+                }),
+                promise,
+                permitted,
+            }
         })
         .collect();
     stores.sort_by(|left, right| left.entry.store.cmp(&right.entry.store));
@@ -1464,6 +1487,104 @@ pub fn write(
         stores,
         named: names,
     })
+}
+
+/// The items of the promise whose value is a number that never goes down.
+const FLOORS: [&str; 2] = ["level", "near_miss"];
+
+/// Every item the lock can promise of a store, as the code has it now: the parts of the digest's
+/// basis and, for a document that has levels, its `level` and `near_miss` and the digest of each
+/// section's row as `members:<member>`.
+fn pinned_items(now: &Observed) -> BTreeMap<String, Value> {
+    let mut items = now.items.clone();
+    if let Some(levels) = &now.levels {
+        items.insert("level".to_owned(), json!(levels.level));
+        items.insert("near_miss".to_owned(), json!(levels.near_miss));
+        for member in &levels.members {
+            let row = json!({
+                "member": member.member,
+                "level": member.level,
+                "digest": member.digest,
+            });
+            items.insert(
+                format!("members:{}", member.member),
+                json!(hex_of(&canonical(&row))),
+            );
+        }
+    }
+    items
+}
+
+/// Why the code breaks the promise that the lock holds for a store: an item that is gone, a floor
+/// that went down, an item that differs, and an item the promise lacks, unless `permitted` names
+/// the item with the digest it has now. A section that is new is a row above the level the
+/// promise was made at, which the rules of the levels hold to account, and so are a new `level` or
+/// `near_miss`.
+fn pin_refusals(name: &str, now: &Observed, locked: &Locked) -> Vec<String> {
+    let items = pinned_items(now);
+    let allowed = |item: &str, value: &Value| {
+        locked.permitted.as_ref().is_some_and(|permitted| {
+            permitted.item == item && value.as_str() == Some(permitted.digest.as_str())
+        })
+    };
+    let mut refused = Vec::new();
+    for (item, promised) in &locked.promise {
+        match items.get(item) {
+            None => refused.push(format!(
+                "the store {name} no longer has the item {item} that the lock promises"
+            )),
+            Some(value) if FLOORS.contains(&item.as_str()) => {
+                if value.as_u64() < promised.as_u64() {
+                    refused.push(format!(
+                        "the {item} of the store {name} would go down below the {promised} that the lock promises"
+                    ));
+                }
+            }
+            Some(value) if value != promised && !allowed(item, value) => refused.push(format!(
+                "the item {item} of the store {name} differs from what the lock promises, and `permitted` does not name it with that digest"
+            )),
+            Some(_) => {}
+        }
+    }
+    for (item, value) in &items {
+        let free = item.starts_with("members:") || FLOORS.contains(&item.as_str());
+        if !locked.promise.contains_key(item) && !free && !allowed(item, value) {
+            refused.push(format!(
+                "the store {name} has the item {item}, which the lock does not promise and `permitted` does not name"
+            ));
+        }
+    }
+    refused
+}
+
+/// The promise and the permitted change a written lock holds for a store: the committed ones, which
+/// are never rewritten, or, for a store a release reads through whose entry holds none, the ones
+/// the code has now.
+fn promise_of(
+    committed: Option<&Lock>,
+    now: &Observed,
+) -> (BTreeMap<String, Value>, Option<Permitted>) {
+    let locked = committed.and_then(|lock| {
+        lock.stores
+            .iter()
+            .find(|locked| locked.entry.store == now.entry.store)
+    });
+    match locked {
+        Some(locked) if !locked.promise.is_empty() => {
+            (locked.promise.clone(), locked.permitted.clone())
+        }
+        _ if now.entry.reads_through.is_some() => (pinned_items(now), now.permitted.clone()),
+        _ => (BTreeMap::new(), None),
+    }
+}
+
+/// The refusals of the pin, where the lock holds one.
+fn pin_refusals_of(name: &str, now: &Observed, locked: &Locked) -> Vec<String> {
+    if locked.promise.is_empty() {
+        Vec::new()
+    } else {
+        pin_refusals(name, now, locked)
+    }
 }
 
 /// Why the levels of a store's document cannot be brought up to the lock's: a level or a distance
