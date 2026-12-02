@@ -1335,7 +1335,7 @@ mod tests {
     /// KR-REQ-14.32: a directory that is there and cannot be entered is a start that fails, with
     /// the words of a directory that may not be entered, on Linux as on macOS, and the shell is not
     /// started in the home directory instead. Run as the superuser, a mode stops nothing, and the
-    /// case then has nothing to show.
+    /// case then stands down and says so.
     #[cfg(unix)]
     #[test]
     fn a_directory_that_is_there_and_cannot_be_entered_is_a_start_that_fails() {
@@ -1364,6 +1364,10 @@ mod tests {
         std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o700))
             .expect("it can be entered again");
         if !enforced {
+            kr_ipc::testing::stand_down(
+                "the assertions that a directory that is there and cannot be entered is a start \
+                 that fails did not run: this account is not kept out of a directory by its mode",
+            );
             return;
         }
         assert_eq!(told.get(), Some(true), "the directory is there");

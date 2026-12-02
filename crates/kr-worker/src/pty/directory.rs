@@ -1,11 +1,13 @@
 //! The directory a root shell is to start in, and the words for one that cannot be used.
 //!
 //! A start in a directory that does not open fails, whatever the platform and the reason, and the
-//! person is told which of them it is in the same words everywhere: the name is not there, is not
-//! a directory, may not be entered, or cannot be opened for another reason. A name that no
-//! directory can have is refused by itself, before the system is asked about it: a system call
-//! reads a name up to its first NUL character, so a name with one in it would be read as the
-//! shorter name in front of it.
+//! person is told which of them it is in the same words: the name is not there, is not a
+//! directory, may not be entered, or cannot be opened for another reason. On Windows the system
+//! looks at the directory only as it creates the process, so the same words tell a name that is not
+//! there, is not a directory or holds a NUL character; a directory that is there and cannot be
+//! entered fails the creation in the system's own words. A name that no directory can have is
+//! refused by itself, before the system is asked about it: a system call reads a name up to its
+//! first NUL character, so a name with one in it would be read as the shorter name in front of it.
 
 /// What every refusal of a start directory begins with.
 const START_PLACE: &str = "the place the session was to start in";
@@ -101,17 +103,19 @@ mod tests {
         std::fs::write(&file, b"a file\n").expect("a file");
         let words = |named: &std::path::Path| {
             look_at(&named.display().to_string())
-                .expect_err("the directory does not open")
-                .to_string()
+                .err()
+                .map(|refusal| refusal.to_string())
         };
         assert_eq!(
-            words(&host.root().join("not-there")),
-            "the place the session was to start in is not there"
+            words(&host.root().join("not-there")).as_deref(),
+            Some("the place the session was to start in is not there"),
+            "a name that is not there"
         );
         assert_eq!(
-            words(&file),
-            "the place the session was to start in is not a directory"
+            words(&file).as_deref(),
+            Some("the place the session was to start in is not a directory"),
+            "a name that is a file"
         );
-        look_at(&host.root().display().to_string()).expect("a directory that is there passes");
+        assert_eq!(words(host.root()), None, "a directory that is there passes");
     }
 }
