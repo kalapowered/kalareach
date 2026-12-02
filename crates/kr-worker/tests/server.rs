@@ -1220,24 +1220,32 @@ mod late_child {
             .and_then(|text| text.trim().parse().ok())
     }
 
-    /// Says that the program that wrote `pid_file` ran, and is gone within [`GONE_WITHIN`].
-    async fn ran_and_is_gone(pid_file: &Path, what: &str) {
+    /// Says that the program that wrote `pid_file` ran: its number is there.
+    async fn ran(pid_file: &Path, what: &str) {
         until(
             || written(pid_file).is_some(),
             BOUND,
             &format!("{what}: the program was started"),
         )
         .await;
+    }
+
+    /// Whether the program that wrote `pid_file` is gone within [`GONE_WITHIN`]. The case that
+    /// asks says it in its own words when it is not.
+    async fn is_gone(pid_file: &Path) -> bool {
         let pid = written(pid_file).expect("the number");
         // A program that is already gone has no identity to read, and is what the case wants.
-        if let Ok(identity) = started_process_identity(pid) {
-            until(
-                || process_state(&identity) == ProcessState::Ended,
-                GONE_WITHIN,
-                &format!("{what}: the program was not ended by the creation that made it"),
-            )
-            .await;
+        let Ok(identity) = started_process_identity(pid) else {
+            return true;
+        };
+        let end = std::time::Instant::now() + GONE_WITHIN;
+        while process_state(&identity) != ProcessState::Ended {
+            if std::time::Instant::now() >= end {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        true
     }
 
     /// A waker that says whether it was woken.
@@ -1295,7 +1303,10 @@ mod late_child {
         )
         .await;
         drop(answer);
-        ran_and_is_gone(&good, "a start that nothing holds up").await;
+        assert!(
+            is_gone(&good).await,
+            "a start that nothing holds up: the program was not ended once the start was let go"
+        );
     }
 
     /// KR-REQ-11.26: a start whose caller leaves at its deadline while the creation is held answers
@@ -1344,7 +1355,10 @@ mod late_child {
         )
         .await;
         held.before_identity.release();
-        ran_and_is_gone(&late, "a child made after its caller's deadline").await;
+        assert!(
+            is_gone(&late).await,
+            "a child made after its caller's deadline was not ended by the creation that made it"
+        );
     }
 
     /// KR-REQ-11.26: a start that an outer timeout drops while the creation is held is dropped at
@@ -1384,7 +1398,10 @@ mod late_child {
         )
         .await;
         held.before_identity.release();
-        ran_and_is_gone(&dropped, "a child made after its caller was dropped").await;
+        assert!(
+            is_gone(&dropped).await,
+            "a child made after its caller was dropped was not ended by the creation that made it"
+        );
     }
 
     /// KR-REQ-11.26: the start lock is let go as soon as the process exists, so a second start goes
@@ -1454,7 +1471,11 @@ mod late_child {
         )
         .await;
         drop(start);
-        ran_and_is_gone(&first, "a published child that nobody took").await;
+        ran(&first, "a published child that nobody took").await;
+        assert!(
+            is_gone(&first).await,
+            "a published child that nobody took was not ended"
+        );
         let _ = second_start.await;
     }
 }
