@@ -324,15 +324,30 @@ static LAST_LINE: std::sync::Mutex<LineRecord> = std::sync::Mutex::new(LineRecor
 
 /// Whether the refusal `error` of a removal is one that time can end: any refusal on Windows, and
 /// elsewhere "directory not empty", which means that another thread made a file in the tree while
-/// it was removed. Elsewhere a permission's refusal stays as it is.
+/// it was removed, and "not found", which means that a name in the tree went before the removal
+/// reached it. Elsewhere a permission's refusal stays as it is.
 fn time_can_end(error: &std::io::Error) -> bool {
-    cfg!(windows) || error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+    cfg!(windows)
+        || matches!(
+            error.kind(),
+            std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
+        )
+}
+
+/// Whether `root` itself is not there. A removal that does not find a name says no more than that
+/// the name is gone: it can be a name inside the tree.
+fn root_is_gone(root: &Path) -> bool {
+    matches!(
+        std::fs::symlink_metadata(root),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 /// Removes `root` and what is in it, with `remove` as the removal of the directory so that a case
 /// can see each time it is refused. A refusal that time can end is tried again for no longer than
 /// `patience`, which is no time at all when it is zero; the refusal that is left at the end is
-/// returned. A directory that is not there is removed.
+/// returned. A directory that is not there is removed: a removal that does not find a name counts
+/// as such only when `root` is gone, and is a refusal that time can end while `root` stays.
 fn remove_tree_by(
     root: &Path,
     patience: std::time::Duration,
@@ -342,7 +357,9 @@ fn remove_tree_by(
     loop {
         match remove(root) {
             Ok(()) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && root_is_gone(root) => {
+                return Ok(());
+            }
             Err(error) if time_can_end(&error) && begun.elapsed() < patience => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
