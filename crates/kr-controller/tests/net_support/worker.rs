@@ -1387,14 +1387,17 @@ impl Adopted {
 }
 
 /// Offers `session_id` to the device `record` names, as the person at this machine does, under
-/// `selection`, and leaves the invitation for the device to redeem.
+/// `selection`, and leaves the invitation for the device to redeem. The session has a worker in the
+/// directory for the share, as one the daemon has reached has, and goes back to none after it.
 pub async fn offer(
     host: &Host,
     session_id: SessionId,
     record: &kr_controller::service::net::devices::DeviceRecord,
     selection: kr_protocol::sharing::RoleSelection,
 ) -> kr_protocol::sharing::GrantCreateResult {
-    host.client()
+    let listed = super::reach_the_worker_of(host, session_id).await;
+    let answer = host
+        .client()
         .await
         .mutate(
             Method::GrantCreate,
@@ -1413,7 +1416,9 @@ pub async fn offer(
             },
         )
         .await
-        .expect("the call reaches the daemon")
+        .expect("the call reaches the daemon");
+    super::let_the_worker_go(host, session_id, listed).await;
+    answer
         .expect("the share is written")
         .to_typed()
         .expect("decodes")
