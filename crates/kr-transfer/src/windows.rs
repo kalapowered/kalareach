@@ -229,27 +229,15 @@ impl WindowsAcl {
     }
 
     /// Returns the inheritance flags of the entries the object carries itself and of the entries it
-    /// inherits, in that order. Not built yet: both lists answer empty.
+    /// inherits, each list in the order its entries were read.
+    ///
+    /// The flags are what [`crate::classify_destination_list`] classifies, so that an entry that
+    /// reaches a file made in a directory and not a copy staged inside it is found in either list.
     #[must_use]
     pub fn inheritance_flags(&self) -> (Vec<u8>, Vec<u8>) {
-        (Vec::new(), Vec::new())
-    }
-
-    /// Returns the positions of the entries that do not propagate, the entries the object carries
-    /// itself first and the entries it inherits after them, so a position past the first list's
-    /// length is an inherited entry.
-    ///
-    /// An entry does not propagate when it reaches a file made directly in the directory and not a
-    /// copy staged inside a directory made there; see [`crate::non_propagating_entries`].
-    #[must_use]
-    pub fn non_propagating_entries(&self) -> Vec<usize> {
-        let flags: Vec<u8> = self
-            .explicit
-            .iter()
-            .chain(&self.inherited)
-            .map(AclEntry::flags)
-            .collect();
-        crate::inheritance::non_propagating_entries(&flags)
+        let flags =
+            |entries: &[AclEntry]| -> Vec<u8> { entries.iter().map(AclEntry::flags).collect() };
+        (flags(&self.explicit), flags(&self.inherited))
     }
 
     /// Returns true when the object carries protection of its own.
