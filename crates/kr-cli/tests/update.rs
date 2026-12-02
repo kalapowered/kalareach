@@ -13588,6 +13588,48 @@ async fn an_update_stops_no_daemon_when_the_task_is_stale_or_missing() {
     }
 }
 
+/// One line on this process's standard error, with the wall clock in milliseconds.
+#[cfg(windows)]
+fn probe(what: &str) {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    let _ = writeln!(std::io::stderr(), "probe {stamp} {what}");
+}
+
+/// Reads a worker's process every 5 ms as the host reads it, and says each change until it has
+/// ended.
+#[cfg(windows)]
+fn probe_the_worker(worker: kr_protocol::identity::ProcessStartIdentity, label: String) {
+    use kr_ipc::identity::{ProcessState, process_state};
+
+    std::thread::spawn(move || {
+        let pid = u32::try_from(worker.pid.get()).unwrap_or(u32::MAX);
+        let mut last = String::new();
+        loop {
+            let state = process_state(&worker);
+            let kind = match &state {
+                ProcessState::Running => "running".to_owned(),
+                ProcessState::Ended => "ended".to_owned(),
+                ProcessState::Unknown { detail } => format!("unknown: {detail}"),
+            };
+            let facts = match kr_ipc::starter::process_facts(pid) {
+                Ok(facts) => format!("readable, session {}", facts.session),
+                Err(error) => format!("unreadable: {error}"),
+            };
+            let now = format!("{label} the worker {pid}: {kind}; {facts}");
+            if now != last {
+                probe(&now);
+                last = now;
+            }
+            if state == ProcessState::Ended {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+}
+
 /// KR-REQ-26.06: the first install over a build that was run in place leaves that build's task
 /// alone. With the build's daemon stopped, the store's `kr` says the task is not this installation's
 /// and how to repair it; with the daemon left running, the task once repaired is not the one that
@@ -13599,6 +13641,8 @@ async fn a_first_install_over_a_build_run_in_place_is_started_by_the_repaired_ta
     let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
     for left_running in [false, true] {
         let mut host = Host::bare();
+        let label = format!("left_running={left_running}");
+        probe(&format!("{label} host made"));
         let loose = host.scratch("loose");
         one.write(&loose);
         let loose_kr = loose.join("bin").join(Program::Kr.file_name());
@@ -13618,15 +13662,19 @@ async fn a_first_install_over_a_build_run_in_place_is_started_by_the_repaired_ta
             format!("kr-worker/{version}"),
             "the build run in place serves"
         );
+        probe_the_worker(host.worker_process(session), label.clone());
         host.close(&loose_kr, &display);
+        probe(&format!("{label} kr close returned"));
         if !left_running {
             assert!(
                 host.stop_the_daemon().await,
                 "the daemon of the build is stopped through its own door"
             );
+            probe(&format!("{label} the daemon of the build is stopped"));
         }
 
         host.install(&one);
+        probe(&format!("{label} installed"));
         let store_kr = host.store.stable(Program::Kr);
         let new_session = [
             "new",
@@ -13648,8 +13696,10 @@ async fn a_first_install_over_a_build_run_in_place_is_started_by_the_repaired_ta
             );
         }
         host.register_the_standalone_start();
+        probe(&format!("{label} the task is repaired"));
         if left_running {
             let refused = host.run(&store_kr, &arguments);
+            probe(&format!("{label} the refused kr new returned"));
             assert!(
                 !refused.status.success(),
                 "the daemon of the build launches no worker for a task that is not its own"
@@ -13658,8 +13708,11 @@ async fn a_first_install_over_a_build_run_in_place_is_started_by_the_repaired_ta
                 host.stop_the_daemon().await,
                 "the daemon of the build is stopped through its own door"
             );
+            probe(&format!("{label} the daemon of the build is stopped"));
         }
+        probe(&format!("{label} kr new through the store's kr starts"));
         let (display, session) = host.new_session(&store_kr);
+        probe(&format!("{label} kr new through the store's kr returned"));
         assert_eq!(
             host.worker_build(session).await,
             format!("kr-worker/{}", one.name()),
