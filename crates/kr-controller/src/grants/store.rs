@@ -1023,6 +1023,11 @@ impl GrantDirectory {
     /// from the moment its invitation was redeemed, and a device's from the moment its pairing was
     /// committed. A revoked grant gets no point.
     ///
+    /// `reached` is the set of sessions whose workers the host holds at this moment, taken by the
+    /// caller before the transaction. A grant that names sessions is given a point only when every
+    /// one of them is in it ([`points_for`]); it stays active and is withheld until a later start
+    /// finds its worker.
+    ///
     /// # Errors
     ///
     /// Returns [`ControllerError::RegistryUnavailable`] when a statement fails; the transaction
@@ -1031,7 +1036,7 @@ impl GrantDirectory {
         &self,
         boot: &crate::boots::BootClock,
         settled_ms: u64,
-        _reached: &BTreeSet<SessionId>,
+        reached: &BTreeSet<SessionId>,
     ) -> Result<crate::boots::Observed> {
         let observed = self.in_transaction(|connection| {
             let (observed, point) =
@@ -1061,7 +1066,11 @@ impl GrantDirectory {
             let mut without: Vec<(Vec<u8>, u64)> = Vec::new();
             for record in scan_all(connection)?.readable {
                 let key = record.grant.grant_id.get().as_bytes().to_vec();
-                if record.is_active() && record.revoked_at_ms.is_none() && !held.contains(&key) {
+                if record.is_active()
+                    && record.revoked_at_ms.is_none()
+                    && !held.contains(&key)
+                    && points_for(&record.grant, reached)
+                {
                     let bound = record
                         .grant
                         .history
@@ -1098,6 +1107,7 @@ impl GrantDirectory {
                     // A device row whose grant this build cannot read is left without a point.
                     if let Ok(grant) =
                         kr_cbor::from_canonical_slice::<Grant>(&encoded, &kr_cbor::Limits::DEFAULT)
+                        && points_for(&grant, reached)
                     {
                         // The device's readers give a grant with no history cursor the moment
                         // the pairing was committed, so the point's moment is not below it.
@@ -2224,6 +2234,10 @@ impl GrantDirectory {
     /// the redemption, `claim` is its hold: the answer is written beside the claim in the same
     /// commit, so a redemption that committed can always be answered to a repeat of its action.
     ///
+    /// `reached` is the set of sessions whose workers the host holds, taken by the caller before
+    /// the store's lock. A grant that has no point yet is given one only when it names no session
+    /// outside that set ([`points_for`]); the grant is active either way.
+    ///
     /// # Errors
     ///
     /// Returns [`ControllerError::PermissionDenied`] when the invitation is unknown or names
@@ -2239,7 +2253,7 @@ impl GrantDirectory {
         device_id: DeviceId,
         now_ms: u64,
         boot: &crate::boots::BootClock,
-        _reached: &BTreeSet<SessionId>,
+        reached: &BTreeSet<SessionId>,
         still_admitted: impl FnOnce() -> Result<()>,
         claim: Option<&ClaimHold>,
     ) -> Result<Grant> {
@@ -2381,7 +2395,7 @@ impl GrantDirectory {
                 connection,
                 boot,
                 record.grant.grant_id.get().as_bytes().as_slice(),
-                true,
+                points_for(&record.grant, reached),
             )?;
             Ok(Ok((record.grant, observed)))
         });
@@ -2404,6 +2418,9 @@ impl GrantDirectory {
     /// Returns [`ControllerError::PermissionDenied`] when the source is not this host's to
     /// transfer at the moment the transaction reads it.
     ///
+    /// `reached` is as for [`Self::redeem`]: the replacement is given a start point only when it
+    /// names no session outside that set, and the transfer goes through either way.
+    ///
     /// The replacement takes the continuous-clock deadline recorded for the source in this boot,
     /// so it never outlasts the grant it replaces however the wall clock has moved. When an action
     /// performs the transfer, `claim` is its hold: what the transfer withdrew is written beside the
@@ -2418,7 +2435,7 @@ impl GrantDirectory {
         replacement: &GrantRecord,
         now_ms: u64,
         boot: &crate::boots::BootClock,
-        _reached: &BTreeSet<SessionId>,
+        reached: &BTreeSet<SessionId>,
         check: impl FnOnce(&GrantRecord) -> Result<()>,
         claim: Option<&ClaimHold>,
     ) -> Result<GrantRevocation> {
@@ -2492,7 +2509,7 @@ impl GrantDirectory {
                 connection,
                 boot,
                 replacement.grant.grant_id.get().as_bytes().as_slice(),
-                true,
+                points_for(&replacement.grant, reached),
             )?;
             Ok((revocation, observed))
         });
@@ -3766,6 +3783,23 @@ fn reach_floor(
     parent
         .serves(bound_ms, point.boot_epoch, point.boot_ms, &boots)
         .then_some(parent.boot_ms)
+}
+
+/// Whether a writer other than the issue may give `grant` a start point now.
+///
+/// A grant that names sessions is pointed only when the host holds the worker of every one of them
+/// (`reached`), since only a worker the host has reached since it started is known to have begun
+/// in this boot; a grant that names every session or none is not held back. The caller takes the
+/// set before it waits for any lock, and the store never asks for it.
+fn points_for(grant: &Grant, reached: &BTreeSet<SessionId>) -> bool {
+    match &grant.session_selector {
+        kr_protocol::grant::SessionSelector::These { session_ids } => session_ids
+            .into_iter()
+            .all(|session_id| reached.contains(session_id)),
+        kr_protocol::grant::SessionSelector::Any | kr_protocol::grant::SessionSelector::None => {
+            true
+        }
+    }
 }
 
 /// How many grants of the delegation tree `member` belongs to are not revoked, or are revoked with

@@ -310,6 +310,9 @@ impl StartPoint {
     /// statement before the point is its own refusal check. The returned [`Observed`] is reported
     /// by the caller once its transaction has committed.
     ///
+    /// `allowed` is false for a grant that names a session whose worker the host has not reached
+    /// since it started: the counter is still read and the sample recorded, and no row is written.
+    ///
     /// # Errors
     ///
     /// As [`StartPoint::read`] and [`StartPoint::write`].
@@ -318,10 +321,10 @@ impl StartPoint {
         connection: &Connection,
         boot: &BootClock,
         grant_id: &[u8],
-        _allowed: bool,
+        allowed: bool,
     ) -> Result<Observed> {
         let (observed, point) = Self::read(decision_wall_ms, connection, boot)?;
-        if let Some(point) = point {
+        if allowed && let Some(point) = point {
             point.write(connection, grant_id)?;
         }
         Ok(observed)

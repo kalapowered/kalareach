@@ -1790,7 +1790,9 @@ impl Controller {
 
     /// Shares a session: compiles the role, previews it, and writes the grant and its invitation.
     ///
-    /// The questions and approvals the share names are previewed as the session's worker holds them
+    /// A session whose worker this daemon has not reached since it started is not shared, with a
+    /// span of earlier text or without ([`Self::require_reached_worker`]). The questions and
+    /// approvals the share names are previewed as the session's worker holds them
     /// now ([`Self::named_previews`]), before anything is written. The owner at this machine shares
     /// as this host. A paired device shares as itself and only by delegation: from a share it
     /// holds, to a grant that narrows it, and decided before the session's worker is asked for
@@ -1856,6 +1858,7 @@ impl Controller {
         let registry = self.registry.lock().await;
         require_open_session(&registry, params.session_id)?;
         drop(registry);
+        self.require_reached_worker(params.session_id).await?;
         let named = self
             .named_previews(params.session_id, &params.selection)
             .await?;
@@ -1916,6 +1919,34 @@ impl Controller {
         })
     }
 
+    /// Refuses a share of a session whose worker this daemon has not reached since it started.
+    ///
+    /// The directory holds a worker only after it proved itself live to this run, so a worker in
+    /// it began in this boot, and so did every text it made, even when the host's boot identity
+    /// repeats an earlier one. A worker that a previous daemon started and this one has not adopted
+    /// yet is looked for once, as a repeat of a create looks for it. A storage failure of that look
+    /// is returned as it is; any other error of it only means the worker was not found. No lock is
+    /// held.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ControllerError::UnknownSession`] when the directory still holds no worker for the
+    /// session, and the storage error of the look.
+    async fn require_reached_worker(&self, session_id: SessionId) -> Result<()> {
+        if self.directory.lock().await.get(session_id).is_none() {
+            match self.recover_claim_for(session_id).await {
+                Err(error) if error.code() == ErrorCode::StorageUnavailable => return Err(error),
+                Ok(()) | Err(_) => {}
+            }
+        }
+        if self.directory.lock().await.get(session_id).is_none() {
+            return Err(ControllerError::UnknownSession {
+                session: session_id.to_string(),
+            });
+        }
+        Ok(())
+    }
+
     /// What the issuer of a share is shown of the current questions and approvals it names, as the
     /// session's worker holds them now.
     ///
@@ -1940,8 +1971,9 @@ impl Controller {
     /// Returns [`ControllerError::InvalidArgument`] for a share naming more than
     /// [`MAX_NAMED_RESOURCES`] questions and approvals together, before anything is asked, for one
     /// naming what the worker holds no current record of, and for an approval whose request no
-    /// preview can show; [`ControllerError::UnknownSession`] for a session this host knows no
-    /// worker for; `RESOURCE_UNAVAILABLE` when the worker cannot be reached, answers with something
+    /// preview can show; [`ControllerError::UnknownSession`] for a worker that left the directory
+    /// since the share was checked; `RESOURCE_UNAVAILABLE` when the worker cannot be reached,
+    /// answers with something
     /// else or does not answer in time; and any other refusal as the worker gave it.
     async fn named_previews(
         &self,
