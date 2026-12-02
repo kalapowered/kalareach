@@ -703,8 +703,9 @@ impl WorkerTerminal {
     }
 
     /// What this terminal took and what the session's worker holds of its output, for the words of
-    /// a failure: whether and why the worker projected the terminal, the frames by kind, the
-    /// markers with their reasons, and the cursor the worker has reached.
+    /// a failure: whether the worker projected the terminal and the reason it presents the terminal
+    /// as it does, the frames by kind, the markers with their reasons, and the cursor the worker
+    /// has reached. Each call to the worker is given the terminal's bound.
     pub async fn what_the_worker_holds(&self) -> String {
         let projected = if self.taken.projections.is_empty() {
             String::new()
@@ -736,11 +737,25 @@ impl WorkerTerminal {
         )
         .await;
         match snapshot {
-            Ok(Ok(snapshot)) => format!(
-                "{report}; the worker's output cursor is {} and it retains from {}",
-                snapshot.cursor.get(),
-                snapshot.oldest_retained_cursor.get()
-            ),
+            Ok(Ok(snapshot)) => {
+                // The worker reports why it shows an attachment a viewport or a projection, and
+                // reports none for one that is given the session's output.
+                let reason = snapshot
+                    .attachments
+                    .iter()
+                    .find(|attachment| attachment.attachment_id == self.attachment_id)
+                    .and_then(|attachment| attachment.presentation_reason)
+                    .map_or(
+                        "none reported",
+                        kr_protocol::attachment::PresentationReason::as_str,
+                    );
+                format!(
+                    "{report}; this terminal's presentation reason: {reason}; the worker's output \
+                     cursor is {} and it retains from {}",
+                    snapshot.cursor.get(),
+                    snapshot.oldest_retained_cursor.get()
+                )
+            }
             Ok(Err(error)) => format!("{report}; the worker's snapshot: {error:?}"),
             Err(words) => format!("{report}; {words}"),
         }
