@@ -1558,12 +1558,24 @@ mod window {
         std::fs::canonicalize("/bin/sh").expect("the shell's path")
     }
 
+    /// What one run saw. The case that ran it says what each observation must be.
+    struct Seen {
+        /// Whether a start created its process while the receipt held the start lock.
+        created: bool,
+        /// Whether a start was seen waiting for the lock while the receipt held it.
+        waiting: bool,
+        /// Why the message was refused, or `None` when it was received.
+        answer: Option<Refusal>,
+        /// The descriptors of the message that the started program held.
+        leaked: Vec<u32>,
+    }
+
     /// One run: a message is sent and received while the receipt is held after its read, a start of
     /// a program is made meanwhile, and the program lists what it holds once the receipt is let go.
     ///
     /// A good message is received first, with nothing held, so that a receipt that reads nothing
     /// does not pass for one that holds the lock.
-    fn run_window(refused: bool) {
+    fn run_window(refused: bool) -> Seen {
         let _turn = turn();
         let directory = tempfile::tempdir().expect("a directory");
         let baseline = kr_ipc::testing::descriptors_a_started_program_holds();
@@ -1653,20 +1665,7 @@ mod window {
             let (created, waiting) = releaser
                 .join()
                 .expect("the thread that lets the receipt go");
-            assert!(
-                !created,
-                "a start created its process while the receipt held the start lock"
-            );
-            assert!(
-                waiting,
-                "no start was seen waiting for the lock while the receipt held it"
-            );
-            let answer = receipt.await.expect("the receipt's task");
-            assert_eq!(
-                answer.err(),
-                refused.then_some(Refusal::Count),
-                "the message was not received as it should have been"
-            );
+            let answer = receipt.await.expect("the receipt's task").err();
             if refused {
                 until(
                     || held_close.arrived(),
@@ -1679,26 +1678,63 @@ mod window {
                 .into_iter()
                 .filter(|number| !baseline.contains(number))
                 .collect();
-            assert!(
-                leaked.is_empty(),
-                "the program holds descriptors of the message: {leaked:?}"
-            );
             held_close.release();
             super::every_end_is_seen(&mut witnesses, "every descriptor of the message is closed");
-        });
+            Seen {
+                created,
+                waiting,
+                answer,
+                leaked,
+            }
+        })
     }
 
     /// KR-REQ-11.26: a start of a process that another thread makes waits while the receipt holds
     /// the start lock, and the program it starts afterwards holds no descriptor of the message.
     #[test]
     fn kr_req_11_26_a_start_waits_while_the_receipt_holds_the_lock() {
-        run_window(false);
+        let seen = run_window(false);
+        assert!(
+            !seen.created,
+            "a start created its process while the receipt held the start lock"
+        );
+        assert!(
+            seen.waiting,
+            "no start was seen waiting for the lock while the receipt held it"
+        );
+        assert_eq!(
+            seen.answer, None,
+            "the message was not received as it should have been"
+        );
+        assert!(
+            seen.leaked.is_empty(),
+            "the program holds descriptors of the message: {:?}",
+            seen.leaked
+        );
     }
 
     /// KR-REQ-11.26: the same for a message that is refused: the descriptors are marked before the
     /// lock is let go, so the program holds none of them while their close waits on the helper.
     #[test]
     fn kr_req_11_26_a_start_waits_while_a_refused_messages_descriptors_are_marked() {
-        run_window(true);
+        let seen = run_window(true);
+        assert!(
+            !seen.created,
+            "a start created its process while the receipt held the start lock"
+        );
+        assert!(
+            seen.waiting,
+            "no start was seen waiting for the lock while the receipt held it"
+        );
+        assert_eq!(
+            seen.answer,
+            Some(Refusal::Count),
+            "the message was not refused as it should have been"
+        );
+        assert!(
+            seen.leaked.is_empty(),
+            "the program holds descriptors of the message: {:?}",
+            seen.leaked
+        );
     }
 }
