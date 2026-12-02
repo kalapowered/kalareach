@@ -208,7 +208,7 @@ async fn kr_req_23_24_a_fresh_share_is_refused_while_an_earlier_share_of_its_sub
     let (world, _holding) = world(Holding::default(), holds_question_reads()).await;
     let owner = owner();
     let other_actor = ActorId::new("local:other").expect("a principal");
-    let elsewhere = fake::open_session(&world.controller).await;
+    let elsewhere = fake::open_session_with_a_worker(&world).await;
     let another = paired(&world, 0xd2);
 
     let first = viewing(&world, world.session_id, recipient(), 0x01);
@@ -556,6 +556,8 @@ async fn kr_req_23_24_a_share_whose_result_cannot_be_kept_is_found_and_holds_its
     );
     assert_eq!(grants_written(&world), 1);
 
+    // The daemon that starts again reaches the worker it recorded, so a share is admitted again.
+    scripted::record_worker(&world).await;
     let world = scripted::restarted(world).await;
     let found = share_in(
         world
@@ -626,6 +628,8 @@ async fn kr_req_23_24_a_share_whose_store_fails_while_it_is_written_holds_its_su
         .execute_batch("DROP TRIGGER refuse_invitations;")
         .expect("the store is whole");
     drop(store);
+    // The daemon that starts again reaches the worker it recorded, so a share is admitted again.
+    scripted::record_worker(&world).await;
     let world = scripted::restarted(world).await;
     let told = refusal_in(
         world
