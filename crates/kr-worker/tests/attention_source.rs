@@ -1063,6 +1063,95 @@ async fn kr_perf_003_an_empty_page_is_not_read_again_while_nothing_is_committed(
     assert_eq!(host.service.attention_pages_read(), read_once + 4);
 }
 
+/// KR-PERF-003: the same request for a session whose journal holds receipt records and no question,
+/// approval or host event is answered with the page it was answered with, without the journal being
+/// read again, since a receipt record holds no text. A commit by another connection, another cursor
+/// and a page that carries a question each make the next page a read.
+#[tokio::test(flavor = "multi_thread")]
+async fn kr_perf_003_a_page_with_only_receipt_records_is_not_read_again_while_nothing_is_committed()
+{
+    let host = host().await;
+    leave_unknown(&host, 1, 2, b"");
+    let mut link = daemon(&host, ControllerConnectionRole::Attention).await;
+
+    let first = page(&mut link, sources(0, 0, 0)).await;
+    let read_once = host.service.attention_pages_read();
+    assert_eq!(read_once, 1, "the first page is read from the journal");
+    let carried = slice_of(&first).clone();
+    assert_eq!(
+        carried.records.len(),
+        2,
+        "the two unknown results are on it"
+    );
+    assert!(
+        first.questions.records.is_empty()
+            && first.approvals.records.is_empty()
+            && first.host_events.records.is_empty(),
+        "and no other record is"
+    );
+    for _ in 0..3 {
+        let again = page(&mut link, sources(0, 0, 0)).await;
+        assert_eq!(slice_of(&again), &carried, "the same slice is answered");
+    }
+    assert_eq!(
+        host.service.attention_pages_read(),
+        read_once,
+        "the same request, with nothing committed since, is not read again"
+    );
+
+    // Step a: another connection takes one record's outbox row away. The next page is a read, and
+    // it does not carry that record.
+    let gone = carried.records[1].cursor;
+    let store = rusqlite::Connection::open(&host.journal_path).expect("opens the journal");
+    let removed = store
+        .execute(
+            "DELETE FROM outbox WHERE cursor = ?1",
+            rusqlite::params![i64::try_from(gone.get()).expect("a cursor fits")],
+        )
+        .expect("removes the row");
+    assert_eq!(removed, 1);
+    let without = page(&mut link, sources(0, 0, 0)).await;
+    assert_eq!(
+        host.service.attention_pages_read(),
+        read_once + 1,
+        "a commit by another connection makes the next page a read"
+    );
+    assert_eq!(slice_of(&without).records[..], carried.records[..1]);
+
+    // Step b: a request that names the cursor at the head is another page.
+    let beyond = page(
+        &mut link,
+        AttentionSourcesRequest {
+            receipts_after: U64::new(carried.head.get()),
+            ..sources(0, 0, 0)
+        },
+    )
+    .await;
+    assert!(slice_of(&beyond).records.is_empty());
+    assert_eq!(
+        host.service.attention_pages_read(),
+        read_once + 2,
+        "another cursor is another read"
+    );
+
+    // Step c: a question committed since is on the page, and a page that carries it is read each
+    // time it is asked for.
+    let question = ask(&host, "a request", "which of the two?");
+    for round in 0..2 {
+        let with_question = page(&mut link, sources(0, 0, 0)).await;
+        assert_eq!(with_question.questions.records.len(), 1);
+        assert_eq!(
+            with_question.questions.records[0].question_id,
+            question.question_id
+        );
+        assert_eq!(
+            host.service.attention_pages_read(),
+            read_once + 3 + round,
+            "a page that carries a question is read each time"
+        );
+    }
+}
+
 /// A newer request replaces a held one, which then answers nothing, even when something it
 /// would have answered with is committed afterwards.
 #[tokio::test(flavor = "multi_thread")]
