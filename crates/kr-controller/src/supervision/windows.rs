@@ -3086,6 +3086,11 @@ mod tests {
         })
     }
 
+    /// Each reading of a settling as the process number it read and the time it began at.
+    fn reads_at(run: &Trace) -> Vec<(u64, Duration)> {
+        run.reads.iter().map(|(pid, _, at)| (*pid, *at)).collect()
+    }
+
     /// KR-REQ-07.58: a worker that is ending is unreadable for a few milliseconds before the
     /// kernel reports it gone, and a daemon that starts then does not refuse for it. A process
     /// that is running and unreadable is read again, and one that has ended by then is not work.
@@ -3261,12 +3266,6 @@ mod tests {
             Duration::from_millis(700),
             |_, _| Some((ProcessState::Running, None)),
         );
-        let reads_at = |run: &Trace| {
-            run.reads
-                .iter()
-                .map(|(pid, _, at)| (*pid, *at))
-                .collect::<Vec<_>>()
-        };
         assert_eq!(
             reads_at(&run),
             [(10, 0), (11, 700), (10, 1450)].map(|(pid, ms)| (pid, Duration::from_millis(ms))),
@@ -3323,6 +3322,59 @@ mod tests {
             vec!["10".to_owned(), "11".to_owned(), "12".to_owned()],
             "every process the pass did not reach is refused"
         );
+        assert!(
+            three.settled.decided.len() == 1
+                && three.settled.decided[0].contains("process 10")
+                && three.settled.decided[0].contains("read 2 times"),
+            "only the process that was read twice is said, once, with its number of readings: {:?}",
+            three.settled.decided
+        );
+    }
+
+    /// KR-REQ-07.58: the first pass is not bounded: it reads every recorded process once, however
+    /// long that takes, so that no process is left unread for the time the pass took. When the
+    /// pass alone takes the bound or more, no process is read again, none is waited for, and
+    /// each that read as running is refused.
+    #[test]
+    fn a_first_pass_that_outlasts_the_bound_reads_every_process_once_and_none_again() {
+        let run = settling(
+            &[recorded(10), recorded(11), recorded(12)],
+            Duration::from_millis(1100),
+            |_, _| Some((ProcessState::Running, None)),
+        );
+        assert_eq!(
+            reads_at(&run),
+            [(10, 0), (11, 1100), (12, 2200)].map(|(pid, ms)| (pid, Duration::from_millis(ms))),
+            "the third process is read in the first pass, after the bound, and none is read again"
+        );
+        assert!(run.pauses.is_empty(), "{:?}", run.pauses);
+        assert!(
+            run.settled.elsewhere.is_empty(),
+            "{:?}",
+            run.settled.elsewhere
+        );
+        assert_eq!(
+            run.settled.unread,
+            vec!["10".to_owned(), "11".to_owned(), "12".to_owned()],
+            "each process that read as running and could not be read is refused"
+        );
+        assert!(run.settled.decided.is_empty(), "{:?}", run.settled.decided);
+    }
+
+    /// KR-REQ-07.58: a process that the kernel does not establish and whose session cannot be
+    /// read is not work at its first reading, as `work_elsewhere` judges it: it is not read
+    /// again, there is no pause for it, and it is not refused.
+    #[test]
+    fn a_process_that_is_not_established_at_its_first_reading_is_not_work() {
+        let run = single(&[Some((not_established(), None))], None);
+        assert!(
+            run.settled.elsewhere.is_empty(),
+            "{:?}",
+            run.settled.elsewhere
+        );
+        assert!(run.settled.unread.is_empty(), "{:?}", run.settled.unread);
+        assert_eq!((run.reads.len(), run.pauses.len()), (1, 0));
+        assert!(run.settled.decided.is_empty(), "{:?}", run.settled.decided);
     }
 
     /// KR-REQ-07.58: a process that had ended at its first reading is not work, is not read
