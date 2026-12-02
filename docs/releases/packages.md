@@ -195,7 +195,7 @@ trains, and the level's first tag is made on purpose, once the whole surface is 
 tag, every landing is tagged and published.
 
 The first tag of a level freezes its surface. A release from that tag cannot be replaced. After
-that tag, each landing on the level is compared to the newest release of the level, and any
+that tag, each landing on the level is compared with every release of the level, and any
 difference in surface is deferred until the next level is cut.
 
 The surface is these four things:
@@ -367,6 +367,25 @@ core-ci runs the check in its `rust` job, and `package-release.yml` runs it befo
 again, after a new fetch, just before it publishes. Run it before the tag too, as the procedure above
 does. A tag the check refuses stays in every list until it is deleted. Delete a refused tag that was
 never published from origin and from every clone, and tag the corrected commit.
+
+`kr-protocol-gen --in-level` and `kr-protocol-gen --public-contract` stay in core-ci, and
+`kr-protocol-gen --guard --head <commit>` runs beside them there. For each release at the commit's
+level it runs the census from the release's tag to the commit, once for each distinct set of inputs
+that the releases hold, and it reads every line. It does not crawl the command line and prints
+`== input command-line not seen`. A line passes when one of ten classes of change admits it: a new
+definition, a new method, an optional member of an object that the release marked as read-only
+metadata, a raised `reads_through`, a new store at version 1, a new section of the configuration
+document, an arrival of the plugin SDK, a new `named` entry, a new limit, and an added plugin host
+name. A new store also prints a note, because the register of what a host loses on a return to an
+earlier release is not in this repository and a person has to read it. A `definition changed` line
+passes only when the two raw definitions are equal once the annotation texts and what the admitted
+classes add are taken out of the commit's, and a line of kind `text` passes. Every other line fails
+as `fail none <line>`, among them any line of the worker table, a removed plugin host name, every
+line of the pin on a store's promise and a change of the worker surface's root lists. The guard also
+runs the comparison that `--in-level` makes against each release and fails on each line it returns,
+as `fail level <line>`. It ends with `== guard <passed|refused> releases <n> runs <m>` and exits 0
+when everything passed, 1 when a line failed and 2 when an input could not be read. A commit with no
+other release at its level prints a note and exits 0. The guard reads git and writes nothing.
 
 ### The public contract
 

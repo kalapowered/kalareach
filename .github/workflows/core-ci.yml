@@ -340,6 +340,17 @@ jobs:
           git fetch --force --prune origin '+refs/tags/packages/v*:refs/tags/packages/v*'
           target/debug/kr-protocol-gen --in-level
 
+      # A landing is compared with every release of its level: the census from each release's tag to
+      # this commit, once for each distinct set of inputs, read line by line against the classes of
+      # permitted change, and the level's own comparison for each release. A level that has no
+      # release other than this commit prints a note and passes.
+      - name: A landing is compared with every release of its level
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          git fetch --force --prune origin '+refs/tags/packages/v*:refs/tags/packages/v*'
+          target/debug/kr-protocol-gen --guard --head HEAD
+
       # Reports until public 1.0 freezes, at the first client release, and fails after.
       - name: The public contract against the releases a client may have been built from
         run: |
