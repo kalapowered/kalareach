@@ -131,8 +131,9 @@ impl StartTerms {
         directory_is_there: impl FnOnce(&std::path::Path) -> bool,
         now_boot_ms: impl FnOnce() -> u64,
     ) -> Result<()> {
-        // A shell started in a directory that is not there is started in the account's home
-        // directory instead, which would run the command somewhere nobody chose.
+        // A command is refused in a directory that is not there before any start is tried, in
+        // words that name the directory; the start itself fails for every session whose directory
+        // does not open.
         if self.root_is_command && !directory_is_there(std::path::Path::new(&command.cwd)) {
             return Err(WorkerError::InvalidArgument(
                 "the directory this command runs in is not there".to_owned(),

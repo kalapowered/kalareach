@@ -1,13 +1,16 @@
 //! Starting the root shell on a Unix terminal without reading a path once the start is admitted.
 //!
 //! A start can be held to a moment: past it, no process is created. That is only as true as what
-//! stands between the last look at the clock and the process. The terminal library looks again at
-//! the directory it is given, and starts the shell in the account's home directory when it is not
-//! there, so a directory that went in between would run the shell somewhere nobody chose, and a
-//! look that waited on a mount would carry the start past its moment. So the directory is opened
-//! here, before the clock is read, and the shell is started in the directory that was opened: the
-//! child changes into the descriptor, and no path is read between the last admission and the
-//! process.
+//! stands between the last look at the clock and the process. A look at the directory by name
+//! after the last admission would let a directory that went in between run the shell somewhere
+//! nobody chose, and a look that waited on a mount would carry the start past its moment. So the
+//! directory is opened here, before the clock is read, and the shell is started in the directory
+//! that was opened: the child changes into the descriptor, and no path is read between the last
+//! admission and the process.
+//!
+//! A directory that does not open fails the start, whatever the reason: a missing name, a file, a
+//! name under a file, a mount that does not answer. The shell is never started in the account's
+//! home directory instead, which nobody named and where the host has no record of the session.
 //!
 //! The program is not looked at before the start: the operating system looks it up as it runs it,
 //! and a program that cannot be run is reported by the start, as an error of the process that
@@ -35,42 +38,24 @@ use super::ShellCommand;
 pub(super) struct Reads {
     /// Whether the directory the command names was there.
     named_is_there: bool,
-    /// The directory the shell starts in: the named one, or the account's home where that was not
-    /// there, as the terminal library started a shell in one it could not find. A directory that
-    /// is there and cannot be entered is not replaced: the start fails with the reason.
+    /// The directory the shell starts in: the named one, opened, or why it did not open. The
+    /// start fails with the reason; no other directory takes its place.
     opened: std::io::Result<OwnedFd>,
     /// What the child needs to find its descriptors, made here because the child cannot make it.
     room: kr_ipc::inheritance::TableRoom,
 }
 
 impl Reads {
-    /// Opens the directory `command` names, or the account's home directory where there is no
-    /// such directory: the `HOME` of the environment the shell is given, else the home directory
-    /// the account database names, else the root.
+    /// Opens the directory `command` names. A directory that does not open is kept with the words
+    /// that say why, for the start to fail with; `named_is_there` tells one that is not there from
+    /// one that is there and cannot be entered.
     pub(super) fn read(command: &ShellCommand) -> Self {
         let named = std::path::Path::new(&command.cwd);
-        let (named_is_there, opened) = match open_directory(named) {
-            Ok(opened) => (true, Ok(opened)),
-            // A directory that is there and cannot be entered is a start that fails, as it was
-            // when the terminal library found it with a look and failed to change into it.
-            Err(error) if named.is_dir() => (true, Err(error)),
-            Err(_) => {
-                let home: std::path::PathBuf = command
-                    .environment
-                    .iter()
-                    .find_map(|(name, value)| (name == "HOME").then(|| value.into()))
-                    .or_else(|| {
-                        kr_ipc::paths::passwd_entry()
-                            .and_then(|entry| entry.home)
-                            .map(Into::into)
-                    })
-                    .unwrap_or_else(|| "/".into());
-                (false, open_directory(&home))
-            }
-        };
+        let opened = open_directory(named);
+        let named_is_there = opened.is_ok() || named.is_dir();
         Self {
             named_is_there,
-            opened,
+            opened: opened.map_err(why_it_does_not_open),
             room: kr_ipc::inheritance::TableRoom::make(),
         }
     }
@@ -79,6 +64,23 @@ impl Reads {
     pub(super) const fn named_is_there(&self) -> bool {
         self.named_is_there
     }
+}
+
+/// The error of a directory that did not open, with words that name what is wrong with it.
+fn why_it_does_not_open(error: std::io::Error) -> std::io::Error {
+    let words = match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            "the place the session was to start in is not there".to_owned()
+        }
+        std::io::ErrorKind::NotADirectory => {
+            "the place the session was to start in is not a directory".to_owned()
+        }
+        std::io::ErrorKind::PermissionDenied => {
+            "the place the session was to start in may not be entered".to_owned()
+        }
+        _ => format!("the place the session was to start in cannot be opened: {error}"),
+    };
+    std::io::Error::new(error.kind(), words)
 }
 
 /// Opens a directory for the one thing the start does with it, which is to enter it.

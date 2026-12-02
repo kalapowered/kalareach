@@ -2466,8 +2466,8 @@ async fn a_shell_a_workflow_named_does_not_start_after_the_moment_it_was_accepte
     }
 }
 
-/// A command whose directory is not there does not start: the shell would run it in the account's
-/// home directory instead, which nobody chose.
+/// A command whose directory is not there does not start, and the refusal says so before any
+/// start is tried.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_does_not_start_in_a_directory_that_is_not_there() {
     let host = kr_ipc::testing::TempHost::create();

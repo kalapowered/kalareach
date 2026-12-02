@@ -179,7 +179,9 @@ impl Pty {
     /// and a read that waits there can carry the start past its moment, so `admit` is asked a
     /// second time once the process exists and before it runs: a refusal then ends the process
     /// without it having run, and the start fails with it. `admit` is given whether the directory
-    /// the command named was there, both times. A start it refuses before a process exists leaves
+    /// the command named was there, both times. A directory that does not open fails the start,
+    /// with words that say why, whether or not `admit` allowed it, and the shell is not started
+    /// in another directory instead. A start it refuses before a process exists leaves
     /// the terminal unused, and the shell can be started in it later; one it refuses afterwards
     /// has handed the terminal to the process it ended.
     ///
@@ -1151,7 +1153,7 @@ mod tests {
     /// KR-REQ-19.04 and KR-REQ-25.14: once the admission has allowed the start, the directory is
     /// not read again. The directory is moved away inside the admission, as a mount or an owner
     /// could take it, and the shell still starts in the directory that was opened before: reading
-    /// the name again would find nothing there and start the shell in the home directory instead.
+    /// the name again would find nothing there and fail the start.
     #[cfg(unix)]
     #[test]
     fn the_directory_is_not_read_again_once_the_start_is_admitted() {
