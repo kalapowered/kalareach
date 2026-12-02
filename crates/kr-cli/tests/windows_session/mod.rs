@@ -29,25 +29,28 @@ pub const LIVENESS_DEADLINE: Duration = Duration::from_secs(120);
 pub const EXCHANGE_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The answer to `exchange`, or the words of why there is none: the worker did not answer `what`
-/// within `bound`. An exchange that is given up is dropped, so a connection that carried one is
-/// not asked anything more.
+/// within `bound`, or was not asked it. An exchange that is given up is dropped, so a connection
+/// that carried one is not asked anything more.
 ///
-/// A bound under one millisecond starts no exchange. A timeout reads its future before its timer,
-/// so an answer that is there when the waiting task runs again beats any bound, zero included, and
-/// on a busy machine a worker answers within that time. The timer rounds a deadline up to the next
-/// millisecond tick, so a bound of less than a millisecond is not shorter than one.
+/// A bound under one millisecond starts no exchange, and the words say that the worker was not
+/// asked. A timeout reads its future before its timer, so an answer that is there when the waiting
+/// task runs again beats any bound, zero included, and on a busy machine a worker answers within
+/// that time. The timer rounds a deadline up to the next millisecond tick, so a bound of less than
+/// a millisecond is not shorter than one.
 async fn within<T>(
     bound: Duration,
     what: &str,
     exchange: impl std::future::Future<Output = T>,
 ) -> Result<T, String> {
-    let unanswered = || format!("the worker did not answer {what} within {bound:?}");
     if bound < Duration::from_millis(1) {
-        return Err(unanswered());
+        return Err(format!(
+            "the worker was not asked {what}, since the bound of {bound:?} leaves no time to \
+             answer"
+        ));
     }
     tokio::time::timeout(bound, exchange)
         .await
-        .map_err(|_| unanswered())
+        .map_err(|_| format!("the worker did not answer {what} within {bound:?}"))
 }
 
 /// The build identity `kr` and a test present to the daemon.
@@ -286,9 +289,11 @@ struct Taken {
     /// The reason of each projection reset the worker sent: the terminal was moved from the
     /// session's output to a projection of its screen, which it does not read.
     projections: Vec<String>,
-    /// The first exchange of the terminal with the worker that was refused or not answered in
-    /// time, in words. Once there is one the terminal asks the worker nothing more: an answer that
-    /// comes late would be read as the answer to the next question.
+    /// The first exchange of the terminal with the worker that was refused, not answered in time,
+    /// or not started because the terminal's bound is under one millisecond, in words. Once there
+    /// is one the terminal asks the worker nothing more: an answer that comes late would be read as
+    /// the answer to the next question. Under such a bound the resize, the resubscription and the
+    /// snapshot are not started; the typed line and the keys the terminal takes are still sent.
     exchange: Option<String>,
 }
 
@@ -439,8 +444,10 @@ impl WorkerTerminal {
 
     /// Gives each exchange this terminal makes with the worker from now on `bound` to be answered.
     /// A worker that holds its session answers nothing, which no case can make a real worker do,
-    /// so a bound with no time left stands in for it: the terminal asks the worker nothing, and
-    /// no answer can come in time whatever the machine's load.
+    /// so a bound under one millisecond stands in for it: the resize, the resubscription and the
+    /// snapshot are not started, and the words of each say that the worker was not asked, so no
+    /// answer can come in time whatever the machine's load. [`Self::type_line`] and
+    /// [`Self::take_the_keys`] are not exchanges of this kind and still send.
     pub fn gives_its_exchanges(&mut self, bound: Duration) {
         self.exchange_bound = bound;
     }
@@ -681,8 +688,9 @@ impl WorkerTerminal {
     /// Subscribes to the session's output again from where it is now, which asks the worker for a
     /// fresh screen, sent as ordinary output on the same stream.
     ///
-    /// A refusal, a failed call and an answer that does not come within the terminal's bound are
-    /// kept in what the terminal has taken, for the words of the wait that ends because of them.
+    /// A refusal, a failed call, an answer that does not come within the terminal's bound and a
+    /// call that the bound gave no time to start are kept in what the terminal has taken, for the
+    /// words of the wait that ends because of them.
     async fn subscribe_again(&mut self) {
         let mut streams = kr_protocol::scalars::CanonicalSet::new();
         streams.insert(kr_protocol::recovery::EventStream::Output);
