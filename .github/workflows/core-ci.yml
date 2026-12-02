@@ -438,6 +438,14 @@ jobs:
           # runtime, or where the sandbox refuses it a user namespace, and pass. Here a runner whose
           # runtime cannot run them fails them.
           KR_REQUIRE_CONTAINER_RUNTIME: "1"
+          # The check that puts a list of forty named users on a file stands down with a printed
+          # reason where the user namespace maps fewer users than the list names, and passes. Here
+          # a runner that maps too few fails it.
+          KR_REQUIRE_MAPPED_USERS: "1"
+          # The checks that read every process of the machine stand down with a printed reason
+          # where they run in a process namespace of their own, and pass. Here a runner without
+          # the machine's whole process table fails them.
+          KR_REQUIRE_INITIAL_PID_NAMESPACE: "1"
         run: >-
           cargo test --locked -p companion-platform -p companion-preview -p companion-tauri
           -p kr-attention -p kr-automation -p kr-backup-integration -p kr-boundary-windows

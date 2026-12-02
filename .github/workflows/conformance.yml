@@ -82,6 +82,14 @@ jobs:
       # both, so here a runner without them fails those cases.
       KR_REQUIRE_SECOND_GROUP: "1"
       KR_REQUIRE_CONTAINER_RUNTIME: "1"
+      # The check that puts a list of forty named users on a file, and the checks that read every
+      # process of the machine, stand down with a printed reason where the user namespace maps
+      # fewer users than the list names or the checks run in a process namespace of their own,
+      # and the report reads that line as Skipped, never as a pass. The risk is a run that passes
+      # these checks without their assertions having run. This runner maps the users and shows
+      # the whole process table, so here a runner without them fails those checks.
+      KR_REQUIRE_MAPPED_USERS: "1"
+      KR_REQUIRE_INITIAL_PID_NAMESPACE: "1"
       # The evidence directory: inside the platform's temporary directory, new for the run.
       KR_TEST_ARTIFACTS_DIR: /tmp/kr-conformance-evidence
     steps:
