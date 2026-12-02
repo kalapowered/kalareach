@@ -3083,10 +3083,11 @@ async fn a_terminal_is_given_the_sessions_output_after_the_worker_asks_it_to_res
 /// A terminal that waits for output the worker will not send it is told, in the words of its
 /// failure, that the worker projected it and why.
 ///
-/// A console title past the bound of what the worker keeps for one moves every terminal of the
-/// session from the raw stream to a projection of the screen. The terminal here reads only the
-/// stream, as a case's typist does, so it would otherwise wait out its deadline for words it is
-/// never sent.
+/// A terminal narrower than the session, which holds no size of its own, is drawn a projection of
+/// the screen and is sent none of the session's output. The terminal here reads only the output,
+/// as a case's typist does, so it would otherwise wait out its deadline for words it is never
+/// sent. A console title past the bound of what the worker keeps for one has the same effect on a
+/// terminal that was on the output, and takes a console and a line of the right size to provoke.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_terminal_the_worker_projects_is_told_why_when_it_stops_waiting_for_output() {
     let host = WorkerHost::start().await;
@@ -3095,19 +3096,13 @@ async fn a_terminal_the_worker_projects_is_told_why_when_it_stops_waiting_for_ou
         .await
         .session();
     let environment = host.tree.environment();
-    let mut typist = WorkerTerminal::attach(&environment, session_id, dimensions).await;
+    let narrower = Dimensions::new(dimensions.columns.get() - 20, dimensions.rows.get());
+    let mut typist = WorkerTerminal::attach(&environment, session_id, narrower).await;
     typist.type_line("echo kr-bef^ore").await;
-    typist
-        .shown("kr-before", "the shell answers before its title is set")
-        .await;
-    // The shell's own command sets the console's title to what follows it.
-    typist
-        .type_line(&format!("title {}", "t".repeat(1100)))
-        .await;
     let projected = typist.waits_for_projection().await;
     assert!(
         projected.is_ok(),
-        "the worker did not project the terminal when the console's title passed its bound: {}",
+        "the worker did not project a terminal narrower than the session: {}",
         projected.as_ref().err().map_or("", String::as_str)
     );
     let words = typist.what_the_worker_holds().await;
