@@ -3016,3 +3016,70 @@ fn paste_mode_probe_in_the_console() {
     ));
     say("kr-probe:end".to_owned());
 }
+
+/// Types a line of `length` bytes at a new session's shell, which starts PowerShell when `external`
+/// is set and runs `echo` when it is not, and says whether the program's first word, `kr-ready.`,
+/// came within 20 seconds, with what the worker holds when it did not.
+async fn a_typed_line_stalls(host: &WorkerHost, external: bool, length: usize) -> (bool, String) {
+    let (session_id, dimensions) = host
+        .kr_new(&["--shell-mode", "native_compat", "--shell", &command_shell()])
+        .await
+        .session();
+    let environment = host.tree.environment();
+    let mut typist = WorkerTerminal::attach(&environment, session_id, dimensions).await;
+    let line = if external {
+        let head = "powershell -NoProfile -Command \"Write-Host ('kr-rea' + 'dy.'); <# ";
+        let tail = " #> Start-Sleep -Seconds 60\"";
+        let pad = "x".repeat(length.saturating_sub(head.len() + tail.len()));
+        format!("{head}{pad}{tail}")
+    } else {
+        let head = "echo kr-rea^dy. & rem ";
+        format!("{head}{}", "x".repeat(length.saturating_sub(head.len())))
+    };
+    typist.type_line(&line).await;
+    let started = Instant::now();
+    while !typist.text().contains("kr-ready.") && started.elapsed() < Duration::from_secs(20) {
+        typist.watch(Duration::from_millis(250)).await;
+    }
+    let stalled = !typist.text().contains("kr-ready.");
+    let said = if stalled {
+        let held = typist.what_the_worker_holds("kr-ready.").await;
+        format!(
+            "typed {} bytes, the session wrote {} bytes ending {:?}; {held}",
+            line.len(),
+            typist.end_of_what_was_written(usize::MAX).len(),
+            typist.end_of_what_was_written(120)
+        )
+    } else {
+        format!("typed {} bytes", line.len())
+    };
+    drop(typist);
+    let closed = host.kr(&["close", &session_id.to_string()], &[]).await;
+    assert!(
+        closed.status.success(),
+        "kr close: {}{}",
+        String::from_utf8_lossy(&closed.stdout),
+        String::from_utf8_lossy(&closed.stderr)
+    );
+    (stalled, said)
+}
+
+/// A line typed at the session's shell, of each length, for a program that starts and for a command
+/// the shell runs itself: which of them show their first word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_typed_line_of_each_length_reaches_its_command() {
+    let host = WorkerHost::start().await;
+    let mut stalls = Vec::new();
+    for external in [false, true] {
+        for length in [200, 400, 600, 800, 1000, 1200] {
+            let (stalled, said) = a_typed_line_stalls(&host, external, length).await;
+            let kind = if external { "powershell" } else { "echo" };
+            let outcome = if stalled { "STALLED" } else { "ready" };
+            println!("kr-matrix {kind} {length}: {outcome}: {said}");
+            if stalled {
+                stalls.push(format!("{kind} {length}"));
+            }
+        }
+    }
+    assert!(stalls.is_empty(), "these stalled: {stalls:?}");
+}

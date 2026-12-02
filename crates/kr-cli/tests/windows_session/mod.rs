@@ -532,7 +532,7 @@ impl WorkerTerminal {
     /// What the session's worker holds of its output, for the words of a failure when `pattern`
     /// did not come: what this terminal took, the cursor the worker has reached, and whether the
     /// output the worker retains, asked for again from its oldest cursor, holds `pattern`.
-    async fn what_the_worker_holds(&mut self, pattern: &str) -> String {
+    pub async fn what_the_worker_holds(&mut self, pattern: &str) -> String {
         let mut report = format!(
             "this terminal took {:?}; {} output events were not decoded; the output skipped at \
              {:?}; the next output was expected at {:?}",
