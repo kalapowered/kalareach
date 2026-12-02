@@ -16,6 +16,7 @@ use super::a_close_a_worker_never_answers as fake;
 use super::a_voice_grant_on_the_floor::paired;
 use super::authority_changes::{AuthorityCaller, reservation_is_open};
 use crate::error::ControllerError;
+use crate::registry::LaunchPhase;
 
 /// The local owner's `grant.create` of the world's session to `to`, a viewer's share naming
 /// nothing, as action `action`.
@@ -127,4 +128,45 @@ async fn a_share_is_refused_for_a_session_whose_worker_the_daemon_has_not_reache
         .expect_err("a session whose worker is not in the directory is not shared");
     assert_eq!(refused.code(), ErrorCode::UnknownSession, "{refused}");
     assert_eq!(grants_written(&world), 1, "and no grant is written for it");
+}
+
+/// A session that has closed is refused as closed, also when the daemon does not hold its worker:
+/// the registry's answer comes before the directory's, since a closed session's worker is gone
+/// from the directory by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_of_a_closed_session_is_refused_as_closed_whether_or_not_its_worker_is_held() {
+    let world = fake::fake_world_open(|listener, identity, endpoint_text| {
+        fake::serve_fake_worker(
+            listener,
+            identity,
+            endpoint_text,
+            None,
+            ErrorCode::ResourceUnavailable,
+        )
+    })
+    .await;
+    fake::acknowledged(&world.controller, world.session_id);
+    let device = paired(&world.controller, 1, None).device_id;
+
+    world
+        .controller
+        .directory
+        .lock()
+        .await
+        .remove(world.session_id);
+    {
+        let mut registry = world.controller.registry.lock().await;
+        let reservation = registry
+            .reservation_for_session(world.session_id)
+            .expect("the registry reads")
+            .expect("the session has a reservation");
+        registry
+            .set_phase(reservation.reservation_id, LaunchPhase::Closed)
+            .expect("the session is closed");
+    }
+    let refused = issued(&world, &viewer_share(&world, device, 0x83))
+        .await
+        .expect_err("a closed session is not shared");
+    assert_eq!(refused.code(), ErrorCode::SessionClosed, "{refused}");
+    assert_eq!(grants_written(&world), 0, "and no grant is written for it");
 }
