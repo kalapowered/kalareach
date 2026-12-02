@@ -8,11 +8,10 @@
 //! error. A failed start is cached for the life of the process, so asking again cannot succeed: the
 //! person's way on is to run the program again.
 //!
-//! Only `kr` calls it so far. It does so after it has taken its release hold, read its arguments
-//! and, for a package manager's copy, handed the commands that recover from a release the current
-//! one refuses to the store's current release, and before it admits itself to a store or runs any
-//! other command. The other programs of a release do not call it yet; each comes in a later
-//! change.
+//! Only `kr` calls it. It does so after it has taken its release hold, read its arguments and, for
+//! a package manager's copy, handed the commands that recover from a release the current one
+//! refuses to the store's current release, and before it admits itself to a store or runs any
+//! other command. The other programs of a release do not call it.
 //!
 //! The sentences live here and nowhere else, so that each program that calls it says the same thing
 //! in the same words.
@@ -141,8 +140,8 @@ impl std::error::Error for StartFailure {}
 /// Starts the security library, or says why it cannot start.
 ///
 /// A program calls this once, before its commands read, write or connect, and stops when it fails.
-/// Only `kr` does so far, after its release hold, its arguments and, for a package manager's copy,
-/// the handover of the recovery commands; the other programs of a release come in later changes.
+/// Only `kr` does, after its release hold, its arguments and, for a package manager's copy, the
+/// handover of the recovery commands; the other programs of a release do not.
 /// A second call in one process only asks an already started library, and in a test build it is
 /// reported as a library call that came before the check.
 ///
