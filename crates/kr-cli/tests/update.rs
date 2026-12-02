@@ -7348,8 +7348,12 @@ async fn a_daemon_whose_manifest_names_a_level_it_does_not_retain_does_not_start
         // back, written by the process that refused.
         let line = said
             .lines()
-            .find_map(kr_ipc::start_refusal::StartRefusalLine::parse)
-            .unwrap_or_else(|| panic!("it writes its refusal as a line of the grammar: {said}"));
+            .find_map(kr_ipc::start_refusal::StartRefusalLine::parse);
+        assert!(
+            line.is_some(),
+            "it writes its refusal as a line of the grammar: {said}"
+        );
+        let line = line.expect("the line was found");
         assert_eq!(line.daemon(), daemon, "the line names the daemon: {said}");
         assert!(
             line.reason()

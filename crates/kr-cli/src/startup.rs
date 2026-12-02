@@ -4528,7 +4528,12 @@ mod tests {
             let environment = host.environment();
             let path = environment.state_dir().join(LOG_FILE);
             let (log, _) = log_after(&host, &[]);
-            append_raw(&path, &text);
+            // A line is written in two parts, and the log is read between them, so that the first
+            // part of the long one is read before its end is written.
+            let (first, last) = text.split_at(text.len().min(LOG_LINE + 1));
+            append_raw(&path, first);
+            assert!(!stops_at_the_reason(&log, &environment, 4242), "{name}");
+            append_raw(&path, last);
             assert!(!stops_at_the_reason(&log, &environment, 4242), "{name}");
             if name.starts_with("a line too long") {
                 append_raw(&path, &format!("{refusal}\n"));
