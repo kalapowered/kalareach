@@ -1948,11 +1948,13 @@ fn directory_of(reservation: &crate::registry::Reservation) -> Option<(SessionId
 }
 
 /// What the daemon says at its start about the directories that live sessions started in and that
-/// it did not place, or `None` when it placed them all.
+/// it did not place, and about the live sessions whose recorded request could not be read, which
+/// have no directory to be placed by (`unreadable` of them). `None` when it placed them all and
+/// every request could be read.
 fn unplaced_notice(
     directories: &BTreeSet<Option<String>>,
     places: &std::collections::BTreeMap<Option<String>, kr_project::holds::SessionPlace>,
-    _unreadable: usize,
+    unreadable: usize,
     budget: std::time::Duration,
 ) -> Option<String> {
     let placed = places
@@ -1960,7 +1962,7 @@ fn unplaced_notice(
         .filter(|place| matches!(place, kr_project::holds::SessionPlace::Chain(_)))
         .count();
     let unplaced = directories.len() - placed;
-    (unplaced > 0).then(|| {
+    let directories_notice = (unplaced > 0).then(|| {
         format!(
             "kr-controller: {unplaced} of {} directories that live sessions started in were not \
              placed, because they did not answer within {} seconds or answered with no place, so \
@@ -1969,7 +1971,22 @@ fn unplaced_notice(
             directories.len(),
             budget.as_secs()
         )
-    })
+    });
+    let requests_notice = (unreadable > 0).then(|| {
+        let (sessions, they_count, they_close) = if unreadable == 1 {
+            ("session", "it counts", "it closes")
+        } else {
+            ("sessions", "they count", "they close")
+        };
+        format!(
+            "kr-controller: {unreadable} live {sessions} with no readable request could not be \
+             placed, so {they_count} against every capture until {they_close}"
+        )
+    });
+    match (directories_notice, requests_notice) {
+        (Some(directories), Some(requests)) => Some(format!("{directories}\n{requests}")),
+        (notice, None) | (None, notice) => notice,
+    }
 }
 
 /// Opens each of `directories` as a session's start directory and returns the place of every one
