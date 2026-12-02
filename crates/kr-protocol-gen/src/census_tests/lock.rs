@@ -86,7 +86,7 @@ fn census_prints_each_member_of_a_store_on_its_own_line() {
         // `stores` is a container: no line of its own, and no other member moves.
         assert_eq!(
             keyed(&report),
-            vec![(format!("{key}#{member}").as_str(), "changed")],
+            vec![(format!("store:{key}#{member}").as_str(), "changed")],
             "{member}: {}",
             report.text
         );
@@ -99,7 +99,7 @@ fn census_prints_each_member_of_a_store_on_its_own_line() {
         lock(vec![head], vec![]),
     );
     assert_eq!(
-        digest_of(&report, "lock", &format!("{key}#version"), "changed"),
+        digest_of(&report, "lock", &format!("store:{key}#version"), "changed"),
         Some(digest12(r#"{"after":6,"before":5,"kind":"changed"}"#)),
         "{}",
         report.text
@@ -163,12 +163,12 @@ fn census_prints_each_field_of_a_named_entry_on_its_own_line() {
         );
         assert_eq!(
             keyed(&report),
-            vec![(format!("{key}#{field}").as_str(), kind)],
+            vec![(format!("named:{key}#{field}").as_str(), kind)],
             "{field}: {}",
             report.text
         );
         assert_eq!(
-            digest_of(&report, "lock", &format!("{key}#{field}"), kind),
+            digest_of(&report, "lock", &format!("named:{key}#{field}"), kind),
             Some(digest12(canonical)),
             "{field}: {}",
             report.text
@@ -245,11 +245,12 @@ fn census_prints_a_changed_key_field_as_the_removal_and_the_addition_of_the_reco
         } else {
             &NAMED_MEMBERS
         };
+        let prefix = if is_store { "store" } else { "named" };
         let mut expected: Vec<(String, &str)> = Vec::new();
         for member in members {
             let kind = |plain: &'static str| if *member == "reason" { "text" } else { plain };
-            expected.push((format!("{old}#{member}"), kind("removed")));
-            expected.push((format!("{new}#{member}"), kind("added")));
+            expected.push((format!("{prefix}:{old}#{member}"), kind("removed")));
+            expected.push((format!("{prefix}:{new}#{member}"), kind("added")));
         }
         expected.sort();
         let mut found: Vec<(String, &str)> = keyed(&report)
@@ -259,7 +260,7 @@ fn census_prints_a_changed_key_field_as_the_removal_and_the_addition_of_the_reco
         found.sort();
         assert_eq!(found, expected, "{label}: {}", report.text);
         // A removed line reads the old value against nothing.
-        let scope_key = format!("{old}#scope");
+        let scope_key = format!("{prefix}:{old}#scope");
         assert_eq!(
             digest_of(&report, "lock", &scope_key, "removed"),
             Some(digest12(
@@ -293,24 +294,27 @@ fn census_prints_the_level_and_the_members_of_a_stores_document() {
     let report = changed(&|head: &mut Value| head["level"] = json!(11));
     assert_eq!(
         keyed(&report),
-        vec![("configuration/configuration#level", "changed")]
+        vec![("store:configuration/configuration#level", "changed")]
     );
     let report = changed(&|head: &mut Value| head["near_miss"] = json!(3));
     assert_eq!(
         keyed(&report),
-        vec![("configuration/configuration#near_miss", "changed")]
+        vec![("store:configuration/configuration#near_miss", "changed")]
     );
     // A row is printed whole, keyed by its member.
     let report = changed(&|head: &mut Value| head["members"][1]["level"] = json!(4));
     assert_eq!(
         keyed(&report),
-        vec![("configuration/configuration#members:mailbox", "changed")]
+        vec![(
+            "store:configuration/configuration#members:mailbox",
+            "changed"
+        )]
     );
     assert_eq!(
         digest_of(
             &report,
             "lock",
-            &format!("{key}#members:mailbox"),
+            &format!("store:{key}#members:mailbox"),
             "changed"
         ),
         Some(digest12(
@@ -325,14 +329,17 @@ fn census_prints_the_level_and_the_members_of_a_stores_document() {
     });
     assert_eq!(
         keyed(&report),
-        vec![("configuration/configuration#members:relay", "added")]
+        vec![("store:configuration/configuration#members:relay", "added")]
     );
     let report = changed(&|head: &mut Value| {
         head["members"].as_array_mut().expect("rows").remove(0);
     });
     assert_eq!(
         keyed(&report),
-        vec![("configuration/configuration#members:authority", "removed")]
+        vec![(
+            "store:configuration/configuration#members:authority",
+            "removed"
+        )]
     );
 }
 
@@ -398,7 +405,7 @@ fn census_prints_a_member_it_does_not_know_at_each_level() {
         );
     }
     // A member that is new with its record is a line of that record and of the member.
-    let key_is_not_the_record = format!("{store_key}#digest");
+    let key_is_not_the_record = format!("store:{store_key}#digest");
     let grown = census_of(
         "unknown-new-store",
         lock(vec![], vec![]),
@@ -506,12 +513,11 @@ fn census_prints_every_store_and_every_named_path_of_the_committed_lock() {
     let committed = committed();
     let stores = committed["stores"].as_array().expect("stores").clone();
     let names = committed["named"].as_array().expect("named").clone();
-    // Every named path, with its six fields: the stores stay and only the named entries are new.
-    let report = census_of(
-        "committed-named",
-        lock(stores.clone(), vec![]),
-        lock(stores.clone(), names.clone()),
-    );
+    // The whole lock is new: every named path with its six fields and every member of every store,
+    // and none that the census does not know. The three paths that are both a store and a named
+    // path print their lines apart.
+    let report = census_of("committed-new", lock(vec![], vec![]), committed.clone());
+    let mut expected = BTreeSet::new();
     for entry in &names {
         let key = format!(
             "{}/{}",
@@ -519,24 +525,9 @@ fn census_prints_every_store_and_every_named_path_of_the_committed_lock() {
             entry["path"].as_str().expect("path")
         );
         for field in NAMED_MEMBERS {
-            let kind = if field == "reason" { "text" } else { "added" };
-            assert!(
-                has(&report, "lock", &format!("{key}#{field}"), kind),
-                "{key}#{field}"
-            );
+            expected.insert(format!("named:{key}#{field}"));
         }
     }
-    assert_eq!(
-        lines_of(&report, "lock").len(),
-        names.len() * NAMED_MEMBERS.len()
-    );
-    // Every member of every store, and none that the census does not know.
-    let report = census_of(
-        "committed-stores",
-        lock(vec![], names.clone()),
-        lock(stores.clone(), names),
-    );
-    let mut expected = BTreeSet::new();
     for record in &stores {
         let entry = &record["entry"];
         let key = format!(
@@ -551,30 +542,111 @@ fn census_prints_every_store_and_every_named_path_of_the_committed_lock() {
                 entry.get(member).is_some()
             };
             if there {
-                expected.insert(format!("{key}#{member}"));
+                expected.insert(format!("store:{key}#{member}"));
             }
         }
         for member in ["level", "near_miss"] {
             if record.get(member).is_some() {
-                expected.insert(format!("{key}#{member}"));
+                expected.insert(format!("store:{key}#{member}"));
             }
         }
         for row in record["members"].as_array().into_iter().flatten() {
             expected.insert(format!(
-                "{key}#members:{}",
+                "store:{key}#members:{}",
                 row["member"].as_str().expect("member")
             ));
         }
     }
-    let found: BTreeSet<String> = lines_of(&report, "lock")
-        .into_iter()
-        .inspect(|line| assert_eq!(line.1, "added", "{}", line.0))
+    let lines = lines_of(&report, "lock");
+    let found: BTreeSet<String> = lines
+        .iter()
+        .inspect(|line| {
+            let kind = if line.0.ends_with("#reason") {
+                "text"
+            } else {
+                "added"
+            };
+            assert_eq!(line.1, kind, "{}", line.0);
+        })
         .map(|line| line.0.to_owned())
         .collect();
     assert_eq!(found, expected);
+    assert_eq!(lines.len(), expected.len(), "{}", report.text);
     // The lock against itself prints nothing.
     let same = census_of("committed-same", committed.clone(), committed);
     assert!(lines_of(&same, "lock").is_empty(), "{}", same.text);
+}
+
+#[test]
+fn census_prints_a_store_and_a_named_path_of_one_key_apart() {
+    // `environment/backup` is a store and a named path at once, as three keys of the committed lock
+    // are. A change that moves both prints the same value on each, and each line stays its own.
+    let base = lock(
+        vec![store("environment", "backup", 8, 6, Some(9))],
+        vec![named("environment", "backup", "kept")],
+    );
+    let mut stores = store("environment", "backup", 8, 6, Some(9));
+    stores["entry"]["scope"] = json!("state_root");
+    let mut names = named("environment", "backup", "kept");
+    names["scope"] = json!("state_root");
+    let report = census_of("one-key-apart", base, lock(vec![stores], vec![names]));
+    let mut expected: Vec<(String, &str)> = Vec::new();
+    for (prefix, members) in [("store", &STORE_MEMBERS[..]), ("named", &NAMED_MEMBERS[..])] {
+        for member in members {
+            let kind = |plain: &'static str| if *member == "reason" { "text" } else { plain };
+            expected.push((
+                format!("{prefix}:environment/backup#{member}"),
+                kind("removed"),
+            ));
+            expected.push((
+                format!("{prefix}:state_root/backup#{member}"),
+                kind("added"),
+            ));
+        }
+    }
+    expected.sort();
+    let mut found: Vec<(String, &str)> = keyed(&report)
+        .into_iter()
+        .map(|(key, kind)| (key.to_owned(), kind))
+        .collect();
+    found.sort();
+    assert_eq!(found, expected, "{}", report.text);
+    // Each side carries the old scope against nothing, and the two lines differ in their keys alone.
+    for prefix in ["store", "named"] {
+        assert_eq!(
+            digest_of(
+                &report,
+                "lock",
+                &format!("{prefix}:environment/backup#scope"),
+                "removed"
+            ),
+            Some(digest12(
+                r#"{"after":null,"before":"environment","kind":"removed"}"#
+            )),
+            "{prefix}: {}",
+            report.text
+        );
+    }
+    // A change of one side alone prints that side alone.
+    let mut stores_alone = store("environment", "backup", 8, 6, Some(9));
+    stores_alone["entry"]["version"] = json!(9);
+    let report = census_of(
+        "one-key-store-alone",
+        lock(
+            vec![store("environment", "backup", 8, 6, Some(9))],
+            vec![named("environment", "backup", "kept")],
+        ),
+        lock(
+            vec![stores_alone],
+            vec![named("environment", "backup", "kept")],
+        ),
+    );
+    assert_eq!(
+        keyed(&report),
+        vec![("store:environment/backup#version", "changed")],
+        "{}",
+        report.text
+    );
 }
 
 #[test]
@@ -934,7 +1006,7 @@ fn lock_range_prints_exactly_the_stores_that_differ_between_two_commits() {
     );
     assert!(!report.text.contains("environment/kept"), "{}", report.text);
     let mut expected: Vec<(String, &str)> =
-        vec![("environment/raised#reads_through".to_owned(), "added")];
+        vec![("store:environment/raised#reads_through".to_owned(), "added")];
     for member in [
         "scope",
         "path",
@@ -944,13 +1016,13 @@ fn lock_range_prints_exactly_the_stores_that_differ_between_two_commits() {
         "digest",
         "kept",
     ] {
-        expected.push((format!("environment/gone#{member}"), "removed"));
-        expected.push((format!("state_root/new#{member}"), "added"));
+        expected.push((format!("store:environment/gone#{member}"), "removed"));
+        expected.push((format!("store:state_root/new#{member}"), "added"));
     }
-    expected.push(("environment/*.partial#reason".to_owned(), "text"));
+    expected.push(("named:environment/*.partial#reason".to_owned(), "text"));
     for member in NAMED_MEMBERS {
         expected.push((
-            format!("state_root/kept-answers#{member}"),
+            format!("named:state_root/kept-answers#{member}"),
             if member == "reason" { "text" } else { "added" },
         ));
     }
