@@ -10,7 +10,8 @@
 //! and attributes are known. A child that fails any of these is a lost containment proof: the
 //! caller changes nothing on it and reports it. Every directory from the start to the current one
 //! stays open, without delete sharing, until the walk of its subtree ends, so no ancestor can be
-//! renamed or removed while a descendant is acted on.
+//! renamed or removed while a descendant is acted on. A caller of [`walk_handing_over`] takes each
+//! directory when its subtree ends and may keep it open.
 //!
 //! The volume's kind is checked once, on the first directory: NTFS on a local fixed volume only.
 
