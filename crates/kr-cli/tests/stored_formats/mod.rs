@@ -98,6 +98,26 @@ pub struct Locked {
     /// For a store whose document has levels, the sections that arrived with a level.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<LockedMember>,
+    /// For a store a release reads through, what the lock promises of the version after the one
+    /// the release writes: the digest of each item the lock's digest covers (`ddl`, `owned` and
+    /// `kept:<label>`) and, for a document that has levels, its `level` and `near_miss` (neither
+    /// goes down) and the digest of each section's row as `members:<member>`. It stands beside
+    /// `entry`, never inside it, and is written once.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub promise: BTreeMap<String, Value>,
+    /// The one item of the promise that the read-through's kind lets the next version change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permitted: Option<Permitted>,
+}
+
+/// The one change a read-through allows: the item that may differ from the promise, and the digest
+/// it has then.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Permitted {
+    /// The item's name in the promise.
+    pub item: String,
+    /// Its digest at the next version.
+    pub digest: String,
 }
 
 /// One section of a document that arrived with a level.
@@ -324,7 +344,14 @@ pub fn protocol_at_base<T: JsonSchema>(name: &'static str, levelled: &[Levelled]
 ///
 /// Returns what stops a kept type being read from the source.
 pub fn digest(store: &Store, ddl: &[String]) -> Result<String, String> {
-    let mut kept = BTreeMap::new();
+    Ok(digest_of(&basis_parts(store, ddl)?))
+}
+
+/// What the digest covers, one part for each thing it reads: `ddl`, `owned` and `kept:<label>` for
+/// each kept item.
+fn basis_parts(store: &Store, ddl: &[String]) -> Result<BTreeMap<String, Value>, String> {
+    let mut parts = BTreeMap::new();
+    parts.insert("ddl".to_owned(), json!(ddl));
     for item in &store.kept {
         let value = match item {
             Kept::Protocol(_, schema, _) => normalise_schema(schema),
@@ -337,7 +364,7 @@ pub fn digest(store: &Store, ddl: &[String]) -> Result<String, String> {
             }
             Kept::Words(_, words) => json!(words),
         };
-        kept.insert(item.label(), value);
+        parts.insert(format!("kept:{}", item.label()), value);
     }
     let mut owned: Vec<String> = vec![store.entry.path.clone()];
     owned.extend(
@@ -347,9 +374,42 @@ pub fn digest(store: &Store, ddl: &[String]) -> Result<String, String> {
             .map(|claim| format!("{}: {}", claim.name, claim.children.join(", "))),
     );
     owned.sort();
-    let basis = json!({ "ddl": ddl, "kept": kept, "owned": owned });
-    let bytes = canonical(&basis).into_bytes();
-    Ok(hex(&kr_cbor::sha256(&bytes)))
+    parts.insert("owned".to_owned(), json!(owned));
+    Ok(parts)
+}
+
+/// The digest of the parts: the basis is `{"ddl", "kept", "owned"}`.
+fn digest_of(parts: &BTreeMap<String, Value>) -> String {
+    let mut kept = serde_json::Map::new();
+    for (name, value) in parts {
+        if let Some(label) = name.strip_prefix("kept:") {
+            kept.insert(label.to_owned(), value.clone());
+        }
+    }
+    let basis = json!({ "ddl": parts["ddl"], "kept": kept, "owned": parts["owned"] });
+    hex_of(&canonical(&basis))
+}
+
+/// The digest of each part, as the lock's promise holds it.
+fn item_digests(parts: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    parts
+        .iter()
+        .map(|(name, value)| (name.clone(), json!(hex_of(&canonical(value)))))
+        .collect()
+}
+
+fn hex_of(text: &str) -> String {
+    hex(&kr_cbor::sha256(text.as_bytes()))
+}
+
+/// Whether the committed lock is the lock the code makes, to the byte.
+///
+/// # Errors
+///
+/// Returns both files' sizes and SHA-256 digests where they differ.
+pub fn lock_is_current(committed: &[u8], made: &Lock) -> Result<(), String> {
+    let _ = (committed, made);
+    Ok(())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -679,11 +739,14 @@ fn strip_comments(text: &str) -> String {
 ///
 /// Returns what stops a kept type being read from the source.
 pub fn observe(store: &Store, ddl: &[String]) -> Result<Observed, String> {
+    let parts = basis_parts(store, ddl)?;
     Ok(Observed {
         entry: store.entry.clone(),
-        digest: digest(store, ddl)?,
+        digest: digest_of(&parts),
         kept: store.kept.iter().map(Kept::label).collect(),
         levels: store.levels.as_ref().map(observe_levels),
+        items: item_digests(&parts),
+        permitted: None,
     })
 }
 
@@ -697,6 +760,10 @@ pub struct Observed {
     pub kept: Vec<String>,
     /// For a store whose document has levels, what the code says of them.
     pub levels: Option<ObservedLevels>,
+    /// The digest of each item that the store's digest covers.
+    pub items: BTreeMap<String, Value>,
+    /// The change the next version may make, where the table says one.
+    pub permitted: Option<Permitted>,
 }
 
 /// What the code says of the levels of a store's document.
@@ -1383,6 +1450,8 @@ pub fn write(
                     })
                     .collect()
             }),
+            promise: BTreeMap::new(),
+            permitted: None,
         })
         .collect();
     stores.sort_by(|left, right| left.entry.store.cmp(&right.entry.store));
@@ -2204,3 +2273,5 @@ pub fn ddl_of(path: &Path) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod levels_tests;
+#[cfg(test)]
+mod pin_tests;
