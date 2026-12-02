@@ -18,7 +18,8 @@
 //!   [`Shown::transport`], [`Shown::crypto`], [`Shown::pairing`], [`Shown::qr_payload`],
 //!   [`Shown::task`], and for paths [`Shown::root`], [`Shown::within`] and [`Shown::stored`];
 //! * a door for text somebody wrote for a person and that is shown on purpose, each taking the one
-//!   value it is for: [`Shown::protocol`], [`Shown::service`] and [`Shown::package`].
+//!   value it is for: [`Shown::protocol`], [`Shown::service`], [`Shown::package`] and
+//!   [`Shown::start_refusal`].
 //!
 //! There is no conversion from a `String`. Text that arrived is never a `Shown` until one of these
 //! decided what of it may be said, and the decision is in one place for each kind of input.
@@ -61,6 +62,7 @@ use kr_cbor::CborError;
 use kr_crypto::CryptoError;
 use kr_ipc::IpcError;
 use kr_ipc::listen::{ListenRefusal, Part};
+use kr_ipc::start_refusal::StartRefusalLine;
 use kr_protocol::error::ProtocolError;
 use kr_protocol::frame::FrameError;
 use kr_transport::TransportError;
@@ -944,6 +946,15 @@ impl Shown {
     #[must_use]
     pub fn package(text: &ControlText) -> Self {
         Self::decided(text.0.clone())
+    }
+
+    /// The reason a control daemon gave for refusing to start, which it writes to its log for the
+    /// person who started it. The line's own grammar already holds it to one bounded line without a
+    /// control character; the same removal as [`Self::service`] is made again here, so what a
+    /// terminal acts on never reaches one.
+    #[must_use]
+    pub fn start_refusal(line: &StartRefusalLine) -> Self {
+        Self::decided(without_controls(line.reason()))
     }
 
     /// A sentence a host check composed, as the host's own export rule says it to another reader:

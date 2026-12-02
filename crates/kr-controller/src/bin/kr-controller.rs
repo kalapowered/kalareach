@@ -131,10 +131,7 @@ pub fn main() -> ExitCode {
     // holds the release itself, and does not start at all once the release is being removed.
     let running = match kr_ipc::install::this_process() {
         Ok(running) => running,
-        Err(error) => {
-            eprintln!("kr-controller: {error}");
-            return ExitCode::FAILURE;
-        }
+        Err(error) => return refuse_to_start(&error.to_string()),
     };
     // A manifest that names a level this daemon does not retain would have an update go on over a
     // worker it cannot read, so such a release does not start.
@@ -142,12 +139,11 @@ pub fn main() -> ExitCode {
         let unspoken = kr_protocol::retained::levels_not_spoken(&manifest.retained_levels);
         if !unspoken.is_empty() {
             let named: Vec<String> = unspoken.iter().map(ToString::to_string).collect();
-            eprintln!(
-                "kr-controller: this release's manifest names the compatibility level {} to retain, \
-                 and this daemon does not retain it, so it does not start",
+            return refuse_to_start(&format!(
+                "this release's manifest names the compatibility level {} to retain, and this \
+                 daemon does not retain it, so it does not start",
                 named.join(", ")
-            );
-            return ExitCode::FAILURE;
+            ));
         }
     }
     if arguments.starter {
@@ -166,15 +162,34 @@ pub fn main() -> ExitCode {
     match runtime.block_on(run(arguments, running)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            // A refused bind of an endpoint is one line of a fixed grammar, which the command that
-            // started this daemon reads back; every other failure is the bare error.
-            match error.downcast_ref::<kr_controller::local_endpoints::BindFailure>() {
-                Some(failure) => eprintln!("{}", failure.line(std::process::id())),
-                None => eprintln!("kr-controller: {error}"),
+            // A refused bind of an endpoint and a refusal to start are each one line of a fixed
+            // grammar, which the command that started this daemon reads back; every other failure
+            // is the bare error.
+            let daemon = std::process::id();
+            let refusal = error
+                .downcast_ref::<kr_controller::ControllerError>()
+                .and_then(|failure| failure.start_refusal_line(daemon));
+            match (
+                refusal,
+                error.downcast_ref::<kr_controller::local_endpoints::BindFailure>(),
+            ) {
+                (Some(line), _) => eprintln!("{line}"),
+                (None, Some(failure)) => eprintln!("{}", failure.line(daemon)),
+                (None, None) => eprintln!("kr-controller: {error}"),
             }
             ExitCode::FAILURE
         }
     }
+}
+
+/// Says why this daemon does not start, as the line the command that started it reads back, and
+/// ends it.
+fn refuse_to_start(reason: &str) -> ExitCode {
+    eprintln!(
+        "{}",
+        kr_ipc::start_refusal::StartRefusalLine::new(std::process::id(), reason).written()
+    );
+    ExitCode::FAILURE
 }
 
 async fn run(

@@ -1,5 +1,6 @@
 //! What the control daemon can fail with, and the protocol code each failure is reported under.
 
+use kr_ipc::start_refusal::StartRefusalLine;
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::ids::GrantId;
 
@@ -299,6 +300,20 @@ impl ControllerError {
         }
     }
 
+    /// The line the daemon writes to its log, as process `daemon`, when this failure is a refusal to
+    /// start: the refusal in the daemon's own words, which the command that started it reads back.
+    /// `None` for every other failure, among them another daemon's hold of the environment, which
+    /// the command waits out.
+    #[must_use]
+    pub fn start_refusal_line(&self, daemon: u32) -> Option<String> {
+        match self {
+            Self::WorkInAnotherSession { detail } => {
+                Some(StartRefusalLine::new(daemon, detail).written())
+            }
+            _ => None,
+        }
+    }
+
     /// Builds a refusal from what a subject answered.
     #[must_use]
     pub fn refused(error: &ProtocolError) -> Self {
@@ -497,3 +512,31 @@ impl ControllerError {
 
 /// The result of a control-daemon operation.
 pub type Result<T> = std::result::Result<T, ControllerError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A daemon that refuses to start in another login session writes its reason as the refusal
+    /// line, naming itself; a daemon that lost the environment to another one, or failed for any
+    /// other reason, writes none, so its starter keeps waiting for the daemon that holds it.
+    #[test]
+    fn only_a_refusal_to_start_is_written_as_the_refusal_line() {
+        let reason =
+            "this daemon did not start: this environment's work is still running elsewhere";
+        let written = ControllerError::work_in_another_session(reason)
+            .start_refusal_line(4242)
+            .expect("a refusal to start has a line");
+        let line = StartRefusalLine::parse(&written).expect("a line of the grammar");
+        assert_eq!((line.daemon(), line.reason()), (4242, reason));
+
+        let held = ControllerError::AlreadyRunning {
+            environment: "someone".to_owned(),
+        };
+        assert_eq!(held.start_refusal_line(4242), None);
+        assert_eq!(
+            ControllerError::supervision("no worker").start_refusal_line(1),
+            None
+        );
+    }
+}
