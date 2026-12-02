@@ -993,10 +993,10 @@
         "recording": {
           "kind": "sqlite_user_version"
         },
-        "version": 9,
+        "version": 10,
         "migrates_from": 6
       },
-      "digest": "c741e34ed92cb5ab3195731ec76178b23aeb82323c3195ca02282e5ff3dfcfab",
+      "digest": "344cfda0b863b8d58d55dd6395a6cf95b4676669ca3c4477fa175ef38f0eefb4",
       "kept": [
         "WorkflowDefinition",
         "ErrorCode",
@@ -1015,7 +1015,8 @@
         "ChangesetMaterializeParams",
         "ChangesetCaptureParams",
         "StoredApplyParams",
-        "StoredEvent, JournalEventKind, EventChain (crates/kr-automation/src/store.rs)"
+        "StoredEvent, JournalEventKind, EventChain (crates/kr-automation/src/store.rs)",
+        "words of the start of a chain's refusal text"
       ]
     }
   ],
