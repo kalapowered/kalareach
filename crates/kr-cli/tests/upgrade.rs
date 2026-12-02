@@ -27,11 +27,11 @@ mod support;
 #[path = "../../kr-controller/tests/teardown/mod.rs"]
 mod teardown;
 // The one reader of Rust source the release tooling has, which the tags' roots are read with.
-#[path = "../../kr-protocol/src/bin/kr-protocol-gen/public_majors.rs"]
+#[path = "../../kr-protocol-gen/src/public_majors.rs"]
 mod public_majors;
 // The release tags: the same selection that `kr-protocol-gen` makes, so the suite updates from the
 // release the check holds this commit to.
-#[path = "../../kr-protocol/src/bin/kr-protocol-gen/releases.rs"]
+#[path = "../../kr-protocol-gen/src/releases.rs"]
 mod releases;
 // A device pairs with the installed host's daemon over the network. The pairing calls are the ones
 // the control daemon's own network suites make.

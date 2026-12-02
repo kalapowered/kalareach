@@ -56,7 +56,7 @@ fn default_docs_dir() -> PathBuf {
 
 /// What a worker serves, as `kr_protocol::worker_surface` has it.
 fn worker_surface_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("worker-surface.json")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../kr-protocol/worker-surface.json")
 }
 
 /// Every generated vector file, with the directory it belongs in under the fixtures root.
