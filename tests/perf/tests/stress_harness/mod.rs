@@ -55,7 +55,7 @@ const KEYSTROKE_LIVENESS: Duration = Duration::from_secs(10);
 /// in raw mode, as KR-PERF-001's does.
 const ECHO_ROOT: &str = "#!/bin/sh\nstty raw -echo\nprintf 'kr-ready.'\nexec cat\n";
 
-fn build() -> BuildId {
+pub fn build() -> BuildId {
     BuildId::new("kr-perf/0").expect("a build identifier")
 }
 
@@ -297,11 +297,13 @@ pub struct Run {
 }
 
 impl Run {
-    /// Creates a session whose root program is `shell`, recording it before anything else is done
-    /// with it.
+    /// Creates a session whose root program is `shell`, in `shell_mode`, recording it before
+    /// anything else is done with it. A managed session's shell package is the prefix the daemon
+    /// was started with.
     pub async fn create(
         &mut self,
         host: &Host,
+        shell_mode: ShellMode,
         shell: &str,
     ) -> Result<SessionCreateResult, String> {
         let endpoint = host.daemon()?;
@@ -319,7 +321,7 @@ impl Run {
                         environment_id: host.environment_id,
                         presentation: Presentation::Attach,
                         shell: Nullable::some(shell.to_owned()),
-                        shell_mode: ShellMode::NativeCompat,
+                        shell_mode,
                         cwd: Nullable::some(host.temp.root().display().to_string()),
                         dimensions: Nullable::null(),
                         worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,

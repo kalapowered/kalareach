@@ -5010,6 +5010,7 @@ dependencies = [
  "kr-crypto",
  "kr-describe",
  "kr-ipc",
+ "kr-perf",
  "kr-protocol",
  "kr-shell-integration",
  "kr-worker",

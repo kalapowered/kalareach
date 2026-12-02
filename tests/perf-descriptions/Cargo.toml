@@ -1,6 +1,6 @@
 [package]
 name = "kr-perf-descriptions"
-description = "Shows that a managed zsh session with a command typed into it queues one description job in the host, and that an echoing session with no integration queues none, with no model on the machine"
+description = "Measures the description host with managed zsh sessions that each hold a queued job behind a raised memory reserve, with the model's files linked and the model never loaded"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,9 @@ kr-crypto.workspace = true
 # The conditions of the machine, read as the daemon reads them.
 kr-describe.workspace = true
 kr-ipc = { workspace = true, features = ["testing"] }
+# The record a figure is kept in beside its host's conditions, and the process readers the shared
+# stress harness uses.
+kr-perf = { path = "../perf" }
 kr-protocol.workspace = true
 # A managed zsh create is refused until the install of the shell's startup entry is on record, which
 # the case records as `kr shell install` does.
@@ -25,7 +28,7 @@ kr-shell-integration.workspace = true
 kr-worker.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
 
 [lints]
 workspace = true

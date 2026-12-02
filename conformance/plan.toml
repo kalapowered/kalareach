@@ -2967,6 +2967,13 @@ kind = 'by_hand'
 why = 'it runs for several minutes by design, and a person runs it on the reference host with scripts/bench-all.sh'
 
 [[ignored_run]]
+package = 'kr-perf-descriptions'
+target = '--test stress_descriptions'
+[ignored_run.runs]
+kind = 'by_hand'
+why = 'it starts a daemon, real shells and the description model, and takes most of an hour by design, and a person runs it on the reference host'
+
+[[ignored_run]]
 package = 'kr-worker'
 target = '--test performance'
 cases = ['attach_to_a_usable_screen', 'idle_resources_for_twenty_sessions_and_thirty_two_views']

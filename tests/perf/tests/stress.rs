@@ -58,7 +58,7 @@ use kr_protocol::envelope::ControlFrame;
 use kr_protocol::identity::ProcessStartIdentity;
 use kr_protocol::ids::{PluginId, RepositoryGeneration, SessionId, SourceEventHandle};
 use kr_protocol::recovery::{OutputEvent, ResyncReason, ResyncRequired};
-use kr_protocol::session::SessionState;
+use kr_protocol::session::{SessionState, ShellMode};
 
 #[path = "stress_harness/mod.rs"]
 mod stress_harness;
@@ -527,12 +527,14 @@ async fn stress(
     let shell = "/bin/sh";
     let mut writing = Vec::with_capacity(SESSIONS);
     for _ in 0..SESSIONS {
-        writing.push(run.create(host, shell).await?);
+        writing.push(run.create(host, ShellMode::NativeCompat, shell).await?);
     }
     let echo_root = host.echo_root.display().to_string();
-    let echoing = run.create(host, &echo_root).await?;
-    let at_prompt = run.create(host, shell).await?;
-    let holding = run.create(host, shell).await?;
+    let echoing = run
+        .create(host, ShellMode::NativeCompat, &echo_root)
+        .await?;
+    let at_prompt = run.create(host, ShellMode::NativeCompat, shell).await?;
+    let holding = run.create(host, ShellMode::NativeCompat, shell).await?;
 
     // Each writing session is given its program by a view that then reads everything it is sent.
     let mut readers = Vec::with_capacity(SESSIONS);
