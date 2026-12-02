@@ -314,9 +314,10 @@ async fn snapshots(broker: &Broker, lane: &ObservationLane) {
         }
         match answer {
             // The registration the snapshot was owed under has ended, and nothing was written for
-            // it: the binding is looked at again from the lane. After a loss or a reset the lane holds
-            // no ready registration of the binding, and a later turn finds the newer one once the
-            // link has made it ready.
+            // it: the binding is looked at again from the lane. The runtime's loss and the end of a
+            // replay make the lane's view of the binding not ready, and a reset replaces its
+            // registration; a later turn finds the newer registration once the link has made it
+            // ready. The lane's own loss of an entry ends no registration: the view stays ready.
             Err(ServiceError::RegistrationEnded) => {}
             Ok(called) => {
                 lane.answered(binding);
