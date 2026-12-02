@@ -2793,9 +2793,14 @@ async fn the_console_spells_its_keys_while_bracketed_paste_is_on_and_is_given_ba
     let mut typist = WorkerTerminal::attach(&environment, session_id, dimensions).await;
     let gates = tempfile::tempdir().expect("a directory on the internal disk");
     let gates_at = gates.path().display().to_string();
-    typist
-        .type_line(&format!(
-            "powershell -NoProfile -Command \"Write-Host ('kr-rea' + 'dy.'); \
+    // The application is a script in a file, and the line typed names the file: cmd titles the
+    // console with the line it runs, and a title past the bound of what the worker keeps for one
+    // moves every terminal of the session from the raw stream to a projection of the screen.
+    let application = gates.path().join("application.ps1");
+    std::fs::write(
+        &application,
+        format!(
+            "Write-Host ('kr-rea' + 'dy.'); \
              $esc = [string][char]27; \
              while (-not (Test-Path '{gates_at}\\on')) {{ Start-Sleep -Milliseconds 20 }}; \
              [Console]::Out.Write($esc + '[?2004h'); Write-Host ('kr-o' + 'n.'); \
@@ -2809,7 +2814,14 @@ async fn the_console_spells_its_keys_while_bracketed_paste_is_on_and_is_given_ba
              Write-Host (('kr-events:' + ($seen -join ',') + ':kr-') + 'end'); \
              while (-not (Test-Path '{gates_at}\\again')) {{ Start-Sleep -Milliseconds 20 }}; \
              [Console]::Out.Write($esc + '[?2004h'); Write-Host ('kr-a' + 'gain.'); \
-             Start-Sleep -Seconds 300\""
+             Start-Sleep -Seconds 300"
+        ),
+    )
+    .expect("the application's script");
+    typist
+        .type_line(&format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+            application.display()
         ))
         .await;
     typist
