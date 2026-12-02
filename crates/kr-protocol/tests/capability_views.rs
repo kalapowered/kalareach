@@ -979,7 +979,8 @@ fn each_view_names_the_vocabulary_it_can_and_refuses_the_rest() {
 
 #[test]
 fn a_view_keeps_the_written_order_and_a_set_view_sorts_and_drops_repeats() {
-    // The desktop's order is the wire's order, repeats and all, and the catalogue keeps it too.
+    // The catalogue keeps the written order, repeats and all. The desktop's order is pinned in the
+    // desktop's own round trip.
     let mut record = base();
     record.invalidated_by = vec![
         Trigger::SchemaChanged,
