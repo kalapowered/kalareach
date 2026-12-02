@@ -1830,6 +1830,7 @@ impl Controller {
             crate::directory::KnownWorker {
                 level: kr_protocol::retained::Level::this(),
                 release: None,
+                gateway_peer_check: None,
                 descriptor: kr_protocol::worker::WorkerDescriptor {
                     session_id,
                     session_epoch: SessionEpoch::V1,
