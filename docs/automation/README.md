@@ -504,10 +504,15 @@ the unit it derives them for. Nothing a caller sends names any of them.
   the pending limit or holds a running slot like any other run. A re-arm gives a host that admits
   no session no session, so a continuation or a descendant whose workflow creates one exhausts the
   chain again, as before. A new external trigger starts an independent chain with a
-  root of its own and spends none of this chain's budget. The attention item the exhausted chain
-  raised also stays open after a re-arm until it is acknowledged, because ending it takes a journal
-  event that the journal's stored form has no place for. A chain that runs out a second time adds to
-  the item that is still open and raises no new one.
+  root of its own and spends none of this chain's budget.
+* **What a re-arm does to the attention item.** A re-arm ends the attention item the exhausted
+  chain raised: it writes the record that ends the item, before it continues any descendant, in the
+  same transaction as the new budget. A chain that runs out a second time raises a new item, also
+  when the new budget refuses a continuation the re-arm hands over. `workflow.read` lists no record
+  that ends a chain's item, since it asks nothing of the person; a record that ends a workflow
+  revision's pause is listed as before. The first re-arm of a journal raises the journal's stored
+  version to 10, which a release before this one does not read, so a rollback to such a release is
+  refused for that host, as `docs/host/updates.md` says.
 * **External triggers.** A trigger with no verifiable causal parent, an unauthenticated callback
   among them, is a new external trigger: the host mints its root and host-wide admission bounds
   it. It can never adopt a causal root of its choosing. The host does not claim to recover
