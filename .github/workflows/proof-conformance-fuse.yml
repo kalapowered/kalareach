@@ -1,0 +1,126 @@
+name: proof conformance filesystem checks
+
+# Runs, on the set-up of the conformance workflow's Linux job, the five checks that mount a
+# user-space filesystem on a directory: three removals in `kr-transfer`'s authority suite, and a
+# daemon start that meets a mount whose server never answers and one that meets a mount whose
+# server has stopped, in `kr-controller`'s automation suite. The job's `env` block is the Linux
+# job's, `KR_REQUIRE_FUSE` among it, and the install step is that job's, `fuse3` and the three
+# checks of the helper and the device included, so a check that cannot place its mount fails and
+# does not stand down. Each suite is run for those cases by name, and the last step fails if a
+# check printed that it stood down or if a suite did not pass every case it was asked for.
+# It changes nothing in the product. It runs only on a push to a proof branch.
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  filesystem-checks:
+    name: filesystem checks on the conformance Linux job's set-up
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      KR_REQUIRE_PLUGIN_FIXTURES: "1"
+      KR_REQUIRE_SERVICE_MANAGER: "1"
+      KR_REQUIRE_SECOND_GROUP: "1"
+      KR_REQUIRE_CONTAINER_RUNTIME: "1"
+      KR_REQUIRE_FUSE: "1"
+      KR_TEST_ARTIFACTS_DIR: /tmp/kr-conformance-evidence
+    steps:
+      - name: Check out
+        timeout-minutes: 3
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Install the build dependencies
+        id: conformance-linux-install
+        timeout-minutes: 35
+        run: |
+          bash scripts/apt-install.sh --deadline 1800 --archive ~/.cache/kalareach/apt/conformance-linux \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libncurses-dev gcc-mingw-w64-x86-64 \
+            desktop-file-utils python3-gi fuse3
+          ls -l "$(command -v fusermount3)" /dev/fuse
+          test -u "$(command -v fusermount3)"
+          test -c /dev/fuse
+
+      - name: Install the component target
+        timeout-minutes: 3
+        run: rustup target add wasm32-wasip2 x86_64-pc-windows-gnu
+
+      - name: Fetch the crates of every target
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      - name: Build the test components
+        timeout-minutes: 5
+        run: bash scripts/build-plugin-fixtures.sh
+
+      - name: Build the programs the controller's suites start
+        timeout-minutes: 30
+        run: >-
+          cargo build --locked --workspace --examples
+          --bin kr-worker --bin kr-plugin-host --bin kr-hook --bin codex-stand-in
+          --bin kr-describe-inference
+
+      - name: What the account has for the mounts
+        timeout-minutes: 2
+        run: |
+          id
+          ls -l "$(command -v fusermount3)" /dev/fuse
+          echo "KR_REQUIRE_FUSE=$KR_REQUIRE_FUSE"
+
+      - name: The mount checks of the transfer crate
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          cargo test --locked -p kr-transfer --test authority -- --nocapture --test-threads=2 --exact \
+            a_removal_does_not_wait_on_a_mount_that_never_answers \
+            a_removal_does_not_wait_on_a_mount_put_on_a_directory_it_has_emptied \
+            a_removal_does_not_wait_on_a_mount_put_on_the_name_it_was_asked_to_take \
+            2>&1 | tee "$RUNNER_TEMP/fuse-transfer.log"
+
+      - name: The mount checks of the controller
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          cargo test --locked -p kr-controller --test automation -- --nocapture --test-threads=2 --exact \
+            a_restarted_daemon_serves_though_a_live_sessions_directory_never_answers \
+            a_restarted_daemon_keeps_a_session_unplaced_whose_directory_fails_at_once \
+            2>&1 | tee "$RUNNER_TEMP/fuse-controller.log"
+
+      - name: No check stood down and every check passed
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          failed=0
+          for pair in transfer:3 controller:2; do
+            suite="${pair%%:*}"
+            count="${pair##*:}"
+            log="$RUNNER_TEMP/fuse-$suite.log"
+            echo "== $suite: the program's result line"
+            grep -F 'test result:' "$log"
+            echo "== $suite: lines that say a check stood down"
+            if grep -F 'stood down ' "$log"; then
+              echo "$suite: a check stood down"
+              failed=1
+            else
+              echo "none"
+            fi
+            if ! grep -E "^test result: ok\. $count passed; 0 failed; 0 ignored; 0 measured; " "$log"; then
+              echo "$suite: the program did not pass its $count checks"
+              failed=1
+            fi
+          done
+          exit "$failed"
