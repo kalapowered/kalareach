@@ -374,9 +374,13 @@ fn is_refused(output: &Output) -> bool {
 fn the_crawl_fails_for_a_help_that_has_no_usage_line() {
     let mut pages = pages();
     pages[0].1 = String::new();
-    assert!(is_refused(&Program::new("empty", &pages).crawl()));
+    let empty = Program::new("empty", &pages).crawl();
+    assert!(is_refused(&empty));
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("Usage"));
     pages[0].1 = "Nothing to see here\n".to_owned();
-    assert!(is_refused(&Program::new("unrelated", &pages).crawl()));
+    let unrelated = Program::new("unrelated", &pages).crawl();
+    assert!(is_refused(&unrelated));
+    assert!(String::from_utf8_lossy(&unrelated.stderr).contains("Usage"));
 }
 
 #[test]
@@ -384,7 +388,9 @@ fn the_crawl_fails_for_a_help_that_lists_no_help_option() {
     let mut pages = pages();
     pages[0].1 = pages[0].1.replace("  -h, --help     Print help\n", "");
     assert!(!pages[0].1.contains("--help"), "the page keeps its option");
-    assert!(is_refused(&Program::new("helpless", &pages).crawl()));
+    let output = Program::new("helpless", &pages).crawl();
+    assert!(is_refused(&output));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--help"));
 }
 
 #[test]

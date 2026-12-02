@@ -1609,38 +1609,72 @@ fn is_refused_for(report: &CensusReport, word: &str) -> bool {
         && lines_of(report, "command-line").is_empty()
 }
 
-/// Two crawls come from one build configuration: a pair that differs in `word` is refused, and a
-/// pair that agrees on a value other than the usual one is read.
-fn assert_header_word_decides(name: &str, word: &str, usual: &str, other: &str) {
+/// The census of two crawls that both carry `other` in place of the usual value of the header's
+/// `word`, then of a pair where only the head does, then of a pair where only the base does.
+fn header_word_reports(name: &str, word: &str, usual: &str, other: &str) -> [CensusReport; 3] {
     let fixture = pair(name, &Tree::at("0.78.0"), &Tree::at("0.79.0"));
     let set =
         |text: String| text.replacen(&format!("{word} {usual}"), &format!("{word} {other}"), 1);
-    let alike = crawled_as(&fixture, set, set);
-    assert_eq!(alike.exit, 0, "{:?}", alike.errors);
-    let differ = crawled_as(&fixture, |text| text, set);
-    assert!(is_refused_for(&differ, word), "{word}: {}", differ.text);
-    let reverse = crawled_as(&fixture, set, |text| text);
-    assert!(is_refused_for(&reverse, word), "{word}: {}", reverse.text);
+    [
+        crawled_as(&fixture, set, set),
+        crawled_as(&fixture, |text| text, set),
+        crawled_as(&fixture, set, |text| text),
+    ]
 }
 
 #[test]
 fn census_exits_2_when_two_crawls_differ_in_platform() {
-    assert_header_word_decides(
+    let [alike, head_differs, base_differs] = header_word_reports(
         "cli-platform",
         "platform",
         "x86_64-unknown-linux-gnu",
         "aarch64-apple-darwin",
     );
+    assert_eq!(alike.exit, 0, "{:?}", alike.errors);
+    assert!(
+        is_refused_for(&head_differs, "platform"),
+        "{}",
+        head_differs.text
+    );
+    assert!(
+        is_refused_for(&base_differs, "platform"),
+        "{}",
+        base_differs.text
+    );
 }
 
 #[test]
 fn census_exits_2_when_two_crawls_differ_in_profile() {
-    assert_header_word_decides("cli-profile", "profile", "release", "debug");
+    let [alike, head_differs, base_differs] =
+        header_word_reports("cli-profile", "profile", "release", "debug");
+    assert_eq!(alike.exit, 0, "{:?}", alike.errors);
+    assert!(
+        is_refused_for(&head_differs, "profile"),
+        "{}",
+        head_differs.text
+    );
+    assert!(
+        is_refused_for(&base_differs, "profile"),
+        "{}",
+        base_differs.text
+    );
 }
 
 #[test]
 fn census_exits_2_when_two_crawls_differ_in_width() {
-    assert_header_word_decides("cli-width", "width", "none", "80");
+    let [alike, head_differs, base_differs] =
+        header_word_reports("cli-width", "width", "none", "80");
+    assert_eq!(alike.exit, 0, "{:?}", alike.errors);
+    assert!(
+        is_refused_for(&head_differs, "width"),
+        "{}",
+        head_differs.text
+    );
+    assert!(
+        is_refused_for(&base_differs, "width"),
+        "{}",
+        base_differs.text
+    );
 }
 
 #[test]
