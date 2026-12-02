@@ -67,7 +67,8 @@
 //! base and at the head, not from git. Its lines are keyed by the kind of the crawl's line and the
 //! command path, and a line of a command, a flag or an argument is added, removed or changed (the
 //! value name, the short form and the default are what a changed line holds). Each file's first
-//! line has to name the commit it is for, or the census exits 2. Without `--cli-base` and
+//! line has to name the commit it is for, and the two files have to agree on the platform, the
+//! profile and the width and hold two binaries, or the census exits 2. Without `--cli-base` and
 //! `--cli-head` the input prints `not seen`, and `--complete` does not fail on it.
 //!
 //! The census exits 2 when an input is absent at either commit, does not parse as the kind of file it
@@ -961,10 +962,10 @@ impl Commits<'_> {
             .map_err(|error| format!("the {side} crawl cannot be read: {error}"))?;
         let crawl =
             command_line::parse(&text).map_err(|error| format!("the {side} crawl: {error}"))?;
-        if crawl.commit != commit {
+        if crawl.header.commit != commit {
             return Err(format!(
                 "the {side} crawl names commit {} and not the {side} {}",
-                short(&crawl.commit),
+                short(&crawl.header.commit),
                 short(commit)
             ));
         }
@@ -974,6 +975,8 @@ impl Commits<'_> {
     fn command_line(&self, crawls: &Crawls) -> Result<ReadInput, String> {
         let old = Self::crawl(&crawls.base, "base", self.base)?;
         let new = Self::crawl(&crawls.head, "head", self.head)?;
+        command_line::comparable(&old, &new)
+            .map_err(|error| format!("the crawls cannot be compared: {error}"))?;
         let lines = command_line::differences(&old, &new)
             .into_iter()
             .map(|difference| {
@@ -997,11 +1000,15 @@ impl Commits<'_> {
             .collect();
         Ok(ReadInput {
             detail: format!(
-                "the crawls of kr at {} and {} ({} and {} lines)",
+                "the crawls of kr at {} and {} ({} and {} lines; platforms {} and {}; profiles {} and {})",
                 short(self.base),
                 short(self.head),
                 old.rows.len(),
-                new.rows.len()
+                new.rows.len(),
+                old.header.platform,
+                new.header.platform,
+                old.header.profile,
+                new.header.profile
             ),
             lines,
             comments: Vec::new(),
