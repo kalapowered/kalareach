@@ -1,5 +1,30 @@
 //! The input `host-record`: the recorded frames of the fourth plugin host protocol, read as raw JSON
-//! at both commits.
+//! at both commits before any typed parser, so that a member the code does not know is a line and is
+//! never lost.
+//!
+//! The file holds two sessions, `open` and `closed`, and the `descriptors`. A session holds its
+//! `frames`, its `notices` and its `shape`. The input prints one line for each difference:
+//!
+//! * `<session>#<n>`: the frame at index `n` of a session. The digest covers the whole entry as the
+//!   file has it: its connection, its bytes (or its length and digest) and its kind. A frame inserted
+//!   before others moves each later frame to the next index, so each of them prints as changed;
+//! * `<session>#shape` and `<session>#notices`: the shape of a session and its set of notices, each
+//!   as one value;
+//! * `descriptors#<name>`: a descriptor, by name.
+//!
+//! These lines have the kind `added`, `removed` or `changed`; a side that lacks the value reads as
+//! `null`, and the kind says which side lacks it. A member the census does not know, at the top level
+//! or in a session, is a line of kind `member`. Its key is its location, `/<name>` or
+//! `/<session>/<name>`, with each name written as a part of a location as the input `lock` writes it,
+//! and its digest keeps an absent member apart from a `null`.
+//!
+//! A member that a record lacks (a session, `descriptors`, or the `frames`, `notices` or `shape` of a
+//! session) reads as absent, so that its lines print as added or removed. The census exits 2 for a
+//! record that is no JSON, whose top level is no object, whose sessions or descriptors are no object,
+//! or whose frames or notices are no list, at the head also where the base lacks the file.
+//!
+//! The first level that has the file is 0.79: for a base below it that lacks the file, the input
+//! prints one line of kind `absent` and none of the head's lines (see the module `census`).
 
 use std::collections::{BTreeMap, BTreeSet};
 

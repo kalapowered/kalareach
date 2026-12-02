@@ -6,7 +6,7 @@
 //! kr-protocol-gen --lock-range BASE HEAD
 //! ```
 //!
-//! The base is a release tag (`packages/v<version>+<commit>`) and the head is any commit. Eleven
+//! The base is a release tag (`packages/v<version>+<commit>`) and the head is any commit. Twelve
 //! inputs are read as text from git at both commits, and the reach of the stored formats also at
 //! every release of the base's level, so the census needs no build of either and writes nothing.
 //! Each one prints `== input <name> read <path> at <commit> and <commit> ...` and then one line for
@@ -77,8 +77,18 @@
 //! are named in the `not seen` lines. Without `--cli-base` and `--cli-head` the input prints
 //! `not seen`, and `--complete` does not fail on it.
 //!
-//! The census exits 2 when an input is absent at either commit, does not parse as the kind of file it
-//! is, or cannot be read; when a release of the base's level has no lock, or one that is not JSON or
+//! The input `host-record` reads the recorded frames of the fourth plugin host protocol, which the
+//! levels from 0.79 speak: the module `host_record` says how it prints. No release below that level
+//! has the file. Where the base is below that level and lacks the file, the input prints one line of
+//! kind `absent`, keyed by the path, and none of the head's lines, and the census does not fail: the
+//! `== input` line then reads `read <path> at <commit> only (absent at the base)`. The head's file is
+//! still read and held to the shape the lines need. Every other absent file fails the census as
+//! before: one that the head lacks, one that a base at that level or above lacks, and one of an
+//! input that has no first level.
+//!
+//! The census exits 2 when an input is absent at either commit (but for the file of an input that
+//! begins at a later level than the base's, as above), does not parse as the kind of file it is, or
+//! cannot be read; when a release of the base's level has no lock, or one that is not JSON or
 //! has a version that is no number; when the head's record of the release below its level does not
 //! parse; when two lines share an identity or a key cannot be printed unambiguously; when the base is
 //! no release tag or is above the head's level; and when this checkout's release tags are not
