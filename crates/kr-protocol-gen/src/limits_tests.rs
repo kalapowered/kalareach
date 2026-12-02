@@ -87,9 +87,18 @@ fn the_text_of_the_head_equals_the_retained_record_for_every_limit() {
     }
 }
 
+/// A repository in the temporary folder that is removed when it goes out of scope.
+struct TemporaryRepository(PathBuf);
+
+impl Drop for TemporaryRepository {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A repository of one commit that holds the record and names a release commit it does not have,
 /// which is what a clone of one commit holds.
-fn checkout_without_the_release(name: &str) -> PathBuf {
+fn checkout_without_the_release(name: &str) -> TemporaryRepository {
     let directory = std::env::temp_dir().join(format!(
         "kr-protocol-gen-limits-{name}-{}",
         std::process::id()
@@ -124,18 +133,19 @@ fn checkout_without_the_release(name: &str) -> PathBuf {
     ] {
         git_in(&directory, arguments).expect("git");
     }
-    directory
+    TemporaryRepository(directory)
 }
 
 #[test]
 fn the_equality_stands_down_without_the_release_commit_and_fails_where_it_is_required() {
-    let checkout = checkout_without_the_release("absent-release");
-    let outcome = compare_with_release(&checkout, false);
+    let repository = checkout_without_the_release("absent-release");
+    let checkout = repository.0.as_path();
+    let outcome = compare_with_release(checkout, false);
     assert!(
         matches!(&outcome, Ok(Outcome::StoodDown(reason)) if reason.contains("0123456789ab")),
         "{outcome:?}"
     );
-    let outcome = compare_with_release(&checkout, true);
+    let outcome = compare_with_release(checkout, true);
     assert!(
         matches!(&outcome, Err(error) if error.contains("0123456789ab")),
         "{outcome:?}"

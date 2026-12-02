@@ -11,6 +11,13 @@
 //! read: an item or a module under `#[cfg(test)]` or `#[cfg(all(.., test, ..))]`, the file of an
 //! out-of-line module under one, a file whose own attributes say so, and the folders under those. A
 //! constant of any other crate is not in this input.
+//!
+//! Two limits of the file reading, each of which errs towards reading too much, which a comparison
+//! with a retained record shows as an extra name and never as a missing one: a file named `lib.rs`,
+//! `main.rs` or `mod.rs` is read as a crate root or a `mod.rs`, which is wrong only for a module
+//! that is itself called `lib` or `main`; and `cfg(any(test))`, `cfg(not(not(test)))` and the like
+//! are read as product code, where only `test` and `all(.., test, ..)` mark code that a test build
+//! alone reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
