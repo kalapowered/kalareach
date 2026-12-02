@@ -570,7 +570,7 @@ impl Drop for Hold {
 fn identity_chain(
     environment_id: kr_protocol::ids::EnvironmentId,
     path: &Path,
-) -> Result<Vec<ObjectIdentity>, ChainStop> {
+) -> std::result::Result<Vec<ObjectIdentity>, ChainStop> {
     let mut candidate: PathBuf = if path.is_absolute() {
         path.to_path_buf()
     } else {
