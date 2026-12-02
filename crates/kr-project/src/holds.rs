@@ -1060,6 +1060,38 @@ mod tests {
         drop((first, second, elsewhere, unknown));
     }
 
+    /// KR-REQ-14.32: a refusal because of live sessions says which kind of session it counts, in
+    /// the singular for one and the plural for more: a session that started in a tree of the
+    /// repository, and a session whose place cannot be told and which counts against every hold.
+    #[test]
+    fn the_words_of_a_refusal_name_the_kind_of_session_and_how_many() {
+        let words = |refusal: Refusal| refusal.to_string();
+        let one_in_a_tree = words(Refusal::SessionsBound(1));
+        assert!(one_in_a_tree.starts_with("a live session started in a tree"));
+        let many_in_a_tree = words(Refusal::SessionsBound(3));
+        assert!(many_in_a_tree.starts_with("3 live sessions started in trees"));
+        let one_unplaced = words(Refusal::SessionsUnplaced(1));
+        assert!(
+            one_unplaced.starts_with("a live session's place cannot be told"),
+            "{one_unplaced}"
+        );
+        let many_unplaced = words(Refusal::SessionsUnplaced(4));
+        assert!(
+            many_unplaced.starts_with("4 live sessions' places cannot be told"),
+            "{many_unplaced}"
+        );
+        for unplaced in [&one_unplaced, &many_unplaced] {
+            assert!(
+                unplaced.ends_with("which may be in its repository"),
+                "an unplaced session may be anywhere, and says it: {unplaced}"
+            );
+            assert!(
+                !unplaced.contains("started in a tree"),
+                "and is not said to have started in a tree: {unplaced}"
+            );
+        }
+    }
+
     /// KR-REQ-14.32: a session registered with no known place counts against every hold until it
     /// is placed, once; a late placing never registers a session that has ended, and never moves
     /// a place that is known.

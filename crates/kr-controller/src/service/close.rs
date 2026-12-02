@@ -1568,6 +1568,9 @@ impl Controller {
         use crate::registry::LaunchPhase;
         let project = Arc::clone(self.project().service());
         let mut to_place: Vec<(SessionId, Option<String>)> = Vec::new();
+        // The sessions whose recorded request cannot be read, which are registered and have no
+        // directory to be placed by.
+        let mut unreadable = 0_usize;
         {
             let registry = self.registry.lock().await;
             let mut open = Vec::new();
@@ -1603,14 +1606,20 @@ impl Controller {
                     reservation.session_id,
                     kr_project::holds::SessionPlace::Unknown,
                 );
-                to_place.extend(directory_of(reservation));
+                match directory_of(reservation) {
+                    Some(found) => to_place.push(found),
+                    None => unreadable += 1,
+                }
             }
             for (reservation, identity) in unaccounted {
                 project.holds().adopt_session(
                     reservation.session_id,
                     kr_project::holds::SessionPlace::Unknown,
                 );
-                to_place.extend(directory_of(&reservation));
+                match directory_of(&reservation) {
+                    Some(found) => to_place.push(found),
+                    None => unreadable += 1,
+                }
                 self.end_session_when_ended(reservation.session_id, identity, false);
             }
         }
@@ -1625,7 +1634,9 @@ impl Controller {
                 project.holds().place_session(session_id, place.clone());
             }
         }
-        if let Some(notice) = unplaced_notice(&directories, &places, SESSION_PLACE_BUDGET) {
+        if let Some(notice) =
+            unplaced_notice(&directories, &places, unreadable, SESSION_PLACE_BUDGET)
+        {
             eprintln!("{notice}");
         }
         Ok(())
@@ -1941,6 +1952,7 @@ fn directory_of(reservation: &crate::registry::Reservation) -> Option<(SessionId
 fn unplaced_notice(
     directories: &BTreeSet<Option<String>>,
     places: &std::collections::BTreeMap<Option<String>, kr_project::holds::SessionPlace>,
+    _unreadable: usize,
     budget: std::time::Duration,
 ) -> Option<String> {
     let placed = places
@@ -2100,9 +2112,9 @@ mod the_notice_of_directories_that_were_not_placed {
 
     use super::unplaced_notice;
 
-    /// A directory that answers at once without a place, as one that cannot be looked at does, is
-    /// counted beside one that does not answer within the budget, and the notice is not made when
-    /// every directory was placed.
+    /// KR-REQ-14.32: a directory that answers at once without a place, as one that cannot be looked
+    /// at does, is counted beside one that does not answer within the budget, and the notice is not
+    /// made when every directory was placed.
     #[test]
     fn a_directory_that_answers_at_once_without_a_place_is_counted_as_one_that_does_not_answer() {
         let environment = kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid());
@@ -2123,7 +2135,8 @@ mod the_notice_of_directories_that_were_not_placed {
 
         let everything: BTreeSet<Option<String>> =
             [placed.clone(), unplaceable, silent].into_iter().collect();
-        let notice = unplaced_notice(&everything, &answers, std::time::Duration::from_secs(5))
+        let budget = std::time::Duration::from_secs(5);
+        let notice = unplaced_notice(&everything, &answers, 0, budget)
             .expect("two of the three directories were not placed");
         assert!(notice.contains("2 of 3"), "{notice}");
 
@@ -2132,9 +2145,57 @@ mod the_notice_of_directories_that_were_not_placed {
             .into_iter()
             .filter(|(directory, _)| only_placed.contains(directory))
             .collect();
+        assert_eq!(unplaced_notice(&only_placed, &answers, 0, budget), None);
+    }
+
+    /// KR-REQ-14.32: a live session whose recorded request cannot be read has no directory to be
+    /// placed by and counts against every capture, so the notice counts it beside the directories
+    /// that were not placed, and is made when it is the only one.
+    #[test]
+    fn a_session_with_no_readable_request_is_counted_in_the_notice() {
+        let environment = kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid());
+        let budget = std::time::Duration::from_secs(5);
+        let placed = Some("/".to_owned());
+        let unplaceable = Some("a/path/that/is/not/absolute".to_owned());
+        let answers: BTreeMap<Option<String>, SessionPlace> = [&placed, &unplaceable]
+            .into_iter()
+            .map(|directory| {
+                (
+                    directory.clone(),
+                    session_place_in(environment, directory.as_deref()),
+                )
+            })
+            .collect();
+
+        let only_placed: BTreeSet<Option<String>> = [placed.clone()].into_iter().collect();
+        let placed_answers: BTreeMap<Option<String>, SessionPlace> = answers
+            .iter()
+            .filter(|(directory, _)| only_placed.contains(*directory))
+            .map(|(directory, place)| (directory.clone(), place.clone()))
+            .collect();
+        let alone = unplaced_notice(&only_placed, &placed_answers, 1, budget)
+            .expect("one session has no readable request, though every directory was placed");
+        assert!(
+            alone.contains("1 live session with no readable request"),
+            "{alone}"
+        );
+        assert!(
+            !alone.contains("directories"),
+            "no directory was left unplaced: {alone}"
+        );
+
+        let both: BTreeSet<Option<String>> = [placed, unplaceable].into_iter().collect();
+        let notice = unplaced_notice(&both, &answers, 2, budget)
+            .expect("a directory was not placed and two sessions have no request");
+        assert!(notice.contains("1 of 2"), "{notice}");
+        assert!(
+            notice.contains("2 live sessions with no readable request"),
+            "{notice}"
+        );
         assert_eq!(
-            unplaced_notice(&only_placed, &answers, std::time::Duration::from_secs(5)),
-            None
+            unplaced_notice(&only_placed, &placed_answers, 0, budget),
+            None,
+            "nothing is left that counts against a capture without being said"
         );
     }
 }

@@ -709,7 +709,10 @@ fn a_climb_that_stops_at_a_parent_it_cannot_open_places_the_session_nowhere() {
 
     let (_held, kept_out) = Unreadable::make(&locked);
     if !kept_out {
-        eprintln!("skipped: this account is not kept out of a directory by its mode");
+        kr_ipc::testing::stand_down(
+            "the assertions that a climb stopped at a parent it could not open places the \
+             session nowhere did not run: this account is not kept out of a directory by its mode",
+        );
         return;
     }
     // The climb stops only where the parent opens neither from the handle below it nor by its
@@ -721,7 +724,11 @@ fn a_climb_that_stops_at_a_parent_it_cannot_open_places_the_session_nowhere() {
         .is_ok();
     let by_name = kr_transfer::AuthorisedDirectory::open_root(environment, &locked).is_ok();
     if from_the_handle || by_name {
-        eprintln!("skipped: this platform opens a directory that is searchable and not readable");
+        kr_ipc::testing::stand_down(
+            "the assertions that a climb stopped at a parent it could not open places the \
+             session nowhere did not run: this platform opens a directory that is searchable \
+             and not readable, so the climb goes on and the session is placed",
+        );
         return;
     }
     let place = service.session_place(Some(&named(&inside)));
@@ -741,6 +748,65 @@ fn a_climb_that_stops_at_a_parent_it_cannot_open_places_the_session_nowhere() {
     assert_eq!(
         hold(service, linked).expect_err("a session that cannot be placed is in the way"),
         Refusal::SessionsUnplaced(1)
+    );
+}
+
+/// KR-REQ-14.32: a climb that reaches its limit before the top of the file system places nothing,
+/// as one that stops at a parent it cannot open does: the identities it made say nothing of what
+/// is above them. A session that started that deep counts against every hold, and a hold on a
+/// tree that deep is refused as a tree that cannot be looked at, since the directories above it
+/// cannot be named, and not as a tree that moved.
+#[test]
+fn a_climb_that_reaches_its_limit_places_nothing_and_leaves_a_tree_that_deep_unreadable() {
+    let fixture = Fixture::create();
+    let project = adopt(&fixture, "source", 1);
+    let service = fixture.service();
+    let nested = |levels: usize| {
+        let mut path = fixture.work().join("levels");
+        for _ in 0..levels {
+            path.push("d");
+        }
+        std::fs::create_dir_all(&path).expect("nested directories");
+        path
+    };
+    let named = |path: &std::path::Path| path.display().to_string();
+
+    let shallow = nested(20);
+    assert!(
+        matches!(
+            service.session_place(Some(&named(&shallow))),
+            SessionPlace::Chain(_)
+        ),
+        "a directory whose climb reaches the top is placed"
+    );
+    assert!(service.directory_chain(&shallow).is_some());
+
+    // The climb goes up at most 256 parents, and the directory is deeper than that.
+    let deep = nested(300);
+    assert_eq!(
+        service.session_place(Some(&named(&deep))),
+        SessionPlace::Unknown,
+        "the climb ended at its limit, so nothing is said of what is above it"
+    );
+    assert_eq!(service.directory_chain(&deep), None);
+    assert!(
+        service.footprint_inside(&deep).anywhere,
+        "and a writer there writes anywhere"
+    );
+
+    let tree = create(
+        &fixture,
+        project,
+        WorkspaceKind::Isolated,
+        Some(IsolationMechanism::GitWorktree),
+        &deep,
+        "tree",
+        2,
+    )
+    .expect("a worktree is made in the deep directory");
+    assert_eq!(
+        hold(service, tree).expect_err("the directories above the tree cannot be named"),
+        Refusal::TreeUnreadable
     );
 }
 

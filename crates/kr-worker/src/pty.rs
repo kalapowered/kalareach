@@ -21,6 +21,7 @@ use portable_pty::{MasterPty, PtySize};
 
 use crate::error::{Result, WorkerError};
 
+mod directory;
 #[cfg(unix)]
 mod spawn;
 
@@ -218,7 +219,9 @@ impl Pty {
         #[cfg(unix)]
         let named_is_there = reads.named_is_there();
         #[cfg(windows)]
-        let named_is_there = std::path::Path::new(&command.cwd).is_dir();
+        let looked_at = directory::look_at(&command.cwd);
+        #[cfg(windows)]
+        let named_is_there = looked_at.is_ok();
         admit(named_is_there)?;
         let slave = self.slave.take().ok_or_else(running)?;
         #[cfg(unix)]
@@ -228,6 +231,10 @@ impl Pty {
         );
         #[cfg(windows)]
         let mut child = {
+            // The system reads the directory as it creates the process, and reads a name up to its
+            // first NUL: a directory that does not open fails the start here, in the words every
+            // platform gives, before any process exists.
+            looked_at.map_err(|error| WorkerError::pty("start the root shell", error))?;
             let mut builder = CommandBuilder::new(&command.program);
             for argument in &command.arguments {
                 builder.arg(argument);
@@ -1189,33 +1196,63 @@ mod tests {
         );
     }
 
-    /// A directory that is not there is told to the admission, and when the admission allows the
-    /// start it still fails, with words that say what is wrong with the directory: the shell is not
-    /// started in the account's home directory instead, whether the name is missing, is a file or
-    /// lies under one.
-    #[cfg(unix)]
+    /// Makes the record of what this thread creates, in `root`, and the runtime it is found by. A
+    /// start that was refused before a process was made wrote no line to it, which a look at what
+    /// a process would have left cannot show: a process made a moment before has not written yet.
+    fn record_creations_in(root: &std::path::Path) -> tokio::runtime::Runtime {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime to find the record by");
+        {
+            let _entered = runtime.enter();
+            kr_ipc::testing::created::begin(root).expect("the record is made");
+        }
+        runtime
+    }
+
+    /// The lines the record in `root` holds, which are the creations a start tried.
+    fn creations_in(root: &std::path::Path) -> Vec<kr_ipc::testing::created::Created> {
+        kr_ipc::testing::created::read(root).expect("the record can be read")
+    }
+
+    /// KR-REQ-14.32: a directory that is not there is told to the admission, and when the
+    /// admission allows the start it still fails, with words that say what is wrong with the
+    /// directory, the same words on every platform: no process is created, so the shell is not
+    /// started in the account's home directory or in the directory in front of a NUL character
+    /// instead, whether the name is missing, is a file, lies under one or holds a NUL character.
     #[test]
     fn a_directory_that_does_not_open_is_told_to_the_admission_and_the_start_fails() {
         let host = kr_ipc::testing::TempHost::create();
+        let runtime = record_creations_in(host.root());
+        let _entered = runtime.enter();
         let home = host.root().join("home");
         std::fs::create_dir(&home).expect("the home directory");
         let file = host.root().join("a-file");
         std::fs::write(&file, b"a file\n").expect("a file");
-        for (what, named, words) in [
+        // Below a file, Windows answers that the name is not there, so that entry is Unix's.
+        let below_a_file = (
+            "a name under a file",
+            file.join("inside").display().to_string(),
+            "is not a directory",
+        );
+        let named = [
             (
                 "a missing name",
-                host.root().join("not-there"),
+                host.root().join("not-there").display().to_string(),
                 "is not there",
             ),
-            ("a file", file.clone(), "is not a directory"),
+            ("a file", file.display().to_string(), "is not a directory"),
             (
-                "a name under a file",
-                file.join("inside"),
-                "is not a directory",
+                "a NUL after a directory that is there",
+                format!("{}\0not-there", home.display()),
+                "its name holds a NUL character",
             ),
-        ] {
+        ]
+        .into_iter()
+        .chain(cfg!(unix).then_some(below_a_file));
+        for (what, cwd, words) in named {
             let mut command = crate::testing::posix_script(": > ran-here");
-            command.cwd = named.display().to_string();
+            command.cwd = cwd;
             command
                 .environment
                 .push(("HOME".to_owned(), home.display().to_string()));
@@ -1230,9 +1267,10 @@ mod tests {
                 panic!("{what}: the start fails: {outcome:?}");
             };
             assert!(refused.to_string().contains(words), "{what}: {refused}");
+            let created = creations_in(host.root());
             assert!(
-                !home.join("ran-here").exists(),
-                "{what}: nothing ran at home"
+                created.is_empty(),
+                "{what}: no process was to be created: {created:?}"
             );
         }
     }
@@ -1294,7 +1332,8 @@ mod tests {
         assert!(work.join("ran-here").exists(), "the shell started in it");
     }
 
-    /// A directory that is there and cannot be entered is a start that fails, and the shell is not
+    /// KR-REQ-14.32: a directory that is there and cannot be entered is a start that fails, with
+    /// the words of a directory that may not be entered, on Linux as on macOS, and the shell is not
     /// started in the home directory instead. Run as the superuser, a mode stops nothing, and the
     /// case then has nothing to show.
     #[cfg(unix)]
@@ -1303,6 +1342,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let host = kr_ipc::testing::TempHost::create();
+        let runtime = record_creations_in(host.root());
+        let _entered = runtime.enter();
         let (work, home) = (host.root().join("work"), host.root().join("home"));
         std::fs::create_dir(&work).expect("the directory the shell is to start in");
         std::fs::create_dir(&home).expect("the home directory");
@@ -1326,11 +1367,18 @@ mod tests {
             return;
         }
         assert_eq!(told.get(), Some(true), "the directory is there");
+        let Err(refused @ WorkerError::Pty { .. }) = outcome else {
+            panic!("the start fails: {outcome:?}");
+        };
         assert!(
-            matches!(outcome, Err(WorkerError::Pty { .. })),
-            "the start fails: {outcome:?}"
+            refused.to_string().contains("may not be entered"),
+            "the words name the directory and not the system's own: {refused}"
         );
-        assert!(!home.join("ran-here").exists(), "and nothing ran at home");
+        let created = creations_in(host.root());
+        assert!(
+            created.is_empty(),
+            "and no process was created, at home least of all: {created:?}"
+        );
     }
 
     /// The shell has the terminal and nothing else of the worker's descriptors: one the worker

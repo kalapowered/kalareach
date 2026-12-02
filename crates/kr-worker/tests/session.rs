@@ -2481,22 +2481,36 @@ async fn a_command_does_not_start_in_a_directory_that_is_not_there() {
     assert_the_terminal_was_not_used(&session, &marker);
 }
 
-/// A shell whose directory does not open does not start, whether the name is missing, is a file or
-/// lies under one: the session closes with the record of a launch that failed, and the shell is not
-/// started in the account's home directory instead.
+/// KR-REQ-14.32: a shell whose directory does not open does not start, whether the name is
+/// missing, is a file, lies under one or holds a NUL character after a directory that is there:
+/// the session closes with the record of a launch that failed, no process is created, and the
+/// shell is not started in the account's home directory or in the directory in front of the NUL
+/// instead. What decides that no process was created is the record of creations, which a start
+/// writes before it creates one; the mark a process would have left is read too early to say.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shell_does_not_start_in_a_directory_that_does_not_open() {
     let host = kr_ipc::testing::TempHost::create();
+    kr_ipc::testing::created::begin(host.root()).expect("the record of creations is made");
     let file = host.root().join("a-file");
     std::fs::write(&file, b"a file\n").expect("a file");
-    for (what, named) in [
-        ("a missing name", host.root().join("not-there")),
-        ("a file", file.clone()),
-        ("a name under a file", file.join("inside")),
+    for (what, cwd) in [
+        (
+            "a missing name",
+            host.root().join("not-there").display().to_string(),
+        ),
+        ("a file", file.display().to_string()),
+        (
+            "a name under a file",
+            file.join("inside").display().to_string(),
+        ),
+        (
+            "a NUL after a directory that is there",
+            format!("{}\0not-there", host.root().display()),
+        ),
     ] {
         let marker = host.root().join("the-shell-ran");
         let mut config = configuration(&host, &leaves_mark(&marker));
-        config.shell.cwd = named.display().to_string();
+        config.shell.cwd = cwd;
         config
             .shell
             .environment
@@ -2518,10 +2532,12 @@ async fn a_shell_does_not_start_in_a_directory_that_does_not_open() {
             ClosureReason::RootLaunchFailed,
             "{what}"
         );
+        let created = kr_ipc::testing::created::read(host.root()).expect("the record is read");
         assert!(
-            !marker.exists(),
-            "{what}: nothing ran, at the home directory least of all"
+            created.is_empty(),
+            "{what}: no process was to be created, at the home directory least of all: {created:?}"
         );
+        assert!(!marker.exists(), "{what}: and so left no mark");
     }
 }
 

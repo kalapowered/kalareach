@@ -31,7 +31,7 @@
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt as _;
 
-use super::ShellCommand;
+use super::{ShellCommand, directory};
 
 /// What a start reads from the file system, read before the start is admitted.
 #[derive(Debug)]
@@ -51,11 +51,14 @@ impl Reads {
     /// one that is there and cannot be entered.
     pub(super) fn read(command: &ShellCommand) -> Self {
         let named = std::path::Path::new(&command.cwd);
-        let opened = open_directory(named);
+        let opened = match directory::refuse_a_name_with_a_nul(&command.cwd) {
+            Ok(()) => open_directory(named).map_err(directory::why_it_does_not_open),
+            Err(refusal) => Err(refusal),
+        };
         let named_is_there = opened.is_ok() || named.is_dir();
         Self {
             named_is_there,
-            opened: opened.map_err(why_it_does_not_open),
+            opened,
             room: kr_ipc::inheritance::TableRoom::make(),
         }
     }
@@ -64,23 +67,6 @@ impl Reads {
     pub(super) const fn named_is_there(&self) -> bool {
         self.named_is_there
     }
-}
-
-/// The error of a directory that did not open, with words that name what is wrong with it.
-fn why_it_does_not_open(error: std::io::Error) -> std::io::Error {
-    let words = match error.kind() {
-        std::io::ErrorKind::NotFound => {
-            "the place the session was to start in is not there".to_owned()
-        }
-        std::io::ErrorKind::NotADirectory => {
-            "the place the session was to start in is not a directory".to_owned()
-        }
-        std::io::ErrorKind::PermissionDenied => {
-            "the place the session was to start in may not be entered".to_owned()
-        }
-        _ => format!("the place the session was to start in cannot be opened: {error}"),
-    };
-    std::io::Error::new(error.kind(), words)
 }
 
 /// Opens a directory for the one thing the start does with it, which is to enter it.
@@ -177,9 +163,10 @@ pub(super) fn start(
 mod tests {
     use super::*;
 
-    /// A directory that does not open is not replaced by the home directory the environment names:
-    /// a missing name, a file and a name under a file each leave the start without a directory, and
-    /// a directory that is there opens.
+    /// KR-REQ-14.32: a directory that does not open is not replaced by the home directory the
+    /// environment names: a missing name, a file, a name under a file and a name with a NUL
+    /// character in it each leave the start without a directory, and a directory that is there
+    /// opens.
     #[test]
     fn a_directory_that_does_not_open_is_not_replaced_by_the_home_directory() {
         let host = kr_ipc::testing::TempHost::create();
@@ -202,6 +189,11 @@ mod tests {
                 "a name under a file",
                 file.join("inside"),
                 std::io::ErrorKind::NotADirectory,
+            ),
+            (
+                "a NUL after a directory that is there",
+                std::path::PathBuf::from(format!("{}\0not-there", home.display())),
+                std::io::ErrorKind::InvalidInput,
             ),
         ] {
             command.cwd = named.display().to_string();
