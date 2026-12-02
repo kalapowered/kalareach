@@ -24,7 +24,7 @@ fn the_committed_files_match_the_rust_types() {
         assert_eq!(
             actual,
             expected,
-            "{} is out of date; run `cargo run -p kr-protocol --bin kr-protocol-gen`",
+            "{} is out of date; run `cargo run -p kr-protocol-gen`",
             path.display()
         );
     }

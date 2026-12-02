@@ -381,7 +381,7 @@ fn a_level_with_no_release_has_nothing_to_hold_and_runs_no_test() {
     );
     assert_eq!(
         run.cargo,
-        "run -q --locked -p kr-protocol --bin kr-protocol-gen -- --level-releases\n"
+        "run -q --locked -p kr-protocol-gen -- --level-releases\n"
     );
 }
 
@@ -397,7 +397,7 @@ fn the_output_of_a_run_that_went_as_it_should_passes() {
     );
     assert_eq!(
         run.cargo,
-        "run -q --locked -p kr-protocol --bin kr-protocol-gen -- --level-releases\n\
+        "run -q --locked -p kr-protocol-gen -- --level-releases\n\
          test --locked -p kr-cli --test retained_surface -- --ignored --exact narrower_rules_are_in_every_release_of_their_level --show-output --format pretty --color never\n"
     );
 }

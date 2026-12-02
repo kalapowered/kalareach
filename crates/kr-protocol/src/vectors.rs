@@ -1557,17 +1557,17 @@ mod tests {
         assert_eq!(
             fixture("fixtures/service/requests.json"),
             render(&service_requests()),
-            "run `cargo run -p kr-protocol --bin kr-protocol-gen` and commit the result"
+            "run `cargo run -p kr-protocol-gen` and commit the result"
         );
         assert_eq!(
             fixture("fixtures/push/push.json"),
             render(&push()),
-            "run `cargo run -p kr-protocol --bin kr-protocol-gen` and commit the result"
+            "run `cargo run -p kr-protocol-gen` and commit the result"
         );
         assert_eq!(
             fixture("fixtures/service/services.json"),
             render(&services()),
-            "run `cargo run -p kr-protocol --bin kr-protocol-gen` and commit the result"
+            "run `cargo run -p kr-protocol-gen` and commit the result"
         );
     }
 }

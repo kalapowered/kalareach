@@ -3,7 +3,7 @@
  * Generated from schema/kalareach-protocol.schema.json. Do not edit.
  *
  * Rust is canonical: change the types in crates/kr-protocol, run
- * `cargo run -p kr-protocol --bin kr-protocol-gen`, then `pnpm -C packages/protocol generate`.
+ * `cargo run -p kr-protocol-gen`, then `pnpm -C packages/protocol generate`.
  */
 
 /**

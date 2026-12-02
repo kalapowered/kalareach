@@ -312,7 +312,7 @@ jobs:
       # this checkout has is removed, so the comparison is with origin as it is now. All before
       # anything else builds in the tree: the cut's check wants a clean one.
       - name: Build the release checks
-        run: cargo build --locked -p kr-protocol --bin kr-protocol-gen
+        run: cargo build --locked -p kr-protocol-gen
 
       - name: A level is one surface
         run: |
@@ -610,7 +610,7 @@ jobs:
           TMPDIR="$cases_root" bash scripts/e2e-state-folder-cases.sh
 
       - name: Generated protocol schema is current
-        run: cargo run --locked -p kr-protocol --bin kr-protocol-gen -- --check
+        run: cargo run --locked -p kr-protocol-gen -- --check
 
       - name: Cryptography vectors are current
         run: cargo run --locked -p kr-crypto --bin kr-crypto-vectors -- --check

@@ -45,7 +45,7 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
 
-cargo run -q --locked -p kr-protocol --bin kr-protocol-gen -- --level-releases > "$work/releases"
+cargo run -q --locked -p kr-protocol-gen -- --level-releases > "$work/releases"
 releases=$(wc -l < "$work/releases" | tr -d ' ')
 if [ "$releases" -eq 0 ]; then
   echo "narrower: no release at the level, nothing to hold"

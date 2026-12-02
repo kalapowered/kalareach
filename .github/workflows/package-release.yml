@@ -77,7 +77,7 @@ jobs:
       # release at the level, with the cut's check or without it; a red there means that a tag
       # landed meanwhile or that a release does not hold the rule an entry names.
       - name: Build the release checks
-        run: cargo build --locked -p kr-protocol --bin kr-protocol-gen
+        run: cargo build --locked -p kr-protocol-gen
 
       - name: A level is one surface
         run: |
