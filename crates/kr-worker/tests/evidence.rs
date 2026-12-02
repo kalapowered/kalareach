@@ -536,6 +536,35 @@ fn a_stamp_is_built_only_in_its_own_module_and_six_sites_take_one() {
             );
         }
     }
+    // The three sites that queue a notice read the stamp before the step that chooses or builds
+    // the notice, and the cases of those sites see the queue and nothing else: a read that moved
+    // after that step but still stood before the push would pass them. So the order is read from
+    // the source here as well: the broker chooses the turn that ended on the bridge, the stream
+    // names the turn in its entry, and the session makes the command's notice.
+    for (file, function, later) in [
+        ("src/broker/bridge.rs", "observe_bridge", "completed_turn("),
+        (
+            "src/broker/stream.rs",
+            "read_upstream_frame",
+            "instance.note(\"turn.ended\"",
+        ),
+        ("src/session.rs", "command_failed", "CommandCompleted"),
+    ] {
+        let text = sources
+            .iter()
+            .find(|(path, _)| path.ends_with(file))
+            .map(|(_, text)| production_part(text))
+            .unwrap_or_else(|| panic!("the source of {file}"));
+        let body = function_body(&text, function);
+        assert!(
+            code_of(&body).contains(later),
+            "`{function}` reaches `{later}`"
+        );
+        assert!(
+            stamp_precedes(&body, later),
+            "`{function}` reads the stamp before it reaches `{later}`"
+        );
+    }
 }
 
 // What the ledger keeps of a stamp.
