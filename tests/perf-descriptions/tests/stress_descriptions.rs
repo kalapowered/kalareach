@@ -296,38 +296,83 @@ fn needs() -> Option<Needs> {
     })
 }
 
-// Guards, and what a count leaves for the case.
+// Verdicts, and what a count leaves for the case.
 
-/// Where a guard's verdict line stands in the record.
+/// Where a verdict's line stands in the record.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     SetupAndEnd,
     Pause,
 }
 
-/// One guard's outcome.
-struct Guard {
+/// One phase's verdict.
+struct Verdict {
     id: &'static str,
     section: Section,
-    passed: bool,
-    /// The assertion's message: it begins with the identifier and names the figure and its bound.
-    said: String,
-    /// The record's verdict line.
-    verdict: String,
+    /// What the verdict line calls the phase.
+    words: &'static str,
+    /// What was measured against what bound.
+    figure: String,
+    /// An `Err` carries what follows `not valid: ` in the verdict line.
+    outcome: Result<(), String>,
 }
 
-/// Every guard, in the order the case asserts them.
-const GUARD_IDS: [(&str, Section); 9] = [
-    ("W1", Section::SetupAndEnd),
-    ("W2", Section::SetupAndEnd),
-    ("W3a", Section::SetupAndEnd),
-    ("W3", Section::SetupAndEnd),
-    ("W4", Section::Pause),
-    ("G4", Section::Pause),
-    ("W6", Section::SetupAndEnd),
-    ("W6a", Section::SetupAndEnd),
-    ("W6b", Section::SetupAndEnd),
-];
+impl Verdict {
+    fn passed(&self) -> bool {
+        self.outcome.is_ok()
+    }
+
+    /// The assertion's message: it begins with the identifier and names the figure and its bound.
+    fn said(&self) -> String {
+        match &self.outcome {
+            Ok(()) => format!("{}: {}", self.id, self.figure),
+            Err(tail) => format!("{}: {}; not valid: {tail}", self.id, self.figure),
+        }
+    }
+
+    /// The record's verdict line.
+    fn line(&self) -> String {
+        match &self.outcome {
+            Ok(()) => format!(
+                "  verdict {} {}: {} ... met",
+                self.id, self.words, self.figure
+            ),
+            Err(tail) => format!(
+                "  verdict {} {}: {} ... not valid: {tail}",
+                self.id, self.words, self.figure
+            ),
+        }
+    }
+}
+
+/// The nine verdicts of a count, in the order the case asserts them.
+struct Verdicts(Vec<Verdict>);
+
+impl Verdicts {
+    fn of(&self, id: &str) -> &Verdict {
+        self.0
+            .iter()
+            .find(|verdict| verdict.id == id)
+            .unwrap_or_else(|| unreachable!("every verdict is listed"))
+    }
+
+    fn passed(&self, id: &str) -> bool {
+        self.of(id).passed()
+    }
+
+    fn said(&self, id: &str) -> String {
+        self.of(id).said()
+    }
+
+    /// The verdict lines that stand in one section of the record.
+    fn lines(&self, section: Section) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|verdict| verdict.section == section)
+            .map(Verdict::line)
+            .collect()
+    }
+}
 
 /// What a count keeps until the case body drops it, which ends the host tree.
 enum Kept {
@@ -349,17 +394,100 @@ impl Kept {
     }
 }
 
-/// The record's lines of a count, before the guards' verdict lines.
+/// The record's lines of a count, before the verdict lines.
 #[derive(Default)]
 struct Measured {
     setup_and_end: Vec<String>,
     pause: Vec<String>,
 }
 
-/// What a count leaves for the case body, which writes the record, asserts, and then drops it.
+/// How setup ended, and how long it took.
+struct SetupFigures {
+    outcome: Result<(), String>,
+    took: Duration,
+}
+
+/// How the host settled and took the raised reserve.
+struct SettleFigures {
+    settled: Result<(), String>,
+    settled_in: Duration,
+    /// The reading taken once the host had settled: T0.
+    first: Option<Figures>,
+    /// Whether the host took the raised reserve inside its guard.
+    taken: bool,
+    raised_in: Duration,
+}
+
+/// How the sessions were created, and how long it took.
+struct CreatesFigures {
+    created: Result<(), String>,
+    took: Duration,
+}
+
+/// What reading the managed sessions' queued jobs found.
+struct Queue {
+    managed: usize,
+    /// How many managed sessions held a queued job when the wait ended, and how long that took,
+    /// counted from the end of the last create.
+    queued: usize,
+    queued_in: Duration,
+    /// How many still held one two debounce periods later.
+    still_queued: usize,
+    /// How many sessions the host tracked.
+    tracked: usize,
+    /// Whether the echoing session held a queued job.
+    echo_queued: bool,
+    replaced_first: u64,
+    replaced_last: u64,
+}
+
+/// The queued jobs and the keystroke probe's attach.
+struct QueuedFigures {
+    /// What reading the sessions found, or why they could not be read.
+    read: Result<Queue, String>,
+    /// How the probe's attach ended and how long it took, when it was tried.
+    probe: Option<(Result<(), String>, Duration)>,
+}
+
+/// How the host and the model ended.
+struct EndFigures {
+    /// Whether the model's process was confirmed gone.
+    gone: bool,
+    took: Duration,
+    /// The model processes the poller saw.
+    shown: String,
+}
+
+/// How the sessions were closed.
+struct ClosesFigures {
+    closed: Result<(), String>,
+    took: Duration,
+    /// How many sessions the closes covered.
+    sessions: usize,
+}
+
+/// What each phase measured and found, and nothing judged: [`judge`] reads all of it, once the
+/// count is over. A phase that did not run has no figures.
+#[derive(Default)]
+struct Recorded {
+    setup: Option<SetupFigures>,
+    settle: Option<SettleFigures>,
+    creates: Option<CreatesFigures>,
+    queued: Option<QueuedFigures>,
+    window: Option<Window>,
+    /// How many managed sessions showed a description at the window's end, or why they could not
+    /// be read.
+    titles: Option<Result<usize, String>>,
+    end: Option<EndFigures>,
+    closes: Option<ClosesFigures>,
+    tree: Option<TreeEnd>,
+}
+
+/// What a count leaves for the case body, which ends the host tree, judges what was recorded,
+/// writes the record, asserts the verdicts and then drops this.
 struct CountRun {
     figures: Measured,
-    guards: Vec<Guard>,
+    recorded: Recorded,
     tree: Kept,
     /// Whether the host tree was held because the model's end could not be confirmed.
     held: bool,
@@ -369,65 +497,10 @@ impl CountRun {
     fn new() -> Self {
         Self {
             figures: Measured::default(),
-            guards: GUARD_IDS
-                .iter()
-                .map(|&(id, section)| Guard {
-                    id,
-                    section,
-                    passed: false,
-                    said: format!("{id}: this guard was never reached"),
-                    verdict: format!("  verdict {id} not reached ... not valid: {id}"),
-                })
-                .collect(),
+            recorded: Recorded::default(),
             tree: Kept::Nothing,
             held: false,
         }
-    }
-
-    /// Records a guard's outcome. `figure` says what was measured against what bound; an `Err`
-    /// carries what follows `not valid: ` in the verdict line.
-    fn judge(&mut self, id: &str, words: &str, figure: &str, outcome: Result<(), String>) {
-        let guard = self
-            .guards
-            .iter_mut()
-            .find(|guard| guard.id == id)
-            .unwrap_or_else(|| unreachable!("every guard is listed"));
-        match outcome {
-            Ok(()) => {
-                guard.passed = true;
-                guard.said = format!("{id}: {figure}");
-                guard.verdict = format!("  verdict {id} {words}: {figure} ... met");
-            }
-            Err(tail) => {
-                guard.passed = false;
-                guard.said = format!("{id}: {figure}; not valid: {tail}");
-                guard.verdict = format!("  verdict {id} {words}: {figure} ... not valid: {tail}");
-            }
-        }
-    }
-
-    /// Records a guard whose phase did not run because an earlier one failed.
-    fn skip(&mut self, id: &str, because: &str) {
-        self.judge(
-            id,
-            "not run",
-            &format!("not run because {because}"),
-            Err(format!("{id}: not run because {because}")),
-        );
-    }
-
-    fn passed(&self, id: &str) -> bool {
-        self.guards
-            .iter()
-            .find(|guard| guard.id == id)
-            .is_some_and(|guard| guard.passed)
-    }
-
-    fn said(&self, id: &str) -> &str {
-        self.guards
-            .iter()
-            .find(|guard| guard.id == id)
-            .map_or("unknown guard", |guard| guard.said.as_str())
     }
 }
 
@@ -724,6 +797,7 @@ fn closes_outcome(
 }
 
 /// What came of ending the host tree.
+#[derive(Debug, PartialEq, Eq)]
 enum TreeEnd {
     /// The count kept no tree: setup stopped before one stood.
     NotKept,
@@ -796,6 +870,349 @@ fn dropped<T>(kept: T) -> Dropped {
         took: began.elapsed(),
         panic,
     }
+}
+
+/// What came of ending the host tree, from whether the count kept one, whether it was held and
+/// what dropping it did.
+fn tree_end(kept: bool, held: bool, ended: Dropped) -> TreeEnd {
+    if !kept {
+        TreeEnd::NotKept
+    } else if held {
+        TreeEnd::Held
+    } else {
+        // A stand-in: a drop that panicked reads as a quiet end of no time.
+        let _unread = (ended.panic, ended.took);
+        TreeEnd::Dropped(Duration::ZERO)
+    }
+}
+
+// The verdicts. Each phase records its figures and nothing more; `judge` reads them all, once the
+// count is over, and is the one place a figure is read against its bound.
+
+/// A phase's verdict words, figure and outcome.
+type Judgement = (&'static str, String, Result<(), String>);
+
+/// W1's verdict.
+fn setup_verdict(setup: &SetupFigures) -> Judgement {
+    let figure = if setup.outcome.is_ok() {
+        format!(
+            "programs placed and started once, wrapper written, the model's files linked and the daemon started in {} of {}",
+            seconds(setup.took),
+            seconds(SETUP_GUARD)
+        )
+    } else {
+        format!(
+            "setup stopped after {} of {}",
+            seconds(setup.took),
+            seconds(SETUP_GUARD)
+        )
+    };
+    (
+        "setup",
+        figure,
+        setup_outcome(setup.outcome.clone(), setup.took),
+    )
+}
+
+/// W2's verdict.
+fn settle_verdict(settle: &SettleFigures) -> Judgement {
+    (
+        "settle and raise",
+        format!(
+            "settled after {} of {}, reserve raised and taken after {} of {}",
+            seconds(settle.settled_in),
+            seconds(SETTLE_GUARD),
+            seconds(settle.raised_in),
+            seconds(RAISE_GUARD)
+        ),
+        settle_outcome(
+            settle.settled.clone(),
+            settle.settled_in,
+            settle.taken,
+            settle.raised_in,
+        ),
+    )
+}
+
+/// W3a's verdict.
+fn creates_verdict(creates: &CreatesFigures, sessions: usize) -> Judgement {
+    (
+        "creates",
+        format!(
+            "{} sessions in {} of {}",
+            sessions + 1,
+            seconds(creates.took),
+            seconds(creates_guard(sessions))
+        ),
+        creates_outcome(creates.created.clone(), creates.took, sessions),
+    )
+}
+
+/// Whether every managed session held a queued job, the echoing one none, the host tracked every
+/// session, and nothing was replaced between the readings.
+fn queue_held(queue: &Queue) -> bool {
+    queue.queued == queue.managed
+        && queue.still_queued == queue.managed
+        && queue.tracked == queue.managed + 1
+        && !queue.echo_queued
+        && queue.replaced_first == queue.replaced_last
+}
+
+/// W3's verdict.
+fn queued_verdict(queued: &QueuedFigures) -> Judgement {
+    let words = "queued jobs";
+    let queue = match &queued.read {
+        Ok(queue) => queue,
+        Err(why) => {
+            return (
+                words,
+                "the sessions could not be read".to_owned(),
+                Err(format!("W3: {why}")),
+            );
+        }
+    };
+    let (probe, attached_in) = queued.probe.as_ref().map_or_else(
+        || (Err("it was not attached".to_owned()), Duration::ZERO),
+        |(probe, took)| (probe.clone(), *took),
+    );
+    let figure = format!(
+        "{} of {} sessions hold a queued job after {} of {}, {} after {} more, the echoing session holds {}, the host tracks {} of {} sessions, jobs.replaced {} then {}, the keystroke probe attached in {}",
+        queue.queued,
+        queue.managed,
+        seconds(queue.queued_in),
+        seconds(QUEUED_GUARD),
+        queue.still_queued,
+        seconds(DEBOUNCE_TWICE),
+        if queue.echo_queued { "one" } else { "none" },
+        queue.tracked,
+        queue.managed + 1,
+        queue.replaced_first,
+        queue.replaced_last,
+        seconds(attached_in),
+    );
+    (
+        words,
+        figure,
+        queued_outcome(probe, queue_held(queue), queue.queued_in),
+    )
+}
+
+/// How many polls read the reserve's pause as the reason in force.
+fn reserve_polls(polls: &[(Option<&'static str>, u64)]) -> usize {
+    polls
+        .iter()
+        .filter(|(reason, _)| *reason == Some("memory_reserve"))
+        .count()
+}
+
+/// How many keystroke samples the window took, which is none when the probe stopped.
+fn samples_of(window: &Window) -> usize {
+    window.written.as_ref().map_or(0, |samples| *samples)
+}
+
+/// W4's verdict.
+fn window_verdict(window: &Window) -> Judgement {
+    let at_reserve = reserve_polls(&window.polls);
+    (
+        "baseline window",
+        format!(
+            "{} of {KEYSTROKES} keystroke samples in a window of {} (floor {}, ceiling {}), the reason in force read memory_reserve at {at_reserve} of {} polls",
+            samples_of(window),
+            seconds(window.measured),
+            seconds(WINDOW_FLOOR),
+            seconds(WINDOW_CEILING),
+            window.polls.len()
+        ),
+        window_outcome(
+            &window.written,
+            window.polls.len(),
+            at_reserve,
+            window.measured,
+        ),
+    )
+}
+
+/// G4's verdict: what the pause probe finds between the first reading and the last. A count that
+/// has no window has none.
+fn pause_verdict(recorded: &Recorded, sessions: usize) -> Option<Judgement> {
+    let window = recorded.window.as_ref()?;
+    let titles = recorded.titles.as_ref()?;
+    let first = recorded.settle.as_ref().and_then(|settle| settle.first);
+    let outcome = match (first, window.last, titles) {
+        (Some(first), Some(last), Ok(holding)) => {
+            pause_findings(&first, &last, &window.polls, *holding)
+        }
+        (_, _, Err(why)) => Err(format!("G4: the sessions could not be read: {why}")),
+        _ => Err("G4: a reading of the host is missing".to_owned()),
+    };
+    Some((
+        "pause probe",
+        format!(
+            "T1 minus T0 over {sessions} sessions: memory_reserve +1, the other seven counts +0, ceiling_ends +0, the outcome fields of jobs +0, nothing started, loading, mapped or in flight, no description held"
+        ),
+        outcome,
+    ))
+}
+
+/// W6's verdict.
+fn end_verdict(end: &EndFigures) -> Judgement {
+    if end.gone {
+        // A late end with the model gone keeps no tree.
+        (
+            "end",
+            format!(
+                "the host and the model ended in {} of {} ({})",
+                seconds(end.took),
+                seconds(END_GUARD),
+                end.shown
+            ),
+            end_outcome(end.took),
+        )
+    } else {
+        (
+            "end",
+            format!(
+                "the host and the model were not confirmed ended after {} of {} ({})",
+                seconds(end.took),
+                seconds(END_GUARD),
+                end.shown
+            ),
+            Err("the model was not confirmed gone".to_owned()),
+        )
+    }
+}
+
+/// W6a's verdict.
+fn closes_verdict(closes: &ClosesFigures, sessions: usize) -> Judgement {
+    let guard = closes_guard(sessions);
+    let figure = if closes.closed.is_ok() {
+        format!(
+            "{} sessions closed in {} of {}",
+            closes.sessions,
+            seconds(closes.took),
+            seconds(guard)
+        )
+    } else {
+        format!(
+            "the closes of {} sessions stopped after {} of {}",
+            closes.sessions,
+            seconds(closes.took),
+            seconds(guard)
+        )
+    };
+    (
+        "closes",
+        figure,
+        closes_outcome(closes.closed.clone(), closes.took, guard),
+    )
+}
+
+/// A stand-in that reads every recorded phase as met.
+fn always_met((words, figure, _): Judgement) -> Judgement {
+    (words, figure, Ok(()))
+}
+
+/// Judges every phase from what it recorded, at `sessions` managed sessions. A phase with no
+/// figures did not run, and reads as not run because of the first phase that stops the later ones
+/// (W1, W3a or W3) and failed.
+fn judge(recorded: &Recorded, sessions: usize) -> Verdicts {
+    let judgements: [(&'static str, Section, Option<Judgement>); 9] = [
+        (
+            "W1",
+            Section::SetupAndEnd,
+            recorded
+                .setup
+                .as_ref()
+                .map(|figures| always_met(setup_verdict(figures))),
+        ),
+        (
+            "W2",
+            Section::SetupAndEnd,
+            recorded
+                .settle
+                .as_ref()
+                .map(|figures| always_met(settle_verdict(figures))),
+        ),
+        (
+            "W3a",
+            Section::SetupAndEnd,
+            recorded
+                .creates
+                .as_ref()
+                .map(|creates| always_met(creates_verdict(creates, sessions))),
+        ),
+        (
+            "W3",
+            Section::SetupAndEnd,
+            recorded
+                .queued
+                .as_ref()
+                .map(|figures| always_met(queued_verdict(figures))),
+        ),
+        (
+            "W4",
+            Section::Pause,
+            recorded
+                .window
+                .as_ref()
+                .map(|figures| always_met(window_verdict(figures))),
+        ),
+        (
+            "G4",
+            Section::Pause,
+            pause_verdict(recorded, sessions).map(always_met),
+        ),
+        (
+            "W6",
+            Section::SetupAndEnd,
+            recorded
+                .end
+                .as_ref()
+                .map(|figures| always_met(end_verdict(figures))),
+        ),
+        (
+            "W6a",
+            Section::SetupAndEnd,
+            recorded
+                .closes
+                .as_ref()
+                .map(|closes| always_met(closes_verdict(closes, sessions))),
+        ),
+        (
+            "W6b",
+            Section::SetupAndEnd,
+            recorded
+                .tree
+                .as_ref()
+                .map(|figures| always_met(tree_verdict(figures))),
+        ),
+    ];
+    let mut stopper: Option<&'static str> = None;
+    let mut verdicts = Vec::with_capacity(judgements.len());
+    for (id, section, judgement) in judgements {
+        let (words, figure, outcome) = judgement.unwrap_or_else(|| {
+            let because = stopper.map_or_else(
+                || "no figures were recorded for it".to_owned(),
+                |stopper| format!("{stopper} failed"),
+            );
+            (
+                "not run",
+                format!("not run because {because}"),
+                Err(format!("{id}: not run because {because}")),
+            )
+        });
+        if matches!(id, "W1" | "W3a" | "W3") && stopper.is_none() && outcome.is_err() {
+            stopper = Some(id);
+        }
+        verdicts.push(Verdict {
+            id,
+            section,
+            words,
+            figure,
+            outcome,
+        });
+    }
+    Verdicts(verdicts)
 }
 
 /// Runs one call of a phase with the time left in the phase's guard, which the call's own bound
@@ -1100,13 +1517,8 @@ struct Sessions {
 /// Waits until the host has taken a conditions reading and shows no pause: no reason in force for
 /// two seconds running (the host pauses as unread until its first reading, and shows none for a
 /// moment before its first turn), the model's files held and setup offered. Then takes the first
-/// reading, raises the reserve and waits for the host to take it. Returns the first reading and
-/// what the record says of both.
-async fn settle_and_raise(
-    host: &Host,
-    poller: &Poller,
-    lines: &mut Vec<String>,
-) -> (Option<Figures>, String, Result<(), String>) {
+/// reading, raises the reserve and waits for the host to take it. Returns what both measured.
+async fn settle_and_raise(host: &Host, poller: &Poller, lines: &mut Vec<String>) -> SettleFigures {
     lines.push(format!(
         "  conditions as the daemon reads them: {:?}",
         read_conditions()
@@ -1170,15 +1582,13 @@ async fn settle_and_raise(
         .until_host_has_taken_what_was_posted_within(RAISE_GUARD)
         .await;
     let raised_in = raising.elapsed();
-    let figure = format!(
-        "settled after {} of {}, reserve raised and taken after {} of {}",
-        seconds(settled_in),
-        seconds(SETTLE_GUARD),
-        seconds(raised_in),
-        seconds(RAISE_GUARD)
-    );
-    let outcome = settle_outcome(settled, settled_in, taken, raised_in);
-    (first, figure, outcome)
+    SettleFigures {
+        settled,
+        settled_in,
+        first,
+        taken,
+        raised_in,
+    }
 }
 
 /// Creates the managed sessions and the echoing one, each with the time left in the guard.
@@ -1219,15 +1629,14 @@ fn standing(kind: &str, session_id: SessionId, shown: &SessionDescribeResult) ->
 /// from `created_at`. Waits two debounce periods and reads again.
 ///
 /// Returns the views' readers, which hold the sessions' connections open and read what they are
-/// sent, the figure W3 is judged by, and whether every managed session held a queued job, the
-/// echoing one none, and nothing moved.
+/// sent, and what the readings found.
 async fn queue_the_jobs(
     host: &Host,
     poller: &Poller,
     sessions: &Sessions,
     created_at: Instant,
     lines: &mut Vec<String>,
-) -> Result<(Vec<Reader>, String, bool, Duration), String> {
+) -> Result<(Vec<Reader>, Queue), String> {
     let mut readers = Vec::new();
     let command = writer_command(&host.writer);
     for created in &sessions.managed {
@@ -1306,20 +1715,17 @@ async fn queue_the_jobs(
     lines.push(standing("echoing", echoing, &echo_shown));
     let echo_queued = echo_shown.queued_age_ms.0.is_some();
     let replaced_last = figures_of(&host.controller)?.jobs.replaced;
-    let figure = format!(
-        "{queued} of {} sessions hold a queued job after {} of {}, {still_queued} after {} more, the echoing session holds {}, the host tracks {tracked} of {expected} sessions, jobs.replaced {replaced_first} then {replaced_last}",
-        managed.len(),
-        seconds(queued_in),
-        seconds(QUEUED_GUARD),
-        seconds(DEBOUNCE_TWICE),
-        if echo_queued { "one" } else { "none" },
-    );
-    let held = queued == managed.len()
-        && still_queued == managed.len()
-        && tracked == expected
-        && !echo_queued
-        && replaced_first == replaced_last;
-    Ok((readers, figure, held, queued_in))
+    let queue = Queue {
+        managed: managed.len(),
+        queued,
+        queued_in,
+        still_queued,
+        tracked,
+        echo_queued,
+        replaced_first,
+        replaced_last,
+    };
+    Ok((readers, queue))
 }
 
 /// Attaches the keystroke probe to the echoing session and waits for its ready mark and its quiet,
@@ -1418,59 +1824,39 @@ fn rose(before: u64, after: u64) -> i128 {
 }
 
 /// What the pause probe finds between the first reading and the last: the reserve's pause counted
-/// once, no other count moved, and while paused nothing started, loaded, mapped or ran. Pushes
-/// every figure it reads to `lines`, and returns what is wrong.
+/// once, no other count moved, and while paused nothing started, loaded, mapped or ran. Returns
+/// what is wrong.
 fn pause_findings(
     first: &Figures,
     last: &Figures,
-    window: &Window,
+    polls: &[(Option<&'static str>, u64)],
     holding_description: usize,
-    lines: &mut Vec<String>,
 ) -> Result<(), String> {
     let mut wrong = Vec::new();
     for ((name, before), (_, after)) in counts(first).into_iter().zip(counts(last)) {
         let expected = i128::from(name == "memory_reserve");
         let rise = rose(before, after);
-        lines.push(format!(
-            "  count {name}: {before} at T0, {after} at T1, {rise:+}"
-        ));
         if rise != expected {
             wrong.push(format!("{name} {rise:+} not {expected:+}"));
         }
     }
     for ((name, before), (_, after)) in outcomes(first).into_iter().zip(outcomes(last)) {
         let rise = rose(before, after);
-        lines.push(format!(
-            "  jobs.{name}: {before} at T0, {after} at T1, {rise:+}"
-        ));
         if rise != 0 {
             wrong.push(format!("jobs.{name} {rise:+} not +0"));
         }
     }
-    lines.push(format!(
-        "  jobs.replaced: {} at T0, {} at T1 (left out of the comparison)",
-        first.jobs.replaced, last.jobs.replaced
-    ));
     let ceiling = rose(first.ceiling_ends, last.ceiling_ends);
-    lines.push(format!(
-        "  ceiling_ends: {} at T0, {} at T1, {ceiling:+}",
-        first.ceiling_ends, last.ceiling_ends
-    ));
     if ceiling != 0 {
         wrong.push(format!("ceiling_ends {ceiling:+} not +0"));
     }
-    lines.push(format!(
-        "  while paused at T1: started {}, loading {}, mapped {}, in_flight {}, jobs {:?}",
-        last.started, last.loading, last.mapped, last.in_flight, last.jobs
-    ));
     if last.started != 0 || last.loading || last.mapped != 0 || last.in_flight != 0 {
         wrong.push(format!(
             "started {}, loading {}, mapped {}, in_flight {} while paused",
             last.started, last.loading, last.mapped, last.in_flight
         ));
     }
-    let running = window
-        .polls
+    let running = polls
         .iter()
         .filter(|(_, in_flight)| *in_flight != 0)
         .count();
@@ -1489,6 +1875,39 @@ fn pause_findings(
     } else {
         Err(format!("G4: {}", wrong.join(", ")))
     }
+}
+
+/// The record's lines for the pause probe: every count and outcome field at the first reading and
+/// the last, and what stood at the last.
+fn pause_lines(first: &Figures, last: &Figures) -> Vec<String> {
+    let mut lines = Vec::new();
+    for ((name, before), (_, after)) in counts(first).into_iter().zip(counts(last)) {
+        lines.push(format!(
+            "  count {name}: {before} at T0, {after} at T1, {:+}",
+            rose(before, after)
+        ));
+    }
+    for ((name, before), (_, after)) in outcomes(first).into_iter().zip(outcomes(last)) {
+        lines.push(format!(
+            "  jobs.{name}: {before} at T0, {after} at T1, {:+}",
+            rose(before, after)
+        ));
+    }
+    lines.push(format!(
+        "  jobs.replaced: {} at T0, {} at T1 (left out of the comparison)",
+        first.jobs.replaced, last.jobs.replaced
+    ));
+    lines.push(format!(
+        "  ceiling_ends: {} at T0, {} at T1, {:+}",
+        first.ceiling_ends,
+        last.ceiling_ends,
+        rose(first.ceiling_ends, last.ceiling_ends)
+    ));
+    lines.push(format!(
+        "  while paused at T1: started {}, loading {}, mapped {}, in_flight {}, jobs {:?}",
+        last.started, last.loading, last.mapped, last.in_flight, last.jobs
+    ));
+    lines
 }
 
 /// Reads each managed session's title and description at the window's end, pushes a line for each
@@ -1513,12 +1932,8 @@ async fn read_titles(
 
 /// Ends the description host through the person's own call, waits for the model's process to be
 /// gone by its identifier and start identity, and keeps the host tree when that cannot be
-/// confirmed. Returns the figure W6 is judged by and its outcome.
-async fn end_the_model(
-    host: &Host,
-    poller: &Poller,
-    lines: &mut Vec<String>,
-) -> (String, Result<(), String>, bool) {
+/// confirmed. Returns how the end went.
+async fn end_the_model(host: &Host, poller: &Poller, lines: &mut Vec<String>) -> EndFigures {
     let began = Instant::now();
     let configured = left_in(
         began,
@@ -1552,19 +1967,8 @@ async fn end_the_model(
             .join(", ")
     };
     if gone {
-        // A late end with the model gone keeps no tree.
-        let figure = format!(
-            "the host and the model ended in {} of {} ({shown})",
-            seconds(took),
-            seconds(END_GUARD)
-        );
-        return (figure, end_outcome(took), false);
+        return EndFigures { gone, took, shown };
     }
-    let figure = format!(
-        "the host and the model were not confirmed ended after {} of {} ({shown})",
-        seconds(took),
-        seconds(END_GUARD)
-    );
     let unconfirmed: Vec<String> = models
         .iter()
         .filter_map(|&(pid, start)| match exit_of(start, &identity_of(pid)) {
@@ -1590,15 +1994,11 @@ async fn end_the_model(
     ));
     host.temp
         .hold(format!("the model was not confirmed gone: {why}"));
-    (
-        figure,
-        Err("the model was not confirmed gone".to_owned()),
-        true,
-    )
+    EndFigures { gone, took, shown }
 }
 
-/// The count between its daemon's start and its end. Returns the views' readers, which the caller
-/// keeps open until the sessions are closed.
+/// The count between its daemon's start and its end: each phase records its figures and goes on.
+/// Returns the views' readers, which the caller keeps open until the sessions are closed.
 async fn phases(
     run: &mut CountRun,
     host: &Host,
@@ -1606,30 +2006,25 @@ async fn phases(
     sessions_run: &mut Run,
     sessions: usize,
 ) -> Vec<Reader> {
-    let (first, figure, outcome) =
-        settle_and_raise(host, poller, &mut run.figures.setup_and_end).await;
-    run.judge("W2", "settle and raise", &figure, outcome);
+    run.recorded.settle =
+        Some(settle_and_raise(host, poller, &mut run.figures.setup_and_end).await);
 
     let created_began = Instant::now();
     let created = create_sessions(host, sessions_run, sessions).await;
     let created_at = Instant::now();
-    let creating = created_at.duration_since(created_began);
-    let figure = format!(
-        "{} sessions in {} of {}",
-        sessions + 1,
-        seconds(creating),
-        seconds(creates_guard(sessions))
-    );
     let (created, found) = match created {
         Ok(created) => (Some(created), Ok(())),
         Err(why) => (None, Err(why)),
     };
-    let outcome = creates_outcome(found, creating, sessions);
-    let in_time = outcome.is_ok();
-    run.judge("W3a", "creates", &figure, outcome);
+    run.recorded.creates = Some(CreatesFigures {
+        created: found,
+        took: created_at.duration_since(created_began),
+    });
+    // The one decision the run takes from a verdict: the later phases need the sessions, created
+    // inside their guard.
     let created = match created {
-        Some(created) if in_time => created,
-        _ => return skipped_after("W3a", run),
+        Some(created) if judge(&run.recorded, sessions).passed("W3a") => created,
+        _ => return Vec::new(),
     };
 
     let queued = queue_the_jobs(
@@ -1640,90 +2035,32 @@ async fn phases(
         &mut run.figures.setup_and_end,
     )
     .await;
-    let (readers, figure, held, queued_in) = match queued {
+    let (readers, queue) = match queued {
         Ok(queued) => queued,
         Err(why) => {
-            run.judge(
-                "W3",
-                "queued jobs",
-                "the sessions could not be read",
-                Err(format!("W3: {why}")),
-            );
-            return skipped_after("W3", run);
+            run.recorded.queued = Some(QueuedFigures {
+                read: Err(why),
+                probe: None,
+            });
+            return Vec::new();
         }
     };
     let attached = Instant::now();
     let probe = attach_the_probe(host, &created.echoing).await;
-    let figure = format!(
-        "{figure}, the keystroke probe attached in {}",
-        seconds(attached.elapsed())
-    );
-    let outcome = queued_outcome(
-        probe.as_ref().map(|_| ()).map_err(String::clone),
-        held,
-        queued_in,
-    );
-    run.judge("W3", "queued jobs", &figure, outcome);
+    run.recorded.queued = Some(QueuedFigures {
+        read: Ok(queue),
+        probe: Some((
+            probe.as_ref().map(|_| ()).map_err(String::clone),
+            attached.elapsed(),
+        )),
+    });
     let Ok(mut probe) = probe else {
-        skipped_after("W3", run);
         return readers;
     };
 
-    let window = pause_window(host, &mut probe, poller).await;
-    let titles = read_titles(host, &created, &mut run.figures.pause).await;
-    let reserve_polls = window
-        .polls
-        .iter()
-        .filter(|(reason, _)| *reason == Some("memory_reserve"))
-        .count();
-    let samples = window.written.as_ref().map_or(0, |samples| *samples);
-    run.figures.pause.push(format!(
-        "  window: {samples} keystroke samples, the writes took {}, the window measured {}, the reason in force read memory_reserve at {reserve_polls} of {} polls",
-        seconds(window.writes_took),
-        seconds(window.measured),
-        window.polls.len()
-    ));
-    run.figures.pause.extend(window.conditions.iter().cloned());
-    let figure = format!(
-        "{samples} of {KEYSTROKES} keystroke samples in a window of {} (floor {}, ceiling {}), the reason in force read memory_reserve at {reserve_polls} of {} polls",
-        seconds(window.measured),
-        seconds(WINDOW_FLOOR),
-        seconds(WINDOW_CEILING),
-        window.polls.len()
-    );
-    let outcome = window_outcome(
-        &window.written,
-        window.polls.len(),
-        reserve_polls,
-        window.measured,
-    );
-    run.judge("W4", "baseline window", &figure, outcome);
-
-    let figure = format!(
-        "T1 minus T0 over {sessions} sessions: memory_reserve +1, the other seven counts +0, ceiling_ends +0, the outcome fields of jobs +0, nothing started, loading, mapped or in flight, no description held"
-    );
-    let outcome = match (first, window.last, titles) {
-        (Some(first), Some(last), Ok(holding)) => {
-            pause_findings(&first, &last, &window, holding, &mut run.figures.pause)
-        }
-        (_, _, Err(why)) => Err(format!("G4: the sessions could not be read: {why}")),
-        _ => Err("G4: a reading of the host is missing".to_owned()),
-    };
-    run.judge("G4", "pause probe", &figure, outcome);
+    run.recorded.window = Some(pause_window(host, &mut probe, poller).await);
+    run.recorded.titles = Some(read_titles(host, &created, &mut run.figures.pause).await);
     readers
-}
-
-/// Records what a failed phase leaves unrun, and returns no readers.
-fn skipped_after(failed: &str, run: &mut CountRun) -> Vec<Reader> {
-    let later: &[&str] = if failed == "W3a" {
-        &["W3", "W4", "G4"]
-    } else {
-        &["W4", "G4"]
-    };
-    for id in later {
-        run.skip(id, &format!("{failed} failed"));
-    }
-    Vec::new()
 }
 
 /// The end, on every path: the host and the model through the person's own call, then the sessions
@@ -1735,35 +2072,17 @@ async fn end_everything(
     sessions_run: &mut Run,
     sessions: usize,
 ) {
-    let (figure, outcome, held) = end_the_model(host, poller, &mut run.figures.setup_and_end).await;
-    run.held = held;
-    run.judge("W6", "end", &figure, outcome);
+    let end = end_the_model(host, poller, &mut run.figures.setup_and_end).await;
+    run.held = !end.gone;
+    run.recorded.end = Some(end);
 
-    let guard = closes_guard(sessions);
     let began = Instant::now();
-    let closed = sessions_run.end(host, Some(guard)).await;
-    let took = began.elapsed();
-    let figure = if closed.is_ok() {
-        format!(
-            "{} sessions closed in {} of {}",
-            sessions_run.sessions.len(),
-            seconds(took),
-            seconds(guard)
-        )
-    } else {
-        format!(
-            "the closes of {} sessions stopped after {} of {}",
-            sessions_run.sessions.len(),
-            seconds(took),
-            seconds(guard)
-        )
-    };
-    run.judge(
-        "W6a",
-        "closes",
-        &figure,
-        closes_outcome(closed, took, guard),
-    );
+    let closed = sessions_run.end(host, Some(closes_guard(sessions))).await;
+    run.recorded.closes = Some(ClosesFigures {
+        closed,
+        took: began.elapsed(),
+        sessions: sessions_run.sessions.len(),
+    });
 }
 
 /// Everything a count does once its daemon runs.
@@ -1781,31 +2100,18 @@ async fn end_alone(run: &mut CountRun, host: &Host, sessions: usize) {
     end_everything(run, host, &poller, &mut sessions_run, sessions).await;
 }
 
-/// One count: everything from setup to the end, with each guard recorded and no panic.
+/// One count: everything from setup to the end, with each phase's figures recorded and no panic.
 async fn count_run(sessions: usize, needs: &Needs) -> CountRun {
     let mut run = CountRun::new();
     let mut lines = Vec::new();
     let began = Instant::now();
     let outcome = set_up(needs, &mut run.tree, &mut lines).await;
     let took = began.elapsed();
-    let figure = if outcome.is_ok() {
-        format!(
-            "programs placed and started once, wrapper written, the model's files linked and the daemon started in {} of {}",
-            seconds(took),
-            seconds(SETUP_GUARD)
-        )
-    } else {
-        format!(
-            "setup stopped after {} of {}",
-            seconds(took),
-            seconds(SETUP_GUARD)
-        )
-    };
     run.figures.setup_and_end = lines;
     // A setup that took longer than its guard still has a daemon, and the phases that follow
     // need only that.
     let started = outcome.is_ok();
-    run.judge("W1", "setup", &figure, setup_outcome(outcome, took));
+    run.recorded.setup = Some(SetupFigures { outcome, took });
     match std::mem::replace(&mut run.tree, Kept::Nothing) {
         Kept::Host(host) => {
             if started {
@@ -1813,26 +2119,42 @@ async fn count_run(sessions: usize, needs: &Needs) -> CountRun {
             } else {
                 // The daemon runs although setup did not finish. No session exists, but the end
                 // runs on every path that has a daemon.
-                for id in ["W2", "W3a", "W3", "W4", "G4"] {
-                    run.skip(id, "W1 failed");
-                }
                 end_alone(&mut run, &host, sessions).await;
             }
             run.tree = Kept::Host(host);
         }
-        tree => {
-            run.tree = tree;
-            for id in ["W2", "W3a", "W3", "W4", "G4", "W6", "W6a"] {
-                run.skip(id, "W1 failed");
-            }
-        }
+        tree => run.tree = tree,
     }
     run
 }
 
+/// The record's lines of the pause that are read from the figures: the window, its conditions and
+/// the counts at the first reading and the last.
+fn pause_record(recorded: &Recorded) -> Vec<String> {
+    let Some(window) = &recorded.window else {
+        return Vec::new();
+    };
+    let mut lines = vec![format!(
+        "  window: {} keystroke samples, the writes took {}, the window measured {}, the reason in force read memory_reserve at {} of {} polls",
+        samples_of(window),
+        seconds(window.writes_took),
+        seconds(window.measured),
+        reserve_polls(&window.polls),
+        window.polls.len()
+    )];
+    lines.extend(window.conditions.iter().cloned());
+    if let (Some(first), Some(last)) = (
+        recorded.settle.as_ref().and_then(|settle| settle.first),
+        window.last,
+    ) {
+        lines.extend(pause_lines(&first, &last));
+    }
+    lines
+}
+
 /// Writes the record: a block for the count's setup and end and a block for its pause, each with
-/// the verdict lines of its guards.
-fn write_record(sessions: usize, run: &CountRun) {
+/// its verdict lines.
+fn write_record(sessions: usize, run: &CountRun, verdicts: &Verdicts) {
     let intro = [
         format!("  {sessions} managed zsh sessions with a typed writer, and the keystroke session."),
         "  This step's daemon is a test build: `kr-controller`'s `testing` feature turns on the testing features of kr-client, kr-describe, kr-ipc, kr-transport and kr-voice, kr-worker's `manager-stand-in` and kr-project's `git-fixtures`, and two seams run in the measured path, a creation note at each process start and a pause check at each turn that publishes a description.".to_owned(),
@@ -1847,12 +2169,10 @@ fn write_record(sessions: usize, run: &CountRun) {
     ] {
         let mut lines = intro.to_vec();
         lines.extend(figures.iter().cloned());
-        lines.extend(
-            run.guards
-                .iter()
-                .filter(|guard| guard.section == section)
-                .map(|guard| guard.verdict.clone()),
-        );
+        if section == Section::Pause {
+            lines.extend(pause_record(&run.recorded));
+        }
+        lines.extend(verdicts.lines(section));
         record::report(
             RECORD,
             &format!("KR-PERF-009 {heading} at {sessions} sessions"),
@@ -1861,7 +2181,7 @@ fn write_record(sessions: usize, run: &CountRun) {
     }
 }
 
-/// Ends the host tree by dropping what the count kept, and judges how long that took. The drop is
+/// Ends the host tree by dropping what the count kept, and records what that came to. The drop is
 /// synchronous and is not interrupted. A tree that is held panics when it goes, by design: the
 /// panic is caught and its words go into W6b's verdict, so that the record and every verdict are
 /// still written before the case's first assertion.
@@ -1875,19 +2195,9 @@ fn end_the_tree(run: &mut CountRun) {
             .setup_and_end
             .push(format!("  host tree: {}", root.display()));
     }
-    let end = if !kept {
-        TreeEnd::NotKept
-    } else if run.held {
-        TreeEnd::Held
-    } else {
-        match ended.panic {
-            Some(text) => TreeEnd::Panicked(text),
-            None => TreeEnd::Dropped(ended.took),
-        }
-    };
-    let (words, figure, outcome) = tree_verdict(&end);
-    println!("{figure}");
-    run.judge("W6b", words, &figure, outcome);
+    let end = tree_end(kept, run.held, ended);
+    println!("the host tree's end: {end:?}");
+    run.recorded.tree = Some(end);
 }
 
 /// KR-PERF-009
@@ -1905,16 +2215,17 @@ async fn descriptions_under_stress_at_01_sessions() {
     };
     let mut run = count_run(1, &needs).await;
     end_the_tree(&mut run);
-    write_record(1, &run);
-    assert!(run.passed("W1"), "{}", run.said("W1"));
-    assert!(run.passed("W2"), "{}", run.said("W2"));
-    assert!(run.passed("W3a"), "{}", run.said("W3a"));
-    assert!(run.passed("W3"), "{}", run.said("W3"));
-    assert!(run.passed("W4"), "{}", run.said("W4"));
-    assert!(run.passed("G4"), "{}", run.said("G4"));
-    assert!(run.passed("W6"), "{}", run.said("W6"));
-    assert!(run.passed("W6a"), "{}", run.said("W6a"));
-    assert!(run.passed("W6b"), "{}", run.said("W6b"));
+    let verdicts = judge(&run.recorded, 1);
+    write_record(1, &run, &verdicts);
+    assert!(verdicts.passed("W1"), "{}", verdicts.said("W1"));
+    assert!(verdicts.passed("W2"), "{}", verdicts.said("W2"));
+    assert!(verdicts.passed("W3a"), "{}", verdicts.said("W3a"));
+    assert!(verdicts.passed("W3"), "{}", verdicts.said("W3"));
+    assert!(verdicts.passed("W4"), "{}", verdicts.said("W4"));
+    assert!(verdicts.passed("G4"), "{}", verdicts.said("G4"));
+    assert!(verdicts.passed("W6"), "{}", verdicts.said("W6"));
+    assert!(verdicts.passed("W6a"), "{}", verdicts.said("W6a"));
+    assert!(verdicts.passed("W6b"), "{}", verdicts.said("W6b"));
 }
 
 /// KR-PERF-009
@@ -1932,16 +2243,17 @@ async fn descriptions_under_stress_at_05_sessions() {
     };
     let mut run = count_run(5, &needs).await;
     end_the_tree(&mut run);
-    write_record(5, &run);
-    assert!(run.passed("W1"), "{}", run.said("W1"));
-    assert!(run.passed("W2"), "{}", run.said("W2"));
-    assert!(run.passed("W3a"), "{}", run.said("W3a"));
-    assert!(run.passed("W3"), "{}", run.said("W3"));
-    assert!(run.passed("W4"), "{}", run.said("W4"));
-    assert!(run.passed("G4"), "{}", run.said("G4"));
-    assert!(run.passed("W6"), "{}", run.said("W6"));
-    assert!(run.passed("W6a"), "{}", run.said("W6a"));
-    assert!(run.passed("W6b"), "{}", run.said("W6b"));
+    let verdicts = judge(&run.recorded, 5);
+    write_record(5, &run, &verdicts);
+    assert!(verdicts.passed("W1"), "{}", verdicts.said("W1"));
+    assert!(verdicts.passed("W2"), "{}", verdicts.said("W2"));
+    assert!(verdicts.passed("W3a"), "{}", verdicts.said("W3a"));
+    assert!(verdicts.passed("W3"), "{}", verdicts.said("W3"));
+    assert!(verdicts.passed("W4"), "{}", verdicts.said("W4"));
+    assert!(verdicts.passed("G4"), "{}", verdicts.said("G4"));
+    assert!(verdicts.passed("W6"), "{}", verdicts.said("W6"));
+    assert!(verdicts.passed("W6a"), "{}", verdicts.said("W6a"));
+    assert!(verdicts.passed("W6b"), "{}", verdicts.said("W6b"));
 }
 
 /// A daemon with no model files, no inference program and no session pauses for the missing files,
@@ -2009,129 +2321,453 @@ async fn a_host_with_no_model_files_enters_the_pause_for_them_once() {
     assert_eq!(figures.started, 0, "a description process was started");
 }
 
-// The judgements of the phases, of a process's exit and of the tree's end, with the figures put in
-// by hand. Each phase's verdict is a function of the figures, so a case that gives it a late
-// figure shows that the phase judges its time.
+// The verdicts, with the figures put in by hand. `judge` is the one place a figure is read against
+// its bound, so each verdict has a case with a late figure, one at its bound and a phase that did
+// not run. A phase that records a wrong figure is not caught by a case.
 
 /// A time past a bound.
 fn past(bound: Duration) -> Duration {
     bound + Duration::from_secs(10)
 }
 
-/// What a failed outcome says, which must open with the phase's identifier.
-fn said_by(outcome: Result<(), String>, id: &str) -> String {
-    let words = outcome.expect_err("the outcome failed");
-    assert!(words.starts_with(id), "{id}: the words are {words:?}");
-    words
-}
-
-#[test]
-fn a_success_after_its_bound_fails_and_one_at_its_bound_passes() {
-    let bound = Duration::from_secs(60);
-    assert!(judged(Ok(()), past(bound), bound).is_err());
-    assert_eq!(judged(Ok(()), bound, bound), Ok(()));
-    assert_eq!(judged(Ok(()), Duration::ZERO, bound), Ok(()));
-}
-
-#[test]
-fn a_failure_keeps_its_own_words_whatever_its_time() {
-    let failed: Result<(), String> = Err("W3: 0 of 1 sessions hold a queued job".to_owned());
-    for took in [Duration::ZERO, past(QUEUED_GUARD)] {
-        assert_eq!(judged(failed.clone(), took, QUEUED_GUARD), failed);
+/// Figures for a count in which every phase found what it needed, inside its bound.
+fn a_good_run(sessions: usize) -> Recorded {
+    let at_rest = Figures::default();
+    let paused = Figures {
+        memory_reserve: 1,
+        ..Figures::default()
+    };
+    Recorded {
+        setup: Some(SetupFigures {
+            outcome: Ok(()),
+            took: Duration::from_secs(2),
+        }),
+        settle: Some(SettleFigures {
+            settled: Ok(()),
+            settled_in: Duration::from_secs(3),
+            first: Some(at_rest),
+            taken: true,
+            raised_in: Duration::from_secs(1),
+        }),
+        creates: Some(CreatesFigures {
+            created: Ok(()),
+            took: Duration::from_secs(4),
+        }),
+        queued: Some(QueuedFigures {
+            read: Ok(Queue {
+                managed: sessions,
+                queued: sessions,
+                queued_in: Duration::from_secs(5),
+                still_queued: sessions,
+                tracked: sessions + 1,
+                echo_queued: false,
+                replaced_first: 3,
+                replaced_last: 3,
+            }),
+            probe: Some((Ok(()), Duration::from_secs(1))),
+        }),
+        window: Some(Window {
+            measured: WINDOW_FLOOR,
+            writes_took: Duration::from_secs(25),
+            polls: vec![(Some("memory_reserve"), 0); 300],
+            conditions: Vec::new(),
+            last: Some(paused),
+            written: Ok(KEYSTROKES),
+        }),
+        titles: Some(Ok(0)),
+        end: Some(EndFigures {
+            gone: true,
+            took: Duration::from_secs(1),
+            shown: "no model process was started".to_owned(),
+        }),
+        closes: Some(ClosesFigures {
+            closed: Ok(()),
+            took: Duration::from_secs(2),
+            sessions: sessions + 1,
+        }),
+        tree: Some(TreeEnd::Dropped(Duration::from_millis(40))),
     }
 }
 
-#[test]
-fn setup_that_ends_after_its_guard_fails() {
-    said_by(setup_outcome(Ok(()), past(SETUP_GUARD)), "W1");
-    assert_eq!(setup_outcome(Ok(()), SETUP_GUARD), Ok(()));
+/// What the verdict of `id` says when it failed, which must open with the identifier.
+fn failure_of(recorded: &Recorded, sessions: usize, id: &str) -> String {
+    let verdicts = judge(recorded, sessions);
+    let tail = verdicts
+        .of(id)
+        .outcome
+        .clone()
+        .expect_err("the verdict failed");
+    assert!(tail.starts_with(id), "{id}: the words are {tail:?}");
+    tail
+}
+
+/// The verdict of `id` passed.
+fn holds(recorded: &Recorded, sessions: usize, id: &str) {
+    let verdicts = judge(recorded, sessions);
+    assert!(verdicts.passed(id), "{}", verdicts.said(id));
+}
+
+/// The verdict of `id` reads as not run, for the reason given.
+fn not_run(recorded: &Recorded, sessions: usize, id: &str, because: &str) {
+    let verdicts = judge(recorded, sessions);
+    let verdict = verdicts.of(id);
+    assert_eq!(verdict.words, "not run", "{id}");
+    assert_eq!(verdict.figure, format!("not run because {because}"), "{id}");
     assert_eq!(
-        setup_outcome(Err("taskset".to_owned()), Duration::ZERO),
-        Err("W1: taskset".to_owned())
+        verdict.outcome,
+        Err(format!("{id}: not run because {because}")),
+        "{id}"
     );
 }
 
+/// Figures for a good run with the queue changed.
+fn with_queue(sessions: usize, change: impl FnOnce(&mut Queue)) -> Recorded {
+    let mut recorded = a_good_run(sessions);
+    if let Some(QueuedFigures {
+        read: Ok(queue), ..
+    }) = recorded.queued.as_mut()
+    {
+        change(queue);
+    }
+    recorded
+}
+
+/// Figures for a good run with the window changed.
+fn with_window(change: impl FnOnce(&mut Window)) -> Recorded {
+    let mut recorded = a_good_run(1);
+    if let Some(window) = recorded.window.as_mut() {
+        change(window);
+    }
+    recorded
+}
+
 #[test]
-fn creates_that_end_after_their_guard_fail() {
+fn a_run_that_met_every_bound_passes_every_verdict() {
     for sessions in [1, 5] {
-        let guard = creates_guard(sessions);
-        said_by(creates_outcome(Ok(()), past(guard), sessions), "W3a");
-        assert_eq!(creates_outcome(Ok(()), guard, sessions), Ok(()));
+        let verdicts = judge(&a_good_run(sessions), sessions);
+        let ids: Vec<&str> = verdicts.0.iter().map(|verdict| verdict.id).collect();
+        assert_eq!(
+            ids,
+            ["W1", "W2", "W3a", "W3", "W4", "G4", "W6", "W6a", "W6b"]
+        );
+        for verdict in &verdicts.0 {
+            assert!(verdict.passed(), "{}", verdict.said());
+        }
+        assert_eq!(verdicts.lines(Section::Pause).len(), 2);
+        assert_eq!(verdicts.lines(Section::SetupAndEnd).len(), 7);
     }
-    assert_eq!(
-        creates_outcome(Err("refused".to_owned()), Duration::ZERO, 1),
-        Err("W3a: refused".to_owned())
-    );
+}
+
+#[test]
+fn a_setup_after_its_guard_fails() {
+    let setup = |outcome: Result<(), String>, took| {
+        let mut recorded = a_good_run(1);
+        recorded.setup = Some(SetupFigures { outcome, took });
+        recorded
+    };
+    failure_of(&setup(Ok(()), past(SETUP_GUARD)), 1, "W1");
+    holds(&setup(Ok(()), SETUP_GUARD), 1, "W1");
+    let failed = setup(Err("taskset".to_owned()), Duration::ZERO);
+    assert_eq!(failure_of(&failed, 1, "W1"), "W1: taskset");
+    let mut skipped = a_good_run(1);
+    skipped.setup = None;
+    not_run(&skipped, 1, "W1", "no figures were recorded for it");
 }
 
 #[test]
 fn a_settle_or_a_raise_after_its_guard_fails() {
     let quick = Duration::from_secs(1);
-    said_by(
-        settle_outcome(Ok(()), past(SETTLE_GUARD), true, quick),
-        "W2",
-    );
-    said_by(settle_outcome(Ok(()), quick, true, past(RAISE_GUARD)), "W2");
-    said_by(settle_outcome(Ok(()), quick, false, quick), "W2");
-    assert_eq!(
-        settle_outcome(Ok(()), SETTLE_GUARD, true, RAISE_GUARD),
-        Ok(())
-    );
-    assert_eq!(
-        settle_outcome(Err("W2: no settled host".to_owned()), quick, true, quick),
-        Err("W2: no settled host".to_owned())
-    );
+    let settle = |settled: Result<(), String>, settled_in, taken, raised_in| {
+        let mut recorded = a_good_run(1);
+        recorded.settle = Some(SettleFigures {
+            settled,
+            settled_in,
+            first: Some(Figures::default()),
+            taken,
+            raised_in,
+        });
+        recorded
+    };
+    failure_of(&settle(Ok(()), past(SETTLE_GUARD), true, quick), 1, "W2");
+    failure_of(&settle(Ok(()), quick, true, past(RAISE_GUARD)), 1, "W2");
+    failure_of(&settle(Ok(()), quick, false, quick), 1, "W2");
+    holds(&settle(Ok(()), SETTLE_GUARD, true, RAISE_GUARD), 1, "W2");
+    let failed = settle(Err("W2: no settled host".to_owned()), quick, true, quick);
+    assert_eq!(failure_of(&failed, 1, "W2"), "W2: no settled host");
+    let mut skipped = a_good_run(1);
+    skipped.settle = None;
+    not_run(&skipped, 1, "W2", "no figures were recorded for it");
 }
 
 #[test]
-fn queued_jobs_found_after_their_guard_fail() {
-    said_by(queued_outcome(Ok(()), true, past(QUEUED_GUARD)), "W3");
-    said_by(queued_outcome(Ok(()), false, Duration::ZERO), "W3");
-    said_by(
-        queued_outcome(Err("no view".to_owned()), true, Duration::ZERO),
+fn creates_after_their_guard_fail() {
+    for sessions in [1, 5] {
+        let guard = creates_guard(sessions);
+        let creates = |created: Result<(), String>, took| {
+            let mut recorded = a_good_run(sessions);
+            recorded.creates = Some(CreatesFigures { created, took });
+            recorded
+        };
+        failure_of(&creates(Ok(()), past(guard)), sessions, "W3a");
+        holds(&creates(Ok(()), guard), sessions, "W3a");
+        let refused = creates(Err("refused".to_owned()), Duration::ZERO);
+        assert_eq!(failure_of(&refused, sessions, "W3a"), "W3a: refused");
+        let mut skipped = a_good_run(sessions);
+        skipped.creates = None;
+        not_run(&skipped, sessions, "W3a", "no figures were recorded for it");
+    }
+}
+
+#[test]
+fn queued_jobs_found_after_their_guard_or_not_held_fail() {
+    let late = with_queue(2, |queue| queue.queued_in = past(QUEUED_GUARD));
+    failure_of(&late, 2, "W3");
+    holds(
+        &with_queue(2, |queue| queue.queued_in = QUEUED_GUARD),
+        2,
         "W3",
     );
-    assert_eq!(queued_outcome(Ok(()), true, QUEUED_GUARD), Ok(()));
+    // Each thing that must hold, broken alone.
+    let broken: [Recorded; 5] = [
+        with_queue(2, |queue| queue.queued = 1),
+        with_queue(2, |queue| queue.still_queued = 1),
+        with_queue(2, |queue| queue.tracked = 2),
+        with_queue(2, |queue| queue.echo_queued = true),
+        with_queue(2, |queue| queue.replaced_last = 4),
+    ];
+    for recorded in &broken {
+        failure_of(recorded, 2, "W3");
+    }
+    let mut no_probe = a_good_run(2);
+    if let Some(queued) = no_probe.queued.as_mut() {
+        queued.probe = Some((Err("no ready mark".to_owned()), Duration::ZERO));
+    }
+    assert!(failure_of(&no_probe, 2, "W3").contains("no ready mark"));
+    let mut unread = a_good_run(2);
+    unread.queued = Some(QueuedFigures {
+        read: Err("a session did not answer".to_owned()),
+        probe: None,
+    });
+    assert!(failure_of(&unread, 2, "W3").contains("a session did not answer"));
+    let mut skipped = a_good_run(2);
+    skipped.queued = None;
+    not_run(&skipped, 2, "W3", "no figures were recorded for it");
 }
 
 #[test]
-fn a_window_past_its_ceiling_fails() {
-    let held = Duration::from_secs(30);
-    assert_eq!(window_outcome(&Ok(KEYSTROKES), 300, 300, held), Ok(()));
+fn a_window_past_its_ceiling_or_with_a_wrong_poll_fails() {
+    holds(&with_window(|_| ()), 1, "W4");
+    holds(
+        &with_window(|window| window.measured = WINDOW_CEILING),
+        1,
+        "W4",
+    );
+    failure_of(
+        &with_window(|window| window.measured = past(WINDOW_CEILING)),
+        1,
+        "W4",
+    );
+    failure_of(
+        &with_window(|window| window.written = Ok(KEYSTROKES - 1)),
+        1,
+        "W4",
+    );
+    failure_of(
+        &with_window(|window| window.written = Err("stopped".to_owned())),
+        1,
+        "W4",
+    );
+    // One poll that reads another reason is a pause that did not hold at every poll.
+    failure_of(
+        &with_window(|window| window.polls[0] = (Some("battery"), 0)),
+        1,
+        "W4",
+    );
+    failure_of(&with_window(|window| window.polls[0] = (None, 0)), 1, "W4");
+    failure_of(&with_window(|window| window.polls.clear()), 1, "W4");
+    let mut skipped = a_good_run(1);
+    skipped.window = None;
+    not_run(&skipped, 1, "W4", "no figures were recorded for it");
+}
+
+#[test]
+fn a_pause_that_moved_a_count_or_ran_a_job_fails() {
+    let paused = Figures {
+        memory_reserve: 1,
+        ..Figures::default()
+    };
+    let last = |last: Figures| with_window(|window| window.last = Some(last));
+    holds(&last(paused), 1, "G4");
+    let broken = [
+        Figures {
+            memory_reserve: 0,
+            ..paused
+        },
+        Figures {
+            memory_reserve: 2,
+            ..paused
+        },
+        Figures {
+            thermal: 1,
+            ..paused
+        },
+        Figures {
+            not_downloaded: 1,
+            ..paused
+        },
+        Figures {
+            ceiling_ends: 1,
+            ..paused
+        },
+        Figures {
+            started: 1,
+            ..paused
+        },
+        Figures {
+            loading: true,
+            ..paused
+        },
+        Figures {
+            mapped: 1,
+            ..paused
+        },
+        Figures {
+            in_flight: 1,
+            ..paused
+        },
+    ];
+    for figures in broken {
+        failure_of(&last(figures), 1, "G4");
+    }
+    let mut published = paused;
+    published.jobs.published = 1;
+    failure_of(&last(published), 1, "G4");
+    failure_of(
+        &with_window(|window| window.polls[0] = (Some("memory_reserve"), 1)),
+        1,
+        "G4",
+    );
+    let mut described = a_good_run(1);
+    described.titles = Some(Ok(1));
+    failure_of(&described, 1, "G4");
+    let mut unread = a_good_run(1);
+    unread.titles = Some(Err("no answer".to_owned()));
+    assert!(failure_of(&unread, 1, "G4").contains("no answer"));
+    let mut no_first = a_good_run(1);
+    if let Some(settle) = no_first.settle.as_mut() {
+        settle.first = None;
+    }
+    assert!(failure_of(&no_first, 1, "G4").contains("missing"));
+    failure_of(&with_window(|window| window.last = None), 1, "G4");
+    let mut skipped = a_good_run(1);
+    skipped.window = None;
+    not_run(&skipped, 1, "G4", "no figures were recorded for it");
+    let mut no_titles = a_good_run(1);
+    no_titles.titles = None;
+    not_run(&no_titles, 1, "G4", "no figures were recorded for it");
+}
+
+#[test]
+fn an_end_after_its_guard_or_not_confirmed_fails() {
+    let end = |gone, took| {
+        let mut recorded = a_good_run(1);
+        recorded.end = Some(EndFigures {
+            gone,
+            took,
+            shown: "pid 7".to_owned(),
+        });
+        recorded
+    };
+    failure_of(&end(true, past(END_GUARD)), 1, "W6");
+    holds(&end(true, END_GUARD), 1, "W6");
+    let verdicts = judge(&end(false, Duration::ZERO), 1);
     assert_eq!(
-        window_outcome(&Ok(KEYSTROKES), 300, 300, WINDOW_CEILING),
-        Ok(())
+        verdicts.of("W6").outcome,
+        Err("the model was not confirmed gone".to_owned())
     );
-    said_by(
-        window_outcome(&Ok(KEYSTROKES), 300, 300, past(WINDOW_CEILING)),
-        "W4",
-    );
-    said_by(window_outcome(&Ok(KEYSTROKES - 1), 300, 300, held), "W4");
-    said_by(window_outcome(&Ok(KEYSTROKES), 300, 299, held), "W4");
-    said_by(window_outcome(&Ok(KEYSTROKES), 0, 0, held), "W4");
-    said_by(
-        window_outcome(&Err("stopped".to_owned()), 300, 300, held),
-        "W4",
-    );
+    let mut skipped = a_good_run(1);
+    skipped.end = None;
+    not_run(&skipped, 1, "W6", "no figures were recorded for it");
 }
 
 #[test]
-fn an_end_after_its_guard_fails() {
-    said_by(end_outcome(past(END_GUARD)), "W6");
-    assert_eq!(end_outcome(END_GUARD), Ok(()));
-}
-
-#[test]
-fn closes_after_their_guard_fail() {
+fn closes_after_their_guard_or_refused_fail() {
     for sessions in [1, 5] {
         let guard = closes_guard(sessions);
-        said_by(closes_outcome(Ok(()), past(guard), guard), "W6a");
-        assert_eq!(closes_outcome(Ok(()), guard, guard), Ok(()));
+        let closes = |closed: Result<(), String>, took| {
+            let mut recorded = a_good_run(sessions);
+            recorded.closes = Some(ClosesFigures {
+                closed,
+                took,
+                sessions: sessions + 1,
+            });
+            recorded
+        };
+        failure_of(&closes(Ok(()), past(guard)), sessions, "W6a");
+        holds(&closes(Ok(()), guard), sessions, "W6a");
+        let refused = closes(Err("refused".to_owned()), Duration::ZERO);
+        assert!(failure_of(&refused, sessions, "W6a").contains("refused"));
+        let mut skipped = a_good_run(sessions);
+        skipped.closes = None;
+        not_run(&skipped, sessions, "W6a", "no figures were recorded for it");
     }
-    said_by(
-        closes_outcome(Err("refused".to_owned()), Duration::ZERO, closes_guard(1)),
-        "W6a",
-    );
+}
+
+#[test]
+fn a_tree_that_was_not_ended_here_or_ended_badly_has_no_passing_verdict() {
+    let tree = |end| {
+        let mut recorded = a_good_run(1);
+        recorded.tree = Some(end);
+        recorded
+    };
+    not_run(&tree(TreeEnd::NotKept), 1, "W6b", "no host tree was kept");
+    not_run(&tree(TreeEnd::Held), 1, "W6b", "the host tree is held");
+    let panicked = tree(TreeEnd::Panicked("a worker was left".to_owned()));
+    assert!(failure_of(&panicked, 1, "W6b").contains("a worker was left"));
+    failure_of(&tree(TreeEnd::Dropped(past(TREE_END_BOUND))), 1, "W6b");
+    holds(&tree(TreeEnd::Dropped(TREE_END_BOUND)), 1, "W6b");
+    let mut skipped = a_good_run(1);
+    skipped.tree = None;
+    not_run(&skipped, 1, "W6b", "no figures were recorded for it");
+}
+
+#[test]
+fn a_phase_that_did_not_run_names_the_phase_that_stopped_the_count() {
+    // Setup failed and no daemon stood: nothing after it ran.
+    let mut no_daemon = Recorded {
+        setup: Some(SetupFigures {
+            outcome: Err("no taskset".to_owned()),
+            took: Duration::ZERO,
+        }),
+        ..Recorded::default()
+    };
+    no_daemon.tree = Some(TreeEnd::NotKept);
+    for id in ["W2", "W3a", "W3", "W4", "G4", "W6", "W6a"] {
+        not_run(&no_daemon, 1, id, "W1 failed");
+    }
+    // The creates ended late: the sessions were not used.
+    let mut late = a_good_run(1);
+    late.creates = Some(CreatesFigures {
+        created: Ok(()),
+        took: past(creates_guard(1)),
+    });
+    late.queued = None;
+    late.window = None;
+    late.titles = None;
+    for id in ["W3", "W4", "G4"] {
+        not_run(&late, 1, id, "W3a failed");
+    }
+    holds(&late, 1, "W6");
+    // The probe did not attach: the window was never opened.
+    let mut no_probe = a_good_run(1);
+    if let Some(queued) = no_probe.queued.as_mut() {
+        queued.probe = Some((Err("no ready mark".to_owned()), Duration::ZERO));
+    }
+    no_probe.window = None;
+    no_probe.titles = None;
+    for id in ["W4", "G4"] {
+        not_run(&no_probe, 1, id, "W3 failed");
+    }
 }
 
 /// A value whose drop panics the way a held tree's does, when the thread is not already panicking.
@@ -2145,6 +2781,15 @@ impl Drop for PanicsWhenDropped {
     }
 }
 
+/// A value whose drop takes a while.
+struct SleepsWhenDropped(Duration);
+
+impl Drop for SleepsWhenDropped {
+    fn drop(&mut self) {
+        std::thread::sleep(self.0);
+    }
+}
+
 /// The drop of a held tree must not take the record with it.
 #[test]
 fn a_drop_that_panics_is_caught_with_its_words() {
@@ -2154,66 +2799,111 @@ fn a_drop_that_panics_is_caught_with_its_words() {
 
 #[test]
 fn a_quiet_drop_reports_its_time_and_no_panic() {
-    let ended = dropped(vec![1, 2, 3]);
+    let wait = Duration::from_millis(30);
+    let ended = dropped(SleepsWhenDropped(wait));
     assert_eq!(ended.panic, None);
-    assert!(ended.took < Duration::from_secs(1));
+    assert!(ended.took >= wait, "{:?}", ended.took);
 }
 
 #[test]
 fn the_words_of_both_forms_of_panic_are_read() {
-    let text = std::panic::catch_unwind(|| panic!("{}", "a formatted panic")).unwrap_err();
-    assert_eq!(panic_text(text.as_ref()), "a formatted panic");
+    // A panic built at run time carries a `String`; one with a literal carries a `&str`.
+    let at_run_time = std::hint::black_box(7);
+    let text = std::panic::catch_unwind(|| panic!("a formatted panic {at_run_time}")).unwrap_err();
+    assert!(
+        text.downcast_ref::<String>().is_some(),
+        "the payload is a String"
+    );
+    assert_eq!(panic_text(text.as_ref()), "a formatted panic 7");
     let text = std::panic::catch_unwind(|| panic!("a literal panic")).unwrap_err();
+    assert!(
+        text.downcast_ref::<&str>().is_some(),
+        "the payload is a &str"
+    );
     assert_eq!(panic_text(text.as_ref()), "a literal panic");
     let text = std::panic::catch_unwind(|| std::panic::panic_any(7_u8)).unwrap_err();
     assert_eq!(panic_text(text.as_ref()), "a panic with no words");
 }
 
-#[test]
-fn a_tree_that_was_not_ended_here_is_not_run() {
-    for (end, why) in [
-        (TreeEnd::NotKept, "no host tree was kept"),
-        (TreeEnd::Held, "the host tree is held"),
-    ] {
-        let (words, figure, outcome) = tree_verdict(&end);
-        assert_eq!(words, "not run");
-        assert_eq!(figure, format!("not run because {why}"));
-        assert_eq!(outcome, Err(format!("W6b: not run because {why}")));
+/// What dropping a kept value came to, with the time and the panic put in by hand.
+fn ended(took: Duration, panic: Option<&str>) -> Dropped {
+    Dropped {
+        took,
+        panic: panic.map(str::to_owned),
     }
 }
 
 #[test]
-fn a_tree_whose_end_panicked_or_ran_late_fails() {
-    let (_, _, outcome) = tree_verdict(&TreeEnd::Panicked("a worker was left".to_owned()));
-    assert!(said_by(outcome, "W6b").contains("a worker was left"));
-    let (_, _, outcome) = tree_verdict(&TreeEnd::Dropped(past(TREE_END_BOUND)));
-    said_by(outcome, "W6b");
-    let (words, _, outcome) = tree_verdict(&TreeEnd::Dropped(TREE_END_BOUND));
-    assert_eq!((words, outcome), ("tree end", Ok(())));
+fn a_count_that_kept_no_tree_has_none_to_end() {
+    for held in [false, true] {
+        for panic in [None, Some("a drop")] {
+            let end = tree_end(false, held, ended(Duration::from_secs(7), panic));
+            assert_eq!(end, TreeEnd::NotKept);
+        }
+    }
 }
 
-#[tokio::test]
+#[test]
+fn a_held_tree_is_not_ended_here_whether_or_not_its_drop_panicked() {
+    for panic in [None, Some("the held tree went")] {
+        let end = tree_end(true, true, ended(Duration::from_secs(7), panic));
+        assert_eq!(end, TreeEnd::Held);
+    }
+}
+
+#[test]
+fn a_tree_whose_drop_panicked_reports_the_panic() {
+    let end = tree_end(
+        true,
+        false,
+        ended(Duration::from_secs(7), Some("a worker was left")),
+    );
+    assert_eq!(end, TreeEnd::Panicked("a worker was left".to_owned()));
+}
+
+#[test]
+fn a_tree_that_ended_quietly_reports_how_long_it_took() {
+    let end = tree_end(true, false, ended(Duration::from_secs(7), None));
+    assert_eq!(end, TreeEnd::Dropped(Duration::from_secs(7)));
+}
+
+/// A call that never ends is cut when the time left is spent, and says so. The clock is paused, so
+/// that no stall of the thread changes what the case reads.
+#[tokio::test(start_paused = true)]
 async fn a_call_that_outlasts_the_time_left_is_cut() {
     let outcome = left_in(
         Instant::now(),
-        Duration::from_millis(50),
+        Duration::from_secs(1),
         "a call",
         std::future::pending::<Result<(), String>>(),
     )
     .await;
-    assert_eq!(outcome, Err("a call met the guard of 0.1 s".to_owned()));
+    assert_eq!(outcome, Err("a call met the guard of 1.0 s".to_owned()));
 }
 
-/// The time a phase has already used is not given again to its next call.
-#[tokio::test]
+/// The time a phase has already used is not given again to its next call: with 100 ms of ten
+/// seconds left, a call that waits two seconds is cut.
+#[tokio::test(start_paused = true)]
 async fn a_call_is_given_only_the_time_the_phase_has_left() {
-    let began = Instant::now() - Duration::from_millis(900);
-    let outcome = left_in(began, Duration::from_secs(1), "a call", async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    let began = Instant::now() - Duration::from_millis(9_900);
+    let outcome = left_in(began, Duration::from_secs(10), "a call", async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
         Ok::<_, String>(7)
     })
     .await;
-    assert!(outcome.is_err(), "{outcome:?}");
+    assert_eq!(outcome, Err("a call met the guard of 10.0 s".to_owned()));
+}
+
+/// A call that waits, inside the time left, keeps its answer: the time left is the guard less what
+/// the phase has used, and not the other way about.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_waits_inside_the_time_left_keeps_its_answer() {
+    let outcome = left_in(Instant::now(), Duration::from_secs(60), "a call", async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        Ok::<_, String>(7)
+    })
+    .await;
+    assert_eq!(outcome, Ok(7));
 }
 
 #[tokio::test]
@@ -2334,4 +3024,33 @@ fn an_identity_that_cannot_be_read_does_not_show_an_exit() {
 fn a_path_is_quoted_for_a_shell() {
     assert_eq!(quoted(Path::new("/a b/c")), "'/a b/c'");
     assert_eq!(quoted(Path::new("/it's here")), r"'/it'\''s here'");
+}
+
+/// An identifier above the largest the kernel gives (`pid_max` is at most 2^22): no process has it.
+#[cfg(target_os = "linux")]
+const NO_SUCH_PID: u32 = 4_194_305;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn this_process_reads_as_started_and_an_identifier_above_the_maximum_as_absent() {
+    let own = std::process::id();
+    let Identity::Started(start) = identity_of(own) else {
+        panic!("the test's own process shows no start time");
+    };
+    assert_eq!(recorded_identity(own), Some(start));
+    assert_eq!(identity_of(NO_SUCH_PID), Identity::Absent);
+    assert_eq!(recorded_identity(NO_SUCH_PID), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_is_gone_only_when_absent_or_started_at_another_time() {
+    let own = std::process::id();
+    let start = recorded_identity(own).expect("the test's own process shows a start time");
+    assert!(!process_gone(own, Some(start)));
+    // Nothing recorded for a process that is there shows no exit.
+    assert!(!process_gone(own, None));
+    assert!(process_gone(own, Some(start + 1)));
+    assert!(process_gone(NO_SUCH_PID, None));
+    assert!(process_gone(NO_SUCH_PID, Some(start)));
 }
