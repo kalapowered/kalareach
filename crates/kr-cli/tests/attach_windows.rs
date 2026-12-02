@@ -2127,6 +2127,33 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// What each read of its console gave the application of the cases that hand it bytes, and when.
+type Reads = Mutex<Vec<(u128, Result<Vec<u8>, String>)>>;
+
+/// The list of reads as the lines of the trace the case prints when it fails.
+fn reads_as_text(reads: &Reads) -> String {
+    reads.lock().map_or_else(
+        |_| String::new(),
+        |reads| {
+            reads
+                .iter()
+                .map(|(at, read)| match read {
+                    Ok(bytes) => format!("{at} read {} {}\n", bytes.len(), hex(bytes)),
+                    Err(error) => format!("{at} read failed: {error}\n"),
+                })
+                .collect()
+        },
+    )
+}
+
+/// The time of day in milliseconds, modulo a thousand seconds, which the case and the application
+/// it starts read alike.
+fn stamp() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() % 1_000_000)
+}
+
 /// The variable that makes this test binary, started in the session's console, ask for the mouse
 /// and then stop asking, each once a file of that name exists in the directory the variable gives.
 const MOUSE_ASKER: &str = "KR_ATTACH_MOUSE_ASKER";
@@ -2493,6 +2520,7 @@ async fn what_an_application_that_asked_for_is_given(
         |text| text.matches("kr-bytes-waiting").count(),
         1,
     );
+    let mut events = vec![format!("{} gate written", stamp())];
     std::fs::write(directory.path().join("gate"), b"open")
         .expect("the file the application waits for");
     typist
@@ -2501,6 +2529,7 @@ async fn what_an_application_that_asked_for_is_given(
             "the application asked for its modes and said so",
         )
         .await;
+    events.push(format!("{} ready shown to the typist", stamp()));
     // The command reads the application's requests in what it shows the console, so a console that
     // shows this has been shown them.
     console.shows(
@@ -2508,24 +2537,54 @@ async fn what_an_application_that_asked_for_is_given(
         |text| text.matches("kr-bytes-ready").count(),
         1,
     );
+    events.push(format!("{} ready shown to the console", stamp()));
     for bytes in written {
+        events.push(format!("{} press {}", stamp(), hex(bytes)));
         console.press(bytes);
     }
+    events.push(format!("{} pressed", stamp()));
 
     let given = directory.path().join("given");
     let started = Instant::now();
+    let mut length = 0;
     let told = loop {
         let told = std::fs::read(&given).unwrap_or_default();
+        if told.len() != length {
+            length = told.len();
+            events.push(format!("{} given holds {length} bytes", stamp()));
+        }
         if told.ends_with(b"Z") || started.elapsed() > LIVENESS_DEADLINE {
             break told;
         }
         typist.watch(Duration::from_millis(200)).await;
     };
+    let trace = if hex(&told) == hex(expected) {
+        String::new()
+    } else {
+        // A second letter, to say whether what is held up is the one the application was not given
+        // or the reading itself.
+        events.push(format!("{} a second Z pressed", stamp()));
+        console.press(b"Z");
+        let again = Instant::now();
+        let mut then = told.clone();
+        while !then.ends_with(b"ZZ") && again.elapsed() < Duration::from_secs(8) {
+            typist.watch(Duration::from_millis(200)).await;
+            then = std::fs::read(&given).unwrap_or_default();
+        }
+        events.push(format!("{} given holds {}", stamp(), hex(&then)));
+        format!(
+            "; the case's events: {events:?}; the application's trace: {:?}; the end of what the \
+             session wrote: {:?}; the outer console was asked where its cursor is {} times",
+            std::fs::read_to_string(directory.path().join("trace")).unwrap_or_default(),
+            typist.end_of_what_was_written(500),
+            console.output.text().matches("\x1b[6n").count()
+        )
+    };
     assert_eq!(
         hex(&told),
         hex(expected),
         "the application, which asked for modes {modes}, was given what it should have been; the \
-         end of what the outer console shows: {:?}",
+         end of what the outer console shows: {:?}{trace}",
         end_of(&console.output.text())
     );
     let shown = console.output.text();
@@ -2570,12 +2629,41 @@ fn bytes_reader_in_the_session() {
     let mut input = console.handle();
     let mut seen = Vec::new();
     let mut buffer = [0_u8; 256];
+    // What each read returned, and when, is kept in memory, so that the loop does no more than it
+    // did before; a thread of its own writes the list to a file once it has grown.
+    let reads: Arc<Reads> = Arc::new(Mutex::new(vec![(stamp(), Ok(Vec::new()))]));
+    let trace = directory.join("trace");
+    let _writer = {
+        let reads = Arc::clone(&reads);
+        let trace = trace.clone();
+        std::thread::spawn(move || {
+            let mut written = 0;
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let text = reads_as_text(&reads);
+                if text.len() != written {
+                    written = text.len();
+                    let _ = std::fs::write(&trace, text);
+                }
+            }
+        })
+    };
     while !seen.ends_with(b"Z") {
-        let read = input.read(&mut buffer).expect("reads the console's input");
+        let read = input.read(&mut buffer);
+        if let Ok(mut reads) = reads.lock() {
+            reads.push((
+                stamp(),
+                read.as_ref()
+                    .map(|count| buffer[..*count].to_vec())
+                    .map_err(ToString::to_string),
+            ));
+        }
+        let read = read.expect("reads the console's input");
         assert_ne!(read, 0, "the console's input ended");
         seen.extend_from_slice(&buffer[..read]);
         std::fs::write(directory.join("given"), &seen).expect("writes what was given");
     }
+    let _ = std::fs::write(&trace, reads_as_text(&reads));
     print!("kr-bytes-end\r\n");
     std::io::stdout().flush().expect("flushes the end");
 }
