@@ -3098,6 +3098,13 @@ async fn a_terminal_whose_worker_does_not_answer_ends_its_wait_with_the_words_of
     let environment = host.tree.environment();
     let mut typist =
         WorkerTerminal::attach_owning_the_size(&environment, session_id, dimensions).await;
+    typist.type_line("echo kr-bef^ore").await;
+    typist
+        .shown(
+            "kr-before",
+            "the shell answers before the session's size changes",
+        )
+        .await;
     typist
         .resize(Dimensions::new(
             dimensions.columns.get() + 10,
