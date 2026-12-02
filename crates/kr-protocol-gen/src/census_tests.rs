@@ -2633,6 +2633,9 @@ fn census_names_what_it_does_not_see() {
     assert!(says(&["keyword"]), "{unseen:?}");
     assert!(says(&["wire crate", "no pattern"]), "{unseen:?}");
     assert!(says(&["another crate"]), "{unseen:?}");
+    assert!(says(&["limit constant", "not plain pub"]), "{unseen:?}");
+    assert!(says(&["pub limit constant", "attribute"]), "{unseen:?}");
+    assert!(says(&["names another constant"]), "{unseen:?}");
     // What the help shows and the crawl does not keep, and what help does not show at all.
     for words in [
         &["aliases"][..],
