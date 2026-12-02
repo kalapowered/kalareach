@@ -2894,6 +2894,195 @@ mod native {
         }
     }
 
+    /// What the cases below ask of the system itself: which calls to flush a file reach it, and how
+    /// a file's handle was opened. The journal's own seams count what the journal does; these see
+    /// what the system receives, so a flush that the journal stopped calling is not hidden by them.
+    #[cfg(feature = "testing")]
+    #[allow(
+        unsafe_code,
+        reason = "reads the test program's own import table and asks the system about a handle; the crate denies unsafe code elsewhere"
+    )]
+    mod system_calls {
+        use std::ffi::{c_char, c_void};
+        use std::os::windows::io::RawHandle;
+        use std::sync::Once;
+        use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+        use windows_sys::Wdk::Storage::FileSystem::{
+            FILE_MODE_INFORMATION, FileModeInformation, NtQueryInformationFile,
+        };
+        use windows_sys::Win32::Foundation::{ERROR_WRITE_FAULT, HANDLE, SetLastError};
+        use windows_sys::Win32::Storage::FileSystem::GetFileSizeEx;
+        use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+        use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+        use windows_sys::core::BOOL;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+        }
+
+        type FlushFileBuffers = unsafe extern "system" fn(HANDLE) -> BOOL;
+
+        static INSTALLED: Once = Once::new();
+        static SLOTS: AtomicUsize = AtomicUsize::new(0);
+        static SYSTEMS_FLUSH: AtomicUsize = AtomicUsize::new(0);
+        static WATCHED: AtomicUsize = AtomicUsize::new(0);
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static LENGTH_AT_CALL: AtomicU64 = AtomicU64::new(0);
+        static FAIL_NEXT: AtomicBool = AtomicBool::new(false);
+
+        /// Stands in for the system's flush of a file's buffers in the test program's import table.
+        /// A call on the watched handle is counted, the file's length at that moment is read, and the
+        /// call fails when a case asked; every other call goes on to the system's own function.
+        unsafe extern "system" fn flush_file_buffers(handle: HANDLE) -> BOOL {
+            let watched = WATCHED.load(Ordering::SeqCst);
+            if watched != 0 && handle as usize == watched {
+                CALLS.fetch_add(1, Ordering::SeqCst);
+                let mut length = 0_i64;
+                // SAFETY: the handle is the open file that the case watches, and `length` is a
+                // valid place for the answer.
+                if unsafe { GetFileSizeEx(handle, &raw mut length) } != 0 {
+                    LENGTH_AT_CALL.store(length as u64, Ordering::SeqCst);
+                }
+                if FAIL_NEXT.swap(false, Ordering::SeqCst) {
+                    // SAFETY: sets this thread's last error, which the caller reads next.
+                    unsafe { SetLastError(ERROR_WRITE_FAULT) };
+                    return 0;
+                }
+            }
+            // SAFETY: the address was read from the system's own export before any slot held this
+            // function, and the call has the system function's signature.
+            let system: FlushFileBuffers =
+                unsafe { std::mem::transmute(SYSTEMS_FLUSH.load(Ordering::SeqCst)) };
+            // SAFETY: the caller's handle and the system's own function.
+            unsafe { system(handle) }
+        }
+
+        /// Puts the stand-in in every slot of the test program's import table that holds the
+        /// system's flush of a file's buffers, once, and returns how many slots it took.
+        pub fn install() -> usize {
+            INSTALLED.call_once(|| {
+                // SAFETY: reads the headers of the program's own image, which stay mapped, and
+                // writes only the slots that held the system's address.
+                SLOTS.store(unsafe { take_slots() }, Ordering::SeqCst);
+            });
+            SLOTS.load(Ordering::SeqCst)
+        }
+
+        /// # Safety
+        ///
+        /// Runs once, before any case asks for a count.
+        unsafe fn take_slots() -> usize {
+            // SAFETY: the system's own library and one of its exports.
+            let system = unsafe {
+                let library: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+                GetProcAddress(
+                    GetModuleHandleW(library.as_ptr()),
+                    c"FlushFileBuffers".as_ptr(),
+                )
+            } as usize;
+            assert_ne!(system, 0, "the system's flush is found");
+            SYSTEMS_FLUSH.store(system, Ordering::SeqCst);
+            // SAFETY: the headers of the image that runs this program.
+            let (base, imports) = unsafe {
+                let base = GetModuleHandleW(std::ptr::null()).cast::<u8>().cast_const();
+                let headers = base.add(base.add(0x3c).cast::<u32>().read_unaligned() as usize);
+                // A 64-bit image: the magic of its optional header, then the import directory,
+                // the second of the optional header's data directories.
+                assert_eq!(headers.add(24).cast::<u16>().read_unaligned(), 0x20b);
+                let imports = headers.add(24 + 120).cast::<u32>().read_unaligned() as usize;
+                (base, imports)
+            };
+            if imports == 0 {
+                return 0;
+            }
+            let mut taken = 0;
+            // SAFETY: each import descriptor is twenty bytes and the list ends with an empty one;
+            // each of its slots is a pointer and the list of slots ends with a zero.
+            unsafe {
+                let mut descriptor = base.add(imports);
+                while descriptor.add(12).cast::<u32>().read_unaligned() != 0 {
+                    let slots = descriptor.add(16).cast::<u32>().read_unaligned() as usize;
+                    let mut slot = base.add(slots).cast::<usize>().cast_mut();
+                    while slot.read() != 0 {
+                        if slot.read() == system {
+                            let mut old = 0;
+                            let size = std::mem::size_of::<usize>();
+                            assert_ne!(
+                                VirtualProtect(slot.cast(), size, PAGE_READWRITE, &raw mut old),
+                                0,
+                                "the import table can be written"
+                            );
+                            AtomicUsize::from_ptr(slot)
+                                .store(flush_file_buffers as *const () as usize, Ordering::SeqCst);
+                            VirtualProtect(slot.cast(), size, old, &raw mut old);
+                            taken += 1;
+                        }
+                        slot = slot.add(1);
+                    }
+                    descriptor = descriptor.add(20);
+                }
+            }
+            taken
+        }
+
+        /// Counts the calls that reach the system's flush for this handle, from none, and forgets
+        /// a failure that an earlier case left asked for.
+        pub fn watch(handle: RawHandle) {
+            CALLS.store(0, Ordering::SeqCst);
+            LENGTH_AT_CALL.store(0, Ordering::SeqCst);
+            FAIL_NEXT.store(false, Ordering::SeqCst);
+            WATCHED.store(handle as usize, Ordering::SeqCst);
+        }
+
+        /// Stops counting and drops a failure that was asked for and did not come.
+        pub fn stop() {
+            WATCHED.store(0, Ordering::SeqCst);
+            FAIL_NEXT.store(false, Ordering::SeqCst);
+        }
+
+        /// Makes the next flush of the watched handle fail with a write fault, from the system's
+        /// side of the call: the real flush is not made.
+        pub fn fail_next() {
+            FAIL_NEXT.store(true, Ordering::SeqCst);
+        }
+
+        /// How many flushes of the watched handle reached the system since `watch`.
+        pub fn calls() -> usize {
+            CALLS.load(Ordering::SeqCst)
+        }
+
+        /// The watched file's length at its latest flush.
+        pub fn length_at_call() -> u64 {
+            LENGTH_AT_CALL.load(Ordering::SeqCst)
+        }
+
+        /// The mode bits that the system holds for a handle (`FILE_WRITE_THROUGH` among them), or
+        /// the failing status.
+        pub fn handle_mode(handle: RawHandle) -> Result<u32, i32> {
+            // SAFETY: a zeroed record is a valid start.
+            let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+            let mut mode = FILE_MODE_INFORMATION { Mode: 0 };
+            // SAFETY: the handle is open, and the buffer is the record that the class fills.
+            let answer = unsafe {
+                NtQueryInformationFile(
+                    handle,
+                    &raw mut status,
+                    (&raw mut mode).cast(),
+                    std::mem::size_of::<FILE_MODE_INFORMATION>() as u32,
+                    FileModeInformation,
+                )
+            };
+            if answer == 0 {
+                Ok(mode.Mode)
+            } else {
+                Err(answer)
+            }
+        }
+    }
+
     #[test]
     fn a_row_is_in_the_file_when_append_returns_and_a_row_out_of_order_never_reaches_it() {
         let dir = Dir::new();
@@ -3382,6 +3571,124 @@ mod native {
         // rows, the row is taken.
         testing::set_file_length(&journal, rows_end + framed as u64).unwrap();
         journal.append(&second).unwrap();
+    }
+
+    /// The system receives one flush of the journal's file for a group, after every row of the group
+    /// is written, and a flush that fails on the system's side closes the journal. The flush is
+    /// watched where the program calls the system, not in the journal's own counter, so a journal
+    /// that no longer flushes is seen. It shows the calls the system receives and nothing of a loss
+    /// of power. It runs alone, as the guest runs it: the stand-in for the flush is the process's.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_group_calls_the_systems_flush_once_after_its_rows_are_written_and_closes_on_its_error() {
+        use std::os::windows::io::AsRawHandle as _;
+
+        use kr_boundary_windows::win::journal::{GroupError, testing};
+
+        struct Unwatched;
+        impl Drop for Unwatched {
+            fn drop(&mut self) {
+                system_calls::stop();
+            }
+        }
+
+        let slots = system_calls::install();
+        let _unwatched = Unwatched;
+        let dir = Dir::new();
+        // The stand-in is proved first on a plain flush of a file of the case's own: a stand-in
+        // that no call of the program reaches would show nothing below, whatever the journal does.
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(dir.0.join("probe"))
+            .unwrap();
+        system_calls::watch(probe.as_raw_handle());
+        probe.sync_all().unwrap();
+        assert_eq!(
+            system_calls::calls(),
+            1,
+            "the stand-in sees a plain flush of a file ({slots} import slots were taken)"
+        );
+        drop(probe);
+
+        let mut journal = Journal::create(&dir.0, id()).unwrap();
+        journal.append(&begin()).unwrap();
+        let handle = testing::file_handle(&journal);
+        system_calls::watch(handle);
+        let group = grants(8);
+        journal.append_group(&group).unwrap();
+        assert_eq!(
+            system_calls::calls(),
+            1,
+            "the system receives one flush of the journal's file for the group"
+        );
+        let length = std::fs::metadata(journal.path()).unwrap().len();
+        assert_eq!(
+            system_calls::length_at_call(),
+            length,
+            "the flush comes after every row of the group is written"
+        );
+
+        // A flush that the system fails: the journal is closed, and the rows that were written stay.
+        system_calls::watch(handle);
+        system_calls::fail_next();
+        let later = [grant(9), grant(10)];
+        let failed = journal.append_group(&later).unwrap_err();
+        assert!(
+            matches!(&failed, GroupError::Failed(JournalError::Io(error)) if error.raw_os_error() == Some(29)),
+            "the system's failure comes back as the group's: {failed:?}"
+        );
+        assert_eq!(
+            system_calls::calls(),
+            1,
+            "the failed flush was asked for once"
+        );
+        assert!(matches!(journal.tracker(), Err(JournalError::Closed)));
+        assert!(matches!(
+            journal.append(&grant(11)),
+            Err(JournalError::Closed)
+        ));
+        // The old handle is dropped first: taking the file up again excludes another writer.
+        drop(journal);
+        let (_journal, found) = Journal::resume(&dir.0, id(), BOOT).unwrap();
+        let expected: Vec<Row> = [begin()].into_iter().chain(group).chain(later).collect();
+        assert_eq!(found.rows, expected);
+    }
+
+    /// The journal's file is opened to write through, when the file is made and when it is taken up
+    /// again: the system holds the mode of the handle itself, and the case asks the system. It
+    /// shows how the handle was opened and nothing of a loss of power.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn the_journals_file_is_opened_to_write_through_when_made_and_when_taken_up_again() {
+        use kr_boundary_windows::win::journal::testing;
+        use windows_sys::Wdk::Storage::FileSystem::FILE_WRITE_THROUGH;
+
+        let dir = Dir::new();
+        let mut journal = Journal::create(&dir.0, id()).unwrap();
+        let made = system_calls::handle_mode(testing::file_handle(&journal));
+        assert!(made.is_ok(), "the system answers for the handle: {made:?}");
+        let made = made.unwrap();
+        assert_eq!(
+            made & FILE_WRITE_THROUGH,
+            FILE_WRITE_THROUGH,
+            "the file the journal makes writes through: mode {made:#x}"
+        );
+        journal.append(&begin()).unwrap();
+        drop(journal);
+        let (journal, _found) = Journal::resume(&dir.0, id(), BOOT).unwrap();
+        let taken = system_calls::handle_mode(testing::file_handle(&journal));
+        assert!(
+            taken.is_ok(),
+            "the system answers for the handle: {taken:?}"
+        );
+        let taken = taken.unwrap();
+        assert_eq!(
+            taken & FILE_WRITE_THROUGH,
+            FILE_WRITE_THROUGH,
+            "the file the journal takes up again writes through: mode {taken:#x}"
+        );
     }
 
     /// A stop of the process that cut a group inside a row and left the file at its full length with

@@ -115,6 +115,14 @@ pub mod testing {
     pub fn set_file_length(journal: &super::Journal, length: u64) -> std::io::Result<()> {
         journal.file.set_len(length)
     }
+
+    /// The handle of the journal's file, so that a case asks the system how the file was opened and
+    /// which calls reach it. The journal keeps the handle; a case only reads its value.
+    #[must_use]
+    pub fn file_handle(journal: &super::Journal) -> std::os::windows::io::RawHandle {
+        use std::os::windows::io::AsRawHandle as _;
+        journal.file.as_raw_handle()
+    }
 }
 
 /// The extension of a journal file.
