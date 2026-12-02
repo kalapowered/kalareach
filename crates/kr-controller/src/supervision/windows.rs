@@ -1707,8 +1707,10 @@ fn work_elsewhere(seen: &[Seen], here: u32) -> (Vec<String>, Vec<String>) {
     (elsewhere, unread)
 }
 
-/// How long a daemon waits for a process that runs where this account cannot read its login
-/// session, counted from the start of the readings.
+/// The most that a daemon waits, counted from the start of the readings, for a process that runs
+/// where this account cannot read its login session. A start can wait longer: for the first pass,
+/// which is not bounded, or for the one reading that began before this time (see
+/// [`settle_unread`]).
 #[cfg(any(windows, test))]
 const UNREAD_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -1751,9 +1753,9 @@ fn recorded_pid(identity: &kr_protocol::identity::ProcessStartIdentity) -> u32 {
 /// and unreadable is read again, and only that process, [`UNREAD_PAUSE`] apart, at most
 /// [`UNREAD_PAUSES`] times and within [`UNREAD_BOUND`] of the start, by the clock `now`: each
 /// pause is cut to the time left, and no later reading begins after it. The first pass is not
-/// bounded: it reads every identity once, however long that takes. So a start waits for that
-/// pass, or for the bound and the one reading that began before it, whichever is longer, and if
-/// the first pass alone takes the bound or more, no process is read again.
+/// bounded: it reads every identity once, however long that takes. So a start waits at most as
+/// long as that pass, or as the bound and the one reading that began before it, whichever is
+/// longer; and if the first pass alone takes the bound or more, no process is read again.
 ///
 /// A process stops counting only when the kernel says that it ended or its session is read: one
 /// that read as running and then cannot be read or established stays unresolved, and so does one
@@ -3137,9 +3139,10 @@ mod tests {
             (41, 40),
             "one reading and then each of the readings again, a pause before each"
         );
-        // The waiting is 40 pauses of 50 ms, which are the two seconds the daemon is given. The
-        // clock here stands still while a reading is made, so all 41 readings are made; a real
-        // clock moves during each reading and reaches the bound at 40 readings or fewer.
+        // The pauses are 40 of 50 ms, which are the at most two seconds that the daemon waits
+        // besides the first pass and the one reading that began before the bound. The clock here
+        // stands still while a reading is made, so all 41 readings are made; a real clock moves
+        // during each reading and reaches the bound at 40 readings or fewer.
         assert!(
             run.pauses
                 .iter()
@@ -3222,8 +3225,8 @@ mod tests {
 
     /// KR-REQ-07.58: the readings are bounded by the clock as well as by their number. Each pause
     /// is cut to the time left, and no later reading begins after the bound, so that slow
-    /// readings, or many processes, cannot hold the start for longer than the first pass or the
-    /// bound and one reading; what was not resolved is refused.
+    /// readings, or many processes, cannot hold the start for longer than the first pass, or the
+    /// bound and one reading, whichever is longer; what was not resolved is refused.
     #[test]
     fn slow_readings_end_at_the_bound_with_the_process_unresolved() {
         let run = settling(&[recorded(10)], Duration::from_millis(700), |_, _| {
@@ -3314,7 +3317,7 @@ mod tests {
             reads_at(&three),
             [(10, 0), (11, 500), (12, 1000), (10, 1550)]
                 .map(|(pid, ms)| (pid, Duration::from_millis(ms))),
-            "no process is read in the pass after the first that crossed the bound"
+            "neither 11 nor 12 is read in the pass whose first reading crossed the bound"
         );
         assert_eq!(three.pauses, vec![Duration::from_millis(50)]);
         assert_eq!(
