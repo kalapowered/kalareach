@@ -829,6 +829,26 @@ fn a_new_configuration_row_above_the_level_passes() {
     assert_eq!(written.stores[0].members.len(), 1);
 }
 
+/// The same row arrives with the version and the digest standing still, which the levels rule
+/// allows, and the promise is carried as it was.
+#[test]
+fn a_new_configuration_row_at_the_same_version_passes() {
+    let schema = document();
+    let first = pinned(&schema, &release(1, &[]));
+
+    let next = [read_through(observed(
+        VERSION as u32,
+        "aa",
+        &schema,
+        &release(2, &[TELEMETRY]),
+    ))];
+    let written = write(Some(&first), &next, &[])
+        .expect("a row above the level of the released document at the same version");
+    assert_eq!(written.stores[0].promise, first.stores[0].promise);
+    assert_eq!(written.stores[0].members.len(), 1);
+    assert_eq!(written.stores[0].entry.version, VERSION as u32);
+}
+
 /// A row of the released document is pinned by its member, its level and its digest: a row that
 /// changed fails, though the version was raised, which would let any other section change.
 #[test]

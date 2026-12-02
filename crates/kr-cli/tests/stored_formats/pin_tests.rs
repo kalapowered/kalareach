@@ -2,13 +2,15 @@
 //! and the writer's refusal of anything else.
 //!
 //! The cases drive the writer over stores of their own, as the cases of the levels do, with the
-//! digest of each item given; one case reads the items of a real table entry.
+//! digest of each item given; one case builds a store from the table's own types and reads its
+//! items through `observe`.
 
 use kr_protocol::update::{Recording, ReleaseStore, StoreScope};
 use serde_json::json;
 
 use super::{
-    Claim, Kept, Observed, Permitted, Store, Writers, hex_of, lock_is_current, observe, write,
+    Claim, Kept, Observed, Permitted, Store, Writers, findings, hex_of, lock_is_current, observe,
+    write,
 };
 
 const ITEMS: [(&str, &str); 4] = [
@@ -68,12 +70,17 @@ fn with(item: &str, digest: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn at(version: u32, items: &[(String, String)]) -> Observed {
-    let borrowed: Vec<(&str, &str)> = items
+fn borrowed(items: &[(String, String)]) -> Vec<(&str, &str)> {
+    items
         .iter()
         .map(|(name, digest)| (name.as_str(), digest.as_str()))
-        .collect();
-    store(version, None, &borrowed, None)
+        .collect()
+}
+
+/// What the code says at `version` of the store of `ITEMS`, with the items and the permitted
+/// change given.
+fn at(version: u32, items: &[(String, String)], permitted: Option<(&str, &str)>) -> Observed {
+    store(version, None, &borrowed(items), permitted)
 }
 
 fn said(refused: &[String]) -> String {
@@ -92,13 +99,17 @@ fn a_moved_item_digest_fails_the_writer() {
     assert_eq!(promise.get("kept:Document"), Some(&json!("k1")));
     assert!(first.text().contains("\"promise\""), "the lock holds it");
 
-    let unmoved = at(8, &with("ddl", "d1"));
+    let unmoved = at(8, &with("ddl", "d1"), None);
     let written =
         write(Some(&first), &[unmoved], &[]).expect("a next version that moved no item is written");
     assert_eq!(written.stores[0].promise, first.stores[0].promise);
 
-    let refused = write(Some(&first), &[at(8, &with("kept:Document", "k2"))], &[])
-        .expect_err("an item that moved is not written");
+    let refused = write(
+        Some(&first),
+        &[at(8, &with("kept:Document", "k2"), None)],
+        &[],
+    )
+    .expect_err("an item that moved is not written");
     assert!(said(&refused).contains("kept:Document"), "{refused:?}");
 
     let plain = write(None, &[store(7, None, &ITEMS, None)], &[]).expect("a lock");
@@ -123,7 +134,7 @@ fn an_item_that_permitted_does_not_name_fails_when_it_differs() {
 
     let written = write(
         Some(&first),
-        &[at(8, &with("kept:words of rules", "w2"))],
+        &[at(8, &with("kept:words of rules", "w2"), named)],
         &[],
     )
     .expect("the named item at the named digest is written");
@@ -132,7 +143,7 @@ fn an_item_that_permitted_does_not_name_fails_when_it_differs() {
 
     let refused = write(
         Some(&first),
-        &[at(8, &with("kept:words of rules", "w3"))],
+        &[at(8, &with("kept:words of rules", "w3"), named)],
         &[],
     )
     .expect_err("the named item at another digest is not written");
@@ -144,7 +155,7 @@ fn an_item_that_permitted_does_not_name_fails_when_it_differs() {
     // The digest that `permitted` names does not excuse another item.
     let mut other = with("kept:words of rules", "w2");
     other[0].1 = "w2".to_owned();
-    let refused = write(Some(&first), &[at(8, &other)], &[])
+    let refused = write(Some(&first), &[at(8, &other, named)], &[])
         .expect_err("an item that permitted does not name differs");
     assert!(said(&refused).contains("ddl"), "{refused:?}");
 }
@@ -179,10 +190,82 @@ fn only_an_owned_path_or_child_changes_and_the_pin_names_the_item() {
 
     let first =
         write(None, &[store(7, Some(8), &ITEMS, None)], &[]).expect("a first lock is written");
-    let refused = write(Some(&first), &[at(8, &with("owned", "o2"))], &[])
+    let refused = write(Some(&first), &[at(8, &with("owned", "o2"), None)], &[])
         .expect_err("a changed owned item is not written");
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert!(said(&refused).contains("the item owned"), "{refused:?}");
+}
+
+/// `ITEMS` and one item more.
+fn with_item(item: &str, digest: &str) -> Vec<(String, String)> {
+    let mut items = with("ddl", "d1");
+    items.push((item.to_owned(), digest.to_owned()));
+    items
+}
+
+/// An item the promise does not hold is refused, whatever its digest, unless `permitted` names it
+/// with the digest it has.
+#[test]
+fn an_item_the_promise_lacks_fails_unless_permitted_names_it() {
+    let first =
+        write(None, &[store(7, Some(8), &ITEMS, None)], &[]).expect("a first lock is written");
+    let refused = write(
+        Some(&first),
+        &[at(8, &with_item("kept:Added", "a1"), None)],
+        &[],
+    )
+    .expect_err("an item the promise lacks is not written");
+    assert!(said(&refused).contains("kept:Added"), "{refused:?}");
+
+    let named = Some(("kept:Added", "a1"));
+    let first = write(None, &[store(7, Some(8), &ITEMS, named)], &[]).expect("a first lock");
+    let written = write(
+        Some(&first),
+        &[at(8, &with_item("kept:Added", "a1"), named)],
+        &[],
+    )
+    .expect("the named item at the named digest is written");
+    assert_eq!(written.stores[0].promise, first.stores[0].promise);
+    assert!(!written.stores[0].promise.contains_key("kept:Added"));
+
+    let refused = write(
+        Some(&first),
+        &[at(8, &with_item("kept:Added", "a2"), named)],
+        &[],
+    )
+    .expect_err("the named item at another digest is not written");
+    assert!(said(&refused).contains("kept:Added"), "{refused:?}");
+    let refused = write(
+        Some(&first),
+        &[at(8, &with_item("kept:Other", "a1"), named)],
+        &[],
+    )
+    .expect_err("another item at the named digest is not written");
+    assert!(said(&refused).contains("kept:Other"), "{refused:?}");
+}
+
+/// The findings of the check hold the code to the promise, as the writer does, and say so where a
+/// store a release reads through promises nothing.
+#[test]
+fn the_findings_name_an_item_the_promise_does_not_hold() {
+    let first =
+        write(None, &[store(7, Some(8), &ITEMS, None)], &[]).expect("a first lock is written");
+    let same = store(7, Some(8), &ITEMS, None);
+    assert!(findings(&first, &[same], &[]).is_empty());
+
+    let moved = store(7, Some(8), &borrowed(&with("kept:Document", "k2")), None);
+    let found = findings(&first, &[moved], &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("kept:Document") && found[0].contains("promises"),
+        "{found:?}"
+    );
+
+    let mut bare = first.clone();
+    bare.stores[0].promise.clear();
+    let found = findings(&bare, &[store(7, Some(8), &ITEMS, None)], &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("promises nothing"), "{found:?}");
 }
 
 /// The final job writes the lock again and compares it with the committed file; a committed file
