@@ -3028,3 +3028,13 @@ fn a_process_is_gone_only_when_absent_or_started_at_another_time() {
     assert!(process_gone(NO_SUCH_PID, None));
     assert!(process_gone(NO_SUCH_PID, Some(start)));
 }
+
+/// The start identity is the start time in the process's own stat file, which the case reads by
+/// its own path and not through the function under test.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_start_identity_is_the_start_time_in_the_stat_file() {
+    let stat = std::fs::read_to_string("/proc/self/stat").expect("the test's own stat line");
+    let start = start_time(&stat).expect("the test's own stat line holds a start time");
+    assert_eq!(identity_of(std::process::id()), Identity::Started(start));
+}
