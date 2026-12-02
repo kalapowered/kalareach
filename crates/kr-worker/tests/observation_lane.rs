@@ -23,7 +23,7 @@ use kr_worker::broker::PackageIdentity;
 use kr_worker::broker::observation::{
     CHECKPOINT_EVERY, CheckpointTicket, Entry, Finish, NativeFrame, NotRestored, ObservationLane,
     ObservationPrivacy, Offer, Outage, PROOF_WAIT, QUIET_BEFORE_CHECKPOINT, Sent, Stepped, Tally,
-    Ticket, dropped_note,
+    Ticket, View, dropped_note,
 };
 use kr_worker::broker::window::{
     Broken, Cursor, FIXED_BYTES, Held, Hole, NoRestore, Place, Stream, WINDOWS_BYTES,
@@ -1895,6 +1895,16 @@ fn kr_req_24_24_a_loss_is_counted_and_recorded_in_one_section() {
     };
     let parts = [(Stream::Native, native), (Stream::Terminal, terminal)];
 
+    // Whatever registration the view holds when the lane has dropped something, a registration
+    // that replays holds the state: it is owed no snapshot for a loss that was recorded before it,
+    // and carries no note of one.
+    let replay_owes_nothing = |view: &View, when: &str| {
+        assert!(
+            view.replay.is_none() || (view.owes().is_none() && view.loss_note.is_none()),
+            "a replay installed {when} owes a snapshot"
+        );
+    };
+
     // A ready binding is owed a snapshot, once, under one note, and the window has both holes.
     let binding = binding_of(87);
     let (lane, _) = ready_lane_with_ticket(binding);
@@ -1902,10 +1912,18 @@ fn kr_req_24_24_a_loss_is_counted_and_recorded_in_one_section() {
     let view = lane.view(binding).expect("a view");
     assert_eq!(view.lost_seq, 1, "one loss number for both sources");
     assert_eq!(view.loss_note, Some(dropped_note(&parts)));
+    replay_owes_nothing(&view, "between the count and the record");
     assert_eq!(view.owes(), Some(1));
-    assert!(view.replay.is_none(), "no replay stands");
     assert_eq!(view.outage.dropped, Tally::default(), "nothing is counted");
     assert_eq!(holes_of(&lane, binding).len(), 2);
+
+    // A replay that is installed after the loss was recorded owes nothing for it.
+    lane.set_ready_for_replay(binding, lane.connection(), registration(2), 0, 0);
+    let view = lane.view(binding).expect("a view");
+    assert!(view.replay.is_some(), "the replay stands");
+    replay_owes_nothing(&view, "after the record");
+    assert_eq!(view.owes(), None);
+    assert_eq!(view.lost_seq, 1, "the loss number stays");
 
     // A binding that replays holds the state: it is counted in the replay's own tally, and told
     // nothing and owed nothing.
@@ -1914,6 +1932,7 @@ fn kr_req_24_24_a_loss_is_counted_and_recorded_in_one_section() {
     assert!(!lane.dropped(binding, &parts), "counted: nothing to tell");
     let view = lane.view(binding).expect("a view");
     assert_eq!(view.lost_seq, 0, "no loss number");
+    replay_owes_nothing(&view, "before the count");
     assert_eq!(view.owes(), None);
     assert_eq!(view.outage.dropped, Tally::default());
     let replay = view.replay.expect("the replay stands");
