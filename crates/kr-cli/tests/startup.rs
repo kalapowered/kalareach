@@ -63,6 +63,7 @@ use std::time::{Duration, Instant};
 use kr_ipc::client::LocalClient;
 use kr_ipc::identity::{ProcessQuery, ProcessState};
 use kr_ipc::listen::{ListenLine, ListenRefusal, ListenRole, ObjectKind};
+use kr_ipc::start_refusal::StartRefusalLine;
 use kr_protocol::attachment::{
     AttachMode, AttachmentCapability, SessionAttachParams, SessionAttachResult,
 };
@@ -93,6 +94,10 @@ use user_manager::{
 /// How long a command, or anything a test waits for, is given. It fails when the thing never
 /// happens.
 const LIVENESS_DEADLINE: Duration = Duration::from_secs(120);
+
+/// Half of the bound the product waits for a daemon it started: a start that stops for a reason
+/// the daemon gave takes well under it.
+const START_BOUND_HALF: Duration = Duration::from_secs(15);
 
 /// How long a case waits, once `kr` has said that the daemon it started did not answer within its
 /// own 30 seconds, for that daemon to answer.
@@ -1782,6 +1787,74 @@ fn a_standalone_start_whose_daemon_ended_with_a_listen_line_says_why() {
     assert!(
         !message.contains(tail),
         "and repeats nothing of the daemon's own text: {message}"
+    );
+}
+
+/// The shell command that prints, as the stub itself, the line a daemon prints when it refuses to
+/// start for `reason`, and then a line of the daemon's own after it.
+fn prints_the_refusal_to_start(reason: &str) -> String {
+    let written = StartRefusalLine::new(0, reason).written();
+    let (fields, reason) = written
+        .split_once("daemon=0 -- ")
+        .expect("the line's writer and reason");
+    format!(
+        "printf '%sdaemon=%s -- %s\\n' {} \"$$\" {}; printf 'kr-controller: ended\\n'",
+        single_quoted(fields),
+        single_quoted(reason)
+    )
+}
+
+/// A standalone start whose daemon ended after writing why it refuses to start says why, in the
+/// daemon's own words, as soon as the daemon has ended, and does not wait out its bound. The
+/// daemon writes a line of its own after the refusal, which does not hide it.
+///
+/// The daemon is a stub that prints, as itself, the line a daemon prints when it refuses to start,
+/// and ends. It binds nothing and starts no worker, so the case runs as its neighbours do: `env -u
+/// XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS cargo test --locked -p kr-cli --test startup --
+/// --nocapture --ignored --exact <the case>`.
+#[test]
+#[ignore = "run by name with XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS removed from the environment"]
+fn a_standalone_start_whose_daemon_refused_to_start_says_its_reason_at_once() {
+    let host = Standalone::without_service_manager();
+    host.select_standalone();
+    let reason = "this daemon did not start: this environment's work is still running outside \
+                  this daemon's login session";
+    let daemon = stub_daemon(
+        &host.tree.root().join("stub-started"),
+        None,
+        host.tree.root(),
+        &prints_the_refusal_to_start(reason),
+    );
+    let installation = stub_installation(&host, &daemon);
+
+    let began = Instant::now();
+    let output = start(host.new_session_from(&installation)).finish("kr new");
+    let took = began.elapsed();
+    let failure = document(&output, "kr new");
+    assert_eq!(output.status.code(), Some(1), "{failure}");
+    assert_eq!(failure["ok"], false, "{failure}");
+    assert_eq!(failure["code"], "ENVIRONMENT_UNAVAILABLE", "{failure}");
+    let message = failure["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with(&format!(
+            "the control daemon this command started for environment {} (process ",
+            host.tree.environment_id()
+        )),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!(
+            ") ended; the daemon wrote this reason in its log: {reason}; what it writes is in "
+        )),
+        "the failure says the daemon's own reason: {message}"
+    );
+    assert!(
+        !message.contains("seconds"),
+        "and says no bound was waited out: {message}"
+    );
+    assert!(
+        took < START_BOUND_HALF,
+        "the start did not wait out its bound: it took {took:?}"
     );
 }
 

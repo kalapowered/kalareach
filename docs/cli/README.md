@@ -249,6 +249,11 @@ past 1 MiB is emptied when the next start begins. The command does not end a dae
 come up, such as one waiting for somebody to allow it into a credential store: it may still come up,
 and the lock keeps a second one from serving beside it.
 
+A daemon that refuses to start writes one line to `controller.log` that gives its reason, and ends.
+`kr new` stops waiting as soon as it finds that line among the lines written since this start began,
+and ends with `ENVIRONMENT_UNAVAILABLE`, saying the daemon's reason in the daemon's own words. A
+refusal that an earlier start left in the log does not stop a later one.
+
 Something that is listening on the endpoint and does not answer within 10 seconds is reported the
 same way, `ENVIRONMENT_UNAVAILABLE`, and nothing is started beside it.
 
