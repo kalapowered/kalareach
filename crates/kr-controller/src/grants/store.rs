@@ -7553,8 +7553,13 @@ mod a_grant_for_a_session_the_host_has_not_reached {
     }
 
     fn these(byte: u8) -> SessionSelector {
+        these_of(&[byte])
+    }
+
+    /// A selector that names each of `bytes`.
+    fn these_of(bytes: &[u8]) -> SessionSelector {
         SessionSelector::These {
-            session_ids: [session(byte)].into_iter().collect(),
+            session_ids: bytes.iter().map(|byte| session(*byte)).collect(),
         }
     }
 
@@ -7593,8 +7598,9 @@ mod a_grant_for_a_session_the_host_has_not_reached {
     }
 
     /// The pass at a start gives a point to the grants and the paired devices whose sessions are all
-    /// reached and to those that name no session, and leaves the others without one until a start
-    /// that reaches them.
+    /// reached and to those that name every session or none, and leaves the others without one
+    /// until a start that reaches them: a grant or a device that names two sessions needs the
+    /// worker of both.
     #[test]
     fn the_pass_at_a_start_gives_a_point_only_to_a_grant_whose_sessions_the_host_has_reached() {
         let temp = tempfile::tempdir().expect("a directory");
@@ -7604,24 +7610,30 @@ mod a_grant_for_a_session_the_host_has_not_reached {
         let named = naming(1, these(0xa1));
         let unreached = naming(2, these(0xa2));
         let anywhere = naming(3, SessionSelector::Any);
-        for record in [&named, &unreached, &anywhere] {
+        let two_named = naming(6, these_of(&[0xa1, 0xa2]));
+        let no_session = naming(7, SessionSelector::None);
+        for record in [&named, &unreached, &anywhere, &two_named, &no_session] {
             store
                 .issue(record, || Ok(()))
                 .expect("an active grant that has no point");
         }
         let device_reached = naming(4, these(0xa1));
         let device_unreached = naming(5, these(0xa2));
-        for record in [&device_reached, &device_unreached] {
+        let device_two_named = naming(8, these_of(&[0xa1, 0xa2]));
+        for record in [&device_reached, &device_unreached, &device_two_named] {
             pair_a_device_with(&path, record);
         }
-        let (named, unreached, anywhere) = (
+        let (named, unreached, anywhere, two_named, no_session) = (
             named.grant.grant_id,
             unreached.grant.grant_id,
             anywhere.grant.grant_id,
+            two_named.grant.grant_id,
+            no_session.grant.grant_id,
         );
-        let (device_reached, device_unreached) = (
+        let (device_reached, device_unreached, device_two_named) = (
             device_reached.grant.grant_id,
             device_unreached.grant.grant_id,
+            device_two_named.grant.grant_id,
         );
 
         store
@@ -7647,6 +7659,18 @@ mod a_grant_for_a_session_the_host_has_not_reached {
             !has_a_point(&path, device_unreached),
             "a paired device whose session is not reached is given none"
         );
+        assert!(
+            !has_a_point(&path, two_named),
+            "a grant that names two sessions, only one of them reached, is given none"
+        );
+        assert!(
+            !has_a_point(&path, device_two_named),
+            "a paired device that names two sessions, only one of them reached, is given none"
+        );
+        assert!(
+            has_a_point(&path, no_session),
+            "a grant that names no session is not held back"
+        );
 
         clock.set(95_000);
         store
@@ -7659,6 +7683,14 @@ mod a_grant_for_a_session_the_host_has_not_reached {
         assert!(
             has_a_point(&path, device_unreached),
             "the paired device is given its point at a start that finds its worker"
+        );
+        assert!(
+            has_a_point(&path, two_named),
+            "the grant that names two sessions is given its point once both are reached"
+        );
+        assert!(
+            has_a_point(&path, device_two_named),
+            "the paired device that names two sessions is given its point once both are reached"
         );
         assert!(
             store
