@@ -19,7 +19,7 @@ pub mod approval;
 pub mod core;
 pub mod frame;
 pub mod link;
-mod ops;
+pub(crate) mod ops;
 pub mod oversize;
 #[cfg(unix)]
 pub(crate) mod receipt;

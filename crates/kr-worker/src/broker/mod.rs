@@ -1035,6 +1035,10 @@ pub struct Broker {
     decoding: Arc<decoding::DecodeQueue>,
     /// What this worker asks the control daemon about drafts.
     drafts: Arc<crate::daemon_link::Drafts>,
+    /// The jobs, in all the helpers of this worker together, that may be unfinished. The creation of
+    /// the application server draws on them, and that is a start Unix makes through a helper.
+    #[cfg(unix)]
+    rooms: crate::helper::Rooms,
     /// How many times each bundled adapter has failed to answer, and how: the failures the host
     /// reports about itself.
     adapter_failures: kr_protocol::metrics::Recorder,
@@ -1208,6 +1212,8 @@ impl Broker {
             observation: Arc::new(observation::ObservationLane::new()),
             decoding,
             drafts: Arc::new(crate::daemon_link::Drafts::new()),
+            #[cfg(unix)]
+            rooms: crate::helper::Rooms::new(crate::helper::HELPER_ROOM),
             adapter_failures: kr_protocol::metrics::Recorder::new(
                 kr_ipc::install::measured_environment(),
             ),
@@ -1226,6 +1232,13 @@ impl Broker {
             #[cfg(feature = "testing")]
             queued_pause: Mutex::new(None),
         })
+    }
+
+    /// The count of unfinished jobs that every helper of this worker draws on: one count for the
+    /// worker, made once when the broker is opened.
+    #[cfg(unix)]
+    pub(crate) fn rooms(&self) -> &crate::helper::Rooms {
+        &self.rooms
     }
 
     /// Wakes `changes` after every transition event this broker commits from now on, on both of

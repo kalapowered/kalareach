@@ -9,6 +9,8 @@
 //!
 //! A job here answers whether its deadline had not passed when it began.
 
+#[cfg(unix)]
+use crate::helper::Ends;
 use crate::helper::Within;
 
 /// Makes the private folder of an admission, writes its files and reads the launcher's identity.
@@ -88,15 +90,104 @@ pub(crate) fn retired() -> impl FnOnce(Within) -> bool + Send + 'static {
     |within| !within.passed()
 }
 
-/// Starts the agent's process under the lock that keeps a start from inheriting a descriptor, and
-/// reads its identity. The exec can wait. The child it makes late is ended by its handle and
-/// collected by the closure that made it.
+/// A process that a creation started, with the identity the kernel gave it.
+#[cfg(unix)]
 #[expect(
     dead_code,
     reason = "a creation starts its process through its own helper"
 )]
-pub(crate) fn create() -> impl FnOnce(Within) -> bool + Send + 'static {
-    |within| !within.passed()
+pub(crate) struct Started {
+    pub(crate) child: tokio::process::Child,
+    pub(crate) identity: kr_protocol::identity::ProcessStartIdentity,
+}
+
+#[cfg(unix)]
+impl Ends for Started {
+    fn end(&mut self) {}
+}
+
+/// Starts the agent's process under the lock that keeps a start from inheriting a descriptor, and
+/// reads its identity. The exec can wait. The child it makes late is ended by its handle and
+/// collected by the closure that made it.
+#[cfg(unix)]
+#[expect(
+    dead_code,
+    reason = "a creation starts its process through its own helper"
+)]
+pub(crate) fn create(
+    command: tokio::process::Command,
+    runtime: tokio::runtime::Handle,
+) -> impl FnOnce(Within) -> Result<Started, String> + Send + 'static {
+    move |within| {
+        drop((command, runtime, within));
+        Err(String::new())
+    }
+}
+
+/// Where a harness holds a creation still, one place before the process is started and one after
+/// it has been, for the creations of one program.
+#[cfg(all(unix, feature = "testing"))]
+pub(crate) mod seams {
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use crate::testing::Pause;
+
+    /// The places a creation of one program is held at.
+    #[derive(Debug, Default, Clone)]
+    pub struct CreationSeams {
+        /// Held after the start lock is taken and before the process is started.
+        pub before_spawn: Option<Arc<Pause>>,
+        /// Held after the start lock is dropped and before the process's identity is read.
+        pub before_identity: Option<Arc<Pause>>,
+    }
+
+    static INSTALLED: Mutex<Vec<(PathBuf, CreationSeams)>> = Mutex::new(Vec::new());
+
+    /// The seams of the creations of one program, until this is dropped.
+    #[derive(Debug)]
+    pub struct Installed {
+        program: PathBuf,
+    }
+
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            let mut installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
+            installed.retain(|(program, _)| *program != self.program);
+        }
+    }
+
+    /// Holds the creations of `program` at `seams`.
+    pub fn install(program: &Path, seams: CreationSeams) -> Installed {
+        let mut installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
+        installed.push((program.to_path_buf(), seams));
+        Installed {
+            program: program.to_path_buf(),
+        }
+    }
+
+    fn of(program: &OsStr) -> Option<CreationSeams> {
+        let installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
+        installed
+            .iter()
+            .find(|(held, _)| held.as_os_str() == program)
+            .map(|(_, seams)| seams.clone())
+    }
+
+    /// Called by a creation just before it starts `program`.
+    pub(crate) fn before_spawn(program: &OsStr) {
+        if let Some(pause) = of(program).and_then(|seams| seams.before_spawn) {
+            pause.hold();
+        }
+    }
+
+    /// Called by a creation once `program` is started and the start lock is dropped.
+    pub(crate) fn before_identity(program: &OsStr) {
+        if let Some(pause) = of(program).and_then(|seams| seams.before_identity) {
+            pause.hold();
+        }
+    }
 }
 
 /// Notes that the ending forced a process. Nobody waits for a note.

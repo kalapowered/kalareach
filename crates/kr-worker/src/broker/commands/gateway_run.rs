@@ -290,6 +290,7 @@ pub(super) async fn start(
             "the launcher presented no environment, and this backend starts a server with it",
         )
     })?;
+    let deadline = tokio::time::Instant::now() + START_DEADLINE;
     let attempt = async {
         let presented = environment.pairs();
         drop(environment);
@@ -309,6 +310,8 @@ pub(super) async fn start(
                 presented: &presented,
             },
             Arc::clone(&run.hashed),
+            deadline,
+            run.broker.rooms(),
         )
         .await
         .map_err(|detail| BrokerError::UpstreamUnavailable { detail })?;
@@ -358,7 +361,7 @@ pub(super) async fn start(
         *run.listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(endpoint);
         Ok(())
     };
-    let started = tokio::time::timeout(START_DEADLINE, attempt)
+    let started = tokio::time::timeout_at(deadline, attempt)
         .await
         .unwrap_or_else(|_| {
             Err(BrokerError::UpstreamUnavailable {

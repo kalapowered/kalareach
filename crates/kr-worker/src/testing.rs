@@ -903,11 +903,17 @@ pub fn settle_written_input(session: &Session, batches: &[InputBatch]) {
 // buffer's size, what the receipt answers and why it refuses, and the helper with the rooms, the
 // reservations and the readings of its calls. No program of the product reads them through this
 // module.
+#[cfg(all(unix, feature = "testing"))]
+pub use crate::acp::ops::seams::{CreationSeams, Installed as CreationSeamsInstalled};
+#[cfg(all(unix, feature = "testing"))]
+pub use crate::acp::receipt::seam::Armed as ReceiptPauseArmed;
 #[cfg(unix)]
 pub use crate::acp::receipt::{RIGHTS_ROOM, Received, Refusal};
 #[cfg(feature = "testing")]
 pub use crate::helper::ThreadFault;
-pub use crate::helper::{HELPER_ROOM, Helper, Reading, Refused, Reservation, Rooms, Within};
+pub use crate::helper::{Ends, HELPER_ROOM, Helper, Reading, Refused, Reservation, Rooms, Within};
+#[cfg(feature = "testing")]
+pub use pauses::{PAUSE_MAX, Pause, Releasing, StartLockHold};
 
 /// Makes a helper that draws on rooms of its own, for a harness that drives the descriptor receipt
 /// by hand.
@@ -1007,5 +1013,169 @@ pub fn presented_launcher(
             Some((wire, release.map(str::to_owned), presented.hello().clone()))
         }
         _ => None,
+    }
+}
+
+/// Holds the receipt still while it reads, after the read and before the last descriptor is marked
+/// close-on-exec, until `pause` is released or the returned value is dropped, for a harness.
+#[cfg(all(unix, feature = "testing"))]
+#[must_use]
+pub fn arm_receipt_pause(pause: std::sync::Arc<Pause>) -> ReceiptPauseArmed {
+    crate::acp::receipt::seam::arm(pause)
+}
+
+/// Holds the creations of the program at `program` at `seams`, until the returned value is
+/// dropped, for a harness. A creation of any other program is not held.
+#[cfg(all(unix, feature = "testing"))]
+#[must_use]
+pub fn install_creation_seams(
+    program: &std::path::Path,
+    seams: CreationSeams,
+) -> CreationSeamsInstalled {
+    crate::acp::ops::seams::install(program, seams)
+}
+
+/// How many callers have found the start lock held, each counted once, for a harness. A case reads
+/// it before and after, and takes the difference.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn start_lock_busy() -> usize {
+    crate::inheriting::busy()
+}
+
+#[cfg(feature = "testing")]
+mod pauses {
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
+    use std::time::Duration;
+
+    /// The longest a [`Pause`] holds the product still, so that a case that fails first leaves no
+    /// thread held for good.
+    pub const PAUSE_MAX: Duration = Duration::from_secs(10);
+
+    #[derive(Debug, Default)]
+    struct State {
+        arrived: bool,
+        released: bool,
+    }
+
+    /// A place where a harness holds the product still, on a `std` condition variable that waits
+    /// by `wait_timeout`, never without a bound.
+    #[derive(Debug, Default)]
+    pub struct Pause {
+        state: Mutex<State>,
+        changed: Condvar,
+    }
+
+    impl Pause {
+        /// Makes a pause that holds nothing until the product arrives at it.
+        #[must_use]
+        pub fn new() -> Arc<Self> {
+            Arc::new(Self::default())
+        }
+
+        /// Called by the product at the place: says that it arrived, and waits until the pause is
+        /// released, at most [`PAUSE_MAX`]. Only the first arrival is held, and a pause that was
+        /// released holds nothing.
+        pub(crate) fn hold(&self) {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.arrived {
+                return;
+            }
+            state.arrived = true;
+            self.changed.notify_all();
+            let _ = self
+                .changed
+                .wait_timeout_while(state, PAUSE_MAX, |state| !state.released)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+
+        /// Whether the product has arrived at the place.
+        #[must_use]
+        pub fn arrived(&self) -> bool {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .arrived
+        }
+
+        /// Lets the product go on, now and for every later arrival.
+        pub fn release(&self) {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .released = true;
+            self.changed.notify_all();
+        }
+
+        /// A value that releases the pause when it is dropped, however the case ends.
+        #[must_use]
+        pub fn releasing(self: &Arc<Self>) -> Releasing {
+            Releasing(Arc::clone(self))
+        }
+    }
+
+    /// Releases its pause when it is dropped.
+    #[derive(Debug)]
+    pub struct Releasing(Arc<Pause>);
+
+    impl Drop for Releasing {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    /// A thread of a harness that takes the start lock and holds it, for a case that makes a start
+    /// wait for the lock.
+    #[derive(Debug)]
+    pub struct StartLockHold {
+        pause: Arc<Pause>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl StartLockHold {
+        /// Starts the thread, which takes the lock and holds it until the hold is released or
+        /// [`PAUSE_MAX`] has passed. The lock is taken by then or not at all.
+        ///
+        /// # Panics
+        ///
+        /// Panics when the thread cannot be started.
+        #[must_use]
+        pub fn take() -> Self {
+            let pause = Pause::new();
+            let held = Arc::clone(&pause);
+            let thread = std::thread::Builder::new()
+                .name("start-lock-hold".to_owned())
+                .spawn(move || {
+                    let by = std::time::Instant::now() + PAUSE_MAX;
+                    if let Ok(_taken) = crate::inheriting::inheriting_by(by) {
+                        held.hold();
+                    }
+                })
+                .expect("a thread for the hold");
+            Self {
+                pause,
+                thread: Some(thread),
+            }
+        }
+
+        /// Whether the lock is held now.
+        #[must_use]
+        pub fn taken(&self) -> bool {
+            self.pause.arrived()
+        }
+
+        /// Lets the lock go.
+        pub fn release(&self) {
+            self.pause.release();
+        }
+    }
+
+    impl Drop for StartLockHold {
+        fn drop(&mut self) {
+            self.pause.release();
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
     }
 }

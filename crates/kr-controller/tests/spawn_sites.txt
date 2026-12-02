@@ -496,6 +496,7 @@ crates/kr-worker/src/service.rs | submit_within | tokio::task::spawn_blocking | 
 crates/kr-worker/src/service/overtake.rs | Overtaking::open | tokio::spawn | run | 1 | other_crate | - | worker program: linked; the worker runs it
 crates/kr-worker/src/testing.rs | OwnedRuntime::spawn_blocking | .spawn_blocking | work | 1 | test | - | compiled in only with the testing feature or a test module; runs the caller's closure on the pool of a runtime that a harness owns; the runtime's drop waits five seconds (`RUNTIME_END`) for the pool and then leaves a closure that still runs to the process
 crates/kr-worker/src/testing.rs | keep_one_shell_running | std::thread::spawn | closure{.read_line} | 1 | other_crate | - | the worker crate's test support, compiled on Windows only: `posix_shell` starts this thread, once for each process, and only the tests' code calls `posix_shell`; the worker's own program does not run it
+crates/kr-worker/src/testing.rs | pauses::StartLockHold::take | .spawn | closure{std::time::Instant::now} | 1 | test | - | compiled in only with the testing feature or a test module; a plain thread of a harness that takes the start lock and holds it until the case lets it go or its bound passes; the hold's drop lets it go and joins the thread
 crates/kr-worker/src/windows/conpty.rs | Slave::start | handle::spawn | expr | 1 | other_crate | - | worker program: linked; the worker runs it
 
 # The function paths of kr-worker and kr-describe that the daemon's own code names (a path in an

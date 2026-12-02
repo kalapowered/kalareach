@@ -130,6 +130,27 @@ impl Drop for Room {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Refused;
 
+/// A value that stands for something that keeps running, such as a child process, and that no
+/// caller may be left to take: the helper's thread ends it before it drops it.
+///
+/// A value of this kind that its caller does not take, because the caller left by its deadline,
+/// by cancellation or by dropping its future, is ended and then dropped on the thread, never on
+/// the caller's.
+pub trait Ends: Send + 'static {
+    /// Ends what the value stands for, and waits no longer than a bound of its own for that to be
+    /// done. Called on the helper's thread, once, just before the value is dropped.
+    fn end(&mut self);
+}
+
+/// A call that failed made nothing, so there is nothing to end.
+impl<T: Ends, E: Send + 'static> Ends for Result<T, E> {
+    fn end(&mut self) {
+        if let Ok(made) = self {
+            made.end();
+        }
+    }
+}
+
 /// What a job reads of its caller's deadline.
 #[derive(Debug, Clone, Copy)]
 pub struct Within {
@@ -559,6 +580,17 @@ impl Reservation {
                 None => Reading::Unknown,
             }
         }
+    }
+
+    /// Runs `job` as [`Reservation::call`] does, for a job whose value stands for something that
+    /// keeps running. A value that no caller takes is ended by the thread, with [`Ends::end`], just
+    /// before the thread drops it.
+    pub fn call_ending<T: Ends>(
+        self,
+        deadline: Instant,
+        job: impl FnOnce(Within) -> T + Send + 'static,
+    ) -> impl Future<Output = Reading<T>> {
+        self.call(deadline, job)
     }
 
     /// Hands `payload` to the helper's thread, which drops it. The room goes back once it is

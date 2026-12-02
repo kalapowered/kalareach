@@ -54,6 +54,7 @@ use super::{
     Tail, WITHHELD_VARIABLES,
 };
 use crate::broker::image::{ExecutableIdentity, HashedFiles, VerifiedFiles};
+use crate::helper::Rooms;
 
 /// What the server's input is made of: the pipe of the process the worker started.
 pub type InputPipe = ChildStdin;
@@ -80,15 +81,21 @@ pub struct Server {
 }
 
 impl Server {
-    /// Starts the server `spec` names.
+    /// Starts the server `spec` names, if it is started by `deadline`. The creation takes one room
+    /// of `rooms`.
     ///
     /// # Errors
     ///
     /// Returns why nothing was started, or why what started was ended again: the executable could
     /// not be read or is not the one the record names, the process could not be started, could not
     /// be read once started, or does not run the code that was hashed.
-    pub async fn start(spec: &ServerSpec<'_>) -> Result<Self, String> {
-        let (server, unshown) = Self::spawn(spec, Arc::new(HashedFiles::default())).await?;
+    pub async fn start(
+        spec: &ServerSpec<'_>,
+        deadline: tokio::time::Instant,
+        rooms: &Rooms,
+    ) -> Result<Self, String> {
+        let (server, unshown) =
+            Self::spawn(spec, Arc::new(HashedFiles::default()), deadline, rooms).await?;
         server.show(unshown).await?;
         Ok(server)
     }
@@ -109,6 +116,8 @@ impl Server {
     pub(crate) async fn spawn(
         spec: &ServerSpec<'_>,
         cache: Arc<HashedFiles>,
+        _deadline: tokio::time::Instant,
+        _rooms: &Rooms,
     ) -> Result<(Self, Unshown), String> {
         if !spec.executable.is_absolute() {
             return Err(format!(
@@ -158,7 +167,12 @@ impl Server {
         }
         #[cfg(feature = "testing")]
         kr_ipc::testing::created::note_here("backend", command.as_std());
-        let mut child = command.spawn().map_err(|error| {
+        #[cfg(feature = "testing")]
+        crate::acp::ops::seams::before_spawn(spec.executable.as_os_str());
+        let spawned = command.spawn();
+        #[cfg(feature = "testing")]
+        crate::acp::ops::seams::before_identity(spec.executable.as_os_str());
+        let mut child = spawned.map_err(|error| {
             format!(
                 "{} could not be started: {error}",
                 spec.executable.display()

@@ -1443,3 +1443,262 @@ fn kr_req_11_26_the_bridge_accept_refuses_a_launchers_connection() {
         "the bridge accept left a launcher's connection open after it refused it"
     );
 }
+
+/// The window between the receipt's read and the last close-on-exec mark: what a start of another
+/// thread does while the receipt holds the start lock. Apple only: the lock is a real lock there,
+/// and a unit value on Linux, where the kernel marks each descriptor in the read itself.
+///
+/// The program a case starts is the system shell: it lists the descriptors it holds, says so, and
+/// waits for the end of its input for as long as the shell's own bound allows.
+#[cfg(target_vendor = "apple")]
+mod window {
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use kr_protocol::scalars::Digest256;
+    use kr_worker::broker::server::{Server, ServerSpec};
+    use kr_worker::testing::{
+        CreationSeams, HELPER_ROOM, Helper, Pause, Refusal, Rooms, arm_receipt_pause,
+        install_creation_seams, receive_descriptors, start_lock_busy,
+    };
+    use sha2::{Digest as _, Sha256};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    use super::{
+        BOUND, HeldClose, connection, good_set, hand_over, pipe_read_end, pipe_write_end,
+        stream_socket, turn, until,
+    };
+
+    /// How long the thread of a case that lets the receipt go waits for the start to be seen
+    /// waiting, or to be seen creating its process, before it lets the receipt go either way.
+    const RELEASE_MAX: Duration = Duration::from_secs(3);
+
+    /// How long a fixture's runtime gives its blocking tasks when it ends.
+    const GUARD_WAIT: Duration = Duration::from_secs(5);
+
+    /// The program: lists the descriptors from 3 up that it holds, says `end`, and waits for the end
+    /// of its input for at most a minute.
+    const REPORT: &str = "n=3; while [ $n -lt 1024 ]; do [ -e /dev/fd/$n ] && echo \"fd $n\"; \
+                          n=$((n+1)); done; echo end; read -t 60 line; exit 0";
+
+    /// A runtime of two workers that the case owns and ends in bounded time.
+    struct Fixture {
+        runtime: Option<tokio::runtime::Runtime>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            Self {
+                runtime: Some(runtime),
+            }
+        }
+
+        fn block_on<T>(&self, future: impl std::future::Future<Output = T>) -> T {
+            self.runtime.as_ref().expect("the runtime").block_on(future)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            if let Some(runtime) = self.runtime.take() {
+                runtime.shutdown_timeout(GUARD_WAIT);
+            }
+        }
+    }
+
+    /// Starts the program through `Server::start`, and answers the descriptors it listed.
+    async fn started_and_listed(directory: &Path) -> Vec<u32> {
+        let executable = shell();
+        let digest = Digest256::from_bytes(
+            Sha256::digest(std::fs::read(&executable).expect("the shell is read")).into(),
+        );
+        let rooms = Rooms::new(HELPER_ROOM);
+        let server = Server::start(
+            &ServerSpec {
+                executable: &executable,
+                digest: &digest,
+                arguments: &["-c".to_owned(), REPORT.to_owned()],
+                directory,
+                presented: &[] as &[(OsString, OsString)],
+            },
+            tokio::time::Instant::now() + Duration::from_secs(60),
+            &rooms,
+        )
+        .await
+        .expect("the program starts");
+        let (output, mut input) = server.take_pipes().expect("the program's pipes");
+        let mut lines = BufReader::new(output).lines();
+        let mut held = Vec::new();
+        loop {
+            let line = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
+                .await
+                .expect("the program answered in time")
+                .expect("the program's output is read")
+                .expect("the program said `end`");
+            if line == "end" {
+                break;
+            }
+            let number = line.strip_prefix("fd ").expect("a descriptor line");
+            held.push(number.parse().expect("a descriptor number"));
+        }
+        // The program waits for the end of its input, and ends with it.
+        input.shutdown().await.expect("the input closes");
+        held
+    }
+
+    /// The shell, by the path the system gives its file.
+    fn shell() -> PathBuf {
+        std::fs::canonicalize("/bin/sh").expect("the shell's path")
+    }
+
+    /// One run: a message is sent and received while the receipt is held after its read, a start of
+    /// a program is made meanwhile, and the program lists what it holds once the receipt is let go.
+    ///
+    /// A good message is received first, with nothing held, so that a receipt that reads nothing
+    /// does not pass for one that holds the lock.
+    fn run_window(refused: bool) {
+        let _turn = turn();
+        let directory = tempfile::tempdir().expect("a directory");
+        let baseline = kr_ipc::testing::descriptors_a_started_program_holds();
+        let fixture = Fixture::new();
+        fixture.block_on(async {
+            let (launcher, worker) = connection();
+            let worker = Arc::new(worker);
+            let rooms = Rooms::new(HELPER_ROOM);
+            let held_close = Arc::new(HeldClose::default());
+            let helper = Arc::new(if refused {
+                let held_close = Arc::clone(&held_close);
+                Helper::with_disposal_seam(&rooms, move |payload| held_close.hold(payload))
+            } else {
+                Helper::new(&rooms)
+            });
+            let deadline = tokio::time::Instant::now() + BOUND * 4;
+            // The message of the right two descriptors is accepted, with nothing held.
+            let mut good = hand_over(&launcher, good_set());
+            let accepted =
+                receive_descriptors(&worker, &helper, deadline, kr_worker::testing::RIGHTS_ROOM)
+                    .await
+                    .expect("the right two descriptors are accepted");
+            drop(accepted);
+            super::every_end_is_seen(&mut good, "the accepted descriptors are closed");
+
+            // The receipt is held after its read, inside the lock, and so is every creation of the
+            // program until the case lets it go.
+            let receipt_pause = Pause::new();
+            let _let_receipt_go = receipt_pause.releasing();
+            let _armed = arm_receipt_pause(Arc::clone(&receipt_pause));
+            let creation = Pause::new();
+            let _let_creation_go = creation.releasing();
+            let _seams = install_creation_seams(
+                &shell(),
+                CreationSeams {
+                    before_spawn: Some(Arc::clone(&creation)),
+                    before_identity: None,
+                },
+            );
+            let message = if refused {
+                vec![stream_socket(), pipe_read_end(), pipe_write_end()]
+            } else {
+                good_set()
+            };
+            let mut witnesses = hand_over(&launcher, message);
+            let busy_before = start_lock_busy();
+            let receipt = tokio::spawn({
+                let worker = Arc::clone(&worker);
+                let helper = Arc::clone(&helper);
+                async move {
+                    receive_descriptors(&worker, &helper, deadline, kr_worker::testing::RIGHTS_ROOM)
+                        .await
+                        .map(drop)
+                }
+            });
+            until(
+                || receipt_pause.arrived(),
+                BOUND,
+                "the receipt is held inside the lock",
+            );
+
+            // A plain thread lets the receipt go once the start is seen waiting, or seen creating
+            // its process, and either way: a start that does not wait fails the case below, not by
+            // waiting for a counter that never moves.
+            let releaser = std::thread::spawn({
+                let receipt_pause = Arc::clone(&receipt_pause);
+                let creation = Arc::clone(&creation);
+                move || {
+                    let end = Instant::now() + RELEASE_MAX;
+                    while Instant::now() < end
+                        && start_lock_busy() == busy_before
+                        && !creation.arrived()
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    let created = creation.arrived();
+                    let waiting = start_lock_busy() > busy_before;
+                    receipt_pause.release();
+                    creation.release();
+                    (created, waiting)
+                }
+            });
+            let started = tokio::spawn({
+                let directory = directory.path().to_path_buf();
+                async move { started_and_listed(&directory).await }
+            });
+            let (created, waiting) = releaser
+                .join()
+                .expect("the thread that lets the receipt go");
+            assert!(
+                !created,
+                "a start created its process while the receipt held the start lock"
+            );
+            assert!(
+                waiting,
+                "no start was seen waiting for the lock while the receipt held it"
+            );
+            let answer = receipt.await.expect("the receipt's task");
+            assert_eq!(
+                answer.err(),
+                refused.then_some(Refusal::Count),
+                "the message was not received as it should have been"
+            );
+            if refused {
+                until(
+                    || held_close.arrived(),
+                    BOUND,
+                    "the refused descriptors wait on the helper's thread",
+                );
+            }
+            let listed = started.await.expect("the start's task");
+            let leaked: Vec<u32> = listed
+                .into_iter()
+                .filter(|number| !baseline.contains(number))
+                .collect();
+            assert!(
+                leaked.is_empty(),
+                "the program holds descriptors of the message: {leaked:?}"
+            );
+            held_close.release();
+            super::every_end_is_seen(&mut witnesses, "every descriptor of the message is closed");
+        });
+    }
+
+    /// KR-REQ-11.26: a start of a process that another thread makes waits while the receipt holds
+    /// the start lock, and the program it starts afterwards holds no descriptor of the message.
+    #[test]
+    fn kr_req_11_26_a_start_waits_while_the_receipt_holds_the_lock() {
+        run_window(false);
+    }
+
+    /// KR-REQ-11.26: the same for a message that is refused: the descriptors are marked before the
+    /// lock is let go, so the program holds none of them while their close waits on the helper.
+    #[test]
+    fn kr_req_11_26_a_start_waits_while_a_refused_messages_descriptors_are_marked() {
+        run_window(true);
+    }
+}

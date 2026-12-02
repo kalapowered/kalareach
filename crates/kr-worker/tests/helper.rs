@@ -13,7 +13,9 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::ThreadId;
 use std::time::Duration;
 
-use kr_worker::testing::{HELPER_ROOM, Helper, OwnedRuntime, Reading, Rooms, ThreadFault, Within};
+use kr_worker::testing::{
+    Ends, HELPER_ROOM, Helper, OwnedRuntime, Reading, Rooms, ThreadFault, Within,
+};
 use tokio::time::Instant;
 
 /// How long a case waits for something that has to happen before it says it did not. It decides
@@ -80,28 +82,61 @@ impl Gate {
     }
 }
 
-/// The threads that dropped probes, in the order they did.
+/// What happened to a stand-in: it was ended, or it was dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Event {
+    Ended,
+    Dropped,
+}
+
+/// What happened to probes, in the order it happened, and the thread each happened on.
 #[derive(Default)]
-struct Drops(Mutex<Vec<ThreadId>>);
+struct Drops(Mutex<Vec<(Event, ThreadId)>>);
 
 impl Drops {
-    fn count(&self) -> usize {
-        locked(&self.0).len()
+    fn note(&self, event: Event) {
+        locked(&self.0).push((event, std::thread::current().id()));
     }
 
-    /// Whether every drop so far was on a thread other than this one.
+    /// How many probes were dropped.
+    fn count(&self) -> usize {
+        locked(&self.0)
+            .iter()
+            .filter(|(event, _)| *event == Event::Dropped)
+            .count()
+    }
+
+    /// What happened, in order.
+    fn events(&self) -> Vec<Event> {
+        locked(&self.0).iter().map(|(event, _)| *event).collect()
+    }
+
+    /// Whether everything that happened so far was on a thread other than this one.
     fn none_here(&self) -> bool {
         let here = std::thread::current().id();
-        locked(&self.0).iter().all(|thread| *thread != here)
+        locked(&self.0).iter().all(|(_, thread)| *thread != here)
+    }
+
+    /// Whether everything that happened so far was on one thread.
+    fn on_one_thread(&self) -> bool {
+        let held = locked(&self.0);
+        held.windows(2).all(|pair| pair[0].1 == pair[1].1)
     }
 }
 
-/// A stand-in for a child or a descriptor: it says on which thread it was dropped.
+/// A stand-in for a child or a descriptor: it says on which thread it was ended, if it was, and on
+/// which it was dropped.
 struct Probe(Arc<Drops>);
 
 impl Drop for Probe {
     fn drop(&mut self) {
-        locked(&self.0.0).push(std::thread::current().id());
+        self.0.note(Event::Dropped);
+    }
+}
+
+impl Ends for Probe {
+    fn end(&mut self) {
+        self.0.note(Event::Ended);
     }
 }
 
@@ -147,6 +182,18 @@ struct FailsWithPayload;
 
 impl Drop for FailsWithPayload {
     fn drop(&mut self) {
+        if !std::thread::panicking() {
+            std::panic::panic_any(Payload);
+        }
+    }
+}
+
+/// A value whose drop says that it has begun, and then fails with a [`Payload`].
+struct SaysThenFailsWithPayload(Arc<AtomicBool>);
+
+impl Drop for SaysThenFailsWithPayload {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
         if !std::thread::panicking() {
             std::panic::panic_any(Payload);
         }
@@ -208,6 +255,28 @@ fn offer<'a, T: Send + 'static>(
     job: impl FnOnce(Within) -> T + Send + 'static,
 ) -> Call<'a, T> {
     let mut call: Call<'a, T> = Box::pin(helper.call(deadline, job));
+    let waker = Waker::from(Arc::new(Woken::default()));
+    let polled = call.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(
+        polled.is_pending(),
+        "a call that waits for its job answered at once"
+    );
+    call
+}
+
+/// Offers `job` as [`offer`] does, for a value that the thread ends before it drops it when no
+/// caller takes it.
+fn offer_ending<'a, T: Ends>(
+    helper: &'a Helper,
+    deadline: Instant,
+    job: impl FnOnce(Within) -> T + Send + 'static,
+) -> Call<'a, T> {
+    let mut call: Call<'a, T> = Box::pin(
+        helper
+            .reserve()
+            .expect("a room for the call")
+            .call_ending(deadline, job),
+    );
     let waker = Waker::from(Arc::new(Woken::default()));
     let polled = call.as_mut().poll(&mut Context::from_waker(&waker));
     assert!(
@@ -342,8 +411,10 @@ async fn kr_req_11_26_a_job_reached_after_its_deadline_does_nothing_though_its_c
 }
 
 /// KR-REQ-11.26: a value that its job makes after the caller's deadline, while the caller has not
-/// yet left, is dropped by the thread and never published, and the caller is told that nothing is
-/// known.
+/// yet left, is ended and dropped by the thread and never published, and the caller is told that
+/// nothing is known.
+///
+/// Red until the thread ends a value it does not publish.
 #[tokio::test]
 async fn kr_req_11_26_a_value_made_after_its_deadline_is_dropped_not_published() {
     let rooms = Rooms::new(HELPER_ROOM);
@@ -355,7 +426,7 @@ async fn kr_req_11_26_a_value_made_after_its_deadline_is_dropped_not_published()
     let at_gate = Arc::clone(&gate);
     let value = Arc::clone(&drops);
     let time = brief();
-    let mut late = offer(&helper, time, move |_| {
+    let mut late = offer_ending(&helper, time, move |_| {
         at_gate.wait();
         Probe(value)
     });
@@ -379,9 +450,14 @@ async fn kr_req_11_26_a_value_made_after_its_deadline_is_dropped_not_published()
         1,
         "a value made after its caller's time was kept for the caller"
     );
+    assert_eq!(
+        drops.events(),
+        [Event::Ended, Event::Dropped],
+        "a value made after its deadline: the value was not ended once and then dropped"
+    );
     assert!(
-        drops.none_here(),
-        "a value made late was dropped on the caller's thread"
+        drops.none_here() && drops.on_one_thread(),
+        "a value made after its deadline: the value was not ended and dropped by the helper's thread"
     );
     assert_eq!(rooms.free(), HELPER_ROOM, "a value made late kept its room");
 
@@ -530,8 +606,10 @@ async fn kr_req_11_26_a_call_behind_a_job_whose_caller_left_answers_at_once_and_
 }
 
 /// KR-REQ-11.26: a value that arrives after its caller has left, or whose caller was cancelled or
-/// dropped before it took the value, is dropped once, by the helper's thread, and never by the
-/// caller.
+/// dropped before it took the value, is ended and then dropped once, by the helper's thread, and
+/// never by the caller.
+///
+/// Red until the thread ends a value that no caller takes, on each of the three paths.
 #[tokio::test]
 async fn kr_req_11_26_a_late_value_is_dropped_once_by_the_helpers_thread() {
     let rooms = Rooms::new(HELPER_ROOM);
@@ -544,7 +622,9 @@ async fn kr_req_11_26_a_late_value_is_dropped_once_by_the_helpers_thread() {
     let at_gate = Arc::clone(&gate);
     let value = Arc::clone(&drops);
     let answer = helper
-        .call(brief(), move |_| {
+        .reserve()
+        .expect("a room for the call")
+        .call_ending(brief(), move |_| {
             at_gate.wait();
             Probe(value)
         })
@@ -552,7 +632,15 @@ async fn kr_req_11_26_a_late_value_is_dropped_once_by_the_helpers_thread() {
     assert!(matches!(answer, Reading::Unknown), "the caller left");
     gate.open();
     until(|| drops.count() == 1, BOUND, "the late value was dropped").await;
-    assert!(drops.none_here(), "the caller dropped a late value");
+    assert_eq!(
+        drops.events(),
+        [Event::Ended, Event::Dropped],
+        "a value that arrived after its caller left: the value was not ended once and then dropped"
+    );
+    assert!(
+        drops.none_here() && drops.on_one_thread(),
+        "a value that arrived after its caller left: the value was not ended and dropped by the helper's thread"
+    );
     until(|| rooms.free() == HELPER_ROOM, BOUND, "the room went back").await;
     // The room goes back before the thread has cleared the job it ran, and a call made in between
     // is refused: a note, run after that job, shows that the thread has gone on.
@@ -567,7 +655,9 @@ async fn kr_req_11_26_a_late_value_is_dropped_once_by_the_helpers_thread() {
         let helper = Arc::clone(&helper);
         async move {
             helper
-                .call(far(), move |_| {
+                .reserve()
+                .expect("a room for the call")
+                .call_ending(far(), move |_| {
                     at_gate.wait();
                     Probe(value)
                 })
@@ -579,7 +669,15 @@ async fn kr_req_11_26_a_late_value_is_dropped_once_by_the_helpers_thread() {
     assert!(cancelled.await.is_err(), "the caller was cancelled");
     gate.open();
     until(|| drops.count() == 1, BOUND, "the value was dropped").await;
-    assert!(drops.none_here(), "a cancelled caller dropped the value");
+    assert_eq!(
+        drops.events(),
+        [Event::Ended, Event::Dropped],
+        "a value whose caller was cancelled: the value was not ended once and then dropped"
+    );
+    assert!(
+        drops.none_here() && drops.on_one_thread(),
+        "a value whose caller was cancelled: the value was not ended and dropped by the helper's thread"
+    );
     until(|| rooms.free() == HELPER_ROOM, BOUND, "the room went back").await;
     // As above: the call that follows is offered after the thread has cleared the job.
     barrier(&helper).await.open();
@@ -592,10 +690,13 @@ async fn kr_req_11_26_a_late_value_is_dropped_once_by_the_helpers_thread() {
     let woken = Arc::new(Woken::default());
     let waker = Waker::from(Arc::clone(&woken));
     let mut context = Context::from_waker(&waker);
-    let mut call = Box::pin(helper.call(far(), move |_| {
-        at_gate.wait();
-        Probe(value)
-    }));
+    let mut call = Box::pin(helper.reserve().expect("a room for the call").call_ending(
+        far(),
+        move |_| {
+            at_gate.wait();
+            Probe(value)
+        },
+    ));
     assert!(matches!(call.as_mut().poll(&mut context), Poll::Pending));
     until(|| gate.arrived() == 1, BOUND, "the job is held").await;
     gate.open();
@@ -607,7 +708,15 @@ async fn kr_req_11_26_a_late_value_is_dropped_once_by_the_helpers_thread() {
     .await;
     drop(call);
     until(|| drops.count() == 1, BOUND, "the value was dropped").await;
-    assert!(drops.none_here(), "a dropped caller dropped the value");
+    assert_eq!(
+        drops.events(),
+        [Event::Ended, Event::Dropped],
+        "a value whose caller was dropped after the publication: the value was not ended once and then dropped"
+    );
+    assert!(
+        drops.none_here() && drops.on_one_thread(),
+        "a value whose caller was dropped after the publication: the value was not ended and dropped by the helper's thread"
+    );
     until(|| rooms.free() == HELPER_ROOM, BOUND, "the room went back").await;
 }
 
@@ -715,6 +824,51 @@ async fn kr_req_11_26_a_call_is_answered_once_the_thread_has_cleared_a_disposal_
         kept.call(far(), |_| 7_u32).await,
         Reading::Known(7),
         "a call offered after the disposal had ended was refused: the thread still held the disposal"
+    );
+}
+
+/// KR-REQ-11.26: when the helper's thread ends by failing inside a disposal, the disposal is not
+/// left as the job it runs, so a call offered afterwards is answered and not refused.
+///
+/// The disposal's value fails with a payload whose own drop fails, which no catch of the thread
+/// stops: the thread ends by unwinding. The case reserves rooms until a new thread waits for work,
+/// which only a reservation made after the old thread ended can start.
+#[tokio::test]
+async fn kr_req_11_26_a_call_is_answered_after_the_thread_ended_inside_a_disposal() {
+    let rooms = Rooms::new(HELPER_ROOM + 32);
+    let watch = ThreadFault::watching();
+    let helper = Helper::with_thread_fault(&rooms, Arc::clone(&watch));
+    assert_answers(&helper).await;
+
+    let begun = Arc::new(AtomicBool::new(false));
+    helper
+        .reserve()
+        .expect("a room for the disposal")
+        .dispose(Box::new(SaysThenFailsWithPayload(Arc::clone(&begun))));
+    until(
+        || begun.load(Ordering::SeqCst),
+        BOUND,
+        "the disposal began on the helper's thread",
+    )
+    .await;
+    // The thread does not wait again: whatever it counted before is the count to pass.
+    let waited = watch.parks();
+    let mut reservations = Vec::new();
+    until(
+        || {
+            reservations.push(helper.reserve().expect("a room for a reservation"));
+            watch.parks() > waited
+        },
+        BOUND,
+        "a new thread waits for work after the old one ended",
+    )
+    .await;
+
+    let kept = reservations.pop().expect("a reservation was made");
+    assert_eq!(
+        kept.call(far(), |_| 7_u32).await,
+        Reading::Known(7),
+        "a call offered after the thread ended inside a disposal was refused: the disposal stayed as the job it runs"
     );
 }
 

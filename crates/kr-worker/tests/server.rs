@@ -17,6 +17,7 @@ use kr_protocol::identity::ProcessStartIdentity;
 use kr_protocol::scalars::Digest256;
 use kr_worker::broker::server::{Emptiness, Ended, MAX_ERROR_BYTES, Owned, Server, ServerSpec};
 use kr_worker::ownership::{OwnedProcesses, OwnershipBoundary};
+use kr_worker::testing::{HELPER_ROOM, Rooms};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
@@ -73,6 +74,16 @@ fn stand_in() -> Arc<StandIn> {
     copy
 }
 
+/// The deadline a start that nothing holds up is given.
+fn deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + LIVENESS
+}
+
+/// The worker's count of unfinished jobs, for one start.
+fn rooms() -> Rooms {
+    Rooms::new(HELPER_ROOM)
+}
+
 fn presented(variants: &str, command: &str) -> Vec<(OsString, OsString)> {
     [
         ("STAND_IN", variants),
@@ -87,17 +98,21 @@ fn presented(variants: &str, command: &str) -> Vec<(OsString, OsString)> {
 
 async fn start(stand_in: &StandIn, variants: &str, command: &str) -> Server {
     let environment = presented(variants, command);
-    Server::start(&ServerSpec {
-        executable: &stand_in.executable,
-        digest: &stand_in.digest,
-        arguments: &[
-            "app-server".to_owned(),
-            "--listen".to_owned(),
-            "stdio://".to_owned(),
-        ],
-        directory: stand_in.directory.path(),
-        presented: &environment,
-    })
+    Server::start(
+        &ServerSpec {
+            executable: &stand_in.executable,
+            digest: &stand_in.digest,
+            arguments: &[
+                "app-server".to_owned(),
+                "--listen".to_owned(),
+                "stdio://".to_owned(),
+            ],
+            directory: stand_in.directory.path(),
+            presented: &environment,
+        },
+        deadline(),
+        &rooms(),
+    )
     .await
     .expect("the server starts")
 }
@@ -853,24 +868,32 @@ async fn kr_req_07_60_a_server_is_started_only_as_the_record_names_it() {
         "stdio://".to_owned(),
     ];
     let wrong = Digest256::from_bytes([1; 32]);
-    let refused = Server::start(&ServerSpec {
-        executable: &stand_in.executable,
-        digest: &wrong,
-        arguments: &arguments,
-        directory,
-        presented: &environment,
-    })
+    let refused = Server::start(
+        &ServerSpec {
+            executable: &stand_in.executable,
+            digest: &wrong,
+            arguments: &arguments,
+            directory,
+            presented: &environment,
+        },
+        deadline(),
+        &rooms(),
+    )
     .await
     .expect_err("an executable the record does not name is not started");
     assert!(refused.contains("signed record"), "{refused}");
 
-    let relative = Server::start(&ServerSpec {
-        executable: Path::new("codex"),
-        digest: &stand_in.digest,
-        arguments: &arguments,
-        directory,
-        presented: &environment,
-    })
+    let relative = Server::start(
+        &ServerSpec {
+            executable: Path::new("codex"),
+            digest: &stand_in.digest,
+            arguments: &arguments,
+            directory,
+            presented: &environment,
+        },
+        deadline(),
+        &rooms(),
+    )
     .await
     .expect_err("a relative path names two files and is not started");
     assert!(relative.contains("absolute"), "{relative}");
@@ -881,13 +904,17 @@ async fn kr_req_07_60_a_server_is_started_only_as_the_record_names_it() {
         OsString::from("KR_CREDENTIAL=forged"),
         OsString::from("value"),
     ));
-    let forged = Server::start(&ServerSpec {
-        executable: &stand_in.executable,
-        digest: &stand_in.digest,
-        arguments: &arguments,
-        directory,
-        presented: &forged,
-    })
+    let forged = Server::start(
+        &ServerSpec {
+            executable: &stand_in.executable,
+            digest: &stand_in.digest,
+            arguments: &arguments,
+            directory,
+            presented: &forged,
+        },
+        deadline(),
+        &rooms(),
+    )
     .await
     .expect_err("an environment with a name that is not one is not started");
     assert!(forged.contains("environment"), "{forged}");
@@ -905,13 +932,17 @@ async fn kr_req_07_60_a_server_is_started_as_a_session_runs_it() {
         "--listen".to_owned(),
         "stdio://".to_owned(),
     ];
-    let server = Server::start(&ServerSpec {
-        executable: &stand_in.executable,
-        digest: &stand_in.digest,
-        arguments: &arguments,
-        directory: stand_in.directory.path(),
-        presented: &environment,
-    })
+    let server = Server::start(
+        &ServerSpec {
+            executable: &stand_in.executable,
+            digest: &stand_in.digest,
+            arguments: &arguments,
+            directory: stand_in.directory.path(),
+            presented: &environment,
+        },
+        deadline(),
+        &rooms(),
+    )
     .await
     .expect("the server starts");
     // The stand-in says its directory and each variable it was given, and then that it is done.
@@ -1017,13 +1048,17 @@ async fn kr_req_07_60_a_write_that_waits_on_the_servers_input_ends_when_the_inpu
     let sleep = Path::new("/bin/sleep");
     let digest = Digest256::from_bytes(Sha256::digest(std::fs::read(sleep).expect("sleep")).into());
     let environment = presented("", PLAIN);
-    let server = Server::start(&ServerSpec {
-        executable: sleep,
-        digest: &digest,
-        arguments: &["300".to_owned()],
-        directory: Path::new("/"),
-        presented: &environment,
-    })
+    let server = Server::start(
+        &ServerSpec {
+            executable: sleep,
+            digest: &digest,
+            arguments: &["300".to_owned()],
+            directory: Path::new("/"),
+            presented: &environment,
+        },
+        deadline(),
+        &rooms(),
+    )
     .await
     .expect("sleep starts");
     let (_output, input) = server.take_pipes().expect("the pipes");
@@ -1070,4 +1105,287 @@ async fn kr_req_07_60_a_write_that_waits_on_the_servers_input_ends_when_the_inpu
         .expect("the waiting write was woken")
         .expect("the task ends");
     assert!(ended.is_err(), "the write failed as the input was closed");
+}
+
+/// The creation of a server's process, and who owns a process that arrives after its caller has
+/// left.
+///
+/// The program is the system shell, which writes its number to a file and then becomes `sleep` for
+/// a minute: it ends by itself in a minute, or when what started it ends it. A start that is let
+/// through the lock and the identity read in time leaves the program running unless the creation
+/// ends it, so a program that is gone within the bound is gone by the creation's own act.
+mod late_child {
+    use std::ffi::OsString;
+    use std::future::Future;
+    use std::path::{Path, PathBuf};
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Wake, Waker};
+    use std::time::Duration;
+
+    use kr_ipc::identity::{ProcessState, process_state, started_process_identity};
+    use kr_protocol::scalars::Digest256;
+    use kr_worker::broker::server::{Server, ServerSpec};
+    use kr_worker::testing::{CreationSeams, HELPER_ROOM, Pause, Rooms, install_creation_seams};
+    use sha2::{Digest as _, Sha256};
+
+    /// How long a case waits for something that has to happen before it says it did not.
+    const BOUND: Duration = Duration::from_secs(30);
+
+    /// How long a late child is given to be gone: the creation's own bound for ending it, with
+    /// some room for the process table.
+    const GONE_WITHIN: Duration = Duration::from_secs(8);
+
+    /// The program: writes its number to the file the environment names, and then waits a minute.
+    const PROGRAM: &str = "echo $$ > \"$KR_PID_FILE\"; exec /bin/sleep 60";
+
+    /// Waits until `condition` holds, and says by `what` that it did not within `bound`.
+    async fn until(mut condition: impl FnMut() -> bool, bound: Duration, what: &str) {
+        let end = std::time::Instant::now() + bound;
+        while !condition() {
+            assert!(
+                std::time::Instant::now() < end,
+                "{what}: not so after {bound:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The program's file, its digest and a folder for what it writes.
+    struct Program {
+        directory: tempfile::TempDir,
+        executable: PathBuf,
+        digest: Digest256,
+    }
+
+    impl Program {
+        fn new() -> Self {
+            let executable = std::fs::canonicalize("/bin/sh").expect("the shell's path");
+            let digest = Digest256::from_bytes(
+                Sha256::digest(std::fs::read(&executable).expect("the shell is read")).into(),
+            );
+            Self {
+                directory: tempfile::tempdir().expect("a directory"),
+                executable,
+                digest,
+            }
+        }
+
+        fn pid_file(&self, name: &str) -> PathBuf {
+            self.directory.path().join(name)
+        }
+
+        /// Starts the program, which writes its number to `pid_file`.
+        fn start(
+            &self,
+            pid_file: &Path,
+            deadline: tokio::time::Instant,
+            rooms: Rooms,
+        ) -> impl Future<Output = Result<Server, String>> + use<> {
+            let executable = self.executable.clone();
+            let digest = self.digest;
+            let directory = self.directory.path().to_path_buf();
+            let environment = vec![(
+                OsString::from("KR_PID_FILE"),
+                pid_file.as_os_str().to_owned(),
+            )];
+            async move {
+                Server::start(
+                    &ServerSpec {
+                        executable: &executable,
+                        digest: &digest,
+                        arguments: &["-c".to_owned(), PROGRAM.to_owned()],
+                        directory: &directory,
+                        presented: &environment,
+                    },
+                    deadline,
+                    &rooms,
+                )
+                .await
+            }
+        }
+    }
+
+    /// The number the program wrote, once it has.
+    fn written(pid_file: &Path) -> Option<u32> {
+        std::fs::read_to_string(pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+    }
+
+    /// Says that the program that wrote `pid_file` ran, and is gone within [`GONE_WITHIN`].
+    async fn ran_and_is_gone(pid_file: &Path, what: &str) {
+        until(
+            || written(pid_file).is_some(),
+            BOUND,
+            &format!("{what}: the program was started"),
+        )
+        .await;
+        let pid = written(pid_file).expect("the number");
+        // A program that is already gone has no identity to read, and is what the case wants.
+        if let Ok(identity) = started_process_identity(pid) {
+            until(
+                || process_state(&identity) == ProcessState::Ended,
+                GONE_WITHIN,
+                &format!("{what}: the program was not ended by the creation that made it"),
+            )
+            .await;
+        }
+    }
+
+    /// A waker that says whether it was woken.
+    #[derive(Default)]
+    struct Woken(AtomicBool);
+
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// KR-REQ-11.26: a start whose caller leaves at its deadline while the creation is held ends
+    /// the process it makes late, by its handle, and collects it.
+    ///
+    /// Red until the creation is a job of a helper that owns what it makes late.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn kr_req_11_26_a_child_made_after_its_callers_deadline_is_ended_by_the_creation() {
+        let program = Program::new();
+        let rooms = Rooms::new(HELPER_ROOM);
+        // A start that nothing holds up reaches the phase before this one.
+        let good = program.pid_file("good.pid");
+        let started = program
+            .start(&good, tokio::time::Instant::now() + BOUND, rooms.clone())
+            .await;
+        assert!(
+            started.is_err(),
+            "the program becomes sleep, which no image check passes: its start answers an error"
+        );
+        ran_and_is_gone(&good, "a start that nothing holds up").await;
+
+        let held = Pause::new();
+        let _let_go = held.releasing();
+        let _seams = install_creation_seams(
+            &program.executable,
+            CreationSeams {
+                before_spawn: Some(Arc::clone(&held)),
+                before_identity: None,
+            },
+        );
+        let late = program.pid_file("late.pid");
+        let answer = program
+            .start(
+                &late,
+                tokio::time::Instant::now() + Duration::from_millis(300),
+                rooms.clone(),
+            )
+            .await;
+        assert!(
+            answer.is_err(),
+            "a start whose creation was held past the caller's deadline answered a server"
+        );
+        assert!(held.arrived(), "the creation was never held");
+        assert!(
+            written(&late).is_none(),
+            "the program ran while its creation was held"
+        );
+        held.release();
+        ran_and_is_gone(&late, "a child made after its caller's deadline").await;
+    }
+
+    /// KR-REQ-11.26: a start that an outer timeout drops before the creation ends ends the process
+    /// the creation makes late.
+    ///
+    /// Red until the creation is a job of a helper that owns what it makes late.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn kr_req_11_26_a_child_made_after_its_caller_was_dropped_is_ended_by_the_creation() {
+        let program = Program::new();
+        let rooms = Rooms::new(HELPER_ROOM);
+        let held = Pause::new();
+        let _let_go = held.releasing();
+        let _seams = install_creation_seams(
+            &program.executable,
+            CreationSeams {
+                before_spawn: Some(Arc::clone(&held)),
+                before_identity: None,
+            },
+        );
+        let dropped = program.pid_file("dropped.pid");
+        let outer = tokio::time::timeout(
+            Duration::from_millis(300),
+            program.start(&dropped, tokio::time::Instant::now() + BOUND, rooms.clone()),
+        )
+        .await;
+        assert!(
+            outer.is_err(),
+            "a start whose creation was held finished before its outer timeout"
+        );
+        assert!(held.arrived(), "the creation was never held");
+        held.release();
+        ran_and_is_gone(&dropped, "a child made after its caller was dropped").await;
+    }
+
+    /// KR-REQ-11.26: the start lock is let go as soon as the process exists, so a second start goes
+    /// on while the first one's identity is being read; and a first start whose caller is dropped
+    /// after the creation published it and before the caller took it has its process ended.
+    ///
+    /// Red until the creation is a job of a helper that owns what it makes late.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn kr_req_11_26_a_second_start_goes_on_while_an_identity_is_read_and_a_published_child_nobody_took_is_ended()
+     {
+        let program = Program::new();
+        let rooms = Rooms::new(HELPER_ROOM);
+        let held = Pause::new();
+        let _let_go = held.releasing();
+        let _seams = install_creation_seams(
+            &program.executable,
+            CreationSeams {
+                before_spawn: None,
+                before_identity: Some(Arc::clone(&held)),
+            },
+        );
+        let first = program.pid_file("first.pid");
+        let woken = Arc::new(Woken::default());
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut context = Context::from_waker(&waker);
+        let mut start: Pin<Box<dyn Future<Output = Result<Server, String>>>> =
+            Box::pin(program.start(&first, tokio::time::Instant::now() + BOUND, rooms.clone()));
+        assert!(
+            start.as_mut().poll(&mut context).is_pending(),
+            "a start whose creation is held answered at once"
+        );
+        until(
+            || held.arrived(),
+            BOUND,
+            "the first creation reached its identity read",
+        )
+        .await;
+
+        // The lock was let go when the process was created: a second start goes through its own
+        // creation while the first one's identity read is held.
+        let second = program.pid_file("second.pid");
+        let second_start = tokio::spawn(program.start(
+            &second,
+            tokio::time::Instant::now() + BOUND,
+            rooms.clone(),
+        ));
+        until(
+            || written(&second).is_some(),
+            BOUND,
+            "a second start went on while the first one's identity was read",
+        )
+        .await;
+
+        // The first creation publishes its process, and its caller is dropped before it takes it.
+        held.release();
+        until(
+            || woken.0.load(Ordering::SeqCst),
+            BOUND,
+            "the first creation published its process",
+        )
+        .await;
+        drop(start);
+        ran_and_is_gone(&first, "a published child that nobody took").await;
+        let _ = second_start.await;
+    }
 }

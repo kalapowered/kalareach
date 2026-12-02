@@ -159,6 +159,8 @@ fn take(socket: &UnixStream, rights_room: usize) -> io::Result<Result<Taken, Err
             descriptors.extend(received);
         }
     }
+    #[cfg(feature = "testing")]
+    seam::held_after_the_read();
     // Where the receive flag is not available, each descriptor is marked here, in the same call
     // that took the message and before anything else can fork.
     #[cfg(target_os = "linux")]
@@ -173,6 +175,43 @@ fn take(socket: &UnixStream, rights_room: usize) -> io::Result<Result<Taken, Err
         descriptors,
         marked,
     }))
+}
+
+/// Where a harness holds the receipt still, after the read and before the last of the descriptors
+/// is marked close-on-exec.
+#[cfg(feature = "testing")]
+pub(crate) mod seam {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use crate::testing::Pause;
+
+    static ARMED: Mutex<Option<Arc<Pause>>> = Mutex::new(None);
+
+    /// The receipt's pause, until this is dropped.
+    #[derive(Debug)]
+    pub struct Armed {
+        _private: (),
+    }
+
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            *ARMED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+    }
+
+    /// Holds the receipt at `pause` while it reads.
+    pub fn arm(pause: Arc<Pause>) -> Armed {
+        *ARMED.lock().unwrap_or_else(PoisonError::into_inner) = Some(pause);
+        Armed { _private: () }
+    }
+
+    /// Called by the receipt inside its one read, after it and before the last mark.
+    pub(super) fn held_after_the_read() {
+        let armed = ARMED.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(pause) = armed {
+            pause.hold();
+        }
+    }
 }
 
 /// Decides whether what the message carried is the hand-over. A refusal answers the descriptors it
