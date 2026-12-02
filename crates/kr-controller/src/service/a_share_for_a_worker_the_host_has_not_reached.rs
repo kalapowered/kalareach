@@ -130,43 +130,55 @@ async fn a_share_is_refused_for_a_session_whose_worker_the_daemon_has_not_reache
     assert_eq!(grants_written(&world), 1, "and no grant is written for it");
 }
 
-/// A session that has closed is refused as closed, also when the daemon does not hold its worker:
-/// the registry's answer comes before the directory's, since a closed session's worker is gone
-/// from the directory by then.
+/// A session that has closed is refused as closed, whether the daemon holds its worker or not: the
+/// registry's answer comes before the directory's. A closed session's worker leaves the directory
+/// as its closure finishes, so a share can meet the closed session while its worker is still held.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_share_of_a_closed_session_is_refused_as_closed_whether_or_not_its_worker_is_held() {
-    let world = fake::fake_world_open(|listener, identity, endpoint_text| {
-        fake::serve_fake_worker(
-            listener,
-            identity,
-            endpoint_text,
-            None,
-            ErrorCode::ResourceUnavailable,
-        )
-    })
-    .await;
-    fake::acknowledged(&world.controller, world.session_id);
-    let device = paired(&world.controller, 1, None).device_id;
+    for worker_is_held in [true, false] {
+        let world = fake::fake_world_open(|listener, identity, endpoint_text| {
+            fake::serve_fake_worker(
+                listener,
+                identity,
+                endpoint_text,
+                None,
+                ErrorCode::ResourceUnavailable,
+            )
+        })
+        .await;
+        fake::acknowledged(&world.controller, world.session_id);
+        let device = paired(&world.controller, 1, None).device_id;
 
-    world
-        .controller
-        .directory
-        .lock()
-        .await
-        .remove(world.session_id);
-    {
-        let mut registry = world.controller.registry.lock().await;
-        let reservation = registry
-            .reservation_for_session(world.session_id)
-            .expect("the registry reads")
-            .expect("the session has a reservation");
-        registry
-            .set_phase(reservation.reservation_id, LaunchPhase::Closed)
-            .expect("the session is closed");
+        if !worker_is_held {
+            world
+                .controller
+                .directory
+                .lock()
+                .await
+                .remove(world.session_id);
+        }
+        {
+            let mut registry = world.controller.registry.lock().await;
+            let reservation = registry
+                .reservation_for_session(world.session_id)
+                .expect("the registry reads")
+                .expect("the session has a reservation");
+            registry
+                .set_phase(reservation.reservation_id, LaunchPhase::Closed)
+                .expect("the session is closed");
+        }
+        let refused = issued(&world, &viewer_share(&world, device, 0x83))
+            .await
+            .expect_err("a closed session is not shared");
+        assert_eq!(
+            refused.code(),
+            ErrorCode::SessionClosed,
+            "worker held: {worker_is_held}: {refused}"
+        );
+        assert_eq!(
+            grants_written(&world),
+            0,
+            "and no grant is written for it, worker held: {worker_is_held}"
+        );
     }
-    let refused = issued(&world, &viewer_share(&world, device, 0x83))
-        .await
-        .expect_err("a closed session is not shared");
-    assert_eq!(refused.code(), ErrorCode::SessionClosed, "{refused}");
-    assert_eq!(grants_written(&world), 0, "and no grant is written for it");
 }
