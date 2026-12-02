@@ -1,0 +1,246 @@
+name: Proof of the attach cases, with the click and paste case's keys traced, in two jobs
+# Runs, on the runner image and toolchain that core-ci's windows job uses, the `kr-cli` case
+# `the_painted_modes_of_the_session_leave_auto_repeat_out_and_a_click_and_a_paste_stay_whole` in
+# `attach_windows`, whose application is given a click, a paste and a release but, about once in
+# sixteen runs of the whole program, not the capital letter that ends what it reads. The case and
+# its application keep a timed trace of the keys written and of each read, which the case prints in
+# its failure words, with what the session shows and whether a second letter is read.
+# It changes nothing in the product. Two jobs set up as the windows job does, build the programs
+# the suites find beside them, build the `attach_windows` test program once each, and run
+#   (a) in each job, the whole `attach_windows` program 12 times, with `--nocapture` and each
+#       run's whole output printed, 24 runs in all,
+#   (b) in the first job, the five cases that hand bytes to an application in a session and read
+#       them from a file, together on five test threads, 24 times, and
+#   (c) in the second job, the click and paste case beside the three cases that ran beside it in
+#       the red run of the whole program (two start PowerShell, and one is the case of the terminal
+#       that the worker projects), on four test threads, 12 times.
+# A run that passes its first minute without ending is watched: once libtest says a case has run
+# over 60 seconds, the process table (cmd, conhost, powershell, the test programs and `kr`) is
+# printed with each process's start, CPU time and command line length, and again 45 seconds later.
+# A run that has not ended within its limit is stopped with its process tree. It runs only on a
+# push to a proof branch.
+on:
+  push:
+    branches: ["proof/attach-z-2"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  attach-windows:
+    name: attach_windows ${{ matrix.part }} on windows-2025
+    runs-on: windows-2025
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [a, b]
+    steps:
+      - name: Choose where the tests keep their artefacts
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV
+
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Place libsodium's archives
+        id: libsodium
+        uses: ./.github/actions/libsodium-archive
+
+      - name: Restore the cargo cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows
+
+      - name: What this runner is
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          $PSVersionTable.PSVersion.ToString()
+          "image $env:ImageOS $env:ImageVersion"
+          "logical processors: $([System.Environment]::ProcessorCount)"
+          $os = Get-CimInstance Win32_OperatingSystem
+          "memory: $([int]($os.TotalVisibleMemorySize / 1024)) MB, free $([int]($os.FreePhysicalMemory / 1024)) MB"
+          whoami /priv
+
+      - name: Build the control daemon, the worker and the forwarder the suites run
+        run: cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
+
+      - name: Build the Codex stand-in the forwarder's suite finds
+        run: cargo build --locked -p kr-codex-stand-in
+
+      - name: Build the control daemon the suites start
+        run: cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+
+      - name: Build the description process the update suite assembles into releases
+        run: cargo build --locked -p kr-describe-model --bin kr-describe-inference
+
+      - name: Build the attach_windows test program once
+        run: cargo test --locked -p kr-cli --test attach_windows --no-run
+
+      # One run of the test program, written to a file for the later steps to call. The run goes
+      # to a file through cmd, a notice that a case has run over a minute is waited for in that
+      # file, and the process table is printed twice while it holds. The run's whole output, and
+      # the table, are printed when it ends, with one line that names its exit code and its time.
+      - name: Write the helper that runs and watches one run
+        run: |
+          $helper = @'
+          param(
+            [Parameter(Mandatory = $true)][string]$Label,
+            [string]$TestArgs = '',
+            [int]$LimitSeconds = 900
+          )
+          $ErrorActionPreference = 'Continue'
+          $out = Join-Path $env:RUNNER_TEMP "proof-out-$Label.txt"
+          $snaps = Join-Path $env:RUNNER_TEMP "proof-snap-$Label.txt"
+          Remove-Item -LiteralPath $out, $snaps -ErrorAction SilentlyContinue
+
+          function Save-Table([string]$Why) {
+            $lines = @("--- process table, $Why, at $(Get-Date -Format 'HH:mm:ss') ---")
+            try {
+              $os = Get-CimInstance Win32_OperatingSystem
+              $lines += ('free memory {0} MB of {1} MB' -f [int]($os.FreePhysicalMemory / 1024), [int]($os.TotalVisibleMemorySize / 1024))
+              $load = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+              $lines += "processor load $load%"
+              $wanted = '^(cmd|conhost|OpenConsole|powershell|pwsh|cargo|attach_windows-.*|kr|kr-.*)\.exe$'
+              $table = Get-CimInstance Win32_Process | Where-Object { $_.Name -match $wanted } | Sort-Object ProcessId
+              foreach ($p in $table) {
+                $command = [string]$p.CommandLine
+                $head = $command
+                $tail = ''
+                if ($command.Length -gt 200) {
+                  $head = $command.Substring(0, 200)
+                  $tail = ' ... ' + $command.Substring($command.Length - 60)
+                }
+                $cpu = ([double]$p.KernelModeTime + [double]$p.UserModeTime) / 1e7
+                $lines += ('pid {0} ppid {1} {2} started {3:HH:mm:ss} cpu {4:N1}s threads {5} handles {6}; command line of {7} chars: {8}{9}' -f `
+                  $p.ProcessId, $p.ParentProcessId, $p.Name, $p.CreationDate, $cpu, $p.ThreadCount, $p.HandleCount, $command.Length, $head, $tail)
+              }
+            } catch {
+              $lines += "the process table could not be read: $($_.Exception.Message)"
+            }
+            Add-Content -LiteralPath $snaps -Value $lines
+          }
+
+          function Has-Notice([string]$Path) {
+            try {
+              $stream = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+              try {
+                $text = (New-Object System.IO.StreamReader($stream)).ReadToEnd()
+              } finally {
+                $stream.Dispose()
+              }
+              return $text.Contains('has been running for over 60 seconds')
+            } catch {
+              return $false
+            }
+          }
+
+          $command = 'cargo test --locked -p kr-cli --test attach_windows ' + $TestArgs + ' > "' + $out + '" 2>&1'
+          $started = Get-Date
+          $process = Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', $command) -PassThru -NoNewWindow
+          $null = $process.Handle
+          $noticeAt = $null
+          $tables = 0
+          $stopped = $false
+          while (-not $process.WaitForExit(2000)) {
+            $now = Get-Date
+            if ($null -eq $noticeAt) {
+              if (Has-Notice $out) {
+                $noticeAt = $now
+                Save-Table 'a case has run over 60 seconds'
+                $tables++
+              }
+            } elseif ($tables -eq 1 -and ($now - $noticeAt).TotalSeconds -ge 45) {
+              Save-Table '45 seconds after the notice'
+              $tables++
+            }
+            if (($now - $started).TotalSeconds -gt $LimitSeconds) {
+              Save-Table "the run is over its limit of $LimitSeconds seconds and is stopped"
+              taskkill /T /F /PID $process.Id | Out-Null
+              $stopped = $true
+              break
+            }
+          }
+          $null = $process.WaitForExit(30000)
+          $code = if ($stopped) { 124 } else { $process.ExitCode }
+          if ($code -ne 0) {
+            Save-Table 'after the run, which did not pass'
+          }
+          $seconds = [int](((Get-Date) - $started).TotalSeconds)
+          Write-Host "::group::run $Label, whole output (exit $code, $seconds seconds)"
+          Get-Content -LiteralPath $out
+          if (Test-Path -LiteralPath $snaps) {
+            Get-Content -LiteralPath $snaps
+          }
+          Write-Host '::endgroup::'
+          if ($code -ne 0 -and (Test-Path -LiteralPath $out)) {
+            Select-String -LiteralPath $out -Pattern 'panicked at|events:' | ForEach-Object {
+              $line = $_.Line
+              if ($line.Length -gt 6000) { $line = $line.Substring(0, 6000) }
+              Write-Host "red $Label : $line"
+            }
+          }
+          Write-Host "== proof-run $Label exit $code seconds $seconds"
+          exit $code
+          '@
+          Set-Content -LiteralPath "$env:RUNNER_TEMP\proof-run.ps1" -Value $helper
+
+      - name: The whole attach_windows program, 12 times
+        timeout-minutes: 90
+        run: |
+          $reds = 0
+          for ($i = 1; $i -le 12; $i++) {
+            $label = 'whole-${{ matrix.part }}-{0:D2}' -f $i
+            & "$env:RUNNER_TEMP\proof-run.ps1" -Label $label -TestArgs '-- --nocapture' -LimitSeconds 1200
+            if ($LASTEXITCODE -ne 0) { $reds++ }
+          }
+          Write-Host "== proof-loop whole ${{ matrix.part }}: 12 runs, $reds red"
+          if ($reds -gt 0) { exit 1 }
+
+      # The five cases that hand bytes to an application in a session and read them from a file: the
+      # click and paste case and the four beside it, together on five test threads.
+      - name: The five byte-reading cases together, 24 times
+        if: ${{ matrix.part == 'a' && !cancelled() }}
+        timeout-minutes: 40
+        run: |
+          $names = 'a_click_at_an_attached_console_is_told_in_the_original_report_when_bracketed_paste_is_on a_press_a_drag_and_the_wheel_are_told_in_the_encoding_asked_for_when_bracketed_paste_is_on a_paste_between_two_mouse_reports_reaches_an_application_with_a_mouse_mode_on_whole a_function_key_a_chord_and_ctrl_c_reach_an_application_with_bracketed_paste_on_as_bytes the_painted_modes_of_the_session_leave_auto_repeat_out_and_a_click_and_a_paste_stay_whole'
+          $reds = 0
+          for ($i = 1; $i -le 24; $i++) {
+            $label = 'bytes-{0:D2}' -f $i
+            & "$env:RUNNER_TEMP\proof-run.ps1" -Label $label -TestArgs "-- --exact $names --nocapture --test-threads=5" -LimitSeconds 900
+            if ($LASTEXITCODE -ne 0) { $reds++ }
+          }
+          Write-Host "== proof-loop bytes: 24 runs, $reds red"
+          if ($reds -gt 0) { exit 1 }
+
+      # The click and paste case beside the three cases that ran beside it in the red run of the
+      # whole program: two start PowerShell, each of which had used about 23 seconds of processor
+      # time in the 25 seconds since it started, when the table of that run was printed.
+      - name: The click and paste case beside the three cases of the red run, 12 times
+        if: ${{ matrix.part == 'b' && !cancelled() }}
+        timeout-minutes: 60
+        run: |
+          $names = 'the_painted_modes_of_the_session_leave_auto_repeat_out_and_a_click_and_a_paste_stay_whole the_console_spells_its_keys_while_bracketed_paste_is_on_and_is_given_back_as_it_was the_releases_and_modifiers_of_an_attached_console_reach_the_application_one_by_one a_terminal_the_worker_projects_is_told_why_when_it_stops_waiting_for_output'
+          $reds = 0
+          for ($i = 1; $i -le 12; $i++) {
+            $label = 'pairing-{0:D2}' -f $i
+            & "$env:RUNNER_TEMP\proof-run.ps1" -Label $label -TestArgs "-- --exact $names --nocapture --test-threads=4" -LimitSeconds 900
+            if ($LASTEXITCODE -ne 0) { $reds++ }
+          }
+          Write-Host "== proof-loop pairing: 12 runs, $reds red"
+          if ($reds -gt 0) { exit 1 }
