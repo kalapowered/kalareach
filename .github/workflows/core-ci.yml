@@ -418,6 +418,11 @@ jobs:
           # batch that it passed without proving anything. Here a runner that cannot show one fails
           # it.
           KR_REQUIRE_SEGMENTATION: "1"
+          # The protocol generator's limits case compares the retained release's record with the wire
+          # crate's source at the release's commit, which a checkout of one commit does not have, and
+          # stands down with a printed reason there. This job checks out the whole history, so a
+          # missing release commit fails the case.
+          KR_REQUIRE_RELEASE_HISTORY: "1"
         run: cargo test --locked --workspace
 
       # The disk once the tests are over, beside the reading before them: the difference is what the

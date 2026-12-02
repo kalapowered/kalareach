@@ -57,7 +57,11 @@
 //! by its name. A keyed list prints one line for each row (`methods:<name>`) and none of its own;
 //! a list of names prints one line for each name that one side lacks. The component interface prints
 //! one line and then its unified diff as lines that begin `# `, which are no line of the census. The
-//! plugin host names and the table of public majors are read from the source at each commit.
+//! plugin host names and the table of public majors are read from the source at each commit. The
+//! limits are the wire crate's `pub const` items whose name starts with `MAX_`, ends with `_MAX` or
+//! contains `LIMIT`, read from its source at each commit: a line is keyed by the constant's name, and
+//! its value is the item's token text, never a number. A name that more than one item defines has
+//! the text of each definition, in path order, so a change to any of them prints `changed`.
 //!
 //! The inputs `lock` and `reach` read `stored-formats.lock`: the module `lock` says how they print,
 //! and what `--lock-range` prints.
@@ -86,6 +90,7 @@ use kr_protocol::update::CompatibilityLevel;
 use serde_json::{Map, Value, json};
 
 use crate::in_level::{SCHEMA_PATH, SDK_CONTRACT_PATH, SDK_SCHEMA_PATH};
+use crate::limits;
 use crate::public_contract::all_differences;
 use crate::releases::{
     Release, agree_with_origin, file_at, git_in, inventory, kept, package_version_at, release_of,
@@ -102,10 +107,10 @@ const WIT_PATH: &str = "packages/plugin-sdk/wit/kalareach-plugin.wit";
 const MAJORS_PATH: &str = "crates/kr-protocol/src/hello.rs";
 
 /// The inputs the census does not read.
-const NOT_IMPLEMENTED: [&str; 2] = ["limits", "command-line"];
+const NOT_IMPLEMENTED: [&str; 1] = ["command-line"];
 
 /// What the census does not see, in the words the output prints.
-const NOT_SEEN: [&str; 7] = [
+const NOT_SEEN: [&str; 12] = [
     "the title and the description of a schema's own root, inside its keywords and inside the entries of its properties",
     "the structure of the component interface beyond its text and its diff",
     "the frames that the plugin host protocols name",
@@ -113,6 +118,11 @@ const NOT_SEEN: [&str; 7] = [
     "the order of the rows of a keyed list and of the names of a list of names",
     "a keyed list, a list of names or a root properties object that is absent on one side and empty on the other",
     "the layout of a JSON file: its white space, the order of its members, a member it repeats, the escapes of a string and the spelling of a number that reads as the same number",
+    "a constant of the wire crate whose name no pattern of the limit rule matches (MAX_ first, _MAX last, LIMIT inside)",
+    "a limit constant of another crate, of the wire crate's #[cfg(test)] code, or inside an impl block, a function or a macro",
+    "a limit constant of the wire crate that is not plain pub, such as pub(crate) or private",
+    "a pub limit constant of the wire crate with an attribute other than a doc comment",
+    "the value of a limit constant that names another constant: it changes only with its own text",
 ];
 
 /// What a census is asked to read and how.
@@ -753,6 +763,30 @@ fn majors_lines(old: &str, new: &str) -> Result<Vec<CensusLine>, String> {
     Ok(lines)
 }
 
+/// A line for each limit constant that one side's wire crate lacks or has with other token text. The
+/// value of a name is the text of each of its definitions, one on each line.
+fn limit_lines(
+    old: &BTreeMap<String, Vec<String>>,
+    new: &BTreeMap<String, Vec<String>>,
+) -> Vec<CensusLine> {
+    let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    let mut lines = Vec::new();
+    for name in names {
+        let before = old.get(name).map(|texts| Value::from(texts.join("\n")));
+        let after = new.get(name).map(|texts| Value::from(texts.join("\n")));
+        if let Some(kind) = change_kind(Group::Plain, before.as_ref(), after.as_ref()) {
+            lines.push(CensusLine::new(
+                "limits",
+                name.clone(),
+                kind,
+                before.as_ref(),
+                after.as_ref(),
+            ));
+        }
+    }
+    lines
+}
+
 /* -------------------------------------------------------------------------------------------- */
 /* Inputs                                                                                       */
 /* -------------------------------------------------------------------------------------------- */
@@ -941,6 +975,23 @@ impl Commits<'_> {
         })
     }
 
+    fn limits(&self) -> Result<ReadInput, String> {
+        let old = limits::limits_at(self.repository, self.base)?;
+        let new = limits::limits_at(self.repository, self.head)?;
+        Ok(ReadInput {
+            detail: format!(
+                "the limit constants of {} at {} and {} ({} and {} names)",
+                limits::SOURCE_DIR,
+                short(self.base),
+                short(self.head),
+                old.len(),
+                new.len()
+            ),
+            lines: limit_lines(&old, &new),
+            comments: Vec::new(),
+        })
+    }
+
     /// Every input, in the order of the output.
     fn inputs(&self) -> Vec<InputReport> {
         let mut inputs = vec![
@@ -963,6 +1014,7 @@ impl Commits<'_> {
             report_of("public-majors", self.public_majors()),
             report_of("lock", self.lock()),
             report_of("reach", self.reach()),
+            report_of("limits", self.limits()),
         ];
         inputs.extend(NOT_IMPLEMENTED.map(|name| InputReport {
             name,

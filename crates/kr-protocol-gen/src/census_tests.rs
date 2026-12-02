@@ -83,6 +83,12 @@ struct Tree {
     majors: Option<Vec<Major>>,
     /// `stored-formats.lock`.
     lock: Option<Value>,
+    /// The source of a file of the wire crate that holds limit constants; none where it is empty.
+    limits: &'static str,
+    /// Further files of the wire crate: each one's path below `crates/kr-protocol/src` and its source.
+    wire_files: &'static [(&'static str, &'static str)],
+    /// The source of a file of another crate; none where it is empty.
+    elsewhere: &'static str,
     record: Record,
 }
 
@@ -215,6 +221,9 @@ impl Tree {
                     "a temporary file an interrupted write left",
                 )],
             )),
+            limits: "",
+            wire_files: &[],
+            elsewhere: "",
             record: Record::Absent,
         }
     }
@@ -299,6 +308,8 @@ impl Repo {
 
     /// A commit holding `tree`; its full hash.
     fn commit(&self, tree: &Tree, note: &str) -> String {
+        // The wire crate's files of the commit before are not the files of this one.
+        let _ = std::fs::remove_dir_all(self.directory.join("crates/kr-protocol/src"));
         let pretty = |value: &Option<Value>| {
             value
                 .as_ref()
@@ -359,6 +370,17 @@ impl Repo {
             }),
         );
         self.put("stored-formats.lock", pretty(&tree.lock));
+        self.put(
+            "crates/kr-protocol/src/wire_limits.rs",
+            (!tree.limits.is_empty()).then(|| tree.limits.to_owned()),
+        );
+        for (path, source) in tree.wire_files {
+            self.write(&format!("crates/kr-protocol/src/{path}"), source);
+        }
+        self.put(
+            "crates/kr-other/src/lib.rs",
+            (!tree.elsewhere.is_empty()).then(|| tree.elsewhere.to_owned()),
+        );
         self.put(
             "crates/kr-protocol/retained/0.78/RELEASE",
             match &tree.record {
@@ -1398,7 +1420,7 @@ fn census_complete_exits_2_while_an_input_is_not_implemented() {
     let fixture = pair("complete", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
     let report = run_pair(&fixture);
     assert_eq!(report.exit, 0, "{:?}", report.errors);
-    for input in ["limits", "command-line"] {
+    for input in ["command-line"] {
         let line = format!("== input {input} not implemented");
         assert!(
             report.text.lines().any(|found| found == line),
@@ -1414,7 +1436,7 @@ fn census_complete_exits_2_while_an_input_is_not_implemented() {
         },
     );
     assert_eq!(complete.exit, 2, "{}", complete.text);
-    for input in ["limits", "command-line"] {
+    for input in ["command-line"] {
         assert!(
             names_an_input(&complete, input),
             "{input}: {:?}",
@@ -1905,6 +1927,11 @@ fn census_exits_2_for_an_input_that_does_not_parse() {
         ("lock", "stored-formats.lock", json),
         ("plugin-host", "crates/kr-protocol/src/retained.rs", source),
         ("public-majors", "crates/kr-protocol/src/hello.rs", source),
+        (
+            "limits",
+            "crates/kr-protocol/src/wire_limits.rs",
+            "pub const MAX_FRAME_BYTES: usize = ;\n",
+        ),
     ];
     // At the head.
     let repo = Repo::new("unparseable-head");
@@ -2015,6 +2042,224 @@ fn census_exits_2_when_the_release_tags_are_not_origins() {
     assert!(records(&report).is_empty(), "{}", report.text);
 }
 
+const LIMITS_BEFORE: &str = "\
+pub const MAX_FRAME_BYTES: usize = 8 * 1024;
+pub const QUEUE_MAX: u32 = 16;
+pub const HOST_NEWS_LIMIT: usize = 64;
+pub const MAX_GONE: u32 = 1;
+pub const BURST: u32 = 3;
+";
+
+const LIMITS_AFTER: &str = "\
+pub const MAX_FRAME_BYTES: usize = 16 * 1024;
+pub const QUEUE_MAX: u32 = 16;
+/// Spelled in another layout, with the same tokens.
+pub const HOST_NEWS_LIMIT:usize=64;
+pub const MAX_NEW: u32 = 5;
+pub const WINDOW_LIMIT_MS: u64 = 300;
+pub const NEW_MAX: u8 = 2;
+pub const BURST: u32 = 4;
+";
+
+#[test]
+fn census_prints_each_limit_of_the_wire_crate_that_one_side_lacks_or_has_differently() {
+    let base = Tree {
+        limits: LIMITS_BEFORE,
+        ..Tree::at("0.78.0")
+    };
+    let head = Tree {
+        limits: LIMITS_AFTER,
+        ..Tree::at("0.79.0")
+    };
+    let report = run_pair(&pair("limits-changes", &base, &head));
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    let mut printed: Vec<(&str, &str)> = lines_of(&report, "limits")
+        .into_iter()
+        .map(|(key, kind, _)| (key, kind))
+        .collect();
+    printed.sort_unstable();
+    // `BURST` matches no pattern of the name rule, and `HOST_NEWS_LIMIT` has the same tokens.
+    assert_eq!(
+        printed,
+        vec![
+            ("MAX_FRAME_BYTES", "changed"),
+            ("MAX_GONE", "removed"),
+            ("MAX_NEW", "added"),
+            ("NEW_MAX", "added"),
+            ("WINDOW_LIMIT_MS", "added"),
+        ],
+        "{}",
+        report.text
+    );
+    // The value of a line is the item's token text, a space between each two tokens.
+    assert_eq!(
+        digest_of(&report, "limits", "MAX_FRAME_BYTES", "changed"),
+        Some(digest12(
+            r#"{"after":"pub const MAX_FRAME_BYTES : usize = 16 * 1024 ;","before":"pub const MAX_FRAME_BYTES : usize = 8 * 1024 ;","kind":"changed"}"#
+        ))
+    );
+    assert_eq!(
+        digest_of(&report, "limits", "MAX_GONE", "removed"),
+        Some(digest12(
+            r#"{"after":null,"before":"pub const MAX_GONE : u32 = 1 ;","kind":"removed"}"#
+        ))
+    );
+}
+
+#[test]
+fn census_prints_a_change_to_an_earlier_definition_of_a_limit_name() {
+    // The retained record keeps the later definition of a name that two files define; a change to
+    // the earlier one is still a change of the wire crate.
+    let base = Tree {
+        wire_files: &[
+            ("a_first.rs", "pub const MAX_TWICE: usize = 1;\n"),
+            ("z_last.rs", "pub const MAX_TWICE: usize = 2;\n"),
+        ],
+        ..Tree::at("0.78.0")
+    };
+    let head = Tree {
+        wire_files: &[
+            ("a_first.rs", "pub const MAX_TWICE: usize = 3;\n"),
+            ("z_last.rs", "pub const MAX_TWICE: usize = 2;\n"),
+        ],
+        ..Tree::at("0.79.0")
+    };
+    let report = run_pair(&pair("limits-defined-twice", &base, &head));
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    let printed: Vec<(&str, &str)> = lines_of(&report, "limits")
+        .into_iter()
+        .map(|(key, kind, _)| (key, kind))
+        .collect();
+    assert_eq!(printed, vec![("MAX_TWICE", "changed")], "{}", report.text);
+    // The value of the line is the text of each definition, in path order, one on each line.
+    assert_eq!(
+        digest_of(&report, "limits", "MAX_TWICE", "changed"),
+        Some(digest12(
+            r#"{"after":"pub const MAX_TWICE : usize = 3 ;\npub const MAX_TWICE : usize = 2 ;","before":"pub const MAX_TWICE : usize = 1 ;\npub const MAX_TWICE : usize = 2 ;","kind":"changed"}"#
+        ))
+    );
+}
+
+#[test]
+fn census_does_not_read_test_code_in_any_form_of_file() {
+    // Each file below holds test code that no product build reads, in one of the ways a file can:
+    // an out-of-line module under `cfg(test)`, in the two layouts of a module's folder, and under
+    // `cfg(all(.., test, ..))`; a file whose own attributes say `cfg(test)`; the module of a
+    // `lib.rs` or a `mod.rs`, whose file lies beside it and not in a folder named for it; a module
+    // inside an inline test module; and the folders under those. Each names a limit, and the same
+    // name as the product's where it can.
+    const PRODUCT: &str = "\
+pub const MAX_PRODUCT: usize = 1;
+#[cfg(any(test, unix))]
+mod any_configuration {
+    pub const MAX_ANY_CONFIGURATION: usize = 7;
+}
+#[cfg(not(test))]
+mod not_test {
+    pub const MAX_NOT_TEST: usize = 8;
+}
+#[cfg(all(unix, test))]
+mod all_inline {
+    pub const MAX_ALL_INLINE: usize = 9;
+}
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod checks;
+#[cfg(all(test, unix))]
+mod all_checks;
+";
+    let base = Tree {
+        wire_files: &[("product.rs", "pub const MAX_PRODUCT: usize = 1;\n")],
+        ..Tree::at("0.78.0")
+    };
+    let head = Tree {
+        wire_files: &[
+            ("product.rs", PRODUCT),
+            (
+                "product/tests.rs",
+                "pub const MAX_PRODUCT: usize = 2;\nmod deeper;\n",
+            ),
+            (
+                "product/tests/deeper.rs",
+                "pub const MAX_DEEPER_THAN_TESTS: usize = 3;\n",
+            ),
+            (
+                "product/checks/mod.rs",
+                "pub const MAX_CHECKS_MOD: usize = 4;\nmod more;\n",
+            ),
+            (
+                "product/checks/more.rs",
+                "pub const MAX_BELOW_CHECKS_MOD: usize = 5;\n",
+            ),
+            (
+                "product/all_checks.rs",
+                "pub const MAX_ALL_MODULE: usize = 6;\n",
+            ),
+            (
+                "attribute_only.rs",
+                "#![cfg(test)]\nmod inside;\npub const MAX_FILE_ATTRIBUTE: usize = 10;\n",
+            ),
+            (
+                "attribute_only/inside.rs",
+                "pub const MAX_BELOW_FILE_ATTRIBUTE: usize = 11;\n",
+            ),
+            ("lib.rs", "#[cfg(test)]\nmod beside_lib;\n"),
+            ("beside_lib.rs", "pub const MAX_BESIDE_LIB: usize = 12;\n"),
+            ("folder/mod.rs", "#[cfg(test)]\nmod beside_mod;\n"),
+            (
+                "folder/beside_mod.rs",
+                "pub const MAX_BESIDE_MOD: usize = 13;\n",
+            ),
+            (
+                "enclosed.rs",
+                "#[cfg(test)]\nmod outer {\n    mod inner;\n}\n",
+            ),
+            (
+                "enclosed/outer/inner.rs",
+                "pub const MAX_IN_ENCLOSED_MODULE: usize = 14;\n",
+            ),
+        ],
+        ..Tree::at("0.79.0")
+    };
+    let report = run_pair(&pair("limits-test-code-files", &base, &head));
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    // The two constants whose `cfg` is not test-only are product code: they are the control that
+    // the case does not skip every constant under a `cfg`.
+    let printed: Vec<(&str, &str)> = lines_of(&report, "limits")
+        .into_iter()
+        .map(|(key, kind, _)| (key, kind))
+        .collect();
+    assert_eq!(
+        printed,
+        vec![
+            ("MAX_ANY_CONFIGURATION", "added"),
+            ("MAX_NOT_TEST", "added")
+        ],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn census_does_not_read_a_limit_of_another_crate() {
+    let head = Tree {
+        elsewhere: "pub const MAX_OTHER_BYTES: usize = 9;\n",
+        ..Tree::at("0.79.0")
+    };
+    let report = run_pair(&pair("limits-elsewhere", &Tree::at("0.78.0"), &head));
+    assert_eq!(report.exit, 0, "{:?}", report.errors);
+    assert!(lines_of(&report, "limits").is_empty(), "{}", report.text);
+    assert!(
+        report
+            .text
+            .lines()
+            .any(|line| line.starts_with("== not seen ") && line.contains("another crate")),
+        "{}",
+        report.text
+    );
+}
+
 #[test]
 fn census_names_what_it_does_not_see() {
     // None of these changes prints a record, and the lines of `== not seen` say so.
@@ -2096,6 +2341,11 @@ fn census_names_what_it_does_not_see() {
     assert!(says(&["layout"]), "{unseen:?}");
     assert!(says(&["escape", "spelling of a number"]), "{unseen:?}");
     assert!(says(&["keyword"]), "{unseen:?}");
+    assert!(says(&["wire crate", "no pattern"]), "{unseen:?}");
+    assert!(says(&["another crate"]), "{unseen:?}");
+    assert!(says(&["limit constant", "not plain pub"]), "{unseen:?}");
+    assert!(says(&["pub limit constant", "attribute"]), "{unseen:?}");
+    assert!(says(&["names another constant"]), "{unseen:?}");
 }
 
 #[test]
