@@ -21,8 +21,8 @@ use kr_protocol::ids::{
 use kr_protocol::scalars::{Digest256, Uuid};
 use kr_worker::broker::PackageIdentity;
 use kr_worker::broker::observation::{
-    CHECKPOINT_EVERY, Entry, Finish, NativeFrame, NotRestored, ObservationLane, ObservationPrivacy,
-    Outage, PROOF_WAIT, QUIET_BEFORE_CHECKPOINT, Sent, Tally, Ticket,
+    CHECKPOINT_EVERY, CheckpointTicket, Entry, Finish, NativeFrame, NotRestored, ObservationLane,
+    ObservationPrivacy, Outage, PROOF_WAIT, QUIET_BEFORE_CHECKPOINT, Sent, Tally, Ticket,
 };
 use kr_worker::broker::window::{
     Broken, Cursor, FIXED_BYTES, Held, Hole, NoRestore, Place, Stream, WINDOWS_BYTES,
@@ -1066,11 +1066,6 @@ fn handle_of(lane: &ObservationLane, binding: BrokerBindingId, seq: u64) -> Sour
         .expect("the window holds the entry")
 }
 
-/// A lane of a session that can replay, with `binding` registered and ready.
-fn ready_lane(binding: BrokerBindingId) -> ObservationLane {
-    ready_lane_with_ticket(binding).0
-}
-
 /// A lane of a session that can replay, with `binding` registered and ready, and the ticket of its
 /// registration.
 fn ready_lane_with_ticket(binding: BrokerBindingId) -> (ObservationLane, Ticket) {
@@ -1079,19 +1074,28 @@ fn ready_lane_with_ticket(binding: BrokerBindingId) -> (ObservationLane, Ticket)
     (lane, ticket)
 }
 
+/// The ticket the link takes before it asks a component for its state: the registration is offered
+/// something, and the lane begins the checkpoint under its number.
+fn checkpoint_of(lane: &ObservationLane, ticket: &Ticket) -> CheckpointTicket {
+    let now = tokio::time::Instant::now();
+    lane.offered(ticket, now);
+    lane.begin_checkpoint(ticket.binding(), ticket.number(), now)
+        .expect("the registration is ready, was offered something, and privacy mode is off")
+}
+
 /// KR-REQ-24.24: two checkpoints with an unchanged upstream position and only terminal output between
 /// them are no false gap. The first trims the frame it covers, and its anchor stays, so that the
 /// second still finds the position it names.
 #[test]
 fn kr_req_24_24_a_second_checkpoint_at_the_same_position_finds_its_anchor() {
     let binding = binding_of(60);
-    let lane = ready_lane(binding);
+    let (lane, ticket) = ready_lane_with_ticket(binding);
     let frame = offer_news(&lane, &[binding], 100);
     let first_span = offer_span(&lane, &[binding], 100);
     let at = handle_of(&lane, binding, frame.seq());
-    let epoch = lane.privacy_epoch();
+    let checkpoint = checkpoint_of(&lane, &ticket);
 
-    assert!(lane.hold(binding, held_at(Some(at.clone()), None, 10), epoch));
+    assert!(lane.hold(&checkpoint, held_at(Some(at.clone()), None, 10)));
     assert_eq!(
         kept_seqs(&lane, binding),
         vec![first_span.seq()],
@@ -1106,7 +1110,7 @@ fn kr_req_24_24_a_second_checkpoint_at_the_same_position_finds_its_anchor() {
 
     let second_span = offer_span(&lane, &[binding], 100);
     assert!(
-        lane.hold(binding, held_at(Some(at), None, 12), epoch),
+        lane.hold(&checkpoint, held_at(Some(at), None, 12)),
         "the position the frame had is still known after its payload went"
     );
     assert_eq!(
@@ -1130,22 +1134,22 @@ fn kr_req_24_24_a_second_checkpoint_at_the_same_position_finds_its_anchor() {
 #[test]
 fn kr_req_24_24_a_checkpoint_that_is_not_held_trims_nothing() {
     let binding = binding_of(61);
-    let lane = ready_lane(binding);
+    let (lane, ticket) = ready_lane_with_ticket(binding);
     let frame = offer_news(&lane, &[binding], 100);
     let later = offer_news(&lane, &[binding], 100);
     let at = handle_of(&lane, binding, frame.seq());
-    let epoch = lane.privacy_epoch();
+    let early = checkpoint_of(&lane, &ticket);
 
     lane.set_private(true);
     lane.set_private(false);
     assert!(
-        !lane.hold(binding, held_at(Some(at.clone()), None, 10), epoch),
+        !lane.hold(&early, held_at(Some(at.clone()), None, 10)),
         "asked for before a change of privacy mode"
     );
     assert_eq!(kept_seqs(&lane, binding), vec![frame.seq(), later.seq()]);
     assert!(lane.window_of(binding).unwrap().native_anchor.is_none());
 
-    let epoch = lane.privacy_epoch();
+    let checkpoint = checkpoint_of(&lane, &ticket);
     let not_a_prefix = Held {
         cursor: Cursor {
             clean: false,
@@ -1153,12 +1157,12 @@ fn kr_req_24_24_a_checkpoint_that_is_not_held_trims_nothing() {
         },
         ..held_at(None, None, 10)
     };
-    assert!(!lane.hold(binding, not_a_prefix, epoch));
+    assert!(!lane.hold(&checkpoint, not_a_prefix));
     let never_offered = SourceEventHandle::new("src-never").unwrap();
-    assert!(!lane.hold(binding, held_at(Some(never_offered), None, 10), epoch));
+    assert!(!lane.hold(&checkpoint, held_at(Some(never_offered), None, 10)));
     assert_eq!(kept_seqs(&lane, binding), vec![frame.seq(), later.seq()]);
 
-    assert!(lane.hold(binding, held_at(Some(at.clone()), None, 10), epoch));
+    assert!(lane.hold(&checkpoint, held_at(Some(at.clone()), None, 10)));
     assert_eq!(kept_seqs(&lane, binding), vec![later.seq()]);
 
     // Handed something made in privacy mode: no state is taken from it until it starts again, and
@@ -1166,7 +1170,7 @@ fn kr_req_24_24_a_checkpoint_that_is_not_held_trims_nothing() {
     let third = offer_news(&lane, &[binding], 100);
     lane.expose(binding, true);
     let newer = handle_of(&lane, binding, later.seq());
-    assert!(!lane.hold(binding, held_at(Some(newer), None, 20), epoch));
+    assert!(!lane.hold(&checkpoint, held_at(Some(newer), None, 20)));
     assert_eq!(kept_seqs(&lane, binding), vec![later.seq(), third.seq()]);
     assert_eq!(
         lane.restore_of(binding, Digest256::from_bytes([7; 32]), 3)
@@ -1183,11 +1187,11 @@ fn kr_req_24_24_a_checkpoint_that_is_not_held_trims_nothing() {
 #[test]
 fn kr_req_24_24_an_eviction_above_the_position_ends_the_state_and_a_trim_does_not() {
     let binding = binding_of(62);
-    let lane = ready_lane(binding);
+    let (lane, ticket) = ready_lane_with_ticket(binding);
     let frame = offer_news(&lane, &[binding], 100);
     let at = handle_of(&lane, binding, frame.seq());
-    let epoch = lane.privacy_epoch();
-    assert!(lane.hold(binding, held_at(Some(at), None, 10), epoch));
+    let checkpoint = checkpoint_of(&lane, &ticket);
+    assert!(lane.hold(&checkpoint, held_at(Some(at), None, 10)));
     assert!(holes_of(&lane, binding).is_empty(), "a trim is no hole");
 
     offer_span(&lane, &[binding], MEBIBYTE);
@@ -1210,7 +1214,7 @@ fn kr_req_24_24_an_eviction_above_the_position_ends_the_state_and_a_trim_does_no
     // Another generation of the source: the state is not this component's to restore.
     let again = offer_news(&lane, &[binding], 100);
     let at = handle_of(&lane, binding, again.seq());
-    assert!(lane.hold(binding, held_at(Some(at), None, 10), epoch));
+    assert!(lane.hold(&checkpoint, held_at(Some(at), None, 10)));
     assert_eq!(
         lane.restore_of(binding, Digest256::from_bytes([7; 32]), 4),
         Err(NoRestore::Changed)
@@ -1225,21 +1229,20 @@ fn kr_req_24_24_an_eviction_above_the_position_ends_the_state_and_a_trim_does_no
 fn kr_req_24_24_a_state_dropped_for_room_takes_its_anchors_with_it() {
     let (a, b) = (binding_of(63), binding_of(64));
     let lane = replaying_lane();
-    lane.set_ready(a, lane.connection(), registration(1));
-    lane.set_ready(b, lane.connection(), registration(2));
+    let ticket_a = lane.set_ready(a, lane.connection(), registration(1));
+    let ticket_b = lane.set_ready(b, lane.connection(), registration(2));
     let first = offer_news(&lane, &[a, b], 100);
-    let epoch = lane.privacy_epoch();
+    let checkpoint_a = checkpoint_of(&lane, &ticket_a);
+    let checkpoint_b = checkpoint_of(&lane, &ticket_b);
     let five = 5 * MEBIBYTE;
     assert!(lane.hold(
-        a,
-        held_at(Some(handle_of(&lane, a, first.seq())), None, five),
-        epoch
+        &checkpoint_a,
+        held_at(Some(handle_of(&lane, a, first.seq())), None, five)
     ));
     assert!(lane.window_of(a).unwrap().native_anchor.is_some());
     assert!(lane.hold(
-        b,
-        held_at(Some(handle_of(&lane, b, first.seq())), None, five),
-        epoch
+        &checkpoint_b,
+        held_at(Some(handle_of(&lane, b, first.seq())), None, five)
     ));
 
     assert_eq!(
@@ -1256,15 +1259,13 @@ fn kr_req_24_24_a_state_dropped_for_room_takes_its_anchors_with_it() {
 
     // The old position no longer maps for the first binding; a later one does.
     assert!(!lane.hold(
-        a,
-        held_at(Some(SourceEventHandle::new("src-old").unwrap()), None, 10),
-        epoch
+        &checkpoint_a,
+        held_at(Some(SourceEventHandle::new("src-old").unwrap()), None, 10)
     ));
     let next = offer_news(&lane, &[a], 100);
     assert!(lane.hold(
-        a,
-        held_at(Some(handle_of(&lane, a, next.seq())), None, 10),
-        epoch
+        &checkpoint_a,
+        held_at(Some(handle_of(&lane, a, next.seq())), None, 10)
     ));
     assert!(
         lane.restore_of(a, Digest256::from_bytes([7; 32]), 3)
@@ -1286,7 +1287,7 @@ fn sent(step: &kr_worker::broker::window::ReplayStep) -> Vec<(u64, Stream, usize
 #[test]
 fn kr_req_24_24_a_replay_continues_a_span_after_the_piece_the_state_covers() {
     let binding = binding_of(65);
-    let lane = ready_lane(binding);
+    let (lane, ticket) = ready_lane_with_ticket(binding);
     // Two pieces: a full one and a short one.
     let long = offer_span(&lane, &[binding], 256 * 1024 + 4096);
     let handles = lane
@@ -1295,8 +1296,8 @@ fn kr_req_24_24_a_replay_continues_a_span_after_the_piece_the_state_covers() {
         .map(|(_, _, handles)| handles)
         .expect("the span is held");
     assert_eq!(handles.len(), 2);
-    let epoch = lane.privacy_epoch();
-    assert!(lane.hold(binding, held_at(None, Some(handles[0].clone()), 10), epoch));
+    let checkpoint = checkpoint_of(&lane, &ticket);
+    assert!(lane.hold(&checkpoint, held_at(None, Some(handles[0].clone()), 10)));
     assert_eq!(
         kept_seqs(&lane, binding),
         vec![long.seq()],
@@ -1339,14 +1340,14 @@ fn kr_req_24_24_a_replay_continues_a_span_after_the_piece_the_state_covers() {
 #[test]
 fn kr_req_24_24_a_replay_sends_both_sources_in_order_a_step_at_a_time() {
     let binding = binding_of(66);
-    let lane = ready_lane(binding);
+    let (lane, ticket) = ready_lane_with_ticket(binding);
     let first = offer_news(&lane, &[binding], 100);
     let terminal = offer_span(&lane, &[binding], 100);
     let second = offer_news(&lane, &[binding], 100);
     let last = offer_span(&lane, &[binding], 100);
-    let epoch = lane.privacy_epoch();
+    let checkpoint = checkpoint_of(&lane, &ticket);
     let covered = handle_of(&lane, binding, first.seq());
-    assert!(lane.hold(binding, held_at(Some(covered), None, 10), epoch));
+    assert!(lane.hold(&checkpoint, held_at(Some(covered), None, 10)));
 
     let mut progress = lane.replay_start(binding);
     let mut order = Vec::new();
@@ -1380,11 +1381,11 @@ fn kr_req_24_24_a_replay_sends_both_sources_in_order_a_step_at_a_time() {
 #[test]
 fn kr_req_24_24_a_replay_ends_where_the_window_lost_something_above_the_state() {
     let binding = binding_of(67);
-    let lane = ready_lane(binding);
+    let (lane, ticket) = ready_lane_with_ticket(binding);
     let frame = offer_news(&lane, &[binding], 100);
-    let epoch = lane.privacy_epoch();
+    let checkpoint = checkpoint_of(&lane, &ticket);
     let covered = handle_of(&lane, binding, frame.seq());
-    assert!(lane.hold(binding, held_at(Some(covered), None, 10), epoch));
+    assert!(lane.hold(&checkpoint, held_at(Some(covered), None, 10)));
     offer_span(&lane, &[binding], MEBIBYTE);
     let mut progress = lane.replay_start(binding);
     let step = lane
@@ -1423,7 +1424,11 @@ fn kr_req_24_24_a_binding_is_due_its_state_when_quiet_and_never_under_privacy_or
         vec![binding],
         "a binding never asked is due as soon as it was offered something"
     );
-    lane.checkpoint_attempted(binding, start);
+    assert!(
+        lane.begin_checkpoint(binding, registration(1), start)
+            .is_some(),
+        "the state is asked for"
+    );
     assert!(
         lane.checkpoint_due(start).is_empty(),
         "asked, and nothing since"
@@ -1475,7 +1480,7 @@ fn kr_req_24_24_a_binding_is_due_its_state_when_quiet_and_never_under_privacy_or
 /// after the runtime was lost: the entries above the state wait in the window to be replayed.
 /// Returns the handles the state covers of each source, and the entries above.
 fn restored(binding: BrokerBindingId) -> (ObservationLane, [SourceEventHandle; 2], [Entry; 2]) {
-    let lane = ready_lane(binding);
+    let (lane, ticket) = ready_lane_with_ticket(binding);
     let news = offer_news(&lane, &[binding], 100);
     let output = offer_span(&lane, &[binding], 100);
     let covered = [
@@ -1483,7 +1488,7 @@ fn restored(binding: BrokerBindingId) -> (ObservationLane, [SourceEventHandle; 2
         handle_of(&lane, binding, output.seq()),
     ];
     let state = held_at(Some(covered[0].clone()), Some(covered[1].clone()), 10);
-    assert!(lane.hold(binding, state, lane.privacy_epoch()));
+    assert!(lane.hold(&checkpoint_of(&lane, &ticket), state));
     let above = [
         offer_news(&lane, &[binding], 100),
         offer_span(&lane, &[binding], 100),
@@ -1540,13 +1545,12 @@ fn kr_req_24_24_a_stale_update_does_not_move_a_newer_replay() {
 #[test]
 fn kr_req_24_24_a_restored_component_owes_no_snapshot_and_is_offered_nothing_live() {
     let binding = binding_of(71);
-    let lane = ready_lane(binding);
+    let (lane, ticket) = ready_lane_with_ticket(binding);
     let news = offer_news(&lane, &[binding], 100);
     let covered = handle_of(&lane, binding, news.seq());
     assert!(lane.hold(
-        binding,
-        held_at(Some(covered), None, 10),
-        lane.privacy_epoch()
+        &checkpoint_of(&lane, &ticket),
+        held_at(Some(covered), None, 10)
     ));
     offer_news(&lane, &[binding], 100);
     // A hand-over failed while the runtime stopped answering: a loss, and a snapshot owed.

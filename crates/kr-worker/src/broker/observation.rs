@@ -453,6 +453,18 @@ impl Ticket {
     }
 }
 
+/// The warrant for holding the state that a component's checkpoint returns: the registration the
+/// state was asked for, and the privacy epoch the lane read when it began.
+///
+/// The lane makes one in [`ObservationLane::begin_checkpoint`] and nowhere else. It cannot be made
+/// outside the lane or defaulted, so a state is held only for a registration that was current when
+/// the checkpoint began, and only if privacy mode has not changed since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckpointTicket {
+    ticket: Ticket,
+    epoch: u64,
+}
+
 /// A binding that owes a snapshot, with the registration it is owed under and the loss number it
 /// is owed it for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -653,6 +665,11 @@ impl Section<'_> {
     /// Forgets the binding's view.
     fn forget(&mut self) {
         self.inner.views.remove(&self.binding);
+    }
+
+    /// Whether the binding's component was handed something made in privacy mode.
+    fn marked(&self) -> bool {
+        self.inner.marks.contains_key(&self.binding)
     }
 }
 
@@ -1763,28 +1780,30 @@ impl ObservationLane {
         }
     }
 
-    /// Holds a binding's state, taken with the cursor it carries while privacy mode stood at
-    /// `epoch`, and trims the window to what the state covers. Nothing is held on a session that
-    /// cannot replay, nothing under privacy mode, nothing asked for before a change of it, and
-    /// nothing from a component that was handed something made in it. Returns false where nothing
-    /// was held: the state held before then stays, and nothing is trimmed.
-    pub fn hold(&self, binding: BrokerBindingId, held: Held, epoch: u64) -> bool {
-        let inner = self.inner();
+    /// Holds the state of the registration the ticket was made for, taken with the cursor it
+    /// carries, and trims the window to what the state covers. Nothing is held on a session that
+    /// cannot replay, nothing under privacy mode, nothing asked for before a change of it, nothing
+    /// for a registration that is no longer the current one, and nothing from a component that was
+    /// handed something made in privacy mode. Returns false where nothing was held: the state held
+    /// before then stays, and nothing is trimmed.
+    pub fn hold(&self, checkpoint: &CheckpointTicket, held: Held) -> bool {
         // Read under the lock the fence takes, so that a fence is either before this or after it.
-        if !self.is_capturing()
-            || self.is_private()
-            || self.privacy_epoch() != epoch
-            || inner.marks.contains_key(&binding)
-            || !inner.views.contains_key(&binding)
-        {
-            return false;
-        }
-        let held = self.window_table().hold(binding, held);
-        #[cfg(feature = "testing")]
-        if held {
-            self.holds.fetch_add(1, Ordering::AcqRel);
-        }
-        held
+        self.with_current(&checkpoint.ticket, |section| {
+            if !self.is_capturing()
+                || self.is_private()
+                || self.privacy_epoch() != checkpoint.epoch
+                || section.marked()
+            {
+                return None;
+            }
+            let held = self.window_table().hold(checkpoint.ticket.binding, held);
+            #[cfg(feature = "testing")]
+            if held {
+                self.holds.fetch_add(1, Ordering::AcqRel);
+            }
+            held.then_some(())
+        })
+        .is_some()
     }
 
     /// Returns how many states [`Self::hold`] has held. For this host's own tests.
@@ -1973,12 +1992,42 @@ impl ObservationLane {
             .min()
     }
 
-    /// Records that this binding's state was asked for, whatever came of it.
-    pub fn checkpoint_attempted(&self, binding: BrokerBindingId, now: Instant) {
-        if let Some(view) = self.inner().views.get_mut(&binding) {
-            view.offered_since_checkpoint = 0;
-            view.last_checkpoint_attempt = Some(now);
+    /// Begins asking the component of `binding` for its state, registered under `no`: records that
+    /// the state was asked for, whatever comes of it, and returns the ticket to hold it under.
+    /// Returns nothing, and records nothing, where the state is not to be asked for: the binding is
+    /// not ready under `no`, its state is not due ([`Self::checkpoint_due`]), privacy mode stands, or
+    /// the session cannot replay. All of it is read in one section, so that a state is asked for
+    /// only from the registration the link holds, and the ticket carries the privacy epoch the
+    /// section read.
+    pub fn begin_checkpoint(
+        &self,
+        binding: BrokerBindingId,
+        no: RegistrationNo,
+        now: Instant,
+    ) -> Option<CheckpointTicket> {
+        let mut inner = self.inner();
+        // Read under the lock the fence takes, so that a fence is either before this or after it.
+        if self.is_private() || !self.is_capturing() {
+            return None;
         }
+        let epoch = self.privacy_epoch();
+        let due = inner
+            .views
+            .get(&binding)
+            .is_some_and(|view| view.number == no && Self::may_checkpoint(&inner, &binding, view));
+        if !due {
+            return None;
+        }
+        let view = inner.views.get_mut(&binding)?;
+        view.offered_since_checkpoint = 0;
+        view.last_checkpoint_attempt = Some(now);
+        Some(CheckpointTicket {
+            ticket: Ticket {
+                binding,
+                number: no,
+            },
+            epoch,
+        })
     }
 
     /// Makes a binding whose component was restored from its held state ready, owed the replay of

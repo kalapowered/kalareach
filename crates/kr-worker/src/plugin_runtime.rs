@@ -1287,22 +1287,19 @@ impl Link {
         }
         // One binding's state at a time; the next is taken on the next pass.
         let now = tokio::time::Instant::now();
-        let epoch = self.lane.privacy_epoch();
+        // The lane begins the checkpoint in one section, under the number this link holds for the
+        // registration: privacy mode may have come on since the choice, or the binding been
+        // registered again, and then nothing is asked.
         let due = self
             .lane
             .checkpoint_due(now)
             .into_iter()
             .find_map(|binding| {
-                self.registered
-                    .get(&binding)
-                    .copied()
-                    .map(|held| (binding, held))
+                let held = self.registered.get(&binding).copied()?;
+                let checkpoint = self.lane.begin_checkpoint(binding, held.number, now)?;
+                Some((binding, held, checkpoint))
             });
-        // Privacy mode may have come on between the choice and the call, and then nothing is asked.
-        if let Some((binding, held)) =
-            due.filter(|_| !self.lane.is_private() && self.lane.privacy_epoch() == epoch)
-        {
-            self.lane.checkpoint_attempted(binding, now);
+        if let Some((binding, held, checkpoint)) = due {
             let want = wants.iter().find(|want| want.binding_id == binding);
             let Registered { generation, number } = held;
             #[cfg(feature = "testing")]
@@ -1332,7 +1329,7 @@ impl Link {
                         (called.state, called.consumed, want)
                     {
                         self.lane.hold(
-                            binding,
+                            &checkpoint,
                             Held {
                                 package_digest: want.package_digest,
                                 generation,
@@ -1343,7 +1340,6 @@ impl Link {
                                     clean: consumed.clean,
                                 },
                             },
-                            epoch,
                         );
                     }
                 }
