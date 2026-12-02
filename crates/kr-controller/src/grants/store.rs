@@ -7565,8 +7565,36 @@ mod a_grant_for_a_session_the_host_has_not_reached {
             .is_some()
     }
 
-    /// The pass at a start gives a point to the grants whose sessions are all reached and to those
-    /// that name no session, and leaves the others without one until a start that reaches them.
+    /// Pairs a device whose grant is `record`: a row of the network's device table, created beside
+    /// the grants when it is not there yet.
+    fn pair_a_device_with(path: &Path, record: &GrantRecord) {
+        let connection = Connection::open(path).expect("the registry opens");
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS network_devices (
+                    device_id BLOB PRIMARY KEY NOT NULL, endpoint_id BLOB NOT NULL,
+                    device_key_revision INTEGER NOT NULL, authorisation_key BLOB NOT NULL,
+                    device_name TEXT NOT NULL, platform TEXT NOT NULL, grant_id BLOB NOT NULL,
+                    grant BLOB NOT NULL, paired_at_ms INTEGER NOT NULL, revoked_at_ms INTEGER,
+                    expired_at_ms INTEGER)",
+            )
+            .expect("the device table");
+        let grant_id = record.grant.grant_id.get().as_bytes().to_vec();
+        let encoded = kr_cbor::to_canonical_vec(&record.grant).expect("the grant encodes");
+        connection
+            .execute(
+                "INSERT INTO network_devices (device_id, endpoint_id, device_key_revision,
+                                              authorisation_key, device_name, platform, grant_id,
+                                              grant, paired_at_ms)
+                 VALUES (?1, X'1111', 1, X'2222', 'a phone', 'ios', ?1, ?2, 14)",
+                rusqlite::params![grant_id, encoded],
+            )
+            .expect("the device is paired");
+    }
+
+    /// The pass at a start gives a point to the grants and the paired devices whose sessions are all
+    /// reached and to those that name no session, and leaves the others without one until a start
+    /// that reaches them.
     #[test]
     fn the_pass_at_a_start_gives_a_point_only_to_a_grant_whose_sessions_the_host_has_reached() {
         let temp = tempfile::tempdir().expect("a directory");
@@ -7581,10 +7609,19 @@ mod a_grant_for_a_session_the_host_has_not_reached {
                 .issue(record, || Ok(()))
                 .expect("an active grant that has no point");
         }
+        let device_reached = naming(4, these(0xa1));
+        let device_unreached = naming(5, these(0xa2));
+        for record in [&device_reached, &device_unreached] {
+            pair_a_device_with(&path, record);
+        }
         let (named, unreached, anywhere) = (
             named.grant.grant_id,
             unreached.grant.grant_id,
             anywhere.grant.grant_id,
+        );
+        let (device_reached, device_unreached) = (
+            device_reached.grant.grant_id,
+            device_unreached.grant.grant_id,
         );
 
         store
@@ -7602,6 +7639,14 @@ mod a_grant_for_a_session_the_host_has_not_reached {
             has_a_point(&path, anywhere),
             "a grant that names every session is not held back"
         );
+        assert!(
+            has_a_point(&path, device_reached),
+            "a paired device whose session is reached is given a point"
+        );
+        assert!(
+            !has_a_point(&path, device_unreached),
+            "a paired device whose session is not reached is given none"
+        );
 
         clock.set(95_000);
         store
@@ -7610,6 +7655,10 @@ mod a_grant_for_a_session_the_host_has_not_reached {
         assert!(
             has_a_point(&path, unreached),
             "the grant is given its point at a start that finds its worker"
+        );
+        assert!(
+            has_a_point(&path, device_unreached),
+            "the paired device is given its point at a start that finds its worker"
         );
         assert!(
             store
