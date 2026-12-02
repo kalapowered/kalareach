@@ -2481,6 +2481,50 @@ async fn a_command_does_not_start_in_a_directory_that_is_not_there() {
     assert_the_terminal_was_not_used(&session, &marker);
 }
 
+/// A shell whose directory does not open does not start, whether the name is missing, is a file or
+/// lies under one: the session closes with the record of a launch that failed, and the shell is not
+/// started in the account's home directory instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_does_not_start_in_a_directory_that_does_not_open() {
+    let host = kr_ipc::testing::TempHost::create();
+    let file = host.root().join("a-file");
+    std::fs::write(&file, b"a file\n").expect("a file");
+    for (what, named) in [
+        ("a missing name", host.root().join("not-there")),
+        ("a file", file.clone()),
+        ("a name under a file", file.join("inside")),
+    ] {
+        let marker = host.root().join("the-shell-ran");
+        let mut config = configuration(&host, &leaves_mark(&marker));
+        config.shell.cwd = named.display().to_string();
+        config
+            .shell
+            .environment
+            .push(("HOME".to_owned(), host.root().display().to_string()));
+        let mut session = Session::open(config).expect("opens");
+        let error = session
+            .launch()
+            .expect_err(&format!("{what}: the shell does not start"));
+        assert_eq!(
+            error.code(),
+            kr_protocol::error::ErrorCode::ResourceUnavailable,
+            "{what}"
+        );
+        assert_eq!(
+            session
+                .closure()
+                .expect("a refused start leaves its record")
+                .reason,
+            ClosureReason::RootLaunchFailed,
+            "{what}"
+        );
+        assert!(
+            !marker.exists(),
+            "{what}: nothing ran, at the home directory least of all"
+        );
+    }
+}
+
 /// The control of the two above: the same command, before its moment and in a directory that is
 /// there, runs, and its session says from the first summary on that its root is a command.
 #[tokio::test(flavor = "multi_thread")]

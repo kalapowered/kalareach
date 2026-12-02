@@ -638,7 +638,94 @@ fn a_directory_that_cannot_be_looked_at_is_placed_nowhere_and_not_at_the_one_abo
         .expect("nothing is held");
     assert_eq!(
         hold(service, linked).expect_err("a session that cannot be placed is in the way"),
+        Refusal::SessionsUnplaced(1)
+    );
+}
+
+/// Takes the right to read a directory away until it is dropped, leaving it searchable, and says
+/// whether that kept this account from opening it: an account that ignores directory modes (root)
+/// is not kept out.
+struct Unreadable {
+    directory: std::path::PathBuf,
+}
+
+impl Unreadable {
+    /// Makes `directory` searchable and writable but not readable, and returns it with whether it
+    /// can no longer be opened.
+    fn make(directory: &std::path::Path) -> (Self, bool) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o300))
+            .expect("the directory's mode is changed");
+        let held = Self {
+            directory: directory.to_owned(),
+        };
+        let kept_out = std::fs::read_dir(directory).is_err();
+        (held, kept_out)
+    }
+}
+
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let _ = std::fs::set_permissions(&self.directory, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// KR-REQ-14.32: a start directory whose climb cannot go on is placed nowhere. A directory above
+/// the one a session started in that can be reached and neither opened from the directory below
+/// nor by its name leaves the identities of everything above it unknown, so the session is not
+/// placed at the part of the climb that was made: it counts against every hold, and a writer there
+/// writes anywhere.
+#[test]
+fn a_climb_that_stops_at_a_parent_it_cannot_open_places_the_session_nowhere() {
+    let fixture = Fixture::create();
+    let project = adopt(&fixture, "source", 1);
+    let linked = worktree(&fixture, project, "linked", 2);
+    let service = fixture.service();
+    let locked = fixture.work().join("linked/locked");
+    let inside = locked.join("inside");
+    std::fs::create_dir_all(&inside).expect("a directory in the tree, under one to be locked");
+    let named = |path: &std::path::Path| path.display().to_string();
+
+    let control = service.session_place(Some(&named(&inside)));
+    assert!(
+        matches!(control, SessionPlace::Chain(_)),
+        "a directory whose parents can be opened is placed"
+    );
+    let registration = service
+        .holds()
+        .begin_session(session(1), control)
+        .expect("nothing is held");
+    assert_eq!(
+        hold(service, linked).expect_err("the session started in the tree"),
         Refusal::SessionsBound(1)
+    );
+    drop(registration);
+
+    let (_held, kept_out) = Unreadable::make(&locked);
+    if !kept_out {
+        eprintln!("skipped: this account is not kept out of a directory by its mode");
+        return;
+    }
+    let place = service.session_place(Some(&named(&inside)));
+    assert_eq!(
+        place,
+        SessionPlace::Unknown,
+        "the climb stopped at the parent it could not open, so nothing is said of what is above"
+    );
+    assert!(
+        service.footprint_inside(&inside).anywhere,
+        "and a writer there writes anywhere"
+    );
+    let _registration = service
+        .holds()
+        .begin_session(session(1), place)
+        .expect("nothing is held");
+    assert_eq!(
+        hold(service, linked).expect_err("a session that cannot be placed is in the way"),
+        Refusal::SessionsUnplaced(1)
     );
 }
 

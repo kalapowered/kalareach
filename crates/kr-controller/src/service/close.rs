@@ -1625,15 +1625,8 @@ impl Controller {
                 project.holds().place_session(session_id, place.clone());
             }
         }
-        let unanswered = directories.len() - places.len();
-        if unanswered > 0 {
-            eprintln!(
-                "kr-controller: {unanswered} of {} directories that live sessions started in did \
-                 not answer within {} seconds, so the sessions that started in them count against \
-                 every capture until they close or a later start places them",
-                directories.len(),
-                SESSION_PLACE_BUDGET.as_secs()
-            );
+        if let Some(notice) = unplaced_notice(&directories, &places, SESSION_PLACE_BUDGET) {
+            eprintln!("{notice}");
         }
         Ok(())
     }
@@ -1943,6 +1936,25 @@ fn directory_of(reservation: &crate::registry::Reservation) -> Option<(SessionId
     Some((reservation.session_id, create.cwd.as_ref().cloned()))
 }
 
+/// What the daemon says at its start about the directories that live sessions started in and that
+/// it did not place, or `None` when it placed them all.
+fn unplaced_notice(
+    directories: &BTreeSet<Option<String>>,
+    places: &std::collections::BTreeMap<Option<String>, kr_project::holds::SessionPlace>,
+    budget: std::time::Duration,
+) -> Option<String> {
+    let unanswered = directories.len() - places.len();
+    (unanswered > 0).then(|| {
+        format!(
+            "kr-controller: {unanswered} of {} directories that live sessions started in did \
+             not answer within {} seconds, so the sessions that started in them count against \
+             every capture until they close or a later start places them",
+            directories.len(),
+            budget.as_secs()
+        )
+    })
+}
+
 /// Opens each of `directories` as a session's start directory and returns the place of every one
 /// that answered within `budget`, which is all the time the whole set is given.
 ///
@@ -2071,6 +2083,54 @@ fn stopped_before_withdrawing() -> ControllerError {
     ControllerError::RegistryUnavailable {
         detail: "this daemon stopped before it withdrew the invitations of a closed session"
             .to_owned(),
+    }
+}
+
+/// What the daemon says at its start about the directories it did not place.
+#[cfg(all(test, unix))]
+mod the_notice_of_directories_that_were_not_placed {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use kr_project::holds::{SessionPlace, session_place_in};
+
+    use super::unplaced_notice;
+
+    /// A directory that answers at once without a place, as one that cannot be looked at does, is
+    /// counted beside one that does not answer within the budget, and the notice is not made when
+    /// every directory was placed.
+    #[test]
+    fn a_directory_that_answers_at_once_without_a_place_is_counted_as_one_that_does_not_answer() {
+        let environment = kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid());
+        let placed = Some("/".to_owned());
+        let unplaceable = Some("a/path/that/is/not/absolute".to_owned());
+        let silent = Some("/a/directory/that/never/answered".to_owned());
+        let answers: BTreeMap<Option<String>, SessionPlace> = [&placed, &unplaceable]
+            .into_iter()
+            .map(|directory| {
+                (
+                    directory.clone(),
+                    session_place_in(environment, directory.as_deref()),
+                )
+            })
+            .collect();
+        assert!(matches!(answers[&placed], SessionPlace::Chain(_)));
+        assert_eq!(answers[&unplaceable], SessionPlace::Unknown);
+
+        let everything: BTreeSet<Option<String>> =
+            [placed.clone(), unplaceable, silent].into_iter().collect();
+        let notice = unplaced_notice(&everything, &answers, std::time::Duration::from_secs(5))
+            .expect("two of the three directories were not placed");
+        assert!(notice.contains("2 of 3"), "{notice}");
+
+        let only_placed: BTreeSet<Option<String>> = [placed].into_iter().collect();
+        let answers: BTreeMap<Option<String>, SessionPlace> = answers
+            .into_iter()
+            .filter(|(directory, _)| only_placed.contains(directory))
+            .collect();
+        assert_eq!(
+            unplaced_notice(&only_placed, &answers, std::time::Duration::from_secs(5)),
+            None
+        );
     }
 }
 

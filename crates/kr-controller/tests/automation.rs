@@ -9651,6 +9651,78 @@ async fn a_hold_turns_away_a_session_and_an_installation_over_the_wire() {
     host.clients.abort();
 }
 
+/// KR-REQ-14.32: a session whose directory does not open is refused whole, whether the name is
+/// missing, is a file or lies under one, and its shell is not started in the account's home
+/// directory instead. The daemon places such a name at the directory it would be in, so a shell
+/// that went elsewhere would write where the daemon has no record of it: the refusal leaves no
+/// session bound to the repository the name points into, and a hold on it is granted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_whose_directory_does_not_open_is_refused_and_binds_no_hold() {
+    let host = working_host().await;
+    let mut control = client(&host).await;
+    let (project, _checkout) =
+        adopted_project(&mut control, host.environment_id, host.work()).await;
+    let tree = worktree_of(
+        &mut control,
+        host.environment_id,
+        project,
+        host.work(),
+        "tree",
+    )
+    .await;
+    let service = Arc::clone(host.controller.project().service());
+    let source = host.work().join("source");
+    let file = source.join("a-file");
+    std::fs::write(&file, b"a file\n").expect("a file in the repository");
+
+    for (what, named) in [
+        ("a missing name", source.join("not-there")),
+        ("a file", file.clone()),
+        ("a name under a file", file.join("inside")),
+    ] {
+        let refused = control
+            .mutate(
+                Method::SessionCreate,
+                ActionId::new(kr_ipc::new_uuid()),
+                ActionTarget::environment(host.environment_id),
+                &kr_protocol::session::SessionCreateParams {
+                    environment_id: host.environment_id,
+                    presentation: kr_protocol::session::Presentation::Invisible,
+                    shell: Nullable::some("/bin/sh".to_owned()),
+                    shell_mode: kr_protocol::session::ShellMode::NativeCompat,
+                    cwd: Nullable::some(named.display().to_string()),
+                    dimensions: Nullable::null(),
+                    worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+                    environment_snapshot: Vec::new(),
+                    palette: Nullable::null(),
+                    launch_profile: kr_protocol::session::LaunchProfile::default(),
+                    terminal: Nullable::null(),
+                },
+            )
+            .await
+            .expect("the call reaches the daemon")
+            .expect_err(&format!(
+                "{what}: a session in a directory that does not open"
+            ));
+        assert_eq!(
+            refused.code,
+            ErrorCode::ResourceUnavailable,
+            "{what}: {refused:?}"
+        );
+        let opened = service
+            .open_workspace_repository(tree)
+            .expect("the worktree opens")
+            .identity();
+        until("the refused session to stop counting as a writer", || {
+            service
+                .hold_workspace(tree, opened.work_tree, opened.git_dir)
+                .is_ok_and(|held| held.is_ok())
+        })
+        .await;
+    }
+    host.clients.abort();
+}
+
 /// KR-REQ-14.32: a daemon that starts counts the sessions an earlier daemon started and left
 /// running, so a hold on a worktree of their repository is refused until they close.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -9738,7 +9810,7 @@ async fn a_restarted_daemon_counts_a_session_with_no_readable_request_against_ev
             .hold_workspace(tree, opened.work_tree, opened.git_dir)
             .expect("the records read")
             .expect_err("a session that cannot be placed is in the way of every hold"),
-        kr_project::holds::Refusal::SessionsBound(1)
+        kr_project::holds::Refusal::SessionsUnplaced(1)
     );
     let mut control = client(&host).await;
     close_session(&mut control, &host, &created).await;
@@ -9840,7 +9912,7 @@ async fn a_restarted_daemon_serves_though_a_live_sessions_directory_never_answer
             .hold_workspace(tree, opened.work_tree, opened.git_dir)
             .expect("the records read")
             .expect_err("the session that could not be placed is in the way of every hold"),
-        kr_project::holds::Refusal::SessionsBound(1),
+        kr_project::holds::Refusal::SessionsUnplaced(1),
         "and the one that could be placed is not"
     );
     drop(mount.lock().expect("the mount's holder").take());
@@ -9943,7 +10015,7 @@ async fn a_restarted_daemon_keeps_a_session_unplaced_whose_directory_fails_at_on
             .hold_workspace(tree, opened.work_tree, opened.git_dir)
             .expect("the records read")
             .expect_err("the session that could not be placed is in the way of every hold"),
-        kr_project::holds::Refusal::SessionsBound(1)
+        kr_project::holds::Refusal::SessionsUnplaced(1)
     );
     drop(mount.lock().expect("the mount's holder").take());
     let mut control = client(&host).await;
@@ -10060,7 +10132,7 @@ async fn a_crashed_session_counts_as_a_writer_until_the_daemon_restarts() {
             .hold_workspace(tree, opened.work_tree, opened.git_dir)
             .expect("the records read")
             .expect_err("the crashed session may have left something writing"),
-        kr_project::holds::Refusal::SessionsBound(1)
+        kr_project::holds::Refusal::SessionsUnplaced(1)
     );
     host.clients.abort();
 

@@ -155,6 +155,9 @@ pub enum Refusal {
     WriterAtWork(&'static str),
     /// This many live sessions started in a tree of the repository.
     SessionsBound(usize),
+    /// This many live sessions whose place this host cannot tell, each of which counts against
+    /// every hold.
+    SessionsUnplaced(usize),
     /// A tree this host records for the repository cannot be looked at, so the directories above
     /// it, which a removal of the directory holding it meets, cannot be named.
     TreeUnreadable,
@@ -191,6 +194,15 @@ impl std::fmt::Display for Refusal {
                 formatter,
                 "{count} live sessions started in trees of its repository, and a session's \
                  shell writes where it runs"
+            ),
+            Self::SessionsUnplaced(1) => formatter.write_str(
+                "a live session's place cannot be told, and a session's shell writes where it \
+                 runs, which may be in its repository",
+            ),
+            Self::SessionsUnplaced(count) => write!(
+                formatter,
+                "{count} live sessions' places cannot be told, and a session's shell writes \
+                 where it runs, which may be in its repository"
             ),
         }
     }
@@ -1011,10 +1023,19 @@ mod tests {
             .begin_session(session(3), SessionPlace::Chain(identities(&[30, 31])))
             .expect("no hold stands");
         assert_eq!(
-            holds.try_hold(reach()).expect_err("two sessions"),
-            Refusal::SessionsBound(2)
+            holds
+                .try_hold(reach())
+                .expect_err("a session in the tree and one nobody can place"),
+            Refusal::SessionsBound(1),
+            "the session that started in the tree is the one named"
         );
         drop(inside);
+        assert_eq!(
+            holds
+                .try_hold(reach())
+                .expect_err("a session nobody can place is in the way of every hold"),
+            Refusal::SessionsUnplaced(1)
+        );
         holds.end_session(session(2));
         let first = holds
             .try_hold(reach())
@@ -1034,7 +1055,7 @@ mod tests {
         holds.adopt_session(session(1), SessionPlace::Unknown);
         assert_eq!(
             holds.try_hold(reach()).expect_err("an unplaced session"),
-            Refusal::SessionsBound(1)
+            Refusal::SessionsUnplaced(1)
         );
         holds.place_session(session(1), SessionPlace::Chain(identities(&[30, 31])));
         drop(

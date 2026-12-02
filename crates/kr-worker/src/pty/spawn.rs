@@ -175,31 +175,44 @@ pub(super) fn start(
 mod tests {
     use super::*;
 
-    /// A missing directory falls back to the home directory the environment names, and a directory
-    /// that is there does not.
+    /// A directory that does not open is not replaced by the home directory the environment names:
+    /// a missing name, a file and a name under a file each leave the start without a directory, and
+    /// a directory that is there opens.
     #[test]
-    fn a_missing_directory_falls_back_to_the_home_directory_and_one_that_is_there_does_not() {
-        use std::os::unix::fs::MetadataExt as _;
-
+    fn a_directory_that_does_not_open_is_not_replaced_by_the_home_directory() {
         let host = kr_ipc::testing::TempHost::create();
         let home = host.root().join("home");
         std::fs::create_dir(&home).expect("the home directory");
+        let file = host.root().join("a-file");
+        std::fs::write(&file, b"a file\n").expect("a file");
         let mut command = crate::testing::posix_script("exit 0");
         command
             .environment
             .push(("HOME".to_owned(), home.display().to_string()));
-        command.cwd = host.root().join("not-there").display().to_string();
-        let missing = Reads::read(&command);
-        assert!(!missing.named_is_there());
-        let opened = std::fs::File::from(missing.opened.expect("the home directory opens"));
-        let home = std::fs::metadata(&home).expect("the home directory is there");
-        let found = opened.metadata().expect("what was opened");
-        assert_eq!(
-            (found.dev(), found.ino()),
-            (home.dev(), home.ino()),
-            "it is the home directory the environment names that was opened"
-        );
+        for (what, named, kind) in [
+            (
+                "a missing name",
+                host.root().join("not-there"),
+                std::io::ErrorKind::NotFound,
+            ),
+            ("a file", file.clone(), std::io::ErrorKind::NotADirectory),
+            (
+                "a name under a file",
+                file.join("inside"),
+                std::io::ErrorKind::NotADirectory,
+            ),
+        ] {
+            command.cwd = named.display().to_string();
+            let reads = Reads::read(&command);
+            assert!(!reads.named_is_there(), "{what}");
+            let refused = reads
+                .opened
+                .expect_err(&format!("{what} leaves the start without a directory"));
+            assert_eq!(refused.kind(), kind, "{what}");
+        }
         command.cwd = host.root().display().to_string();
-        assert!(Reads::read(&command).named_is_there());
+        let there = Reads::read(&command);
+        assert!(there.named_is_there());
+        assert!(there.opened.is_ok(), "a directory that is there opens");
     }
 }

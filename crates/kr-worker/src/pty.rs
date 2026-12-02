@@ -1187,33 +1187,52 @@ mod tests {
         );
     }
 
-    /// A directory that is not there is told to the admission, and the start goes ahead in the
-    /// account's home directory when the admission allows it.
+    /// A directory that is not there is told to the admission, and when the admission allows the
+    /// start it still fails, with words that say what is wrong with the directory: the shell is not
+    /// started in the account's home directory instead, whether the name is missing, is a file or
+    /// lies under one.
     #[cfg(unix)]
     #[test]
-    fn a_directory_that_is_not_there_is_told_to_the_admission_and_the_home_directory_is_used() {
+    fn a_directory_that_does_not_open_is_told_to_the_admission_and_the_start_fails() {
         let host = kr_ipc::testing::TempHost::create();
         let home = host.root().join("home");
         std::fs::create_dir(&home).expect("the home directory");
-        let mut command = crate::testing::posix_script(": > ran-here");
-        command.cwd = host.root().join("not-there").display().to_string();
-        command
-            .environment
-            .push(("HOME".to_owned(), home.display().to_string()));
-        let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
-        let told = std::cell::Cell::new(None);
-        let mut shell = pty
-            .launch(&command, |named_is_there| {
+        let file = host.root().join("a-file");
+        std::fs::write(&file, b"a file\n").expect("a file");
+        for (what, named, words) in [
+            (
+                "a missing name",
+                host.root().join("not-there"),
+                "is not there",
+            ),
+            ("a file", file.clone(), "is not a directory"),
+            (
+                "a name under a file",
+                file.join("inside"),
+                "is not a directory",
+            ),
+        ] {
+            let mut command = crate::testing::posix_script(": > ran-here");
+            command.cwd = named.display().to_string();
+            command
+                .environment
+                .push(("HOME".to_owned(), home.display().to_string()));
+            let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
+            let told = std::cell::Cell::new(None);
+            let outcome = pty.launch(&command, |named_is_there| {
                 told.set(Some(named_is_there));
                 Ok(())
-            })
-            .expect("launches");
-        shell.wait().expect("the shell ends");
-        assert_eq!(told.get(), Some(false));
-        assert!(
-            home.join("ran-here").exists(),
-            "the shell ran in the home directory"
-        );
+            });
+            assert_eq!(told.get(), Some(false), "{what}");
+            let Err(refused @ WorkerError::Pty { .. }) = outcome else {
+                panic!("{what}: the start fails: {outcome:?}");
+            };
+            assert!(refused.to_string().contains(words), "{what}: {refused}");
+            assert!(
+                !home.join("ran-here").exists(),
+                "{what}: nothing ran at home"
+            );
+        }
     }
 
     /// A program that cannot be run is a start that failed: it is reported when the start is
