@@ -2306,6 +2306,10 @@ mod a_transfer_to_a_device_revoked_since;
 #[cfg(test)]
 mod a_share_whose_recipient_ran_out_since;
 
+/// A share of a session whose worker this daemon has not reached.
+#[cfg(test)]
+mod a_share_for_a_worker_the_host_has_not_reached;
+
 /// A withdrawal of the invitations over a closed session that meets an end a request found and has
 /// not written down yet.
 #[cfg(test)]

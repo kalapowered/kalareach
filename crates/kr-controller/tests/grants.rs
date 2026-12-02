@@ -69,6 +69,11 @@ fn session_id(byte: u8) -> SessionId {
     SessionId::new(Uuid::from_bytes([byte; 16]))
 }
 
+/// The sessions a daemon has reached when it has reached the one every fixture grant names.
+fn reached() -> std::collections::BTreeSet<SessionId> {
+    [session_id(0xa0)].into_iter().collect()
+}
+
 fn environment_id(byte: u8) -> EnvironmentId {
     EnvironmentId::new(Uuid::from_bytes([byte; 16]))
 }
@@ -1551,6 +1556,7 @@ fn a_tree_over_the_limit_redeems_no_invitation() {
             redeemer,
             now,
             &boot(),
+            &reached(),
             || Ok(()),
             None,
         )
@@ -1583,6 +1589,7 @@ fn a_tree_over_the_limit_redeems_no_invitation() {
             redeemer,
             now,
             &boot(),
+            &reached(),
             || Ok(()),
             None,
         )
@@ -6661,6 +6668,7 @@ fn a_share_takes_the_point_of_its_issue_and_a_redemption_leaves_it() {
             redeemer,
             now,
             &boot,
+            &reached(),
             || Ok(()),
             None,
         )
@@ -6697,6 +6705,7 @@ fn a_share_takes_the_point_of_its_issue_and_a_redemption_leaves_it() {
             redeemer,
             now,
             &boot,
+            &reached(),
             || Ok(()),
             None,
         )
@@ -6755,7 +6764,7 @@ fn a_transfer_takes_the_point_of_its_replacement() {
         ..grant(9, None, &[ActionRight::SessionView], GrantExpiry::Never)
     });
     directory
-        .transfer(root, &replacement, now, &boot, |_| Ok(()), None)
+        .transfer(root, &replacement, now, &boot, &reached(), |_| Ok(()), None)
         .expect("transferred");
     assert_eq!(
         start_of(&database, replacement.grant.grant_id),
@@ -6816,7 +6825,7 @@ fn no_point_is_written_in_a_boot_the_host_can_no_longer_tell_apart() {
     assert_eq!(start_of(&database, second.grant.grant_id), None);
     directory.observe_boot(&boot).expect("the regular pass");
     let seen = directory
-        .start_points_at_start(&boot, now)
+        .start_points_at_start(&boot, now, &reached())
         .expect("the next-start pass");
     assert_eq!(
         seen.state,
@@ -6890,7 +6899,7 @@ fn the_pass_at_a_start_gives_each_active_grant_without_a_point_the_start() {
         ),
     );
     let observed = directory
-        .start_points_at_start(&boot, 5_000_000)
+        .start_points_at_start(&boot, 5_000_000, &reached())
         .expect("the pass");
     assert_eq!(observed.reading, 9_000);
     assert_eq!(
@@ -6921,7 +6930,7 @@ fn the_pass_at_a_start_gives_each_active_grant_without_a_point_the_start() {
     );
     clock.set(9_500);
     directory
-        .start_points_at_start(&boot, 6_000_000)
+        .start_points_at_start(&boot, 6_000_000, &reached())
         .expect("a second pass");
     assert_eq!(
         start_of(&database, root),
@@ -6972,7 +6981,7 @@ fn the_first_start_in_a_known_boot_replaces_the_points_of_a_spoiled_boot() {
     }
     clock.set(300);
     let observed = directory
-        .start_points_at_start(&boot_in(&clock, 9), now)
+        .start_points_at_start(&boot_in(&clock, 9), now, &reached())
         .expect("the pass");
     assert_eq!(
         observed.state,
@@ -7002,7 +7011,11 @@ fn a_pass_that_fails_writes_and_deletes_nothing_and_the_next_pass_completes() {
         "CREATE TRIGGER a_fault BEFORE INSERT ON grant_starts
          BEGIN SELECT RAISE(ABORT, 'a fault at the point'); END;",
     );
-    assert!(directory.start_points_at_start(&boot, 1_000).is_err());
+    assert!(
+        directory
+            .start_points_at_start(&boot, 1_000, &reached())
+            .is_err()
+    );
     assert_eq!(
         start_of(&database, grant_id(1)),
         None,
@@ -7011,7 +7024,7 @@ fn a_pass_that_fails_writes_and_deletes_nothing_and_the_next_pass_completes() {
     assert_eq!(boot_row(&database, 7), None, "and the reading was not kept");
     sql(&database, "DROP TRIGGER a_fault");
     directory
-        .start_points_at_start(&boot, 1_000)
+        .start_points_at_start(&boot, 1_000, &reached())
         .expect("the next pass completes");
     assert_eq!(start_of(&database, grant_id(1)), Some((1_000, 7, 100)));
 }
@@ -7072,7 +7085,7 @@ fn the_pass_at_a_start_does_not_place_a_device_before_its_own_pairing() {
     let paired_earlier = a_device_row(&database, 0x62, 3_000_000, None, None);
     let with_a_cursor = a_device_row(&database, 0x63, 7_000_000, Some(6_000_000), None);
     directory
-        .start_points_at_start(&boot, 5_000_000)
+        .start_points_at_start(&boot, 5_000_000, &reached())
         .expect("the pass");
     assert_eq!(
         start_of(&database, paired_later),
@@ -7115,7 +7128,7 @@ fn the_pass_at_a_start_gives_a_revoked_grant_no_point() {
     let revoked_device = a_device_row(&database, 0x64, 1_000, None, Some(2_000));
     let live_device = a_device_row(&database, 0x65, 1_000, None, None);
     directory
-        .start_points_at_start(&boot, 5_000_000)
+        .start_points_at_start(&boot, 5_000_000, &reached())
         .expect("the pass");
     assert_eq!(start_of(&database, revoked_share.grant_id), None);
     assert_eq!(start_of(&database, revoked_device), None);
@@ -7160,7 +7173,11 @@ fn a_pass_that_fails_after_it_deleted_the_points_of_a_spoiled_boot_keeps_them() 
     );
     clock.set(300);
     let boot = boot_in(&clock, 9);
-    assert!(directory.start_points_at_start(&boot, 1_000_000).is_err());
+    assert!(
+        directory
+            .start_points_at_start(&boot, 1_000_000, &reached())
+            .is_err()
+    );
     assert_eq!(
         start_of(&database, root),
         Some((21, 7, 22)),
@@ -7170,7 +7187,7 @@ fn a_pass_that_fails_after_it_deleted_the_points_of_a_spoiled_boot_keeps_them() 
     assert_eq!(boot_row(&database, 9), None, "and so was the observation");
     sql(&database, "DROP TRIGGER a_fault");
     directory
-        .start_points_at_start(&boot, 1_000_000)
+        .start_points_at_start(&boot, 1_000_000, &reached())
         .expect("the next pass completes");
     assert_eq!(
         start_of(&database, root),
@@ -7202,7 +7219,15 @@ fn a_redemption_whose_point_cannot_be_written_leaves_the_share_a_proposal() {
          BEGIN SELECT RAISE(ABORT, 'a fault at the point'); END;",
     );
     clock.set(4_000);
-    let refused = directory.redeem(preview.invitation_id, redeemer, now, &boot, || Ok(()), None);
+    let refused = directory.redeem(
+        preview.invitation_id,
+        redeemer,
+        now,
+        &boot,
+        &reached(),
+        || Ok(()),
+        None,
+    );
     assert!(refused.is_err(), "the redemption fails with its point");
     let stored = directory
         .record(share.grant.grant_id)
@@ -7237,7 +7262,7 @@ fn a_transfer_whose_point_cannot_be_written_replaces_nothing() {
         "CREATE TRIGGER a_fault BEFORE INSERT ON grant_starts
          BEGIN SELECT RAISE(ABORT, 'a fault at the point'); END;",
     );
-    let refused = directory.transfer(root, &replacement, now, &boot, |_| Ok(()), None);
+    let refused = directory.transfer(root, &replacement, now, &boot, &reached(), |_| Ok(()), None);
     assert!(refused.is_err(), "the transfer fails with its point");
     assert!(
         directory

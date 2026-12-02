@@ -2579,6 +2579,7 @@ impl Served {
                 issued.preview.invitation_id,
                 recipient,
                 kr_ipc::now_ms().get(),
+                &std::collections::BTreeSet::new(),
                 || Ok(()),
                 None,
             )
@@ -2712,6 +2713,7 @@ async fn kr_req_10_51_a_device_reads_the_decisions_its_grant_names_while_they_ar
             issued.preview.invitation_id,
             recipient(),
             kr_ipc::now_ms().get(),
+            &std::collections::BTreeSet::new(),
             || Ok(()),
             None,
         )

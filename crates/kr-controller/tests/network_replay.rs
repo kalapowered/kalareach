@@ -313,6 +313,7 @@ async fn kr_req_23_49_a_repeat_while_the_action_runs_is_told_so_and_a_later_repe
             issued.preview.invitation_id,
             record.device_id,
             kr_ipc::now_ms().get(),
+            &std::collections::BTreeSet::new(),
             || Ok(()),
             Some(&hold),
         )

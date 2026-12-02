@@ -2014,12 +2014,16 @@ impl Controller {
         // Written down before the decision that stands on it, so an invitation that ran out is
         // refused as expired rather than as a reading this host has not recorded.
         let now_ms = self.settled_now_ms();
+        // The workers this daemon has reached, taken before the registry's lock: the store is
+        // handed the set and never asks for the directory itself.
+        let reached = self.directory.lock().await.reached();
         let registry = self.registry.lock().await;
         self.check_admission(&registry, &carried)?;
         let redeemed = self.sharing.redeem(
             params.invitation_id,
             device_id,
             now_ms,
+            &reached,
             // Asked after the invitation's own state, so a withdrawn, expired or used invitation
             // is refused in those words, and with the registry held, so a session cannot close
             // between the question and the write. A session that is not open is one `grant.held`

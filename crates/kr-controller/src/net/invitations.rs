@@ -1182,6 +1182,7 @@ impl InvitationStore for InvitationRows {
                         transaction,
                         &self.lifetimes.boot_clock()?,
                         commitment.grant.grant_id.get().as_bytes().as_slice(),
+                        true,
                     )?));
                 }
                 Ok(outcome)

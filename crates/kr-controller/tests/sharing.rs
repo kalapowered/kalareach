@@ -5,6 +5,7 @@
 //! down, and every later decision reads the rights. So each test here either checks that the
 //! compilation is faithful, or takes a word away and checks that the decision is unchanged.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -253,10 +254,15 @@ fn an_owner_grant() -> Grant {
 }
 
 /// What a library-level transfer is written under: the revision, the moment, and no action.
-const fn written(authority_revision: AuthorityRevision, now_ms: u64) -> TransferWrite<'static> {
+fn written<'a>(
+    authority_revision: AuthorityRevision,
+    now_ms: u64,
+    reached: &'a BTreeSet<SessionId>,
+) -> TransferWrite<'a> {
     TransferWrite {
         authority_revision,
         now_ms,
+        reached,
         claim: None,
     }
 }
@@ -373,6 +379,7 @@ fn a_confirmation_that_runs_out_while_the_store_is_waited_for_writes_nothing() {
             owner.preview.invitation_id,
             device_id(0xf1),
             NOW + 1,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -409,7 +416,7 @@ fn a_confirmation_that_runs_out_while_the_store_is_waited_for_writes_nothing() {
             &plan,
             &confirmed,
             &clock,
-            written(AuthorityRevision::new(1), NOW + 2),
+            written(AuthorityRevision::new(1), NOW + 2, &BTreeSet::new()),
             || Ok(()),
         )
         .expect_err("the confirmation ran out while this waited for the store");
@@ -868,6 +875,7 @@ fn kr_req_25_10_a_committed_redemption_is_answered_to_a_repeat_of_its_action() {
             issued.preview.invitation_id,
             device_id(0xf1),
             NOW + 1,
+            &BTreeSet::new(),
             || Ok(()),
             Some(&hold),
         )
@@ -906,6 +914,7 @@ fn a_redemption_whose_admission_lapsed_activates_nothing() {
             invitation,
             device_id(0xf1),
             NOW + 1_000,
+            &BTreeSet::new(),
             || {
                 Err(kr_controller::error::ControllerError::WindowExpired {
                     detail: "the window ran out while the store was busy".to_owned(),
@@ -925,7 +934,14 @@ fn a_redemption_whose_admission_lapsed_activates_nothing() {
     );
 
     service
-        .redeem(invitation, device_id(0xf1), NOW + 1_100, || Ok(()), None)
+        .redeem(
+            invitation,
+            device_id(0xf1),
+            NOW + 1_100,
+            &BTreeSet::new(),
+            || Ok(()),
+            None,
+        )
         .expect("the invitation is still open under an admission that holds");
 }
 
@@ -946,6 +962,7 @@ fn a_transfer_whose_admission_lapsed_writes_nothing() {
             owner.preview.invitation_id,
             device_id(0xf1),
             NOW + 1,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -961,7 +978,7 @@ fn a_transfer_whose_admission_lapsed_writes_nothing() {
             &plan,
             &confirmed,
             &Clock,
-            written(AuthorityRevision::new(1), NOW + 2),
+            written(AuthorityRevision::new(1), NOW + 2, &BTreeSet::new()),
             || {
                 Err(kr_controller::error::ControllerError::WindowExpired {
                     detail: "the window shut while this waited for the store".to_owned(),
@@ -993,7 +1010,7 @@ fn a_transfer_whose_admission_lapsed_writes_nothing() {
             &plan,
             &confirmed,
             &Clock,
-            written(AuthorityRevision::new(1), NOW + 3),
+            written(AuthorityRevision::new(1), NOW + 3, &BTreeSet::new()),
             || Ok(()),
         )
         .expect("the same transfer, admitted, writes");
@@ -1021,13 +1038,21 @@ fn an_invitation_is_single_use_and_expires() {
     // A device the invitation was not issued to cannot redeem it, and is told what it is told of an
     // invitation that does not exist.
     let error = service
-        .redeem(first, device_id(0xf9), NOW + 1_000, || Ok(()), None)
+        .redeem(
+            first,
+            device_id(0xf9),
+            NOW + 1_000,
+            &BTreeSet::new(),
+            || Ok(()),
+            None,
+        )
         .expect_err("the invitation names one device");
     let unknown = service
         .redeem(
             invitation_id(0x7f),
             device_id(0xf9),
             NOW + 1_000,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -1042,7 +1067,14 @@ fn an_invitation_is_single_use_and_expires() {
     assert_eq!(error.to_string(), unknown.to_string());
 
     let activated = service
-        .redeem(first, device_id(0xf1), NOW + 1_000, || Ok(()), None)
+        .redeem(
+            first,
+            device_id(0xf1),
+            NOW + 1_000,
+            &BTreeSet::new(),
+            || Ok(()),
+            None,
+        )
         .expect("the named device redeems it");
     assert_eq!(activated.grant_id, issued.grant.grant_id);
     assert!(
@@ -1057,7 +1089,14 @@ fn an_invitation_is_single_use_and_expires() {
 
     // Not even the device that redeemed it can do so twice.
     let error = service
-        .redeem(first, device_id(0xf1), NOW + 1_200, || Ok(()), None)
+        .redeem(
+            first,
+            device_id(0xf1),
+            NOW + 1_200,
+            &BTreeSet::new(),
+            || Ok(()),
+            None,
+        )
         .expect_err("single use means once");
     assert!(
         error.to_string().contains("already been redeemed"),
@@ -1082,6 +1121,7 @@ fn an_invitation_is_single_use_and_expires() {
             second.preview.invitation_id,
             device_id(0xf4),
             expires_at,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -1143,6 +1183,7 @@ fn an_invitation_is_single_use_and_expires() {
             third.preview.invitation_id,
             device_id(0xf5),
             NOW + 6,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -1165,6 +1206,7 @@ fn transfer_of_control_issues_one_authority_and_revokes_the_other() {
             owner.preview.invitation_id,
             device_id(0xf1),
             NOW + 1,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -1185,7 +1227,7 @@ fn transfer_of_control_issues_one_authority_and_revokes_the_other() {
             &plan,
             &elsewhere,
             &Clock,
-            written(AuthorityRevision::new(1), NOW + 2),
+            written(AuthorityRevision::new(1), NOW + 2, &BTreeSet::new()),
             || Ok(()),
         )
         .expect_err("a confirmation is about one exact transfer");
@@ -1208,7 +1250,7 @@ fn transfer_of_control_issues_one_authority_and_revokes_the_other() {
             &plan,
             &confirmed,
             &Clock,
-            written(AuthorityRevision::new(1), NOW + 2),
+            written(AuthorityRevision::new(1), NOW + 2, &BTreeSet::new()),
             || Ok(()),
         )
         .expect("the owner confirmed this transfer");
@@ -1500,6 +1542,7 @@ fn a_delegation_narrows_what_the_issuer_holds() {
             owner.preview.invitation_id,
             device_id(0xf1),
             NOW + 1,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -1530,6 +1573,7 @@ fn a_delegation_narrows_what_the_issuer_holds() {
             narrower.preview.invitation_id,
             device_id(0xf2),
             NOW + 2,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -1860,6 +1904,7 @@ fn sharing_checks_parent_rights_expiry_and_owner_confirmation() {
             owner.preview.invitation_id,
             device_id(0xaa),
             NOW + 1,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -1906,6 +1951,7 @@ fn an_invitation_refused_as_expired_stays_expired() {
             issued.preview.invitation_id,
             device_id(0xf1),
             expires_at,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -1927,6 +1973,7 @@ fn an_invitation_refused_as_expired_stays_expired() {
             issued.preview.invitation_id,
             device_id(0xf1),
             NOW + 1,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -1962,6 +2009,7 @@ async fn transferring_control_through_the_daemon_completes_through_the_barrier()
             owner.preview.invitation_id,
             device_id(0xf1),
             now_ms + 1,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -2129,6 +2177,7 @@ fn shared_and_redeemed(controller: &Controller, byte: u8, device: DeviceId) -> G
             shared.preview.invitation_id,
             device,
             now_ms + 1,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -2472,6 +2521,7 @@ async fn a_redemption_whose_invitation_expired_before_it_was_written_is_refused(
             shared.preview.invitation_id,
             device_id(0xf1),
             shared_at_ms + 1,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -2521,7 +2571,11 @@ async fn a_transfer_whose_source_expired_before_it_was_written_is_refused() {
             &plan,
             &confirmed,
             &Clock,
-            written(controller.policy().authority_revision(), checked_at_ms + 1),
+            written(
+                controller.policy().authority_revision(),
+                checked_at_ms + 1,
+                &BTreeSet::new(),
+            ),
             || Ok(()),
         )
         .expect_err("the source had expired by the time the transfer was written");
@@ -2579,6 +2633,7 @@ async fn revoking_a_shared_grant_completes_through_the_dispatch_barrier() {
             issued.preview.invitation_id,
             device_id(0xf1),
             now_ms + 1,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )
@@ -2754,6 +2809,7 @@ async fn a_redemption_is_admitted_inside_its_commit_and_not_before_the_wait_for_
                     invitation,
                     device_id(0xf1),
                     now + 1,
+                    &BTreeSet::new(),
                     || {
                         if admitted.load(Ordering::SeqCst) {
                             Ok(())
@@ -2875,6 +2931,7 @@ async fn an_effect_waiting_for_the_store(effect: Effect, advanced: bool) {
                         invitation.expect("an invitation"),
                         device_id(0xf1),
                         now + 1,
+                        &BTreeSet::new(),
                         || Ok(()),
                         None,
                     )
@@ -3171,9 +3228,14 @@ async fn an_invitation_written_while_its_redemption_waits_is_not_redeemed_unanch
         let controller = Arc::clone(&controller);
         let invitation_id = shared.preview.invitation_id;
         tokio::task::spawn_blocking(move || {
-            controller
-                .sharing()
-                .redeem(invitation_id, device_id(0xf1), now + 1, || Ok(()), None)
+            controller.sharing().redeem(
+                invitation_id,
+                device_id(0xf1),
+                now + 1,
+                &BTreeSet::new(),
+                || Ok(()),
+                None,
+            )
         })
     };
     // Answered while the other writer's transaction is still open. A redemption that went on to its
@@ -3198,6 +3260,7 @@ async fn an_invitation_written_while_its_redemption_waits_is_not_redeemed_unanch
             invitation_id(0x7f),
             device_id(0xf1),
             now + 1,
+            &BTreeSet::new(),
             || Ok(()),
             None,
         )

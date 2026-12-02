@@ -18,7 +18,7 @@
 //!
 //! Nothing here kills a worker. A daemon restart is not a reason to end a shell.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kr_ipc::client::BoundLink;
 use kr_ipc::paths::{Endpoint, EnvironmentPaths};
@@ -260,6 +260,13 @@ impl Directory {
     /// Returns every verified worker.
     pub fn iter(&self) -> impl Iterator<Item = &KnownWorker> {
         self.verified.values()
+    }
+
+    /// Returns the sessions whose workers this daemon has reached since it started: the ones the
+    /// directory holds a verified worker for at this moment.
+    #[must_use]
+    pub fn reached(&self) -> BTreeSet<SessionId> {
+        self.verified.keys().copied().collect()
     }
 
     /// Keeps how a worker in the directory has just described its session.

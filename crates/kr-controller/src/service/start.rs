@@ -1979,7 +1979,7 @@ impl Controller {
         // a boot the host can no longer tell apart is given a new one. It runs here, once the
         // controller exists and before the network serves its first device request, and it does
         // not depend on the network: a host that is not on it has devices too.
-        controller.give_starts_at_start();
+        controller.give_starts_at_start().await;
         // The network comes up last. A paired device must not reach a daemon that has not yet
         // recovered its reservations and rebuilt its worker directory, because it would be told
         // that sessions this host is running do not exist. Registering it also lends the project

@@ -23,9 +23,11 @@
 //!   rule does not stop applying because the issuer is giving something up: an actor with a
 //!   viewer's grant cannot make somebody else an owner.
 
+use std::collections::BTreeSet;
+
 use kr_protocol::confirmation::TransferControlPlan;
 use kr_protocol::grant::Grant;
-use kr_protocol::ids::AuthorityRevision;
+use kr_protocol::ids::{AuthorityRevision, SessionId};
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::CanonicalSet;
 use kr_protocol::sharing::SessionRole;
@@ -40,6 +42,10 @@ pub struct TransferWrite<'a> {
     pub authority_revision: AuthorityRevision,
     /// The host's current time, in UTC milliseconds.
     pub now_ms: u64,
+    /// The sessions whose workers the host has reached since it started, taken before the
+    /// transfer waits for any lock: the replacement is given a start point only when every
+    /// session it names is among them.
+    pub reached: &'a BTreeSet<SessionId>,
     /// The hold of the action performing the transfer, when an action performs it: what the
     /// transfer withdrew is written beside the claim in the same commit.
     pub claim: Option<&'a ClaimHold>,

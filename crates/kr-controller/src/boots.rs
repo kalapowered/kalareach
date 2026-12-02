@@ -318,6 +318,7 @@ impl StartPoint {
         connection: &Connection,
         boot: &BootClock,
         grant_id: &[u8],
+        _allowed: bool,
     ) -> Result<Observed> {
         let (observed, point) = Self::read(decision_wall_ms, connection, boot)?;
         if let Some(point) = point {

@@ -566,6 +566,7 @@ impl SharingService {
         invitation_id: InvitationId,
         device_id: DeviceId,
         now_ms: u64,
+        reached: &std::collections::BTreeSet<kr_protocol::ids::SessionId>,
         still_admitted: impl FnOnce() -> Result<()>,
         claim: Option<&crate::grants::ClaimHold>,
     ) -> Result<Grant> {
@@ -574,6 +575,7 @@ impl SharingService {
             device_id,
             now_ms,
             &self.boot,
+            reached,
             still_admitted,
             claim,
         )
@@ -644,6 +646,7 @@ impl SharingService {
             &replacement,
             write.now_ms,
             &self.boot,
+            write.reached,
             |source| {
                 still_admitted()?;
                 // Again, inside the transaction. The check above happened before the store's lock

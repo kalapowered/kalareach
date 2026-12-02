@@ -650,6 +650,7 @@ fn kr_req_10_51_an_earlier_session_invitation_reads_unchanged_or_cannot_be_redee
             DeviceId::new(Uuid::from_bytes(DEVICE)),
             kr_ipc::now_ms().get(),
             &boot(),
+            &std::collections::BTreeSet::new(),
             || Ok(()),
             None,
         )

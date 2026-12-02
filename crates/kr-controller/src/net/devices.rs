@@ -3380,7 +3380,7 @@ mod the_boundary_of_a_reading {
         let delayed = a_site_reads_after_the_lock(&path, &PAIRING_WAITS, &clock, 7, || {
             directory
                 .transaction(|transaction| {
-                    StartPoint::take(1_000, transaction, &boot, &[9; 16])?;
+                    StartPoint::take(1_000, transaction, &boot, &[9; 16], true)?;
                     Ok(())
                 })
                 .expect("the pairing's transaction");

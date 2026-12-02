@@ -1031,6 +1031,7 @@ impl GrantDirectory {
         &self,
         boot: &crate::boots::BootClock,
         settled_ms: u64,
+        _reached: &BTreeSet<SessionId>,
     ) -> Result<crate::boots::Observed> {
         let observed = self.in_transaction(|connection| {
             let (observed, point) =
@@ -2228,12 +2229,17 @@ impl GrantDirectory {
     /// Returns [`ControllerError::PermissionDenied`] when the invitation is unknown or names
     /// another device, and, for the device it names, when it was withdrawn, has expired, has
     /// already been redeemed, or carries a grant that is revoked or expired.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the redemption's clock, boot, reached sessions, check and claim are each one value"
+    )]
     pub fn redeem(
         &self,
         invitation_id: InvitationId,
         device_id: DeviceId,
         now_ms: u64,
         boot: &crate::boots::BootClock,
+        _reached: &BTreeSet<SessionId>,
         still_admitted: impl FnOnce() -> Result<()>,
         claim: Option<&ClaimHold>,
     ) -> Result<Grant> {
@@ -2375,6 +2381,7 @@ impl GrantDirectory {
                 connection,
                 boot,
                 record.grant.grant_id.get().as_bytes().as_slice(),
+                true,
             )?;
             Ok(Ok((record.grant, observed)))
         });
@@ -2401,12 +2408,17 @@ impl GrantDirectory {
     /// so it never outlasts the grant it replaces however the wall clock has moved. When an action
     /// performs the transfer, `claim` is its hold: what the transfer withdrew is written beside the
     /// claim in the same commit ([`Self::recorded_withdrawal`]).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the transfer's clock, boot, reached sessions, check and claim are each one value"
+    )]
     pub fn transfer(
         &self,
         source_grant_id: GrantId,
         replacement: &GrantRecord,
         now_ms: u64,
         boot: &crate::boots::BootClock,
+        _reached: &BTreeSet<SessionId>,
         check: impl FnOnce(&GrantRecord) -> Result<()>,
         claim: Option<&ClaimHold>,
     ) -> Result<GrantRevocation> {
@@ -2480,6 +2492,7 @@ impl GrantDirectory {
                 connection,
                 boot,
                 replacement.grant.grant_id.get().as_bytes().as_slice(),
+                true,
             )?;
             Ok((revocation, observed))
         });
@@ -7381,6 +7394,11 @@ mod fixtures {
         Uuid::from_bytes([byte; 16])
     }
 
+    /// The sessions a daemon has reached when it has reached the one every fixture grant names.
+    pub(super) fn reached() -> std::collections::BTreeSet<SessionId> {
+        [SessionId::new(an_id(0xa0))].into_iter().collect()
+    }
+
     /// A grant of a session: `number` names it, `parent` is the grant it stands under.
     pub(super) fn a_grant(
         number: u8,
@@ -7458,6 +7476,253 @@ mod fixtures {
     }
 }
 
+/// A grant that names sessions is given a start point only when the host has reached the worker of
+/// each of them since it started.
+#[cfg(test)]
+mod a_grant_for_a_session_the_host_has_not_reached {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use kr_protocol::grant::SessionSelector;
+    use kr_protocol::ids::{BootEpoch, DeviceId, GrantId, SessionId};
+    use kr_protocol::rights::ActionRight;
+    use rusqlite::Connection;
+
+    use super::fixtures::{NOW_MS, a_grant, a_share_of_no_parent, an_id};
+    use super::{GrantDirectory, GrantRecord};
+    use crate::attention::order::StartPoint;
+    use crate::boots::BootClock;
+    use crate::boots::testing::SetClock;
+
+    fn session(byte: u8) -> SessionId {
+        SessionId::new(an_id(byte))
+    }
+
+    fn reached(bytes: &[u8]) -> BTreeSet<SessionId> {
+        bytes.iter().map(|byte| session(*byte)).collect()
+    }
+
+    fn boot_in(clock: &Arc<SetClock>) -> BootClock {
+        BootClock::new(Arc::clone(clock) as _, BootEpoch::new(7))
+    }
+
+    /// A grant that names `selector`, as the fixture grants do the one session they share.
+    fn naming(number: u8, selector: SessionSelector) -> GrantRecord {
+        let mut record = a_grant(number, None, &[ActionRight::SessionView]);
+        record.session_id = match &selector {
+            SessionSelector::These { session_ids } => session_ids.into_iter().next().copied(),
+            SessionSelector::Any | SessionSelector::None => None,
+        };
+        record.grant.session_selector = selector;
+        record
+    }
+
+    fn these(byte: u8) -> SessionSelector {
+        SessionSelector::These {
+            session_ids: [session(byte)].into_iter().collect(),
+        }
+    }
+
+    fn has_a_point(path: &Path, grant: GrantId) -> bool {
+        let connection = Connection::open(path).expect("the registry opens");
+        StartPoint::stored(&connection, grant.get().as_bytes())
+            .expect("the row is read")
+            .is_some()
+    }
+
+    /// The pass at a start gives a point to the grants whose sessions are all reached and to those
+    /// that name no session, and leaves the others without one until a start that reaches them.
+    #[test]
+    fn the_pass_at_a_start_gives_a_point_only_to_a_grant_whose_sessions_the_host_has_reached() {
+        let temp = tempfile::tempdir().expect("a directory");
+        let path = temp.path().join("registry.db");
+        let store = GrantDirectory::open(&path).expect("the store");
+        let clock = SetClock::at(90_000);
+        let named = naming(1, these(0xa1));
+        let unreached = naming(2, these(0xa2));
+        let anywhere = naming(3, SessionSelector::Any);
+        for record in [&named, &unreached, &anywhere] {
+            store
+                .issue(record, || Ok(()))
+                .expect("an active grant that has no point");
+        }
+        let (named, unreached, anywhere) = (
+            named.grant.grant_id,
+            unreached.grant.grant_id,
+            anywhere.grant.grant_id,
+        );
+
+        store
+            .start_points_at_start(&boot_in(&clock), NOW_MS, &reached(&[0xa1]))
+            .expect("the pass");
+        assert!(
+            has_a_point(&path, named),
+            "a grant whose session is reached is given a point"
+        );
+        assert!(
+            !has_a_point(&path, unreached),
+            "a grant whose session is not reached is given none"
+        );
+        assert!(
+            has_a_point(&path, anywhere),
+            "a grant that names every session is not held back"
+        );
+
+        clock.set(95_000);
+        store
+            .start_points_at_start(&boot_in(&clock), NOW_MS + 1, &reached(&[0xa1, 0xa2]))
+            .expect("the pass at a later start");
+        assert!(
+            has_a_point(&path, unreached),
+            "the grant is given its point at a start that finds its worker"
+        );
+        assert!(
+            store
+                .record(unreached)
+                .expect("readable")
+                .expect("present")
+                .is_active(),
+            "and it was active all along"
+        );
+    }
+
+    /// A share whose first point is taken at its redemption gets none while its session is not
+    /// reached, and stays active; once the session is reached, a redemption takes the point.
+    #[test]
+    fn a_redemption_gives_a_point_only_to_a_grant_whose_sessions_the_host_has_reached() {
+        let temp = tempfile::tempdir().expect("a directory");
+        let path = temp.path().join("registry.db");
+        let store = GrantDirectory::open(&path).expect("the store");
+        // Issued in a boot whose counter has not answered, so the issue took no point.
+        let unanswered = SetClock::at(0);
+        let later = SetClock::at(90_000);
+        let mut shares = Vec::new();
+        for (number, invitation, session_byte) in [(2, 0x91, 0xa1), (3, 0x92, 0xa2)] {
+            let (mut share, preview) = a_share_of_no_parent(number, invitation, 1_000);
+            share.grant.session_selector = these(session_byte);
+            store
+                .issue_shared(
+                    &share,
+                    &preview,
+                    DeviceId::new(an_id(0xf0)),
+                    NOW_MS,
+                    &boot_in(&unanswered),
+                    None,
+                    || Ok(()),
+                )
+                .expect("the share is issued");
+            assert!(
+                !has_a_point(&path, share.grant.grant_id),
+                "the issue took no point"
+            );
+            shares.push((share, preview));
+        }
+
+        for (share, preview) in &shares {
+            store
+                .redeem(
+                    preview.invitation_id,
+                    share.grant.recipient_device_id,
+                    NOW_MS,
+                    &boot_in(&later),
+                    &reached(&[0xa1]),
+                    || Ok(()),
+                    None,
+                )
+                .expect("the share is redeemed");
+            assert!(
+                store
+                    .record(share.grant.grant_id)
+                    .expect("readable")
+                    .expect("present")
+                    .is_active(),
+                "the grant is active either way"
+            );
+        }
+        assert!(
+            has_a_point(&path, shares[0].0.grant.grant_id),
+            "a share whose session is reached is pointed at its redemption"
+        );
+        assert!(
+            !has_a_point(&path, shares[1].0.grant.grant_id),
+            "a share whose session is not reached is not"
+        );
+    }
+
+    /// The replacement a transfer writes is given a point only when the sessions it names are
+    /// reached, and the transfer goes through either way.
+    #[test]
+    fn a_transfer_gives_its_replacement_a_point_only_when_the_host_has_reached_its_sessions() {
+        let temp = tempfile::tempdir().expect("a directory");
+        let path = temp.path().join("registry.db");
+        let store = GrantDirectory::open(&path).expect("the store");
+        let clock = SetClock::at(90_000);
+        let mut sources = Vec::new();
+        for number in [1, 4] {
+            let root = a_grant(number, None, &[ActionRight::SessionView]);
+            store.issue(&root, || Ok(())).expect("the source");
+            sources.push(root.grant.grant_id);
+        }
+        for (source, number, session_byte, reached_now) in
+            [(sources[0], 2, 0xa1, true), (sources[1], 3, 0xa2, false)]
+        {
+            let replacement = naming(number, these(session_byte));
+            store
+                .transfer(
+                    source,
+                    &replacement,
+                    NOW_MS,
+                    &boot_in(&clock),
+                    &reached(&[0xa1]),
+                    |_| Ok(()),
+                    None,
+                )
+                .expect("the control is transferred");
+            assert_eq!(
+                has_a_point(&path, replacement.grant.grant_id),
+                reached_now,
+                "the replacement of a grant for session {session_byte:#x}"
+            );
+            assert!(
+                store
+                    .record(replacement.grant.grant_id)
+                    .expect("readable")
+                    .expect("present")
+                    .is_active(),
+                "the replacement is active either way"
+            );
+        }
+    }
+
+    /// A decision that is allowed a point writes it, as a pairing's commit does. One that is not
+    /// still takes the reading, so the boot's record is kept, and writes no row.
+    #[test]
+    fn a_decision_that_is_not_allowed_a_point_reads_the_counter_and_writes_no_row() {
+        let temp = tempfile::tempdir().expect("a directory");
+        let path = temp.path().join("registry.db");
+        let store = GrantDirectory::open(&path).expect("the store");
+        let clock = SetClock::at(90_000);
+        for (grant, allowed) in [([1_u8; 16], true), ([2_u8; 16], false)] {
+            let observed = store
+                .in_transaction(|connection| {
+                    StartPoint::take(NOW_MS, connection, &boot_in(&clock), &grant, allowed)
+                })
+                .expect("the decision");
+            assert_eq!(observed.reading, 90_000, "the counter was read");
+            let connection = Connection::open(&path).expect("the registry opens");
+            assert_eq!(
+                StartPoint::stored(&connection, &grant)
+                    .expect("the row is read")
+                    .is_some(),
+                allowed,
+                "a point is written only for a decision that is allowed one"
+            );
+        }
+        assert_eq!(clock.reads(), 2, "one reading for each decision");
+    }
+}
+
 /// The boundary of a reading of the order counter: a writer that has to wait for the file's write
 /// lock reads the counter after it holds it, never before.
 #[cfg(test)]
@@ -7473,7 +7738,7 @@ mod the_boundary_of_a_reading {
     use rusqlite::Connection;
 
     use super::GrantDirectory;
-    use super::fixtures::{NOW_MS, a_grant, a_share, a_share_of_no_parent, an_id};
+    use super::fixtures::{NOW_MS, a_grant, a_share, a_share_of_no_parent, an_id, reached};
     use crate::attention::order::StartPoint;
     use crate::boots::BootClock;
     use crate::boots::testing::{SetClock, a_site_reads_after_the_lock};
@@ -7587,7 +7852,9 @@ mod the_boundary_of_a_reading {
         let clock = SetClock::at(0);
         let boot = BootClock::new(Arc::clone(&clock) as _, BootEpoch::new(7));
         let delayed = a_site_reads_after_the_lock(&path, &NEXT_START_PASS_WAITS, &clock, 7, || {
-            store.start_points_at_start(&boot, 1).expect("the pass");
+            store
+                .start_points_at_start(&boot, 1, &reached())
+                .expect("the pass");
         });
         assert!(
             !delayed.went_by_the_lock,
@@ -7718,6 +7985,7 @@ mod the_boundary_of_a_reading {
                     share.grant.recipient_device_id,
                     NOW_MS,
                     &boot,
+                    &reached(),
                     || Ok(()),
                     None,
                 )
@@ -7750,7 +8018,15 @@ mod the_boundary_of_a_reading {
         let boot = BootClock::new(Arc::clone(&clock) as _, BootEpoch::new(7));
         let delayed = a_site_reads_after_the_lock(&path, &TRANSFER_WAITS, &clock, 7, || {
             store
-                .transfer(root, &replacement, NOW_MS, &boot, |_| Ok(()), None)
+                .transfer(
+                    root,
+                    &replacement,
+                    NOW_MS,
+                    &boot,
+                    &reached(),
+                    |_| Ok(()),
+                    None,
+                )
                 .expect("the control is transferred");
         });
         assert!(
@@ -7782,7 +8058,7 @@ mod the_reach_of_a_share {
     use kr_protocol::sharing::InvitationPreview;
     use rusqlite::{Connection, params};
 
-    use super::fixtures::{NOW_MS, a_grant, a_share, a_share_of_no_parent, an_id};
+    use super::fixtures::{NOW_MS, a_grant, a_share, a_share_of_no_parent, an_id, reached};
     use super::{GrantDirectory, GrantRecord};
     use crate::attention::order::{BootOrder, BootState, Stamp, StartPoint, Withheld, admit};
     use crate::boots::testing::SetClock;
@@ -8224,13 +8500,13 @@ mod the_reach_of_a_share {
         // Boot A: the epoch E, a recorded high of 60,000.
         let clock = SetClock::at(60_000);
         store
-            .start_points_at_start(&boot_in(&clock, e), NOW_MS)
+            .start_points_at_start(&boot_in(&clock, e), NOW_MS, &reached())
             .expect("A's start");
         // The machine restarts and the identity repeats: B's first sample is 70,000, not below
         // the high, so nothing is spoiled.
         clock.set(70_000);
         let observed = store
-            .start_points_at_start(&boot_in(&clock, e), NOW_MS)
+            .start_points_at_start(&boot_in(&clock, e), NOW_MS, &reached())
             .expect("B's start");
         assert_eq!(observed.state, BootState::Known(1));
         assert!(observed.newly_spoiled.is_none(), "nothing is found");
@@ -8287,7 +8563,7 @@ mod the_reach_of_a_share {
         // A: the boot E at 1,000 gives the root its point; a share issued at 1,800 under it asks
         // for a reach, and is redeemed in the same boot.
         store
-            .start_points_at_start(&boot_in(&clock, e), NOW_MS)
+            .start_points_at_start(&boot_in(&clock, e), NOW_MS, &reached())
             .expect("A's start");
         clock.set(1_800);
         let (share, preview) = a_share(root.grant.grant_id, 2, 0x91);
@@ -8308,6 +8584,7 @@ mod the_reach_of_a_share {
                 share.grant.recipient_device_id,
                 NOW_MS,
                 &boot_in(&clock, e),
+                &reached(),
                 || Ok(()),
                 None,
             )
@@ -8328,18 +8605,18 @@ mod the_reach_of_a_share {
         // C1: the boot E_c at 3,000, recorded after E.
         clock.set(3_000);
         store
-            .start_points_at_start(&boot_in(&clock, e_c), NOW_MS)
+            .start_points_at_start(&boot_in(&clock, e_c), NOW_MS, &reached())
             .expect("C1's start");
         // B: E again at 1,900, above E's high of 1,800, so only the ordinal test finds it.
         clock.set(1_900);
         let observed = store
-            .start_points_at_start(&boot_in(&clock, e), NOW_MS)
+            .start_points_at_start(&boot_in(&clock, e), NOW_MS, &reached())
             .expect("B's start");
         assert_eq!(observed.state, BootState::Spoiled, "B repeats E");
         // C2: E_c again at 3,500, a reading above C1's high.
         clock.set(3_500);
         store
-            .start_points_at_start(&boot_in(&clock, e_c), NOW_MS + 5)
+            .start_points_at_start(&boot_in(&clock, e_c), NOW_MS + 5, &reached())
             .expect("C2's start");
         for (who, grant) in [
             ("the root", root.grant.grant_id),
@@ -8393,7 +8670,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
     use kr_protocol::rights::ActionRight;
     use rusqlite::Connection;
 
-    use super::fixtures::{NOW_MS, a_grant, a_share, an_id};
+    use super::fixtures::{NOW_MS, a_grant, a_share, an_id, reached};
     use super::{GrantDirectory, GrantId};
     use crate::attention::order::{BootOrder, BootState, Stamp, StartPoint, Withheld, admit};
     use crate::boots::testing::SetClock;
@@ -8456,7 +8733,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
 
         // A: the boot E at 1,000. Its start gives the root a point, and a share issued in it has one.
         store
-            .start_points_at_start(&boot_in(&clock, e), NOW_MS)
+            .start_points_at_start(&boot_in(&clock, e), NOW_MS, &reached())
             .expect("A's start");
         let (share_a, preview_a) = a_share(root.grant.grant_id, 2, 0x91);
         store
@@ -8476,6 +8753,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
                 share_a.grant.recipient_device_id,
                 NOW_MS,
                 &boot_in(&clock, e),
+                &reached(),
                 || Ok(()),
                 None,
             )
@@ -8484,7 +8762,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
         // C1: the boot E_c at 2,000, recorded after E.
         clock.set(2_000);
         let observed = store
-            .start_points_at_start(&boot_in(&clock, e_c), NOW_MS)
+            .start_points_at_start(&boot_in(&clock, e_c), NOW_MS, &reached())
             .expect("C1's start");
         assert_eq!(observed.state, BootState::Known(2), "E_c follows E");
         assert_eq!(
@@ -8496,7 +8774,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
         // B: E again, at a reading above its high, so only the ordinal test can find it.
         clock.set(1_500);
         let observed = store
-            .start_points_at_start(&boot_in(&clock, e), NOW_MS)
+            .start_points_at_start(&boot_in(&clock, e), NOW_MS, &reached())
             .expect("B's start");
         assert_eq!(
             observed.state,
@@ -8526,6 +8804,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
                 share_b.grant.recipient_device_id,
                 NOW_MS,
                 &boot_in(&clock, e),
+                &reached(),
                 || Ok(()),
                 None,
             )
@@ -8538,7 +8817,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
         // C2: E_c again, at a reading at or above C1's high.
         clock.set(2_500);
         let observed = store
-            .start_points_at_start(&boot_in(&clock, e_c), NOW_MS + 5)
+            .start_points_at_start(&boot_in(&clock, e_c), NOW_MS + 5, &reached())
             .expect("C2's start");
         assert_eq!(observed.state, BootState::Known(2), "E_c stays known");
         assert!(observed.newly_spoiled.is_none());
@@ -8607,7 +8886,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
         let e = 7;
         let clock = SetClock::at(60_000);
         store
-            .start_points_at_start(&boot_in(&clock, e), NOW_MS)
+            .start_points_at_start(&boot_in(&clock, e), NOW_MS, &reached())
             .expect("the start that committed the high");
 
         // A start that reads 1,000 fails: the boot's flag is not stored.
@@ -8621,7 +8900,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
             .expect("the fault is set");
         assert!(
             store
-                .start_points_at_start(&boot_in(&clock, e), NOW_MS)
+                .start_points_at_start(&boot_in(&clock, e), NOW_MS, &reached())
                 .is_err(),
             "the start fails"
         );
@@ -8637,7 +8916,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
         // A later start reads 70,000: above the high, so nothing is found.
         clock.set(70_000);
         let observed = store
-            .start_points_at_start(&boot_in(&clock, e), NOW_MS)
+            .start_points_at_start(&boot_in(&clock, e), NOW_MS, &reached())
             .expect("the later start");
         assert!(
             observed.newly_spoiled.is_none(),
@@ -8781,7 +9060,7 @@ mod a_boot_the_host_can_no_longer_tell_apart {
         connection
             .execute_batch("BEGIN IMMEDIATE")
             .expect("the decision's transaction");
-        StartPoint::take(NOW_MS, &connection, &boot, &[7; 16]).expect("the decision");
+        StartPoint::take(NOW_MS, &connection, &boot, &[7; 16], true).expect("the decision");
         connection.execute_batch("COMMIT").expect("committed");
         let point = connection
             .query_row("SELECT boot_ms FROM grant_starts", [], |row| {

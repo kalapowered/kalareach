@@ -447,9 +447,13 @@ impl Controller {
         // again at the moment it writes, and a lapse it finds there is owed its record, which is
         // written before the refusal goes back.
         let now_ms = self.settled_now_ms();
+        // The workers this daemon has reached, taken before the registry's lock: the store is
+        // handed the set and never asks for the directory itself.
+        let reached = self.directory.lock().await.reached();
         let write = crate::sharing::TransferWrite {
             authority_revision: self.policy().authority_revision(),
             now_ms,
+            reached: &reached,
             claim,
         };
         // The admission is checked under the registry lock, which is held across the write and
