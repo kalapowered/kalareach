@@ -1118,6 +1118,7 @@ impl Commits<'_> {
             ),
             lines,
             comments: Vec::new(),
+            headers: Vec::new(),
         })
     }
 
@@ -1135,6 +1136,7 @@ impl Commits<'_> {
             ),
             lines: limit_lines(&old, &new),
             comments: Vec::new(),
+            headers: Vec::new(),
         })
     }
 
