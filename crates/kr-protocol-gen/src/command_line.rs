@@ -14,7 +14,8 @@
 //! A line is keyed by its first two columns, and its third column, which is the rest of the line,
 //! is what the key holds. The census prints a line for a key that one crawl has and the other has
 //! not, and for a key whose rest differs, a changed default among them. It reads no `kr`: the
-//! crawls are two files that a build made at each commit.
+//! crawls are two files that a build made at each commit. Two crawls are compared only when they
+//! come from one platform, one profile and one width, and from two binaries.
 
 use std::collections::BTreeMap;
 
@@ -26,10 +27,23 @@ pub struct Crawls {
     pub head: std::path::PathBuf,
 }
 
+/// What the first line of a crawl says about the build that made it.
+pub struct Header {
+    /// The full commit the binary was built from.
+    pub commit: String,
+    /// The digest of the binary that was crawled.
+    pub binary_sha256: String,
+    /// The target platform of the build.
+    pub platform: String,
+    /// `release` or `debug`.
+    pub profile: String,
+    /// `none` or the number of columns the help was wrapped at.
+    pub width: String,
+}
+
 /// What a crawl file holds.
 pub struct Crawl {
-    /// The full commit the first line names.
-    pub commit: String,
+    pub header: Header,
     /// What each key holds, by the key `<kind> <identity>`.
     pub rows: BTreeMap<String, String>,
 }
@@ -51,8 +65,8 @@ fn is_hex(text: &str, length: usize) -> bool {
 }
 
 /// Reads the first line: its words in their places, a full commit and a full digest, a profile that
-/// is `release` or `debug`, and a width that is `none` or a number. Gives the commit.
-fn header_commit(line: &str) -> Result<String, String> {
+/// is `release` or `debug`, and a width that is `none` or a number.
+fn read_header(line: &str) -> Result<Header, String> {
     let words: Vec<&str> = line.split(' ').collect();
     let [
         "==",
@@ -80,7 +94,13 @@ fn header_commit(line: &str) -> Result<String, String> {
     {
         return Err(format!("its first line is not a crawl's: {line:?}"));
     }
-    Ok(commit.to_owned())
+    Ok(Header {
+        commit: commit.to_owned(),
+        binary_sha256: digest.to_owned(),
+        platform: platform.to_owned(),
+        profile: profile.to_owned(),
+        width: width.to_owned(),
+    })
 }
 
 /// Reads the text of a crawl file.
@@ -91,7 +111,7 @@ fn header_commit(line: &str) -> Result<String, String> {
 /// command `kr` itself, or a key that two lines share.
 pub fn parse(text: &str) -> Result<Crawl, String> {
     let mut lines = text.lines();
-    let commit = header_commit(lines.next().unwrap_or_default())?;
+    let header = read_header(lines.next().unwrap_or_default())?;
     let mut rows = BTreeMap::new();
     for line in lines {
         let mut columns = line.splitn(3, '\t');
@@ -122,7 +142,36 @@ pub fn parse(text: &str) -> Result<Crawl, String> {
     if !rows.contains_key("command kr") {
         return Err("it has no line for the command kr".to_owned());
     }
-    Ok(Crawl { commit, rows })
+    Ok(Crawl { header, rows })
+}
+
+/// Says why two crawls cannot be compared: a platform, a profile or a width that differs, or one
+/// binary for two commits. A pair from two platforms can hide a change, as well as show one that is
+/// no change.
+///
+/// # Errors
+///
+/// Names the first word of the two first lines that differs, or the digest the two share.
+pub fn comparable(old: &Crawl, new: &Crawl) -> Result<(), String> {
+    let (old, new) = (&old.header, &new.header);
+    for (word, before, after) in [
+        ("platform", &old.platform, &new.platform),
+        ("profile", &old.profile, &new.profile),
+        ("width", &old.width, &new.width),
+    ] {
+        if before != after {
+            return Err(format!(
+                "the base crawl has {word} {before} and the head crawl {word} {after}"
+            ));
+        }
+    }
+    if old.commit != new.commit && old.binary_sha256 == new.binary_sha256 {
+        return Err(format!(
+            "the two crawls hold one binary ({}) for two commits",
+            old.binary_sha256
+        ));
+    }
+    Ok(())
 }
 
 /// Every key that `old` and `new` hold differently, in the order of the keys.

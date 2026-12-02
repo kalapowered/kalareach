@@ -1361,12 +1361,12 @@ fn census_complete_exits_2_while_an_input_is_not_implemented() {
     }
 }
 
-/// A crawl file for `commit`: its first line, the line of the command `kr`, and `rows`.
+/// A crawl file for `commit`: its first line, the line of the command `kr`, and `rows`. The digest
+/// of the binary follows the commit, as two builds of two commits give two binaries.
 fn crawl_text(commit: &str, rows: &[&str]) -> String {
     let mut text = format!(
-        "== crawl commit {commit} binary-sha256 {} platform x86_64-unknown-linux-gnu profile release width none\n\
-         command\tkr\t-\n",
-        "0".repeat(64)
+        "== crawl commit {commit} binary-sha256 {commit:0<64} platform x86_64-unknown-linux-gnu profile release width none\n\
+         command\tkr\t-\n"
     );
     for row in rows {
         text.push_str(row);
@@ -1418,7 +1418,8 @@ fn census_prints_a_planted_flag_of_the_command_line() {
         report.text
     );
     let detail = format!(
-        "== input command-line read the crawls of kr at {} and {} (2 and 3 lines)",
+        "== input command-line read the crawls of kr at {} and {} (2 and 3 lines; platforms \
+         x86_64-unknown-linux-gnu and x86_64-unknown-linux-gnu; profiles release and release)",
         &fixture.base[..12],
         &fixture.head[..12]
     );
@@ -1522,6 +1523,75 @@ fn census_exits_2_when_a_crawl_names_another_commit() {
         &crawl_text(&fixture.head, &[LIST_FLAG]),
     );
     assert_eq!(right.exit, 0, "{:?}", right.errors);
+}
+
+/// The census of the fixture's two crawls, each header rewritten by the function for its side.
+fn crawled_as(
+    fixture: &Pair,
+    base: impl FnOnce(String) -> String,
+    head: impl FnOnce(String) -> String,
+) -> CensusReport {
+    crawled(
+        fixture,
+        &base(crawl_text(&fixture.base, &[LIST_FLAG])),
+        &head(crawl_text(&fixture.head, &[LIST_FLAG, EXPORT_FORMAT])),
+    )
+}
+
+fn is_refused_for(report: &CensusReport, word: &str) -> bool {
+    report.exit == 2
+        && names_an_input(report, "command-line")
+        && report.errors.iter().any(|error| error.contains(word))
+        && lines_of(report, "command-line").is_empty()
+}
+
+/// Two crawls come from one build configuration: a pair that differs in `word` is refused, and a
+/// pair that agrees on a value other than the usual one is read.
+fn assert_header_word_decides(name: &str, word: &str, usual: &str, other: &str) {
+    let fixture = pair(name, &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let set =
+        |text: String| text.replacen(&format!("{word} {usual}"), &format!("{word} {other}"), 1);
+    let alike = crawled_as(&fixture, set, set);
+    assert_eq!(alike.exit, 0, "{:?}", alike.errors);
+    let differ = crawled_as(&fixture, |text| text, set);
+    assert!(is_refused_for(&differ, word), "{word}: {}", differ.text);
+    let reverse = crawled_as(&fixture, set, |text| text);
+    assert!(is_refused_for(&reverse, word), "{word}: {}", reverse.text);
+}
+
+#[test]
+fn census_exits_2_when_two_crawls_differ_in_platform() {
+    assert_header_word_decides(
+        "cli-platform",
+        "platform",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+    );
+}
+
+#[test]
+fn census_exits_2_when_two_crawls_differ_in_profile() {
+    assert_header_word_decides("cli-profile", "profile", "release", "debug");
+}
+
+#[test]
+fn census_exits_2_when_two_crawls_differ_in_width() {
+    assert_header_word_decides("cli-width", "width", "none", "80");
+}
+
+#[test]
+fn census_exits_2_when_two_commits_have_one_binary() {
+    let fixture = pair("cli-binary", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
+    let one = "1".repeat(64);
+    let with_digest = |text: String| {
+        let at = text.find("binary-sha256 ").expect("a digest") + "binary-sha256 ".len();
+        format!("{}{one}{}", &text[..at], &text[at + 64..])
+    };
+    // The control: two binaries of two commits are read.
+    let right = crawled_as(&fixture, |text| text, |text| text);
+    assert_eq!(right.exit, 0, "{:?}", right.errors);
+    let same = crawled_as(&fixture, with_digest, with_digest);
+    assert!(is_refused_for(&same, "binary"), "{}", same.text);
 }
 
 #[test]
