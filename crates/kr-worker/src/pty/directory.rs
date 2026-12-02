@@ -26,7 +26,13 @@ pub(super) fn why_it_does_not_open(error: std::io::Error) -> std::io::Error {
 /// # Errors
 ///
 /// Returns the refusal, in the words of a directory that cannot be opened.
-pub(super) fn refuse_a_name_with_a_nul(_named: &str) -> std::io::Result<()> {
+pub(super) fn refuse_a_name_with_a_nul(named: &str) -> std::io::Result<()> {
+    if named.contains('\0') {
+        return Err(why_it_does_not_open(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "its name holds a NUL character",
+        )));
+    }
     Ok(())
 }
 
