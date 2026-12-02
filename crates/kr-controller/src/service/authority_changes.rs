@@ -1790,7 +1790,7 @@ impl Controller {
 
     /// Shares a session: compiles the role, previews it, and writes the grant and its invitation.
     ///
-    /// A session whose worker this daemon has not reached since it started is not shared, with a
+    /// A session whose worker the host does not hold at this moment is not shared, with a
     /// span of earlier text or without ([`Self::require_reached_worker`]). The questions and
     /// approvals the share names are previewed as the session's worker holds them
     /// now ([`Self::named_previews`]), before anything is written. The owner at this machine shares
@@ -1919,7 +1919,7 @@ impl Controller {
         })
     }
 
-    /// Refuses a share of a session whose worker this daemon has not reached since it started.
+    /// Refuses a share of a session whose worker the host does not hold at this moment.
     ///
     /// The directory holds a worker only after it proved itself live to this run, so a worker in
     /// it began in this boot, and so did every text it made, even when the host's boot identity

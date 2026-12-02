@@ -262,8 +262,9 @@ impl Directory {
         self.verified.values()
     }
 
-    /// Returns the sessions whose workers this daemon has reached since it started: the ones the
-    /// directory holds a verified worker for at this moment.
+    /// Returns the sessions whose workers the host holds at this moment: the ones the directory
+    /// holds a verified worker for now. A closure removes a worker, so a worker this run reached
+    /// earlier can be absent.
     #[must_use]
     pub fn reached(&self) -> BTreeSet<SessionId> {
         self.verified.keys().copied().collect()

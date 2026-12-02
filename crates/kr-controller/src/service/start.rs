@@ -1976,8 +1976,9 @@ impl Controller {
             runtime.run(&controller);
         }
         // Every grant that has no start point is given this start, and every grant whose point is in
-        // a boot the host can no longer tell apart is given a new one. It runs here, once the
-        // controller exists and before the network serves its first device request, and it does
+        // a boot the host can no longer tell apart is given a new one; a grant that names sessions
+        // is given it only when the host holds the worker of every one of them. It runs here, once
+        // the controller exists and before the network serves its first device request, and it does
         // not depend on the network: a host that is not on it has devices too.
         controller.give_starts_at_start().await;
         // The network comes up last. A paired device must not reach a daemon that has not yet

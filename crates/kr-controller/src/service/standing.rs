@@ -587,7 +587,8 @@ impl Controller {
 
     /// Gives every grant that has no start point the start of this daemon, and re-points the grants
     /// whose point is in a boot the host can no longer tell apart, once the daemon has started in a
-    /// boot it can tell apart.
+    /// boot it can tell apart. A grant that names sessions is given the start only when the host
+    /// holds the worker of every one of them at that moment.
     ///
     /// It runs at every start, whether or not the host joins the network, before the first device
     /// request is served. The settled reading of UTC is taken here, outside the grant store's

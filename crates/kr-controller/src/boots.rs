@@ -310,8 +310,8 @@ impl StartPoint {
     /// statement before the point is its own refusal check. The returned [`Observed`] is reported
     /// by the caller once its transaction has committed.
     ///
-    /// `allowed` is false for a grant that names a session whose worker the host has not reached
-    /// since it started: the counter is still read and the sample recorded, and no row is written.
+    /// `allowed` is false for a grant that names a session whose worker the host does not hold at
+    /// this moment: the counter is still read and the sample recorded, and no row is written.
     ///
     /// # Errors
     ///

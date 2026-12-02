@@ -7510,8 +7510,8 @@ mod fixtures {
     }
 }
 
-/// A grant that names sessions is given a start point only when the host has reached the worker of
-/// each of them since it started.
+/// A grant that names sessions is given a start point only when the host holds the worker of each
+/// of them at that moment.
 #[cfg(test)]
 mod a_grant_for_a_session_the_host_has_not_reached {
     use std::collections::BTreeSet;
