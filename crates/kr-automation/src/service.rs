@@ -1594,12 +1594,12 @@ fn chain_acts_under(journal: &Journal<'_>, run: &StoredRunRecord, grant: GrantId
     Ok(false)
 }
 
-/// An attention record as `workflow.read` shows it.
 /// Whether `record` ends the item of an exhausted chain.
 fn is_causal_ending(record: &crate::store::AttentionOutboxRecord) -> bool {
     record.ends_condition && matches!(record.subject, AttentionSubject::CausalRoot(_))
 }
 
+/// An attention record as `workflow.read` shows it.
 fn alert(record: &crate::store::AttentionOutboxRecord) -> WorkflowAlert {
     let (kind, workflow_id, revision, causal_root_id) = match record.subject {
         AttentionSubject::CausalRoot(root) => (

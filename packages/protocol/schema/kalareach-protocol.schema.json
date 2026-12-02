@@ -46019,7 +46019,7 @@
     },
     "WorkflowAlert": {
       "additionalProperties": false,
-      "description": "One attention record the automation journal holds and no attention state has acknowledged.\n\nAn exhausted causal chain owes one. A workflow revision owes one when one of its own limits\npauses it, or when a trigger that a node produced finds its stored definition refused at\nadmission, and one that ends the pause when it is enabled again, whatever caused the pause, a\nrequest for it included. A record stays in the journal, and in `workflow.read`, until the\nenvironment's attention state has taken it.",
+      "description": "One attention record the automation journal holds and no attention state has acknowledged.\n\nAn exhausted causal chain owes one. A workflow revision owes one when one of its own limits\npauses it, or when a trigger that a node produced finds its stored definition refused at\nadmission, and one that ends the pause when it is enabled again, whatever caused the pause, a\nrequest for it included. A record stays in the journal, and in `workflow.read`, until the\nenvironment's attention state has taken it. A re-arm of a chain writes a further record that\nends the chain's item; the journal keeps it for the attention state to take, and\n`workflow.read` does not list it, because it asks nothing of the person.",
       "properties": {
         "causal_root_id": {
           "anyOf": [

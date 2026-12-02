@@ -163,8 +163,8 @@ pub static RULES: &[Rule] = &[
     // decide - enable the revision again, or re-arm the chain - so it is notable, and it is the
     // host's own record of its own journal, so it is trusted. It does not climb: a paused workflow
     // is not getting worse by waiting. And it is not the bound's to let go of, because it stands
-    // until the revision is enabled again; a chain has no ending record yet, and its item stands
-    // until the person has seen it.
+    // until the revision is enabled again; a chain's item stands until the chain is re-armed, which
+    // writes the record that ends it, or until the person has seen it.
     Rule {
         id: AttentionRule::AutomationPaused,
         initial: AttentionLevel::Notable,
