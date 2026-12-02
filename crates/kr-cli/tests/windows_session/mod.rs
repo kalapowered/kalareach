@@ -765,7 +765,21 @@ impl WorkerTerminal {
     ///
     /// Returns the words of the failure when the deadline passes or the connection ends.
     pub async fn written(&mut self, pattern: &str) -> Result<String, String> {
-        self.waits_until(&format!("{pattern:?}"), |terminal| {
+        self.written_within(pattern, LIVENESS_DEADLINE).await
+    }
+
+    /// Waits as [`Self::written`] does, for `how_long` and not the liveness deadline: a case that
+    /// shows the words of a wait that is not met gives it as little as it needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the words of the failure when `how_long` passes or the connection ends.
+    pub async fn written_within(
+        &mut self,
+        pattern: &str,
+        how_long: Duration,
+    ) -> Result<String, String> {
+        self.waits_until(&format!("{pattern:?}"), how_long, |terminal| {
             terminal.text().contains(pattern)
         })
         .await?;
@@ -779,22 +793,27 @@ impl WorkerTerminal {
     ///
     /// Returns the words of the failure when the deadline passes or the connection ends.
     pub async fn waits_for_projection(&mut self) -> Result<(), String> {
-        self.waits_until("the worker to project this terminal", |terminal| {
-            terminal
-                .taken
-                .frames
-                .contains_key("session.projection.reset")
-        })
+        self.waits_until(
+            "the worker to project this terminal",
+            LIVENESS_DEADLINE,
+            |terminal| {
+                terminal
+                    .taken
+                    .frames
+                    .contains_key("session.projection.reset")
+            },
+        )
         .await
     }
 
     async fn waits_until(
         &mut self,
         what: &str,
+        how_long: Duration,
         done: impl Fn(&Self) -> bool,
     ) -> Result<(), String> {
         let started = tokio::time::Instant::now();
-        let deadline = started + LIVENESS_DEADLINE;
+        let deadline = started + how_long;
         while !done(self) {
             // A terminal the worker did not answer is sent nothing more, so waiting on would only
             // wait out the deadline.

@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kr_ipc::identity::{ProcessState, process_state};
+use kr_protocol::attachment::PresentationReason;
 use kr_protocol::session::Dimensions;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
@@ -3134,13 +3135,13 @@ async fn a_terminal_whose_worker_does_not_answer_ends_its_wait_with_the_words_of
 }
 
 /// A terminal that waits for output the worker will not send it is told, in the words of its
-/// failure, that the worker projected it and why.
+/// failure, why the worker shows it a projection of the screen instead.
 ///
 /// A terminal narrower than the session, which holds no size of its own, is drawn a projection of
 /// the screen and is sent none of the session's output. The terminal here reads only the output,
-/// as a case's typist does, so it would otherwise wait out its deadline for words it is never
-/// sent. A console title past the bound of what the worker keeps for one has the same effect on a
-/// terminal that was on the output, and takes a console and a line of the right size to provoke.
+/// as a case's typist does, so its wait for words it is never sent ends at the bound the case gives
+/// it, and the words of that failure must name the attachment's reason: its size is not the
+/// session's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_terminal_the_worker_projects_is_told_why_when_it_stops_waiting_for_output() {
     let host = WorkerHost::start().await;
@@ -3151,22 +3152,21 @@ async fn a_terminal_the_worker_projects_is_told_why_when_it_stops_waiting_for_ou
     let environment = host.tree.environment();
     let narrower = Dimensions::new(dimensions.columns.get() - 20, dimensions.rows.get());
     let mut typist = WorkerTerminal::attach(&environment, session_id, narrower).await;
-    typist.type_line("echo kr-bef^ore").await;
     let projected = typist.waits_for_projection().await;
     assert!(
         projected.is_ok(),
         "the worker did not project a terminal narrower than the session: {}",
         projected.as_ref().err().map_or("", String::as_str)
     );
-    let words = typist.what_the_worker_holds().await;
+    let words = typist
+        .written_within("kr-never-written", Duration::from_secs(5))
+        .await
+        .expect_err("a projected terminal is sent none of the session's output");
+    let reason = PresentationReason::SizeMismatch.as_str();
     assert!(
-        kr_protocol::projection::ProjectionResetReason::ALL
-            .iter()
-            .any(|reason| words.contains(&format!(
-                "the worker projected this terminal: {}",
-                reason.as_str()
-            ))),
-        "the words of a stall do not say why the worker projected the terminal: {words}"
+        words.contains(&format!("presentation reason: {reason}")),
+        "the words of a stall do not say that the terminal is projected because its size is not \
+         the session's ({reason}): {words}"
     );
     let closed = host.kr(&["close", &session_id.to_string()], &[]).await;
     assert!(
