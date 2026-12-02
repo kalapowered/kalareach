@@ -31,14 +31,22 @@ pub const EXCHANGE_DEADLINE: Duration = Duration::from_secs(30);
 /// The answer to `exchange`, or the words of why there is none: the worker did not answer `what`
 /// within `bound`. An exchange that is given up is dropped, so a connection that carried one is
 /// not asked anything more.
+///
+/// A bound with no time left starts no exchange. A timeout reads its future before its timer, so
+/// an answer that is there when the waiting task runs again beats any bound, zero included, and
+/// on a busy machine a worker answers within that time.
 async fn within<T>(
     bound: Duration,
     what: &str,
     exchange: impl std::future::Future<Output = T>,
 ) -> Result<T, String> {
+    let unanswered = || format!("the worker did not answer {what} within {bound:?}");
+    if bound.is_zero() {
+        return Err(unanswered());
+    }
     tokio::time::timeout(bound, exchange)
         .await
-        .map_err(|_| format!("the worker did not answer {what} within {bound:?}"))
+        .map_err(|_| unanswered())
 }
 
 /// The build identity `kr` and a test present to the daemon.
@@ -430,7 +438,8 @@ impl WorkerTerminal {
 
     /// Gives each exchange this terminal makes with the worker from now on `bound` to be answered.
     /// A worker that holds its session answers nothing, which no case can make a real worker do,
-    /// so a bound with no time left stands in for it.
+    /// so a bound with no time left stands in for it: the terminal asks the worker nothing, and
+    /// no answer can come in time whatever the machine's load.
     pub fn gives_its_exchanges(&mut self, bound: Duration) {
         self.exchange_bound = bound;
     }
