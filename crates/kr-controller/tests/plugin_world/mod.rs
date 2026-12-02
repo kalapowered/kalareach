@@ -938,7 +938,14 @@ pub async fn hosted_running(
     clock: Option<Arc<dyn kr_transport::clock::ContinuousClock>>,
     shell: &str,
 ) -> Hosted {
-    hosted_in(kr_ipc::testing::TempHost::create(), epoch, clock, shell).await
+    hosted_in(
+        kr_ipc::testing::TempHost::create(),
+        epoch,
+        runtime,
+        clock,
+        shell,
+    )
+    .await
 }
 
 /// [`hosted_running`] on a tree the caller made, so that the caller can put what the daemon reads
@@ -946,6 +953,7 @@ pub async fn hosted_running(
 pub async fn hosted_in(
     tree: kr_ipc::testing::TempHost,
     epoch: Epoch,
+    runtime: Runtime,
     clock: Option<Arc<dyn kr_transport::clock::ContinuousClock>>,
     shell: &str,
 ) -> Hosted {
