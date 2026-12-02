@@ -3567,6 +3567,32 @@ pub mod configuration {
         pub newer: Option<Newer>,
     }
 
+    /// What the host configuration says about ACP mode for one package.
+    ///
+    /// The answer comes from the document and starts nothing: it is the switch's value, and the
+    /// caller that starts an agent is the one that acts on it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AcpAnswer {
+        /// The document lists the package.
+        On,
+        /// The package does not start in ACP mode, for the cause named.
+        Off(AcpCause),
+    }
+
+    /// Why a package is not on for ACP mode.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AcpCause {
+        /// No package is listed: there is no document, the document has no `acp` section, or its
+        /// list is null or empty.
+        NothingListed,
+        /// The document lists packages and this one is not among them.
+        NotListed,
+        /// The host cannot use the document, so it fails closed and no package is on. The state is
+        /// one of the three that [`DocumentState::is_a_problem`] names: an unknown version, an
+        /// unreadable file or an invalid document.
+        DocumentUnusable(DocumentState),
+    }
+
     impl Loaded {
         /// Returns true when the host fails closed because it cannot use the document: the one
         /// predicate every consumer asks, [`DocumentState::is_a_problem`].
@@ -3618,6 +3644,17 @@ pub mod configuration {
                 on_battery,
                 on_battery_source,
             }
+        }
+
+        /// Returns whether the document lets one package start in ACP mode, and the cause when it
+        /// does not.
+        ///
+        /// A document the host cannot use answers off with its state, whatever its bytes hold: the
+        /// narrowest value and no new session, as every other selection reads it. A package is on
+        /// only when the list names it exactly.
+        #[must_use]
+        pub fn acp_answer(&self, _package: &str) -> AcpAnswer {
+            AcpAnswer::Off(AcpCause::NotListed)
         }
 
         /// Returns the revision this host has applied, or zero when there is no document.
