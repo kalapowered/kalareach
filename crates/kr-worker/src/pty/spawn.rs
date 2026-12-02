@@ -29,6 +29,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt as _;
 
 use super::ShellCommand;
+use crate::inheriting::StartGuard;
 
 /// What a start reads from the file system, read before the start is admitted.
 #[derive(Debug)]
@@ -101,13 +102,15 @@ fn open_directory(path: &std::path::Path) -> std::io::Result<OwnedFd> {
 }
 
 /// Starts `command` on `terminal` in `directory`, as a session leader with the terminal for its
-/// controlling terminal, and with nothing of the worker's descriptors but the terminal.
+/// controlling terminal, and with nothing of the worker's descriptors but the terminal. The caller
+/// holds the start lock, which `_guard` shows.
 ///
 /// # Errors
 ///
 /// Returns the operating system's error when the directory could not be opened, or the process
 /// could not be started, a program that cannot be run included.
 pub(super) fn start(
+    _guard: &StartGuard,
     terminal: &OwnedFd,
     reads: Reads,
     command: &ShellCommand,

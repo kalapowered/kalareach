@@ -83,6 +83,7 @@ use super::routes::{
     resolve,
 };
 use super::wayland;
+use crate::inheriting::inheriting_by;
 
 /// One disclosed check.
 ///
@@ -2169,10 +2170,6 @@ pub(super) fn bounded_with(
     };
     let started = std::time::Instant::now();
     let spawned = {
-        // Started under the lock every start of this worker's takes on Windows, while a launch's
-        // stream ends may be inheritable.
-        #[cfg(windows)]
-        let _inheriting = crate::windows::launch::inheriting();
         let mut command = std::process::Command::new(program);
         command
             .args(arguments)
@@ -2191,6 +2188,20 @@ pub(super) fn bounded_with(
         super::children::in_a_group_of_its_own(&mut command);
         #[cfg(feature = "testing")]
         kr_ipc::testing::created::note_here("check", &command);
+        // Started under the lock every start of this worker's takes, for the call that creates the
+        // process and no longer, and within the check's own deadline.
+        let Ok(_inheriting) = inheriting_by(
+            std::time::Instant::now() + deadline.left().min(crate::inheriting::START_LOCK_WAIT),
+        ) else {
+            return Run::ended(
+                facility,
+                Exit::Unfinished(Outcome::NotAttempted {
+                    detail: Sentence::new()
+                        .path(Path::new(program))
+                        .stated(" could not be started before the check's deadline"),
+                }),
+            );
+        };
         command.spawn()
     };
     let Ok(mut child) = spawned else {

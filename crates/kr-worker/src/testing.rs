@@ -1043,6 +1043,24 @@ pub fn start_lock_busy() -> usize {
     crate::inheriting::busy()
 }
 
+/// The start lock held by a harness that stands in for a launch's window. It is never `Send`, and
+/// the lock is let go of when it is dropped.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct StartWindow {
+    _guard: crate::inheriting::StartGuard,
+}
+
+/// Takes the start lock, waiting for it without a bound, for a harness that holds a launch's window
+/// open while it watches a start that must wait for it. Windows only.
+#[cfg(windows)]
+#[must_use]
+pub fn inheriting() -> StartWindow {
+    StartWindow {
+        _guard: crate::inheriting::inheriting(),
+    }
+}
+
 #[cfg(feature = "testing")]
 mod pauses {
     use std::sync::{Arc, Condvar, Mutex, PoisonError};

@@ -547,7 +547,7 @@ pub struct Sleeper {
 impl Sleeper {
     /// Starts the process.
     pub fn start() -> Self {
-        let _inheriting = kr_worker::windows::launch::inheriting();
+        let _inheriting = kr_worker::testing::inheriting();
         let child = tokio::process::Command::new(
             std::path::Path::new(&std::env::var_os("SystemRoot").expect("a system directory"))
                 .join("System32")

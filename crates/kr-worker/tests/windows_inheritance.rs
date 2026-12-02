@@ -24,10 +24,9 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use kr_worker::testing::inheriting;
 use kr_worker::windows::job::{AgentJob, SessionJob};
-use kr_worker::windows::launch::{
-    Environment, Outside, OutsideSpec, Spec, inheriting, start, start_outside,
-};
+use kr_worker::windows::launch::{Environment, Outside, OutsideSpec, Spec, start, start_outside};
 use windows_sys::Wdk::Foundation::{NtQueryObject, ObjectBasicInformation};
 use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,

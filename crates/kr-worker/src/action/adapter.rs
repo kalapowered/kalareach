@@ -489,7 +489,7 @@ mod windows {
         // may be inheritable, and let go of as soon as the process exists: it is not held for as
         // long as `w32tm` runs.
         let child = {
-            let _inheriting = crate::windows::launch::inheriting();
+            let _inheriting = crate::inheriting::inheriting();
             command.spawn().ok()?
         };
         let output = child.wait_with_output().ok()?;

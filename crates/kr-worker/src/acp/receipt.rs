@@ -20,6 +20,7 @@ use tokio::net::UnixStream;
 use tokio::time::{Instant, timeout_at};
 
 use crate::helper::Helper;
+use crate::inheriting::inheriting_by_async;
 
 /// How the kernel marks the descriptors of a message: close-on-exec at the moment of receipt, where
 /// the platform has the flag.
@@ -55,8 +56,9 @@ impl Received {
 pub enum Refusal {
     /// The helper had no room, or no thread could be started for it. Nothing was read.
     NoRoom,
-    /// The message did not arrive by the deadline, or was not yet read when the deadline came. A
-    /// message that is there too late is left on the connection.
+    /// The message did not arrive by the deadline, or was not yet read when the deadline came, or
+    /// the start lock was not taken by then. A message that is there too late is left on the
+    /// connection.
     Deadline,
     /// The connection ended before the message arrived.
     Closed,
@@ -100,7 +102,14 @@ pub async fn receive(
         if Instant::now() >= deadline {
             return Err(Refusal::Deadline);
         }
-        match socket.try_io(Interest::READABLE, || take(socket, rights_room)) {
+        // The start lock is taken for the one read and let go of as soon as it returns, with
+        // nothing awaited in between. If it is not taken by the deadline nothing was read.
+        let guard = inheriting_by_async(deadline)
+            .await
+            .map_err(|_| Refusal::Deadline)?;
+        let read = socket.try_io(Interest::READABLE, || take(socket, rights_room));
+        drop(guard);
+        match read {
             Ok(message) => break message,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(failed(&error)),

@@ -282,6 +282,12 @@ fn run(program: &str, arguments: &[&str]) -> Printed {
         super::children::in_a_group_of_its_own(&mut command);
         #[cfg(feature = "testing")]
         kr_ipc::testing::created::note_here("question", &command);
+        // Started under the lock every start of this worker's takes, for the call that creates the
+        // process and no longer. A reading that cannot take it by its own deadline is not run.
+        let Ok(_inheriting) = crate::inheriting::inheriting_by(start_lock_by()) else {
+            let _ = std::fs::remove_dir_all(&directory);
+            return Printed::NotRun;
+        };
         command.spawn()
     };
     let Ok(mut child) = started else {
@@ -389,6 +395,16 @@ fn reading_is_over() -> bool {
     READING_ENDS
         .with(std::cell::Cell::get)
         .is_some_and(|ends| std::time::Instant::now() >= ends)
+}
+
+/// The latest a start of this reading waits for the start lock: the reading's own deadline, or the
+/// lock's own wait when that is sooner or the reading has no deadline.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn start_lock_by() -> std::time::Instant {
+    let own = std::time::Instant::now() + crate::inheriting::START_LOCK_WAIT;
+    READING_ENDS
+        .with(std::cell::Cell::get)
+        .map_or(own, |ends| ends.min(own))
 }
 
 /// How long a command that was ended is waited for before it is collected on a thread of its own:

@@ -55,6 +55,7 @@ use super::{
 };
 use crate::broker::image::{ExecutableIdentity, HashedFiles, VerifiedFiles};
 use crate::helper::Rooms;
+use crate::inheriting::{START_LOCK_WAIT, inheriting_by};
 
 /// What the server's input is made of: the pipe of the process the worker started.
 pub type InputPipe = ChildStdin;
@@ -116,7 +117,7 @@ impl Server {
     pub(crate) async fn spawn(
         spec: &ServerSpec<'_>,
         cache: Arc<HashedFiles>,
-        _deadline: tokio::time::Instant,
+        deadline: tokio::time::Instant,
         _rooms: &Rooms,
     ) -> Result<(Self, Unshown), String> {
         if !spec.executable.is_absolute() {
@@ -167,9 +168,22 @@ impl Server {
         }
         #[cfg(feature = "testing")]
         kr_ipc::testing::created::note_here("backend", command.as_std());
-        #[cfg(feature = "testing")]
-        crate::acp::ops::seams::before_spawn(spec.executable.as_os_str());
-        let spawned = command.spawn();
+        // The start lock is held for the call that creates the process and no longer, and nothing
+        // is awaited while it is held.
+        let spawned = {
+            let by = deadline
+                .into_std()
+                .min(std::time::Instant::now() + START_LOCK_WAIT);
+            let _guard = inheriting_by(by).map_err(|_| {
+                format!(
+                    "{} could not be started: no start could be made before the deadline",
+                    spec.executable.display()
+                )
+            })?;
+            #[cfg(feature = "testing")]
+            crate::acp::ops::seams::before_spawn(spec.executable.as_os_str());
+            command.spawn()
+        };
         #[cfg(feature = "testing")]
         crate::acp::ops::seams::before_identity(spec.executable.as_os_str());
         let mut child = spawned.map_err(|error| {

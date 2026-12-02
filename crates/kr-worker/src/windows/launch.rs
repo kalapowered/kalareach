@@ -26,22 +26,6 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
-
-/// The lock every start of a process takes while this worker's streams are inheritable.
-static INHERITING: Mutex<()> = Mutex::new(());
-
-/// Takes the lock a start holds for as long as a handle of this worker's can be inherited.
-///
-/// A launch makes the ends of the streams it gives the agent inheritable only for the call that
-/// creates it, and a process any other part of this worker creates meanwhile would inherit them
-/// too. The standard library's own lock is private to its calls, so every start this worker makes
-/// takes this one, and only for the call that creates the process: never while it runs.
-pub fn inheriting() -> MutexGuard<'static, ()> {
-    INHERITING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 /// The longest command line `CreateProcessW` takes, in UTF-16 units, its terminator included.
 const MAX_COMMAND_LINE: usize = 32_767;
@@ -343,10 +327,10 @@ mod platform {
     };
 
     use super::{
-        Direction, Environment, Variable, command_line, distinct, inheriting, pipe_name,
-        private_descriptor,
+        Direction, Environment, Variable, command_line, distinct, pipe_name, private_descriptor,
     };
     use crate::external::refuse_program;
+    use crate::inheriting::inheriting;
     use crate::windows::job::{AgentJob, SessionJob};
 
     /// How much a pipe holds before a write waits.

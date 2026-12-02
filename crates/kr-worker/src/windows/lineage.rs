@@ -451,7 +451,7 @@ mod platform {
         let mut child = {
             // Created under the lock every launch takes: a process started while a launch's
             // streams are inheritable would hold them.
-            let _inheriting = crate::windows::launch::inheriting();
+            let _inheriting = crate::inheriting::inheriting();
             command
                 .spawn()
                 .map_err(|error| failed(format!("a process could not be created: {error}")))?

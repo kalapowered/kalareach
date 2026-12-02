@@ -7,3 +7,7 @@ disallowed-methods = [
     # library and in the worker's program; this refuses the route that lint does not see.
     { path = "std::io::stderr", reason = "a write to a standard error that has stopped draining waits for a reader and nothing can cancel it; say the line with diagnostics::tell, whose thread takes the wait. The writer of diagnostics and the worker program's line at its start allow this, with the reason beside them" },
 ]
+
+# A start of a process takes the lock only for the call that creates it, and no guard of it is held
+# across an `.await`; `Send` alone cannot say so on a target where the guard is a unit value.
+await-holding-invalid-types = ["kr_worker::inheriting::StartGuard"]
