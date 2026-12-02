@@ -91,6 +91,8 @@ struct Tree {
     /// The source of a file of another crate; none where it is empty.
     elsewhere: &'static str,
     record: Record,
+    /// The recorded frames of the fourth plugin host protocol, as the text of the file.
+    frames: Option<String>,
 }
 
 fn protocol(definitions: Value, properties: Value) -> Value {
@@ -141,6 +143,40 @@ fn contract(version: &str) -> Value {
 }
 
 const WIT: &str = "package kalareach:plugin@0.1.0;\n\ninterface host {\n  read: func();\n}\n";
+
+/// Where a commit keeps the recorded frames of the fourth plugin host protocol.
+const FRAMES_PATH: &str = "crates/kr-plugin-service/tests/recorded/host-4-frames.json";
+
+/// A session of the recorded frames: two frames kept as bytes, one kept as its length and digest,
+/// two notices and the shape of one exchange.
+fn frames_session() -> Value {
+    json!({
+        "frames": [
+            { "connection": 0, "kind": "request:hello", "hex": "a164626f6479a0" },
+            { "connection": 0, "kind": "response:hello", "hex": "a164626f6479a1" },
+            {
+                "connection": 1,
+                "kind": "response:document",
+                "length": 9000,
+                "digest": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            },
+        ],
+        "notices": ["notice:document", "notice:gap"],
+        "shape": [["request:hello", "response:hello"]],
+    })
+}
+
+/// The smallest record of the frames that reads: the two sessions and the two descriptors.
+fn frames_record() -> Value {
+    json!({
+        "open": frames_session(),
+        "closed": frames_session(),
+        "descriptors": {
+            "descriptor-3-served-by-the-test": { "protocol": "fixture-host/3" },
+            "descriptor-4-stated-by-the-hello": { "protocol": "fixture-host/4" },
+        },
+    })
+}
 
 /// A store of the lock, with the values the lock holds for each member of its entry.
 fn store(
@@ -226,6 +262,9 @@ impl Tree {
             wire_files: &[],
             elsewhere: "",
             record: Record::Absent,
+            frames: Some(
+                serde_json::to_string_pretty(&frames_record()).expect("the recorded frames"),
+            ),
         }
     }
 
@@ -371,6 +410,7 @@ impl Repo {
             }),
         );
         self.put("stored-formats.lock", pretty(&tree.lock));
+        self.put(FRAMES_PATH, tree.frames.clone());
         self.put(
             "crates/kr-protocol/src/wire_limits.rs",
             (!tree.limits.is_empty()).then(|| tree.limits.to_owned()),
