@@ -229,6 +229,28 @@ impl Tally {
     }
 }
 
+/// What the lane dropped for one binding over every source it dropped from: the counts added.
+fn total_of(parts: &[(Stream, Tally)]) -> Tally {
+    parts
+        .iter()
+        .fold(Tally::default(), |total, (_, part)| Tally {
+            events: total.events.saturating_add(part.events),
+            bytes: total.bytes.saturating_add(part.bytes),
+            ..Tally::default()
+        })
+}
+
+/// The note a person reads of what the lane dropped for one binding for want of room in the
+/// worker's queue, over every source it dropped from. The binding is told it once.
+#[must_use]
+pub fn dropped_note(parts: &[(Stream, Tally)]) -> String {
+    let total = total_of(parts);
+    format!(
+        "{} observations ({} bytes) were dropped for want of room in the worker's queue",
+        total.events, total.bytes
+    )
+}
+
 /// How long a binding is quiet for before its state is taken.
 pub const QUIET_BEFORE_CHECKPOINT: Duration = Duration::from_secs(2);
 
@@ -476,14 +498,30 @@ pub struct Owed {
 }
 
 /// What the lane says of offering an entry to a binding.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Offer {
-    /// The binding may be offered the entry now, under the registration the ticket names, and its
-    /// view is as it was read in the same section. The view is boxed: it is far larger than the
-    /// other variant.
-    Now(Ticket, Box<View>),
-    /// The binding is not offered the entry.
+    /// The binding may be offered the entry now, under the registration the ticket names. What the
+    /// offer reads of the view is in [`Seen`], made in the same section as the ticket; the view
+    /// itself does not leave the lane.
+    Now(Ticket, Seen),
+    /// The binding is not offered the entry, and the lane counted it in the same section: a
+    /// notification for a binding whose component is away, owed its baseline or replaying.
+    Counted,
+    /// The binding is not offered the entry, and nothing was counted.
     Skip,
+}
+
+/// The three facts about a view that an offer reads after the lane decided on it, read in the same
+/// section as the decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seen {
+    /// The sequence number the view's records start at: a request recorded before it was given with
+    /// the baseline or left out of it.
+    pub recorded_from: u64,
+    /// Whether the binding is passed over for a while after a call that was not answered.
+    pub silent: bool,
+    /// Whether the component is owed a snapshot, and is offered nothing until it has had it.
+    pub owes: bool,
 }
 
 /// What one binding's component has missed, and where the worker stands with it.
@@ -1177,7 +1215,7 @@ impl ObservationLane {
     /// loss and its note are cleared and the numbers met, and what is taken off the lane from now
     /// until the baseline is given is counted in the outage, not as a loss. The entries pushed
     /// before this call are older than the component's view and are passed over
-    /// ([`Self::count_passed`]); the first entry at or after it waits for the baseline
+    /// ([`Self::offerable`]); the first entry at or after it waits for the baseline
     /// ([`Self::rebuilds_due`]). The outage the view holds is kept: it began when the runtime was
     /// lost. `decode_queued` and `decode_full` are how many pending requests were queued to be
     /// decoded again for the component, and how many could not be queued. `number` is as for
@@ -1232,22 +1270,9 @@ impl ObservationLane {
         Ticket { binding, number }
     }
 
-    /// Counts an entry the pump took off the lane for a binding whose component was not given it
-    /// because the plugin runtime was away, or because its baseline is still owed. Returns true when
-    /// it was counted. A request is not counted: the baseline gives it if it is still pending.
-    pub fn count_passed(&self, binding: BrokerBindingId, entry: &Entry) -> bool {
-        let is_request = entry.is_authoritative();
-        if is_request {
-            return false;
-        }
-        let mut inner = self.inner();
-        let Some(view) = inner
-            .views
-            .get_mut(&binding)
-            .filter(|view| !view.ready || view.rebuild_owed || view.replay.is_some())
-        else {
-            return false;
-        };
+    /// Counts an entry that was not offered to a binding whose component was not given it because
+    /// the plugin runtime was away, or because its baseline is still owed, by its payload bytes.
+    fn count_passed(view: &mut View, entry: &Entry) {
         let payload = entry.cost.saturating_sub(ENTRY_OVERHEAD_BYTES);
         // A replay sends what the window holds, this entry too: it is told only if the replay ends
         // without holding.
@@ -1259,32 +1284,41 @@ impl ObservationLane {
             Source::Native(_) => outage.passed.add(payload),
             Source::Terminal(_) => outage.terminal.add(payload),
         }
-        true
     }
 
-    /// Counts what the lane dropped for a binding whose component was not given it because the
-    /// plugin runtime was away, or because its baseline is still owed. Returns true when it was
-    /// counted, and false when the binding is to be told of it as a loss.
-    pub fn count_dropped(&self, binding: BrokerBindingId, lost: Tally) -> bool {
+    /// Records what the lane dropped for a binding, in one section: the window's hole for each
+    /// source, and then the binding's own part. A binding whose component is not given what the
+    /// lane dropped, because the plugin runtime is away or because its baseline is still owed,
+    /// holds nothing of it: the loss is counted in its outage, and no snapshot is owed. Any other
+    /// binding that has a view is owed one, and the loss is recorded on it once, whatever its
+    /// sources, under one note. Returns true where the loss was recorded on a view, and the binding
+    /// is to be told; false where it was counted in the outage, and where the binding has no view.
+    pub fn dropped(&self, binding: BrokerBindingId, parts: &[(Stream, Tally)]) -> bool {
         let mut inner = self.inner();
-        let Some(view) = inner
-            .views
-            .get_mut(&binding)
-            .filter(|view| !view.ready || view.rebuild_owed || view.replay.is_some())
-        else {
+        for &(stream, loss) in parts {
+            self.lose_to_window(binding, stream, loss);
+        }
+        let Some(view) = inner.views.get_mut(&binding) else {
             return false;
         };
-        let dropped = view
-            .replay
-            .as_mut()
-            .map_or(&mut view.outage.dropped, |replay| {
-                &mut replay.during.dropped
-            });
-        dropped.events = dropped.events.saturating_add(lost.events);
-        dropped.bytes = dropped.bytes.saturating_add(
-            lost.bytes
-                .saturating_sub(lost.events.saturating_mul(ENTRY_OVERHEAD_BYTES)),
-        );
+        if !view.ready || view.rebuild_owed || view.replay.is_some() {
+            let lost = total_of(parts);
+            let dropped = view
+                .replay
+                .as_mut()
+                .map_or(&mut view.outage.dropped, |replay| {
+                    &mut replay.during.dropped
+                });
+            dropped.events = dropped.events.saturating_add(lost.events);
+            dropped.bytes = dropped.bytes.saturating_add(
+                lost.bytes
+                    .saturating_sub(lost.events.saturating_mul(ENTRY_OVERHEAD_BYTES)),
+            );
+            return false;
+        }
+        Self::record_loss(view, dropped_note(parts));
+        drop(inner);
+        self.wake.notify_one();
         true
     }
 
@@ -1400,17 +1434,23 @@ impl ObservationLane {
         self.inner().views.get(&binding).cloned()
     }
 
-    /// Records a loss for a binding that is ready: the component has missed something and is owed a
-    /// fresh snapshot. Returns the loss number.
-    pub fn lose(&self, binding: BrokerBindingId, what: String) -> Option<u64> {
-        let mut inner = self.inner();
-        let view = inner.views.get_mut(&binding).filter(|view| view.ready)?;
-        view.lost_seq = view.lost_seq.saturating_add(1);
-        view.loss_note = Some(what);
-        let seq = view.lost_seq;
-        drop(inner);
+    /// Records a loss for the registration the ticket names, which is ready: the component has
+    /// missed something and is owed a fresh snapshot. Returns the loss number, and nothing where
+    /// the registration is not the current one.
+    pub fn lose(&self, ticket: &Ticket, what: String) -> Option<u64> {
+        let seq = self.with_current(ticket, |section| {
+            let view = section.view().filter(|view| view.ready)?;
+            Some(Self::record_loss(view, what))
+        })?;
         self.wake.notify_one();
         Some(seq)
+    }
+
+    /// Records one loss on a view and returns its number.
+    fn record_loss(view: &mut View, what: String) -> u64 {
+        view.lost_seq = view.lost_seq.saturating_add(1);
+        view.loss_note = Some(what);
+        view.lost_seq
     }
 
     /// Records that a snapshot requested for loss number `through` has been answered, and returns
@@ -2127,27 +2167,45 @@ impl ObservationLane {
             .collect()
     }
 
-    /// Says whether `entry` may be offered to the binding now, and gives its ticket and the view
-    /// read in the same section where it may: the binding is ready, the entry is not older than its
-    /// view, it is not owed its baseline and it has no replay. The pump's other conditions for an
-    /// offer (the runtime's client, and whether the binding observes the entry) are its own.
+    /// Decides in one section whether `entry` may be offered to the binding now, and counts it where
+    /// it is not offered because the component is away. The binding may be offered it where it is
+    /// ready, the entry is not older than its view, it is not owed its baseline and it has no
+    /// replay: the lane then gives the registration's ticket and what the offer reads of the view.
+    /// A notification for a binding that is not ready, owes its baseline or replays is counted in
+    /// its outage, or in its replay's own tally, and the answer is [`Offer::Counted`]; a request is
+    /// not counted, since the baseline gives it if it is still pending, and a binding with no view,
+    /// or an entry older than the view of a binding that is ready and owes nothing, is counted
+    /// nothing. The pump's other conditions for an offer (the runtime's client, and whether the
+    /// binding observes the entry) are its own, and it makes no second call after this one.
     #[must_use]
     pub fn offerable(&self, binding: BrokerBindingId, entry: &Entry) -> Offer {
-        match self.inner().views.get(&binding).filter(|view| {
-            view.ready
-                && entry.seq() >= view.ready_from
-                && !view.rebuild_owed
-                && view.replay.is_none()
-        }) {
-            Some(view) => Offer::Now(
+        let mut inner = self.inner();
+        let Some(view) = inner.views.get_mut(&binding) else {
+            return Offer::Skip;
+        };
+        if view.ready
+            && entry.seq() >= view.ready_from
+            && !view.rebuild_owed
+            && view.replay.is_none()
+        {
+            return Offer::Now(
                 Ticket {
                     binding,
                     number: view.number,
                 },
-                Box::new(view.clone()),
-            ),
-            None => Offer::Skip,
+                Seen {
+                    recorded_from: view.recorded_from,
+                    silent: view.is_silent(Instant::now()),
+                    owes: view.owes().is_some(),
+                },
+            );
         }
+        let away = !view.ready || view.rebuild_owed || view.replay.is_some();
+        if entry.is_authoritative() || !away {
+            return Offer::Skip;
+        }
+        Self::count_passed(view, entry);
+        Offer::Counted
     }
 
     /// Records what the host says the instance of a binding has consumed, as of the restore it

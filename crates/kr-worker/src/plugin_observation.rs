@@ -105,7 +105,7 @@ use crate::broker::component::ComponentNote;
 use crate::broker::observation::Pause;
 use crate::broker::observation::{
     Audience, Entry, Finish, LaneLoss, NativeFrame, NotRestored, ObservationLane, Offer, Owed,
-    PIECE_BYTES, REPLAY_STEP_BYTES, Source, Tally, Ticket, View,
+    PIECE_BYTES, REPLAY_STEP_BYTES, Seen, Source, Tally, Ticket, dropped_note,
 };
 use crate::broker::rebuild::{Recovery, Stop};
 use crate::broker::window::{Broken, Piece, Place, Stream};
@@ -233,16 +233,12 @@ pub async fn pump(broker: Weak<Broker>) {
 /// package's binding. A binding whose component started again, and has not been given its baseline
 /// yet, is told what it was not given by the baseline's words and not as a loss.
 fn apply_loss(broker: &Broker, lane: &ObservationLane, loss: &LaneLoss) {
-    let mut owed: BTreeMap<BrokerBindingId, Tally> = BTreeMap::new();
-    let mut add = |binding: BrokerBindingId, tally: Tally| {
-        let total = owed.entry(binding).or_default();
-        total.events = total.events.saturating_add(tally.events);
-        total.bytes = total.bytes.saturating_add(tally.bytes);
-    };
+    let mut owed: BTreeMap<BrokerBindingId, Vec<(Stream, Tally)>> = BTreeMap::new();
     if loss.terminal.events > 0 {
         for binding in broker.retaining(Audience::Terminal) {
-            lane.lose_to_window(binding, Stream::Terminal, loss.terminal);
-            add(binding, loss.terminal);
+            owed.entry(binding)
+                .or_default()
+                .push((Stream::Terminal, loss.terminal));
         }
     }
     for native in &loss.native {
@@ -250,25 +246,24 @@ fn apply_loss(broker: &Broker, lane: &ObservationLane, loss: &LaneLoss) {
             instance: native.instance,
             package: Some(&native.package),
         }) {
-            lane.lose_to_window(binding, Stream::Native, native.tally);
-            add(binding, native.tally);
+            owed.entry(binding)
+                .or_default()
+                .push((Stream::Native, native.tally));
         }
     }
-    for (binding, tally) in owed {
-        // A component whose runtime is away, or that is owed its baseline, holds nothing of what the
-        // lane dropped: it is counted in its outage and owes no snapshot.
-        if lane.count_dropped(binding, tally) {
-            continue;
+    for (binding, parts) in owed {
+        // The lane records the window's holes and the binding's part in one section: a component
+        // whose runtime is away, or that is owed its baseline, holds nothing of what the lane
+        // dropped, and it is counted in its outage; the others are owed a snapshot, and told once.
+        if lane.dropped(binding, &parts) {
+            broker.note_component(
+                binding,
+                ComponentNote::Loss(format!(
+                    "{}; a fresh snapshot is owed",
+                    dropped_note(&parts)
+                )),
+            );
         }
-        lost(
-            broker,
-            lane,
-            binding,
-            format!(
-                "{} observations ({} bytes) were dropped for want of room in the worker's queue",
-                tally.events, tally.bytes
-            ),
-        );
     }
 }
 
@@ -281,11 +276,11 @@ fn current(broker: &Broker, client: &Arc<PluginClient>) -> bool {
         .is_some_and(|held| Arc::ptr_eq(&held, client))
 }
 
-/// Records that a binding's component has missed something.
-fn lost(broker: &Broker, lane: &ObservationLane, binding: BrokerBindingId, what: String) {
-    if lane.lose(binding, what.clone()).is_some() {
+/// Records that the component of the registration the ticket names has missed something.
+fn lost(broker: &Broker, lane: &ObservationLane, ticket: &Ticket, what: String) {
+    if lane.lose(ticket, what.clone()).is_some() {
         broker.note_component(
-            binding,
+            ticket.binding(),
             ComponentNote::Loss(format!("{what}; a fresh snapshot is owed")),
         );
     }
@@ -377,22 +372,22 @@ async fn written(client: &PluginClient) -> bool {
 /// withdrawn or the runtime was lost.
 ///
 /// A binding whose component is not offered the entry because the plugin runtime is away, or
-/// because it is owed its baseline, is counted as passed over at that decision, from what is read
-/// then: a wait for an earlier binding's hand-over may have lasted past a loss.
+/// because it is owed its baseline, is counted as passed over by the lane's own decision, in the
+/// section that makes it, from what is read then: a wait for an earlier binding's hand-over may have
+/// lasted past a loss.
 async fn offer(broker: &Broker, lane: &ObservationLane, entry: &Entry) {
     for binding in broker.retaining(entry.audience()) {
         // Kept for the component that starts again before anything asks whether the binding is
         // ready, and offered under the handles the window gave it.
         let handles = lane.capture(binding, entry, fresh_handle);
-        let Some((client, ticket, view)) = offerable(broker, lane, binding, entry) else {
-            lane.count_passed(binding, entry);
+        let Some((client, ticket, seen)) = offerable(broker, lane, binding, entry) else {
             continue;
         };
         // A request recorded before the baseline was read was given with it or left out of it.
         if let Source::Native(frame) = &entry.source
             && frame
                 .recorded
-                .is_some_and(|recorded| recorded.place < view.recorded_from)
+                .is_some_and(|recorded| recorded.place < seen.recorded_from)
         {
             continue;
         }
@@ -404,11 +399,11 @@ async fn offer(broker: &Broker, lane: &ObservationLane, entry: &Entry) {
         {
             continue;
         }
-        if view.is_silent(Instant::now()) {
+        if seen.silent {
             lost(
                 broker,
                 lane,
-                binding,
+                &ticket,
                 "an observation was passed over while the plugin runtime was not answering"
                     .to_owned(),
             );
@@ -416,11 +411,11 @@ async fn offer(broker: &Broker, lane: &ObservationLane, entry: &Entry) {
         }
         // A component that is owed a snapshot is offered nothing until it has had it; what it was
         // going to be offered is one more thing it missed.
-        if view.owes().is_some() {
+        if seen.owes {
             lost(
                 broker,
                 lane,
-                binding,
+                &ticket,
                 "an observation was passed over while a fresh snapshot was owed".to_owned(),
             );
             continue;
@@ -458,29 +453,31 @@ async fn offer(broker: &Broker, lane: &ObservationLane, entry: &Entry) {
     }
 }
 
-/// Returns the connection to the runtime, the ticket and the view a binding is offered `entry`
-/// through, read now, or nothing where it is not offered it: the runtime is away, the component is
-/// not registered and ready, the entry is older than its view, or it is owed its baseline (what it
-/// is given then is what the broker holds).
+/// Returns the connection to the runtime, the ticket and what the lane read of the view that a
+/// binding is offered `entry` through, or nothing where it is not offered it: the component is not
+/// registered and ready, the entry is older than its view, it is owed its baseline or a replay
+/// (what it is given then is what the broker holds), the binding does not observe the entry, or the
+/// runtime is away.
 ///
-/// The connection is taken before the view is read: a view read first may be one of a registration
-/// the connection has since replaced, and the entry would go to the component of the next one,
-/// which was made ready from a later entry. The lane decides the view's part and issues the ticket
-/// with the view it read.
+/// The lane is asked first, and counts the entry in its decision where the component is away: the
+/// pump runs this while the runtime may be gone, and a turn with no client still reaches the
+/// decision. The client is taken second. A view that was read before a registration was replaced is
+/// not a hazard to the entry, since every call carries the ticket's number and the client refuses
+/// it at the write once that registration has ended.
 fn offerable(
     broker: &Broker,
     lane: &ObservationLane,
     binding: BrokerBindingId,
     entry: &Entry,
-) -> Option<(Arc<PluginClient>, Ticket, View)> {
-    let client = broker.component_calls().client()?;
-    let Offer::Now(ticket, view) = lane.offerable(binding, entry) else {
+) -> Option<(Arc<PluginClient>, Ticket, Seen)> {
+    let Offer::Now(ticket, seen) = lane.offerable(binding, entry) else {
         return None;
     };
+    let client = broker.component_calls().client()?;
     broker
         .observing(entry.audience())
         .contains(&binding)
-        .then_some((client, ticket, *view))
+        .then_some((client, ticket, seen))
 }
 
 /// Gives a binding's component, which started again, the requests the broker holds for it, and puts
@@ -842,7 +839,7 @@ async fn deliver_frame(
         lost(
             broker,
             lane,
-            binding,
+            &ticket,
             format!("{named} is larger than the plugin runtime takes in one event"),
         );
         return;
@@ -875,14 +872,14 @@ async fn deliver_frame(
         Ok(Admission::Refused { .. }) => lost(
             broker,
             lane,
-            binding,
+            &ticket,
             format!("the plugin runtime's queue could not take {named}"),
         ),
         Err(ServiceError::CallerDeadline { .. } | ServiceError::Unavailable { .. }) => {
             lost(
                 broker,
                 lane,
-                binding,
+                &ticket,
                 format!("the plugin runtime did not answer when {named} was offered"),
             );
             lane.go_silent(&ticket, Instant::now());
@@ -891,7 +888,7 @@ async fn deliver_frame(
         Err(_) => lost(
             broker,
             lane,
-            binding,
+            &ticket,
             format!("the plugin runtime refused {named}"),
         ),
     }
@@ -930,7 +927,7 @@ fn offer_terminal(
                 lost(
                     broker,
                     lane,
-                    binding,
+                    &ticket,
                     "terminal output was refused by the full hand-off to the plugin runtime"
                         .to_owned(),
                 );
@@ -940,7 +937,7 @@ fn offer_terminal(
                 lost(
                     broker,
                     lane,
-                    binding,
+                    &ticket,
                     "terminal output could not be handed to the plugin runtime".to_owned(),
                 );
                 return;

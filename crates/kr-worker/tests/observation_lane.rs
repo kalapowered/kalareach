@@ -22,7 +22,7 @@ use kr_protocol::scalars::{Digest256, Uuid};
 use kr_worker::broker::PackageIdentity;
 use kr_worker::broker::observation::{
     CHECKPOINT_EVERY, CheckpointTicket, Entry, Finish, NativeFrame, NotRestored, ObservationLane,
-    ObservationPrivacy, Outage, PROOF_WAIT, QUIET_BEFORE_CHECKPOINT, Sent, Tally, Ticket,
+    ObservationPrivacy, Offer, Outage, PROOF_WAIT, QUIET_BEFORE_CHECKPOINT, Sent, Tally, Ticket,
 };
 use kr_worker::broker::window::{
     Broken, Cursor, FIXED_BYTES, Held, Hole, NoRestore, Place, Stream, WINDOWS_BYTES,
@@ -259,8 +259,8 @@ fn kr_req_24_24_a_component_that_starts_again_owes_no_snapshot_for_what_the_earl
     let lane = ObservationLane::new();
     let binding = binding_of(21);
     lane.began_connection();
-    lane.set_ready(binding, lane.connection(), registration(1));
-    lane.lose(binding, "an observation was passed over".to_owned());
+    let ticket = lane.set_ready(binding, lane.connection(), registration(1));
+    lane.lose(&ticket, "an observation was passed over".to_owned());
     assert_eq!(lane.view(binding).and_then(|view| view.owes()), Some(1));
 
     lane.all_not_ready();
@@ -312,27 +312,43 @@ fn kr_req_24_24_what_is_taken_while_the_runtime_is_away_is_counted_by_its_payloa
         lane.push_terminal(&span(500), 1);
     }
     while let Some(entry) = lane.take().entry {
-        let counted = lane.count_passed(binding, &entry);
-        assert_eq!(counted, !entry.is_authoritative());
-        assert!(!lane.count_passed(never, &entry));
+        let decided = lane.offerable(binding, &entry);
+        assert_eq!(
+            decided,
+            if entry.is_authoritative() {
+                Offer::Skip
+            } else {
+                Offer::Counted
+            }
+        );
+        assert_eq!(lane.offerable(never, &entry), Offer::Skip);
         lane.finish(&entry);
     }
-    assert!(lane.count_dropped(
+    // Counted in the outage, and so nothing to tell the binding.
+    assert!(!lane.dropped(
         binding,
-        Tally {
-            events: 2,
-            bytes: 456,
-            ..Tally::default()
-        }
+        &[(
+            Stream::Native,
+            Tally {
+                events: 2,
+                bytes: 456,
+                ..Tally::default()
+            }
+        )]
     ));
-    assert!(!lane.count_dropped(
+    // A binding with no view is counted nothing and has nothing to tell.
+    assert!(!lane.dropped(
         never,
-        Tally {
-            events: 1,
-            bytes: 10,
-            ..Tally::default()
-        }
+        &[(
+            Stream::Native,
+            Tally {
+                events: 1,
+                bytes: 10,
+                ..Tally::default()
+            }
+        )]
     ));
+    assert!(lane.view(never).is_none());
 
     lane.began_connection();
     lane.set_ready_for_rebuild(binding, lane.connection(), registration(2), 8, 1);
@@ -1555,7 +1571,7 @@ fn kr_req_24_24_a_restored_component_owes_no_snapshot_and_is_offered_nothing_liv
     offer_news(&lane, &[binding], 100);
     // A hand-over failed while the runtime stopped answering: a loss, and a snapshot owed.
     assert!(
-        lane.lose(binding, "the runtime did not answer".to_owned())
+        lane.lose(&ticket, "the runtime did not answer".to_owned())
             .is_some()
     );
     assert!(lane.view(binding).unwrap().owes().is_some());
@@ -1674,8 +1690,9 @@ fn kr_req_24_24_what_is_passed_over_during_a_replay_is_told_only_when_it_does_no
     let binding = binding_of(74);
     let (lane, ..) = restored(binding);
     let late = offer_news(&lane, &[binding], 100);
-    assert!(
-        lane.count_passed(binding, &late),
+    assert_eq!(
+        lane.offerable(binding, &late),
+        Offer::Counted,
         "counted, and no loss owed"
     );
     let view = lane.view(binding).unwrap();
@@ -1704,7 +1721,7 @@ fn kr_req_24_24_what_is_passed_over_during_a_replay_is_told_only_when_it_does_no
     let other = binding_of(75);
     let (lane, _, above) = restored(other);
     let late = offer_news(&lane, &[other], 100);
-    assert!(lane.count_passed(other, &late));
+    assert_eq!(lane.offerable(other, &late), Offer::Counted);
     send_all(
         &lane,
         other,
