@@ -1,5 +1,5 @@
 //! The census, against temporary git repositories that have a local bare origin: a release tag, a
-//! later commit, and the eight inputs the census reads at both.
+//! later commit, and the inputs the census reads at both.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -81,6 +81,8 @@ struct Tree {
     /// The plugin host protocol names the source declares: one name is a constant, more are a list.
     host: Option<&'static str>,
     majors: Option<Vec<Major>>,
+    /// `stored-formats.lock`.
+    lock: Option<Value>,
     record: Record,
 }
 
@@ -133,6 +135,48 @@ fn contract(version: &str) -> Value {
 
 const WIT: &str = "package kalareach:plugin@0.1.0;\n\ninterface host {\n  read: func();\n}\n";
 
+/// A store of the lock, with the values the lock holds for each member of its entry.
+fn store(
+    scope: &str,
+    name: &str,
+    version: u64,
+    migrates_from: u64,
+    reads_through: Option<u64>,
+) -> Value {
+    let mut entry = json!({
+        "store": name,
+        "scope": scope,
+        "path": format!("{name}/*.json"),
+        "recording": { "kind": "json_member", "member": "version", "absent": 0 },
+        "version": version,
+        "migrates_from": migrates_from,
+    });
+    if let Some(through) = reads_through {
+        entry["reads_through"] = json!(through);
+    }
+    json!({
+        "entry": entry,
+        "digest": "229a74397c636e7453e591bc3c9bd0df702823e8e6d8b67f7e8b27363cbfe672",
+        "kept": ["Record", "Result (crates/kr-controller/src/records.rs)"],
+    })
+}
+
+/// A named entry of the lock.
+fn named(scope: &str, path: &str, reason: &str) -> Value {
+    json!({
+        "scope": scope,
+        "path": path,
+        "reason": reason,
+        "children": [],
+        "opaque": false,
+        "databases": false,
+    })
+}
+
+fn lock(stores: Vec<Value>, named: Vec<Value>) -> Value {
+    json!({ "format": 1, "stores": stores, "named": named })
+}
+
 impl Tree {
     /// A tree at `version` that every input of the census can be read from.
     fn at(version: &'static str) -> Self {
@@ -163,6 +207,14 @@ impl Tree {
             wit: Some(WIT.to_owned()),
             host: Some("fixture-host/3"),
             majors: Some(vec![Major::first()]),
+            lock: Some(lock(
+                vec![store("environment", "agent-tools", 1, 0, None)],
+                vec![named(
+                    "environment",
+                    "*.partial",
+                    "a temporary file an interrupted write left",
+                )],
+            )),
             record: Record::Absent,
         }
     }
@@ -306,6 +358,7 @@ impl Repo {
                 )
             }),
         );
+        self.put("stored-formats.lock", pretty(&tree.lock));
         self.put(
             "crates/kr-protocol/retained/0.78/RELEASE",
             match &tree.record {
@@ -454,7 +507,8 @@ fn census_prints_the_fixed_list_of_kinds() {
         report.text.lines().any(|line| line
             == "== kinds added, removed, changed, definition added, definition removed, \
                 definition changed, root-entry added, root-entry removed, root-entry changed, \
-                root-keywords changed, walker added, walker removed, walker changed, required, text"),
+                root-keywords changed, walker added, walker removed, walker changed, required, text, \
+                member, reach, update, not listed"),
         "{}",
         report.text
     );
@@ -708,6 +762,13 @@ fn census_exits_2_for_an_input_absent_at_the_head() {
             },
         ),
         (
+            "lock",
+            Tree {
+                lock: None,
+                ..whole.clone()
+            },
+        ),
+        (
             "plugin-host",
             Tree {
                 host: None,
@@ -784,6 +845,13 @@ fn census_exits_2_for_a_base_input_absent() {
             "wit",
             Tree {
                 wit: None,
+                ..whole.clone()
+            },
+        ),
+        (
+            "lock",
+            Tree {
+                lock: None,
                 ..whole.clone()
             },
         ),
@@ -1337,7 +1405,7 @@ fn census_complete_exits_2_while_an_input_is_not_implemented() {
     let fixture = pair("complete", &Tree::at("0.78.0"), &Tree::at("0.79.0"));
     let report = run_pair(&fixture);
     assert_eq!(report.exit, 0, "{:?}", report.errors);
-    for input in ["lock", "limits", "command-line"] {
+    for input in ["limits", "command-line"] {
         let line = format!("== input {input} not implemented");
         assert!(
             report.text.lines().any(|found| found == line),
@@ -1353,7 +1421,7 @@ fn census_complete_exits_2_while_an_input_is_not_implemented() {
         },
     );
     assert_eq!(complete.exit, 2, "{}", complete.text);
-    for input in ["lock", "limits", "command-line"] {
+    for input in ["limits", "command-line"] {
         assert!(
             names_an_input(&complete, input),
             "{input}: {:?}",
@@ -1839,6 +1907,7 @@ fn census_exits_2_for_an_input_that_does_not_parse() {
             "packages/plugin-sdk/schema/package-contract.json",
             json,
         ),
+        ("lock", "stored-formats.lock", json),
         ("plugin-host", "crates/kr-protocol/src/retained.rs", source),
         ("public-majors", "crates/kr-protocol/src/hello.rs", source),
     ];
@@ -2223,3 +2292,5 @@ fn census_refuses_a_census_flag_without_the_census() {
         "base.txt",
     ]));
 }
+
+mod lock;
