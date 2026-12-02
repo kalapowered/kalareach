@@ -28,6 +28,18 @@
 //!
 //! The answer is about a file made beside the staging directory and a file made inside it. It is
 //! not about a person's access: it says nothing of whom an entry allows or denies, or of what.
+//!
+//! The same module reads the directory a file would be published into.
+//! [`classify_destination_directory`] walks the directories above the file from an authorised root
+//! without creating one, and hands the directory it reaches to a reader; the reader's answer is the
+//! walk's answer. A directory that is not there carries no entry of its own, so it is
+//! [`DestinationDirectory::Absent`]. A directory that cannot be opened for any other reason, a link,
+//! a mount or a program holding it, is [`DestinationDirectory::Unopenable`], never taken for one that
+//! is not there. On Windows, `read_destination_directory` reads the list of the directory it
+//! reaches, through the directory's own handle, and classifies the entries it holds and the entries
+//! it inherits together.
+
+use crate::authority::AuthorisedDirectory;
 
 /// `OBJECT_INHERIT_ACE`: the objects that are not containers, such as a file, inherit the entry as
 /// an effective entry.
@@ -45,9 +57,9 @@ const fn does_not_propagate(flags: u8) -> bool {
 
 /// Returns the positions of the entries that do not propagate, in the order they were given.
 ///
-/// `flags` holds the inheritance flags of a directory's own entries in the order they were read; a
-/// list read from a handle carries no inherited bit in them, and one that does is answered the same.
-/// An empty answer says there are none.
+/// `flags` holds the inheritance flags of a directory's entries, own and inherited, in the order
+/// they were read; a list read from a handle carries no inherited bit in them, and one that does is
+/// answered the same. An empty answer says there are none.
 #[must_use]
 pub fn non_propagating_entries(flags: &[u8]) -> Vec<usize> {
     flags
@@ -56,4 +68,54 @@ pub fn non_propagating_entries(flags: &[u8]) -> Vec<usize> {
         .filter(|(_, held)| does_not_propagate(**held))
         .map(|(position, _)| position)
         .collect()
+}
+
+/// What reading the directory a file would be published into said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DestinationDirectory {
+    /// The directory is not there, so it carries no entry of its own.
+    Absent,
+    /// A file published there carries what a file made there does.
+    Matches,
+    /// The directory holds an entry that reaches a file made directly in it and not a copy staged
+    /// inside a directory made there.
+    DoesNotPropagate,
+    /// The directory could not be opened, or one above it, for this reason.
+    Unopenable(String),
+    /// The directory's list could not be read, or holds an entry of a kind this host does not read,
+    /// for this reason.
+    Unreadable(String),
+}
+
+/// Walks `parents` below `root`, creating no directory, and answers for the directory it reaches.
+///
+/// `root` is the authorised directory the walk starts from, or the reason it could not be had. A
+/// name that is not there ends the walk with [`DestinationDirectory::Absent`]. Any other failure to
+/// open a component, and a root that is an error, end it with [`DestinationDirectory::Unopenable`]
+/// and the reason. A directory that opens is given to `read`, which runs once, and its answer is
+/// returned. An empty `parents` reads `root` itself.
+pub fn classify_destination_directory<E: std::fmt::Display>(
+    root: Result<&AuthorisedDirectory, E>,
+    parents: &[&str],
+    read: impl FnOnce(&AuthorisedDirectory) -> DestinationDirectory,
+) -> DestinationDirectory {
+    let _ = (root, parents, read);
+    DestinationDirectory::Unreadable("not built".to_owned())
+}
+
+/// Reads the list of the directory a file would be published into, on Windows.
+///
+/// The directory is reached as [`classify_destination_directory`] reaches it and its list is read
+/// through its own handle. The entries it holds and the entries it inherits are classified
+/// together, by [`non_propagating_entries`]: a descriptor on disk may hold an entry marked as
+/// inherited that does not propagate, though the platform never hands one on. A list that cannot be
+/// read, or holds an entry of a kind this host does not read, is
+/// [`DestinationDirectory::Unreadable`] with the reason.
+#[cfg(windows)]
+pub fn read_destination_directory<E: std::fmt::Display>(
+    root: Result<&AuthorisedDirectory, E>,
+    parents: &[&str],
+) -> DestinationDirectory {
+    let _ = (root, parents);
+    DestinationDirectory::Unreadable("not built".to_owned())
 }
