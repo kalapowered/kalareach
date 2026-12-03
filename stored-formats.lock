@@ -255,7 +255,7 @@
       ],
       "promise": {
         "ddl": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-        "kept:ConfigurationDocument": "eacc22ba6b7e1a53a2dda979abbd264568fd0340bc297437b6fbd9c863cb05a3",
+        "kept:ConfigurationDocument": "08e0f57a2d0e7f39f857afd3eea59e8781e35359bb3178b6e1be9065ddb660ec",
         "level": 10,
         "members:acp": "b5509de593368e2fc7b8d7e69541c01dec47f59cbb0a9067cebf9ae7fcad7d48",
         "members:authority": "fdc59ee468d321d5f1a22179935e8e077ee6f083040f6c6e63fe3b3cb9f7b07f",
@@ -745,7 +745,7 @@
         "kept:AccountSignedOut": "1c02b8aa44a0f9f364e09cf7cfcb8c9dad9ac89a63d9294a4bd7a4c019f97442",
         "kept:ClientBundle": "5a5f7a11c4a723dbed6a2036b3e178a043479b1fba2bf832f8a72e8549754b68",
         "kept:ClosureRecord": "e90651145c7320b4bfd2c88fb4481c9a80ccd57fc01bc7ac4dc3e65055d53c13",
-        "kept:ConfigurationDocument": "eacc22ba6b7e1a53a2dda979abbd264568fd0340bc297437b6fbd9c863cb05a3",
+        "kept:ConfigurationDocument": "08e0f57a2d0e7f39f857afd3eea59e8781e35359bb3178b6e1be9065ddb660ec",
         "kept:DeliveryDestinationConfigureResult": "481a136e9e840abc8d93a11972f41ad975655e3d98deb982819a8113c3f4f1b7",
         "kept:DeliveryDestinationRemoveResult": "16a90c0562fa5ae4906d61e674153bf59c316d30abc54ec5ecc79b08e019c443",
         "kept:DeliveryDestinationSecretSetResult": "7e42aec33f5a7268d9be57d2d354b4cc851e08a130d89430d98104be3c2c4c53",
