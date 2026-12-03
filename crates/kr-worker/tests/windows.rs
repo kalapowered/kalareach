@@ -2706,8 +2706,9 @@ fn a_create_that_names_no_directory_starts_the_shell_in_the_root_of_the_system_v
     }
     if !ended {
         let _ = program.kill();
-        let _ = program.wait();
     }
+    // Collected on every path: at once when it ended, and after the kill when it did not.
+    let _ = program.wait();
     let seen = String::from_utf8_lossy(&reading.join().expect("the output is read")).into_owned();
     assert!(
         ended,
