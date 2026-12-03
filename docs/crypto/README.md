@@ -13,8 +13,8 @@ HMAC. Every package build holds that code to published known answers, and
 
 | What | Implementation |
 | --- | --- |
-| `crypto_box_easy`, Ed25519, X25519 agreement (`crypto_scalarmult`), `crypto_secretstream_xchacha20poly1305`, XChaCha20-Poly1305, `crypto_kdf`, the CSPRNG | libsodium, through the pinned `libsodium-sys-stable` binding |
-| HKDF-SHA256, HMAC-SHA256, SHA-256 | the maintained RustCrypto `hkdf`, `hmac` and `sha2` crates |
+| `crypto_box_easy`, Ed25519, X25519 agreement (`crypto_scalarmult`), `crypto_secretstream_xchacha20poly1305`, XChaCha20-Poly1305, `crypto_kdf`, the HMAC-SHA256 tags that `crates/kr-crypto` computes, the CSPRNG | libsodium, through the pinned `libsodium-sys-stable` binding |
+| HKDF-SHA256, the verification of an HMAC-SHA256 tag in `crates/kr-crypto`, SHA-256 | the maintained RustCrypto `hkdf`, `hmac` and `sha2` crates |
 | Canonical encoding and digests | `crates/kr-cbor`, over the RustCrypto `sha2` crate |
 | Wire shapes | `crates/kr-protocol` |
 | The short-code PAKE | the RustCrypto `spake2` crate, which `crates/kr-pairing` alone depends on |
@@ -64,9 +64,10 @@ context, and the `secretstream` message and final tag values. It does not compar
 tag length. A build whose libsodium reports another value for one of these fails there, before a
 buffer is sized from a constant the library does not agree with. A failed start is kept for the
 life of the process, and each of the four programs that make the call stops with exit status 69 and
-a sentence that says what happened and what a person can do. Every function that needs the library
-starts it when it is called first, so a call that comes before the check does not run on an
-unstarted library; `zeroise` and `constant_time_eq` need no start.
+a sentence that says what happened and what a person can do. Every public function of
+`src/sodium.rs` starts the library when it is called first, apart from `memzero`,
+`constant_time_eq`, `stream_push` and `stream_pull`; the last two run on a state that
+`stream_init_push` or `stream_init_pull` made.
 
 ## Purpose-separated keys
 

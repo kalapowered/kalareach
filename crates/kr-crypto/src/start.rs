@@ -1,9 +1,9 @@
 //! The start check of the security library, made once by a program that calls it.
 //!
-//! A program whose library cannot start must stop before it does any work of its own, and say so
-//! in plain words. [`start`] is the one place that checks, for a program, that the library can
-//! start. A program calls it before its commands read, write or connect, with ahead of it no more
-//! than the steps named below for that program, and stops with the failure's
+//! A program that makes the check stops before it does any work of its own when the library cannot
+//! start, and says so in plain words. [`start`] is the one place that makes the check for a
+//! program. A program calls it before its commands read, write or connect, with ahead of it no
+//! more than the steps named below for that program, and stops with the failure's
 //! [`status`](StartFailure::status) and [`sentence`](StartFailure::sentence) when it returns an
 //! error. A failed start is cached for the life of the process, so asking again cannot succeed: the
 //! person's way on is to run the program again.
@@ -202,8 +202,9 @@ pub(crate) mod seam {
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    /// Counts one entry into the library's own start. Every operation that needs the library enters
-    /// it; `memzero` and `constant_time_eq` do not.
+    /// Counts one entry into the library's own start. Every public function of the `sodium`
+    /// module enters it, apart from `memzero`, `constant_time_eq`, `stream_push` and `stream_pull`;
+    /// the last two run on a state that `stream_init_push` or `stream_init_pull` made.
     pub fn count() {
         CALLS.fetch_add(1, Ordering::Relaxed);
     }
