@@ -584,12 +584,23 @@ pub fn identity_chain_from(start: Dir) -> Result<ReadChain, ChainStop> {
     })
 }
 
-/// One step of a climb: opens the directory above `here` from `here`'s own handle. A parent that
-/// opens neither from the handle below it nor by any name says nothing of what is above it, so the
-/// step fails and the climb that made it places nothing.
+/// One step of a climb: opens the directory above `here` from `here`'s own handle, with the rights
+/// a start is opened with: the right to search it and no other, so a parent that may be searched
+/// and not read is climbed through. A parent that does not open from the handle below it says
+/// nothing of what is above it, and no name is tried instead: the step fails and the climb that
+/// made it places nothing.
 #[cfg(unix)]
 fn climb_step(here: &Dir, here_identity: ObjectIdentity) -> Result<Climb, StepFailed> {
-    let above = parent_of(here, "..").map_err(|_| StepFailed)?;
+    use std::os::fd::AsFd as _;
+
+    let held = rustix::fs::openat(
+        here.as_fd(),
+        "..",
+        search_only() | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| StepFailed)?;
+    let above = Dir::from_std_file(std::fs::File::from(held));
     let identity = directory_identity(&above, Path::new("..")).map_err(|_| StepFailed)?;
     if identity == here_identity {
         return Ok(Climb::Top);

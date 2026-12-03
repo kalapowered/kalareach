@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use kr_protocol::ids::{SessionId, WorkspaceId};
 use kr_protocol::project::{IsolationMechanism, WorkspaceKind, WorkspaceState};
-use kr_transfer::{AuthorisedDirectory, ChainStop, ObjectIdentity, identity_chain_from};
+use kr_transfer::{ChainStop, ObjectIdentity, identity_chain_from};
 
 use crate::error::{ProjectError, Result};
 use crate::identity::OpenedRepository;
@@ -564,10 +564,7 @@ impl Drop for Hold {
 /// where the path leads. The same holds for a parent on the way up that does not open from the
 /// handle of the directory below: no name is tried instead, and what is above it is not named. So
 /// does a climb that has made [`kr_transfer::MAX_CLIMB`] parents and not reached the top.
-fn identity_chain(
-    environment_id: kr_protocol::ids::EnvironmentId,
-    path: &Path,
-) -> std::result::Result<Vec<ObjectIdentity>, ChainStop> {
+fn identity_chain(path: &Path) -> std::result::Result<Vec<ObjectIdentity>, ChainStop> {
     let mut candidate: PathBuf = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -593,12 +590,10 @@ fn identity_chain(
         Ok(_) => real.parent().ok_or(ChainStop::NothingOpens)?.to_path_buf(),
         Err(_) => return Err(ChainStop::NothingOpens),
     };
-    let opened = AuthorisedDirectory::open_root(environment_id, &real)
-        .map_err(|_| ChainStop::NothingOpens)?;
-    let start = opened
-        .handle()
-        .try_clone()
-        .map_err(|_| ChainStop::NothingOpens)?;
+    // The start is opened with the rights the worker opens it with, and with no others: a start
+    // the worker cannot enter is not placed, and one it can enter and not list is.
+    let held = kr_transfer::open_start_directory(&real).map_err(|_| ChainStop::NothingOpens)?;
+    let start = kr_transfer::dir_from_descriptor(&held).map_err(|_| ChainStop::NothingOpens)?;
     #[cfg(test)]
     after_the_open(&real);
     identity_chain_from(start).map(|chain| chain.identities().to_vec())
@@ -627,19 +622,15 @@ fn after_the_open(real: &Path) {
 
 /// Where a session that is asked to start in `directory` starts, as [`ProjectService::session_place`]
 /// answers it, for a caller that has no service to ask: one that gives the work to a thread it
-/// may leave behind when the directory is on a mount that does not answer, which then holds only
-/// the environment's identity.
+/// may leave behind when the directory is on a mount that does not answer.
 #[must_use]
-pub fn session_place_in(
-    environment_id: kr_protocol::ids::EnvironmentId,
-    directory: Option<&str>,
-) -> SessionPlace {
+pub fn session_place_in(directory: Option<&str>) -> SessionPlace {
     let path = match directory {
         None => Path::new("/"),
         Some(named) if Path::new(named).is_absolute() => Path::new(named),
         Some(_) => return SessionPlace::Unknown,
     };
-    identity_chain(environment_id, path).map_or(SessionPlace::Unknown, |chain| {
+    identity_chain(path).map_or(SessionPlace::Unknown, |chain| {
         SessionPlace::Chain(chain.into_iter().collect())
     })
 }
@@ -660,11 +651,8 @@ struct KnownTree {
 
 /// The identities of the directories above the working tree a record names at `path`, nearest
 /// first, or `None` when the tree cannot be looked at.
-fn parents_of(
-    environment_id: kr_protocol::ids::EnvironmentId,
-    path: &str,
-) -> Option<Vec<ObjectIdentity>> {
-    identity_chain(environment_id, Path::new(path))
+fn parents_of(path: &str) -> Option<Vec<ObjectIdentity>> {
+    identity_chain(Path::new(path))
         .ok()
         .map(|chain| chain.into_iter().skip(1).collect())
 }
@@ -680,7 +668,7 @@ impl ProjectService {
     /// the directory cannot be opened.
     #[must_use]
     pub fn directory_chain(&self, path: &Path) -> Option<Vec<ObjectIdentity>> {
-        identity_chain(self.environment_id, path).ok()
+        identity_chain(path).ok()
     }
 
     /// Where a session that is asked to start in `directory` starts. No directory is the
@@ -691,7 +679,7 @@ impl ProjectService {
     /// mount on the way takes to answer.
     #[must_use]
     pub fn session_place(&self, directory: Option<&str>) -> SessionPlace {
-        session_place_in(self.environment_id, directory)
+        session_place_in(directory)
     }
 
     /// Registers a writer of the directory a path names, or of the one it would be in.
@@ -873,7 +861,7 @@ impl ProjectService {
         for known in self.known_trees()? {
             if known.repository == Some(git_dir) {
                 more.extend(known.tree);
-                let Some(parents) = parents_of(self.environment_id, &known.display_path) else {
+                let Some(parents) = parents_of(&known.display_path) else {
                     return Ok(Err(Refusal::TreeUnreadable));
                 };
                 more_ancestors.extend(parents);
@@ -916,7 +904,7 @@ impl ProjectService {
         {
             return Ok(Err(Refusal::TreeMoved));
         }
-        let chain = match identity_chain(self.environment_id, Path::new(&row.display_path)) {
+        let chain = match identity_chain(Path::new(&row.display_path)) {
             Ok(chain) => chain,
             // The directories above the tree cannot all be named, which is not a tree that moved.
             Err(ChainStop::ClimbStopped) => return Ok(Err(Refusal::TreeUnreadable)),
@@ -934,6 +922,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use kr_protocol::scalars::Uuid;
+    use kr_transfer::AuthorisedDirectory;
 
     use super::*;
 
@@ -1329,12 +1318,12 @@ mod tests {
                 .identity()
         };
 
-        let chain = identity_chain(environment, &inner).expect("the directory opens");
+        let chain = identity_chain(&inner).expect("the directory opens");
         assert_eq!(chain[0], identity_of(&inner));
         assert!(chain.contains(&identity_of(&real.join("a"))));
         assert!(chain.contains(&identity_of(&real)), "the directory above");
         assert_eq!(
-            identity_chain(environment, &inner.join("missing")).expect("its parent opens")[0],
+            identity_chain(&inner.join("missing")).expect("its parent opens")[0],
             chain[0],
             "a name that is not there yet stands for the directory it would be in"
         );
@@ -1404,7 +1393,7 @@ mod tests {
             read.map(|chain| chain[..3].to_vec())
         };
         assert_eq!(
-            nearest(identity_chain(environment, &start)),
+            nearest(identity_chain(&start)),
             Ok(by_name[..3].to_vec()),
             "with nothing in the way the look reads the chain the names give"
         );
@@ -1424,7 +1413,7 @@ mod tests {
                     .expect("takes the right away at the hook");
             });
             assert_eq!(
-                identity_chain(environment, &start),
+                identity_chain(&start),
                 Err(ChainStop::ClimbStopped),
                 "a step that cannot be made places nothing"
             );
@@ -1441,13 +1430,13 @@ mod tests {
         let opened = AuthorisedDirectory::open_root(environment, &start).expect("opens");
         let failing = kr_transfer::authority::testing::fail_a_climb_step(opened.identity(), 1);
         assert_eq!(
-            identity_chain(environment, &start),
+            identity_chain(&start),
             Err(ChainStop::ClimbStopped),
             "the look reads no chain, though the names still give {by_name:?}"
         );
         drop(failing);
         assert_eq!(
-            nearest(identity_chain(environment, &start)),
+            nearest(identity_chain(&start)),
             Ok(by_name[..3].to_vec()),
             "the step fails once"
         );
