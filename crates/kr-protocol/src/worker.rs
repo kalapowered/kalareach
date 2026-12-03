@@ -1029,6 +1029,34 @@ mod tests {
         gateway_peer_check: Option<GatewayPeerCheck>,
     }
 
+    /// The launch specification as a worker of the release before the start chain reads it: every
+    /// member of today's specification but that one, and no member it does not know.
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct EarlierWorkerLaunchSpec {
+        session_id: SessionId,
+        session_epoch: SessionEpoch,
+        environment_id: EnvironmentId,
+        display_number: DisplayNumber,
+        create: crate::session::SessionCreateParams,
+        shell_package: crate::scalars::Nullable<String>,
+        controller_public_key: AuthorisationKey,
+        controller_generation: ControllerGeneration,
+        release: String,
+        plugins: crate::admission::AdmissionsHeader,
+        privacy: PrivacyLaunch,
+        environment_origin: EnvironmentOrigin,
+        environment_additions: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        holds_local_access: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root_command: Option<RootCommand>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workflow: Option<WorkflowSession>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_not_after_boot_ms: Option<U64>,
+    }
+
     /// KR-REQ-14.32: a ready report and a launch specification state the start chain only when
     /// there is one, as a list of identities nearest first with each number a decimal string, and
     /// read it back as it was written; without one the member is left out, the report is the one a
@@ -1082,43 +1110,71 @@ mod tests {
                 .is_none(),
             "a specification without the chain leaves the member out"
         );
+        ParamsValue::from_typed(&ordinary)
+            .expect("the specification encodes")
+            .to_typed::<EarlierWorkerLaunchSpec>()
+            .expect("a specification without the chain is the earlier release's");
         let chained = WorkerLaunchSpec {
             start_chain: Some(a_start_chain(3)),
             ..ordinary
         };
         let json = serde_json::to_value(&chained).expect("encodes");
-        assert_eq!(json["start_chain"].as_array().map(Vec::len), Some(3));
+        assert_eq!(
+            json["start_chain"],
+            serde_json::json!([
+                { "device": "18446744073709551615", "file_id": "18446744073709551615" },
+                { "device": "18446744073709551614", "file_id": "18446744073709551613" },
+                { "device": "18446744073709551613", "file_id": "18446744073709551611" },
+            ])
+        );
         let back: WorkerLaunchSpec = serde_json::from_value(json).expect("decodes");
         assert_eq!(back, chained);
+        assert!(
+            ParamsValue::from_typed(&chained)
+                .expect("the specification encodes")
+                .to_typed::<EarlierWorkerLaunchSpec>()
+                .is_err(),
+            "a reader of the release before refuses the member in the specification"
+        );
     }
 
-    /// KR-REQ-14.32: a ready report with the longest chain a climb makes and each string chosen at
-    /// a stated size encodes as one control frame, and so does a launch specification with such a
-    /// chain and no integration. The sizes are inputs of this case: 257 identities of the widest
-    /// numbers (the start and the most parents a climb makes), `endpoint` and `shell_path` at the
-    /// longest path a system gives (4,096 bytes), and a session summary whose `cwd` has that
-    /// length too.
+    /// KR-REQ-14.32: a ready report with the longest chain a climb makes, 257 identities of the
+    /// widest numbers (the start and the most parents a climb makes), encodes as one control frame
+    /// with its strings at each of three stated sizes, and so does a launch specification with
+    /// such a chain and no integration. The sizes are inputs of this case: `endpoint` and
+    /// `shell_path` of 4,096 bytes, of 1,024 bytes, and of 32,767 UTF-16 units written as the
+    /// longest UTF-8 (each unit a three-byte character); and the session summary's `shell_path`
+    /// and `cwd` of the same size as those two. Every other string is as the report fixture has it.
     #[test]
     fn a_ready_report_with_the_longest_chain_and_selected_inputs_encodes() {
         use crate::frame::{FrameCodec, StreamKind};
         use crate::limits::MAX_CONTROL_FRAME_LEN;
 
-        let long_path = format!("/{}", "p".repeat(4_095));
-        let mut report = a_ready_report(None);
-        report.endpoint.clone_from(&long_path);
-        report.shell_path.clone_from(&long_path);
-        report.session.shell_path.clone_from(&long_path);
-        report.session.cwd.clone_from(&long_path);
-        report.start_chain = Some(a_start_chain(257));
         let codec = FrameCodec::new(StreamKind::Control);
-        let frame = codec
-            .encode_message(&crate::envelope::ControlFrame::WorkerReady(report.clone()))
-            .expect("the report encodes as one control frame");
-        assert!(
-            frame.len() <= MAX_CONTROL_FRAME_LEN,
-            "{} bytes against {MAX_CONTROL_FRAME_LEN}",
-            frame.len()
-        );
+        let legs = [
+            ("4,096 bytes", format!("/{}", "p".repeat(4_095))),
+            ("1,024 bytes", format!("/{}", "p".repeat(1_023))),
+            (
+                "32,767 UTF-16 units of three bytes each",
+                "\u{20AC}".repeat(32_767),
+            ),
+        ];
+        let mut report = a_ready_report(None);
+        report.start_chain = Some(a_start_chain(257));
+        for (leg, text) in legs {
+            report.endpoint.clone_from(&text);
+            report.shell_path.clone_from(&text);
+            report.session.shell_path.clone_from(&text);
+            report.session.cwd.clone_from(&text);
+            let frame = codec
+                .encode_message(&crate::envelope::ControlFrame::WorkerReady(report.clone()))
+                .expect("the report encodes as one control frame");
+            assert!(
+                frame.len() <= MAX_CONTROL_FRAME_LEN,
+                "{leg}: {} bytes against {MAX_CONTROL_FRAME_LEN}",
+                frame.len()
+            );
+        }
 
         let chained = WorkerLaunchSpec {
             start_chain: report.start_chain.clone(),
