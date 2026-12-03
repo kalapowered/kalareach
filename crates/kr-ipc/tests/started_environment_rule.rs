@@ -452,8 +452,8 @@ const SNAPSHOTS: &[Counted] = &[
     },
     Counted {
         file: "crates/kr-controller/tests/automation.rs",
-        places: 4,
-        reason: "every place is an invisible create (a create-session node, which the product also refuses when it carries a variable, and three creates from the client, one of which names a directory that does not open, so its worker refuses the start before the root shell exists and no shell of it reads a startup file), so each session that starts takes the host's environment of its file's daemon: every daemon of the file is started by `start_daemon_with`, which calls `set_host_environment` with the helper's variables, the home of the case's own tree",
+        places: 5,
+        reason: "every place is an invisible create (a create-session node, which the product also refuses when it carries a variable, and four creates from the client, one of which names a directory that does not open, so its worker refuses the start before the root shell exists and no shell of it reads a startup file, and one of which is the parameters function of the cases for a claim that gets no specification), so each session that starts takes the host's environment of its file's daemon: every daemon of the file is started by `start_daemon_with`, which calls `set_host_environment` with the helper's variables, the home of the case's own tree; a create from the client that carries a variable is refused on this route, so none of them carries one",
         removal: INVISIBLE_CREATE_REMOVAL,
         holds: |text| {
             text.contains("fn create_session_node(")
@@ -461,6 +461,7 @@ const SNAPSHOTS: &[Counted] = &[
                 && text.contains(
                     "fn a_session_whose_directory_does_not_open_is_refused_and_binds_no_hold(",
                 )
+                && text.contains("fn the_create_in(")
                 && text.contains("set_host_environment(")
         },
     },
