@@ -1298,7 +1298,6 @@ mod tests {
     }
 
     /// A launch specification as the daemon sends it, with no start chain.
-    #[cfg(unix)]
     fn a_specification() -> kr_protocol::worker::WorkerLaunchSpec {
         use kr_protocol::admission::{AdmissionsHeader, FrameId};
         use kr_protocol::ids::{ControllerGeneration, EnvironmentId, SessionEpoch, SessionId};
@@ -1362,6 +1361,62 @@ mod tests {
             .expect("the chain is read")
             .identities()
             .to_vec()
+    }
+
+    /// A create that names no folder starts the shell in the worker's own default, through the
+    /// program's own call: the folder is the root of the system's volume on Windows and `/` on
+    /// Unix, the shell's start holds no expectation, and the answer says the default is the
+    /// worker's. The library's cases reach the choice by its function; this one reaches it by
+    /// the call the program makes, which a constant put in its place would not pass.
+    #[test]
+    fn a_create_that_names_no_folder_starts_the_shell_in_the_workers_default() {
+        use kr_protocol::scalars::Nullable;
+        use kr_protocol::session::DisplayNumber;
+
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let endpoint = environment
+            .worker_endpoint(DisplayNumber::new(1))
+            .expect("an endpoint");
+        let mut specification = a_specification();
+        specification.create.cwd = Nullable::null();
+        let (config, sources) = super::session_config(
+            &specification,
+            &environment,
+            DisplayNumber::new(1),
+            None,
+            None,
+            &endpoint,
+            None,
+        );
+
+        #[cfg(windows)]
+        let default_start = {
+            let system = std::path::PathBuf::from(
+                std::env::var_os("SystemRoot").expect("a system directory"),
+            );
+            let mut root = std::path::PathBuf::new();
+            for component in system.components().take(2) {
+                root.push(component.as_os_str());
+            }
+            root.display().to_string()
+        };
+        #[cfg(not(windows))]
+        let default_start = "/".to_owned();
+        assert!(
+            config.shell.cwd.eq_ignore_ascii_case(&default_start),
+            "the shell starts in {default_start:?}, and not in {:?}",
+            config.shell.cwd
+        );
+        assert_eq!(
+            config.shell.expected_start, None,
+            "a create that names no folder holds the start to no place"
+        );
+        assert_eq!(
+            sources.cwd.as_str(),
+            "worker_default",
+            "the worker says the default is its own"
+        );
     }
 
     /// KR-REQ-14.32: the start chain of a launch specification becomes the expectation of the

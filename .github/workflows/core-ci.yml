@@ -1952,9 +1952,15 @@ jobs:
         if: ${{ !cancelled() && matrix.part == 'first' }}
         run: cargo test --locked -p kr-conformance --test artifacts_readers
 
+      # Two commands, so the step runs in bash, which stops at the first one that fails; the
+      # default shell here keeps only the last command's exit code. The second reaches the
+      # worker program's own choice of a session's start folder.
       - name: Test the worker's library
         if: ${{ !cancelled() && matrix.part == 'first' }}
-        run: cargo test --locked -p kr-worker --lib
+        shell: bash
+        run: |
+          cargo test --locked -p kr-worker --lib
+          cargo test --locked -p kr-worker --bin kr-worker -- a_create_that_names_no_folder_starts_the_shell_in_the_workers_default
 
       # The platform time adapter against this machine's own time service, the recorded readings
       # every platform's classifier is held to, and the rule that retrust needs the host's time
