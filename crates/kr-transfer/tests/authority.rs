@@ -4393,10 +4393,10 @@ const HELD_TREE_NAMES: [&str; 4] = ["top", "outer", "inner", "start"];
 /// A tree of nested folders in a temporary folder.
 #[cfg(windows)]
 struct HeldTree {
-    /// Keeps the temporary folder until the case ends.
-    _root: kr_ipc::testing::PrivateTempDir,
     /// The folders, in the order of [`HELD_TREE_NAMES`].
     levels: Vec<std::path::PathBuf>,
+    /// Keeps the temporary folder until the case ends. It is declared last, so it is removed last.
+    _root: kr_ipc::testing::PrivateTempDir,
 }
 
 #[cfg(windows)]
