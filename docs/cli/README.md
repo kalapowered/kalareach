@@ -2284,7 +2284,9 @@ budget.` The answer to a repeat of a re-arm is the answer to the first, so the l
 re-arm has been made and not which request made it. With `--json`
 it prints `{ "ok": true, "causal_root_id": "...", "generation": "1" }`, the generation as text, as
 the protocol encodes a 64-bit number. The runs the re-arm continues start in the daemon once the
-re-arm has committed, and `workflow.read` shows them.
+re-arm has committed, and `workflow.read` shows them. The re-arm also resumes the runs that a
+ceiling of the chain paused at a node, moves the runs that wait or run onto the new budget, and
+ends the attention item the chain raised. The automation guide says which runs it leaves paused.
 
 ## `kr device`
 
