@@ -498,7 +498,12 @@ pub enum ChainStop {
     /// Nothing of the path opens, or a directory on the way cannot be looked at.
     NothingOpens,
     /// The climb above the directory stopped before the top: a step above it failed, or the climb
-    /// made as many parents as it goes up.
+    /// made as many parents as it goes up. A step fails for a parent that does not open, and for
+    /// a parent with the directory's own identity that cannot be shown to be the top: a host that
+    /// does not report mounts, a root that a later mount covers (after a bind of `/` onto `/` every
+    /// climb of the process stops), a mount that was taken off while a directory in it is held, a
+    /// directory held from outside the process's root, and a failed open of `/`, for example at the
+    /// limit of open files.
     ClimbStopped,
 }
 
@@ -538,8 +543,17 @@ struct StepFailed;
 /// Reads the identity of a directory the caller holds and of every parent above it, nearest first,
 /// each parent opened from the handle of the directory below it. A rename above the directory
 /// while this climbs can change the parents that are read after it: the handle names the folder it
-/// was opened on, and each step reads what is above the folder the step before it opened. No name
-/// is read for the climb: a step that fails stops it, and what is above the directory is not named.
+/// was opened on, and each step reads what is above the folder the step before it opened. The one
+/// name the climb reads is `/`, at the top, which names this process's root and which no rename
+/// changes; any other step that fails stops the climb, and what is above the directory is not named.
+///
+/// The chain is the ancestry that `..` shows from the held directory, on file systems whose
+/// directory identities are stable and unique. A directory that a mount shows twice in a row (a
+/// folder bound onto its own child) stands twice, and the chain keeps every repeat, in order. It is
+/// not the ancestry of the source side of a bind: a tree that a bind shows at another place leaves
+/// out what stands above it on the disk. A directory, its parent and `/` that share one identity
+/// inside the mount of `/` (a file system whose object numbers are not unique) still pass as the
+/// top.
 ///
 /// # Errors
 ///
@@ -590,6 +604,20 @@ pub fn identity_chain_from(start: Dir) -> Result<ReadChain, ChainStop> {
 /// and not read is climbed through. A parent that does not open from the handle below it says
 /// nothing of what is above it, and no name is tried instead: the step fails and the climb that
 /// made it places nothing.
+///
+/// A parent with the directory's own identity is the top of the climb only when `/` is that same
+/// directory. Otherwise it is a directory a mount shows twice (a folder mounted onto its own
+/// child has itself for a parent), or no top at all. On Linux the mounts of the directory and of
+/// its parent are read first: when they differ the parent is a directory above, and the chain holds
+/// its identity a second time; when they are the same, the directory is the top only if `/` opens
+/// to the same identity in the same mount. A host that does not report mounts cannot tell, and
+/// the step fails. Other Unix systems compare with `/` alone: their lookup keeps `..` in place
+/// only at the process's root and at the root of the system, and at the root of any other mount it
+/// goes to the covered folder, so no mount shows a folder as its own parent there. That is the
+/// lookup and not a change of device: volumes of one container can report one device, and a file
+/// system that shows another folder under a folder's own device is a limit that has not been
+/// verified. `/` is the one name this climb reads, and it names this process's root. A step that
+/// fails stops the climb.
 #[cfg(unix)]
 fn climb_step(here: &Dir, here_identity: ObjectIdentity) -> Result<Climb, StepFailed> {
     use std::os::fd::AsFd as _;
@@ -603,10 +631,60 @@ fn climb_step(here: &Dir, here_identity: ObjectIdentity) -> Result<Climb, StepFa
     .map_err(|_| StepFailed)?;
     let above = Dir::from_std_file(std::fs::File::from(held));
     let identity = directory_identity(&above, Path::new("..")).map_err(|_| StepFailed)?;
-    if identity == here_identity {
-        return Ok(Climb::Top);
+    #[cfg(feature = "testing")]
+    let identity = testing::parent_identity(here_identity, identity);
+    if identity != here_identity {
+        return Ok(Climb::Above(above, identity));
     }
-    Ok(Climb::Above(above, identity))
+    #[cfg(target_os = "linux")]
+    let here_mount = {
+        let here_mount = mount_in_a_climb(here, here_identity)?;
+        if here_mount != mount_in_a_climb(&above, here_identity)? {
+            return Ok(Climb::Above(above, identity));
+        }
+        here_mount
+    };
+    let (root, root_identity) = open_the_root(here_identity)?;
+    if root_identity != here_identity {
+        return Err(StepFailed);
+    }
+    #[cfg(target_os = "linux")]
+    if mount_in_a_climb(&root, here_identity)? != here_mount {
+        return Err(StepFailed);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = root;
+    Ok(Climb::Top)
+}
+
+/// Opens `/` with the rights a start is opened with, and reads its identity. `_here_identity` is
+/// the identity of the directory the step is made from, which a test keys its replacement by.
+#[cfg(unix)]
+fn open_the_root(_here_identity: ObjectIdentity) -> Result<(Dir, ObjectIdentity), StepFailed> {
+    let opened = rustix::fs::open(
+        "/",
+        search_only() | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    );
+    #[cfg(feature = "testing")]
+    let opened = testing::root_opened(_here_identity, opened);
+    let root = Dir::from_std_file(std::fs::File::from(opened.map_err(|_| StepFailed)?));
+    let identity = directory_identity(&root, Path::new("/")).map_err(|_| StepFailed)?;
+    Ok((root, identity))
+}
+
+/// Reads the mount a directory of a climb was resolved through. A host that does not report it
+/// fails the step: nothing is read in its place. `_here_identity` is the identity of the directory
+/// the step is made from, which a test keys its replacement by.
+#[cfg(target_os = "linux")]
+fn mount_in_a_climb(
+    directory: &Dir,
+    _here_identity: ObjectIdentity,
+) -> Result<MountId, StepFailed> {
+    let read = mount_of(directory, "a directory of the climb");
+    #[cfg(feature = "testing")]
+    let read = testing::mount_read(_here_identity, read);
+    read.map_err(|_| StepFailed)
 }
 
 /// One step of a climb: this platform does not open a directory's parent from its handle, so the
@@ -2371,7 +2449,7 @@ fn remove_empty_directory(directory: &Dir, entry: &OsStr) -> std::io::Result<()>
 /// What this crate's own tests use to stand at each step at the end of a directory's removal,
 /// where what somebody else does to the directory's name decides what the removal can report, and
 /// what the tests of the crates that read a start directory's chain use to make one step of the
-/// climb above it fail.
+/// climb above it fail, or to make a step find something else than what it read.
 ///
 /// Compiled only with this crate's `testing` feature, which the crate's own tests enable and the
 /// product never turns on.
@@ -2509,6 +2587,125 @@ pub mod testing {
                 armed.remove(index);
                 true
             })
+    }
+
+    /// What a step of a climb is made to find in place of what it found, after it made the real
+    /// open or the real read.
+    #[cfg(unix)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Replaced {
+        /// The identity of the parent, read as this one.
+        ParentIdentity(ObjectIdentity),
+        /// The answer of the mount reader, replaced by its own refusal of a host that does not
+        /// report which mount a directory was resolved through.
+        #[cfg(target_os = "linux")]
+        MountRefused,
+        /// The open of `/`, replaced by a failure of the kind a process at its limit of open files
+        /// gets.
+        RootOpenFailed,
+    }
+
+    /// The replacements tests have armed, each with the identity of the directory a step is made
+    /// from: a step from any other directory sees nothing of them.
+    #[cfg(unix)]
+    static REPLACEMENTS: std::sync::Mutex<Vec<(ObjectIdentity, Replaced)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Arms a replacement for the steps made from `directory`.
+    #[cfg(unix)]
+    fn arm(directory: ObjectIdentity, kind: Replaced) -> Replacement {
+        locked(&REPLACEMENTS).push((directory, kind));
+        Replacement { directory, kind }
+    }
+
+    /// Makes every step that reads the parent of the directory with identity `directory` read the
+    /// parent's identity as `read`, until the returned guard is dropped. The step still opens the
+    /// parent and reads its identity for real, and then takes `read` in its place.
+    #[cfg(unix)]
+    #[must_use = "the replacement is removed when the guard is dropped"]
+    pub fn read_the_parent_of_as(directory: ObjectIdentity, read: ObjectIdentity) -> Replacement {
+        arm(directory, Replaced::ParentIdentity(read))
+    }
+
+    /// Makes every mount read of a step made from the directory with identity `directory` end in
+    /// the mount reader's own refusal, as on a host that reports no mount, until the returned
+    /// guard is dropped. The step still asks the kernel for the mount first.
+    #[cfg(target_os = "linux")]
+    #[must_use = "the replacement is removed when the guard is dropped"]
+    pub fn refuse_the_mount_read_at(directory: ObjectIdentity) -> Replacement {
+        arm(directory, Replaced::MountRefused)
+    }
+
+    /// Makes the open of `/` that a step made from the directory with identity `directory` makes
+    /// fail, as at the limit of open files, until the returned guard is dropped. The step still
+    /// opens `/` for real first.
+    #[cfg(unix)]
+    #[must_use = "the replacement is removed when the guard is dropped"]
+    pub fn fail_the_open_of_the_root_at(directory: ObjectIdentity) -> Replacement {
+        arm(directory, Replaced::RootOpenFailed)
+    }
+
+    /// Removes the replacement that armed it, when it is dropped.
+    #[cfg(unix)]
+    #[derive(Debug)]
+    pub struct Replacement {
+        directory: ObjectIdentity,
+        kind: Replaced,
+    }
+
+    #[cfg(unix)]
+    impl Drop for Replacement {
+        fn drop(&mut self) {
+            let armed = (self.directory, self.kind);
+            locked(&REPLACEMENTS).retain(|entry| *entry != armed);
+        }
+    }
+
+    /// Whether `kind` is armed for the steps made from `directory`.
+    #[cfg(unix)]
+    fn is_armed(directory: ObjectIdentity, kind: Replaced) -> bool {
+        locked(&REPLACEMENTS).contains(&(directory, kind))
+    }
+
+    /// The identity a step made from `directory` read for its parent, or the one a test armed in
+    /// its place.
+    #[cfg(unix)]
+    pub(super) fn parent_identity(
+        directory: ObjectIdentity,
+        read: ObjectIdentity,
+    ) -> ObjectIdentity {
+        locked(&REPLACEMENTS)
+            .iter()
+            .find_map(|(armed, kind)| match kind {
+                Replaced::ParentIdentity(replacement) if *armed == directory => Some(*replacement),
+                _ => None,
+            })
+            .unwrap_or(read)
+    }
+
+    /// The mount a step made from `directory` read, or the reader's refusal where a test armed it.
+    #[cfg(target_os = "linux")]
+    pub(super) fn mount_read(
+        directory: ObjectIdentity,
+        read: Result<super::MountId, super::Escape>,
+    ) -> Result<super::MountId, super::Escape> {
+        if is_armed(directory, Replaced::MountRefused) {
+            return super::mount_reported(0, 0, 0, "a directory of the climb");
+        }
+        read
+    }
+
+    /// The result of the open of `/` that a step made from `directory` made, or a failure where a
+    /// test armed it.
+    #[cfg(unix)]
+    pub(super) fn root_opened(
+        directory: ObjectIdentity,
+        opened: rustix::io::Result<std::os::fd::OwnedFd>,
+    ) -> rustix::io::Result<std::os::fd::OwnedFd> {
+        if is_armed(directory, Replaced::RootOpenFailed) {
+            return Err(rustix::io::Errno::MFILE);
+        }
+        opened
     }
 }
 
@@ -3516,6 +3713,9 @@ mod tests {
     use super::*;
     use kr_protocol::scalars::Uuid;
 
+    #[cfg(unix)]
+    mod climb;
+
     fn environment() -> EnvironmentId {
         EnvironmentId::new(Uuid::from_bytes([5; 16]))
     }
@@ -4146,6 +4346,15 @@ mod tests {
                 file_id: MetadataExt::ino(&metadata),
             };
             if found.last() == Some(&identity) {
+                let root = std::fs::metadata("/").expect("the root is read");
+                assert_eq!(
+                    found.last(),
+                    Some(&ObjectIdentity {
+                        device: MetadataExt::dev(&root),
+                        file_id: MetadataExt::ino(&root),
+                    }),
+                    "set-up: the identity this climb by name stops at is that of `/`"
+                );
                 return found;
             }
             found.push(identity);

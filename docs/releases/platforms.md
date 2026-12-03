@@ -102,6 +102,10 @@ Each Linux executable is started, on x86-64 and on ARM64, in clean images of Ubu
 24.04, Debian 12 and Debian 13, as well as on the Ubuntu 22.04 runner that built it. A clean image
 has only its own libraries, so what starts there is the executable against that distribution and
 nothing a runner image added. The host's full test suite runs on Ubuntu 24.04 on x86-64, in core-ci.
+The cases that mount in a namespace of their own (the climb above a start folder among them) run
+in that workflow's step for mount checks, which lifts Ubuntu 24.04's restriction on unprivileged
+user namespaces for itself and sets `KR_REQUIRE_MOUNT_NAMESPACE`: there a case that cannot make
+its namespace fails, and elsewhere it stands down and says why.
 
 ## When it runs
 

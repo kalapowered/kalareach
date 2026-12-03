@@ -1014,6 +1014,44 @@ mod tests {
             .collect()
     }
 
+    /// KR-REQ-14.32: a start chain is written and read as the list it is: in its order and with
+    /// every repeat of an identity (a folder that a mount shows at two places stands twice), in a
+    /// ready report and in a launch specification.
+    #[test]
+    fn a_start_chain_with_a_repeated_identity_is_written_and_read_unchanged() {
+        let mut chain = a_start_chain(3);
+        chain.insert(1, chain[0]);
+        assert_eq!(chain[0], chain[1], "the chain repeats its first identity");
+
+        let mut report = a_ready_report(None);
+        report.start_chain = Some(chain.clone());
+        assert_eq!(
+            serde_json::to_value(&report).expect("encodes")["start_chain"]
+                .as_array()
+                .map(Vec::len),
+            Some(4),
+            "the repeat is on the wire"
+        );
+        let read: WorkerReady = ParamsValue::from_typed(&report)
+            .expect("the report encodes")
+            .to_typed()
+            .expect("the report reads");
+        assert_eq!(read.start_chain, Some(chain.clone()));
+
+        let launch = WorkerLaunchSpec {
+            start_chain: Some(chain.clone()),
+            ..specification(PrivacyLaunch {
+                generation: U64::new(0),
+                enabled: false,
+            })
+        };
+        let back: WorkerLaunchSpec = ParamsValue::from_typed(&launch)
+            .expect("the specification encodes")
+            .to_typed()
+            .expect("the specification reads");
+        assert_eq!(back.start_chain, Some(chain));
+    }
+
     /// The report as a worker of the release before the start chain reads it: every member of
     /// today's report but that one, and no member it does not know.
     #[derive(Serialize, Deserialize, JsonSchema)]

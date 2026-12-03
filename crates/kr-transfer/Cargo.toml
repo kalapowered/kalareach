@@ -31,8 +31,8 @@ rustix = { workspace = true, features = ["fs"] }
 [features]
 # What this crate's own tests, and the tests of the crates that read a start directory's chain, use
 # to act at each step at the end of a directory's removal, to stop a finish between two of its own
-# steps, and to make one step of a climb above a directory fail. Without this feature none of it is
-# compiled.
+# steps, to make one step of a climb above a directory fail, and to make a step find something else
+# than what it read. Without this feature none of it is compiled.
 testing = []
 
 [target.'cfg(windows)'.dependencies]
@@ -43,8 +43,9 @@ cap-primitives = "=4.0.3"
 windows-sys = { workspace = true, features = ["Win32_Security_Authorization", "Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-# The mount race places and removes a bind mount inside a namespace of its own.
-rustix = { workspace = true, features = ["fs", "mount"] }
+# The mount race places and removes a bind mount inside a namespace of its own, and the climb's
+# cases change the root of the process there.
+rustix = { workspace = true, features = ["fs", "mount", "process"] }
 
 [dev-dependencies]
 # This crate's own tests, with those steps reachable: a test stands at each of them, which no

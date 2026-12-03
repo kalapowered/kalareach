@@ -1582,6 +1582,8 @@ mod tests {
         longer.push(expected[0]);
         let mut shorter = expected.clone();
         shorter.pop();
+        let mut repeated = expected.clone();
+        repeated.insert(1, expected[1]);
         let variants = [
             ("another folder", chain_of(&other)),
             ("the same number on another device", bumped(0, true)),
@@ -1591,6 +1593,7 @@ mod tests {
             ("the folders above in another order", reordered),
             ("a longer chain", longer),
             ("a shorter chain", shorter),
+            ("the same folders with one of them repeated", repeated),
             ("an empty chain", Vec::new()),
         ];
         for (what, chain) in variants {

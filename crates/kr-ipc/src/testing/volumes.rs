@@ -93,6 +93,14 @@ enum Launcher {
 
 #[cfg(target_os = "linux")]
 impl Launcher {
+    /// The program's name, for a reason that says which launcher made the namespace.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Unshare => "unshare",
+            Self::Podman => "podman unshare",
+        }
+    }
+
     fn command(&self) -> std::process::Command {
         match self {
             Self::Unshare => {
@@ -101,8 +109,12 @@ impl Launcher {
                 command
             }
             Self::Podman => {
+                // Every `podman unshare` of this account joins the one user and mount namespace
+                // that podman keeps, so what one program mounts there is seen by every other that
+                // runs at the same time, and stays. Each program gets a mount namespace of its own
+                // inside it.
                 let mut command = std::process::Command::new("podman");
-                command.arg("unshare");
+                command.args(["unshare", "unshare", "-m", "--propagation", "private", "--"]);
                 command
             }
         }
@@ -126,6 +138,121 @@ fn namespace_launcher() -> Launcher {
          {}",
         refused.join("; ")
     );
+}
+
+/// What the half inside the namespace writes before the reason, on standard error, when it
+/// could not place a mount.
+#[cfg(target_os = "linux")]
+const MOUNT_REFUSED: &str = "mount refused: ";
+
+/// Runs `body` in a user and mount namespace of this account's own, in which it may mount, and
+/// stands down where this host gives none: `test` names the case, so that the test binary can be
+/// started again inside the namespace with that one case.
+///
+/// The case returns, after a line that says why (see [`super::stand_down`]), where no way to make
+/// the namespace works (the launchers' own answers are the reason) and where `body` ended the
+/// process with [`mount_refused`]. A case whose body fails after its mounts worked fails here, as
+/// does a run in which the case did not run at all inside the namespace, because a name the test
+/// program does not know would otherwise pass with nothing run.
+///
+/// # Panics
+///
+/// Panics where the body failed, and, with the reason, where the case would stand down and
+/// `KR_REQUIRE_MOUNT_NAMESPACE` is set: a run that has to show the case ran must not count one
+/// that returned early.
+#[cfg(target_os = "linux")]
+pub fn in_a_mount_namespace(test: &str, body: fn()) {
+    if std::env::var_os(IN_NAMESPACE).is_some() {
+        body();
+        return;
+    }
+    let Err(why) = run_in_namespace(test) else {
+        return;
+    };
+    assert!(
+        std::env::var_os("KR_REQUIRE_MOUNT_NAMESPACE").is_none(),
+        "this host gives this check no mount namespace to mount in: {why}"
+    );
+    super::stand_down(&why);
+}
+
+/// Ends the half of a case that runs inside the namespace, because this host would not place a
+/// mount the case needs: the reason goes to standard error and the process ends with the code
+/// that [`in_a_mount_namespace`] turns into a stand-down.
+#[cfg(target_os = "linux")]
+pub fn mount_refused(why: &str) -> ! {
+    eprintln!("{MOUNT_REFUSED}{why}");
+    std::process::exit(NOT_EXERCISED);
+}
+
+/// Starts the test binary again inside a namespace, with the one case, and says why it did not
+/// run there when the host gave no namespace or would not place a mount.
+#[cfg(target_os = "linux")]
+fn run_in_namespace(test: &str) -> Result<(), String> {
+    let mut refused = Vec::new();
+    for launcher in [Launcher::Unshare, Launcher::Podman] {
+        match launcher.command().arg("true").output() {
+            Ok(probe) if probe.status.success() => {}
+            Ok(probe) => {
+                refused.push(String::from_utf8_lossy(&probe.stderr).trim().to_owned());
+                continue;
+            }
+            Err(error) => {
+                refused.push(error.to_string());
+                continue;
+            }
+        }
+        let output = launcher
+            .command()
+            .arg(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+                "--include-ignored",
+                test,
+            ])
+            .env(IN_NAMESPACE, "1")
+            .output()
+            .expect("the test binary runs inside a mount namespace");
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if output.status.code() == Some(NOT_EXERCISED) {
+            let reason = said
+                .lines()
+                .find_map(|line| line.strip_prefix(MOUNT_REFUSED))
+                .unwrap_or("no reason was given");
+            return Err(format!(
+                "{reason} (in a namespace made by `{}`)",
+                launcher.name()
+            ));
+        }
+        if !output.status.success() {
+            // What the inside half printed already names the failed check and its line. It is
+            // shown as written, and this half ends the case without a second panic message that
+            // would stand beside it.
+            eprintln!(
+                "{said}\nthe case inside the mount namespace failed: {}",
+                output.status
+            );
+            std::panic::resume_unwind(Box::new("the case inside the mount namespace failed"));
+        }
+        let Some(result) = said
+            .lines()
+            .find(|line| line.starts_with("test result: ok. 1 passed;"))
+        else {
+            panic!("the case did not run inside the mount namespace: {said}");
+        };
+        println!(
+            "the case ran inside a namespace made by `{}`: {result}",
+            launcher.name()
+        );
+        return Ok(());
+    }
+    Err(refused.join("; "))
 }
 
 /// Why a filesystem was not attached: the call that failed, how it ended, and what the tool

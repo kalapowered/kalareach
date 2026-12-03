@@ -1148,6 +1148,29 @@ mod tests {
         );
     }
 
+    /// KR-REQ-14.32: a session whose start chain holds one identity twice (a folder that a mount
+    /// shows at two places) is placed by every folder in it, so a hold over a folder above still
+    /// meets it.
+    #[test]
+    fn a_chain_with_a_repeated_identity_still_meets_a_hold_above_it() {
+        let holds = registry();
+        let chain = vec![identity(20), identity(20), identity(3), identity(30)];
+        let place = SessionPlace::Chain(chain.into_iter().collect());
+        let session_in_the_tree = holds
+            .begin_session(session(1), place)
+            .expect("no hold stands");
+        assert_eq!(
+            holds
+                .try_hold(reach())
+                .expect_err("the session started where the hold reaches"),
+            Refusal::SessionsBound(1)
+        );
+        drop(session_in_the_tree);
+        let _hold = holds
+            .try_hold(reach())
+            .expect("no session is left where the hold reaches");
+    }
+
     /// KR-REQ-14.32: a session is refused where a hold stands, and registers nowhere; one that
     /// is registered ends with its guard unless it is kept, so an exit before a process can run
     /// leaves no session behind.
