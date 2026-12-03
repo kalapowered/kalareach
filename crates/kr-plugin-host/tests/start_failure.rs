@@ -495,4 +495,11 @@ async fn a_host_whose_library_cannot_start_makes_no_environment_folder_and_no_en
         .await
         .expect("the host ends");
     assert!(!setup.path().exists(), "the host bound its endpoint");
+    // The cache folder is the first thing the host's service makes once its endpoint is bound, and
+    // it stays when the host ends; the socket file goes with the listener.
+    let cache = setup
+        .environment
+        .state_dir()
+        .join(kr_plugin_host::Options::CACHE_DIRECTORY);
+    assert!(!cache.exists(), "the host made its cache folder");
 }
