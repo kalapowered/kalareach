@@ -1975,17 +1975,17 @@ fn unplaced_notice(
         format!(
             "kr-controller: {unplaced} of {} directories that live sessions started in were not \
              placed, because they did not answer within {} seconds or answered with no place, so \
-             the sessions that started in them count against every capture until they close or a \
-             later start places them",
+             the sessions that started in them count against every capture until they close or \
+             their workers end, or a later start places them",
             directories.len(),
             budget.as_secs()
         )
     });
     let requests_notice = (unreadable > 0).then(|| {
         let (sessions, they_count, they_close) = if unreadable == 1 {
-            ("session", "it counts", "it closes")
+            ("session", "it counts", "it closes or its worker ends")
         } else {
-            ("sessions", "they count", "they close")
+            ("sessions", "they count", "they close or their workers end")
         };
         format!(
             "kr-controller: {unreadable} live {sessions} with no readable request could not be \
