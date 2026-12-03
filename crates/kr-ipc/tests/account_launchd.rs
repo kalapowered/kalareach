@@ -228,8 +228,9 @@ fn is_named_kr(path: &str) -> bool {
 /// The seam of the security library's start: the name of the variable that fails one program's start
 /// and the sentence of a program that called the library before its start check. The test build of
 /// `kr` holds both, so that a search which finds nothing is not one that cannot find; no shipped
-/// program holds either. The test build of the control daemon is not asked for them here, since the
-/// daemon does not start the library yet.
+/// program holds either. The held build of the control daemon is not asked for them, since the
+/// daemon does not call the start. The worker, the plugin host and the description process take the
+/// seam from a dev-dependency of their own tests, so no build of them with it is made here.
 fn the_start_seam_is_in_the_suites_kr_only(held: &[String], shipped: &[String]) {
     const DOWN_VARIABLE: &str = "KR_TEST_CRYPTO_DOWN";
     const ORDER_SENTENCE: &str = "kr-crypto: a library call came before the start check";

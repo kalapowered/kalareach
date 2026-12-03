@@ -49,7 +49,7 @@
 //! | [`envelope`] | Mailbox envelopes |
 //! | [`archive`] | Backup objects, key wraps, signed manifests and recovery bundles |
 //! | [`backup`] | The backup producer: staging, sealing one generation and opening it |
-//! | [`start`] | The one start of the library; only `kr` makes it so far, before its other work |
+//! | [`start`] | The one start of the library; `kr`, the session worker, the plugin host and the description process make it before their other work |
 //!
 //! # Example
 //!
