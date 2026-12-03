@@ -23,8 +23,8 @@ use kr_plugin_catalogue::{
     RepositoryKind,
 };
 use kr_plugin_sdk::capability::PluginCapability;
-use kr_protocol::envelope::{ActionTarget, ControlFrame};
-use kr_protocol::error::ErrorCode;
+use kr_protocol::envelope::{ActionTarget, ControlFrame, ParamsValue};
+use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::hello::PROTOCOL_VERSION;
 use kr_protocol::identity::WorkerProfile;
 use kr_protocol::ids::{ActionId, BuildId, EnvironmentId, PluginId, SessionEpoch};
@@ -298,6 +298,31 @@ async fn launched(daemon: &Daemon) -> WorkerLaunchSpec {
 
 /// Creates a session through the daemon from `request`, as [`launched`] does.
 async fn launched_from(daemon: &Daemon, request: SessionCreateParams) -> WorkerLaunchSpec {
+    let (creating, _session_id, mut reader, _writer) = claimed_from(daemon, request).await;
+    let specification: ControlFrame = tokio::time::timeout(PATIENCE, reader.read_message())
+        .await
+        .expect("the daemon answers in time")
+        .expect("the daemon answers");
+    let ControlFrame::LaunchSpec(specification) = specification else {
+        panic!("the daemon sends a launch specification: {specification:?}");
+    };
+    // This process is not going on to run a session, so the create is not waited for.
+    creating.abort();
+    *specification
+}
+
+/// Creates a session through the daemon from `request` and makes the startup claim of the worker
+/// it asks for, as this process: the answer to the claim is left to the caller. Returns the
+/// create's task, the session, and the two halves of the worker's connection.
+async fn claimed_from(
+    daemon: &Daemon,
+    request: SessionCreateParams,
+) -> (
+    tokio::task::JoinHandle<Result<ParamsValue, ProtocolError>>,
+    kr_protocol::ids::SessionId,
+    kr_ipc::framed::FrameReader,
+    kr_ipc::framed::FrameWriter,
+) {
     let creating = tokio::spawn({
         let endpoint = daemon.client_endpoint.clone();
         let environment_id = daemon.environment_id;
@@ -313,6 +338,12 @@ async fn launched_from(daemon: &Daemon, request: SessionCreateParams) -> WorkerL
                     &request,
                 )
                 .await
+                .unwrap_or_else(|error| {
+                    Err(ProtocolError::new(
+                        ErrorCode::OutcomeUnknown,
+                        format!("the daemon did not answer: {error}"),
+                    ))
+                })
         }
     });
     let launch = daemon
@@ -356,16 +387,83 @@ async fn launched_from(daemon: &Daemon, request: SessionCreateParams) -> WorkerL
         ))
         .await
         .expect("writes the startup claim");
-    let specification: ControlFrame = tokio::time::timeout(PATIENCE, reader.read_message())
-        .await
-        .expect("the daemon answers in time")
-        .expect("the daemon answers");
-    let ControlFrame::LaunchSpec(specification) = specification else {
-        panic!("the daemon sends a launch specification: {specification:?}");
-    };
-    // This process is not going on to run a session, so the create is not waited for.
-    creating.abort();
-    *specification
+    (creating, launch.session_id, reader, writer)
+}
+
+/// KR-REQ-12.07: a launch specification that does not fit one control frame even without its
+/// integrations is refused, and the refusal names no integration: the notes that say a session was
+/// launched without some are posted for a session that was launched, and this one was not. The
+/// controls are launches of the same daemon that fit: the configuration turns an integration on
+/// for them, and a package read that times out gives its note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kr_req_12_07_a_refused_specification_posts_no_note_of_the_integrations_it_left_out() {
+    let flags = largest_flags();
+    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+    let daemon = daemon_declaring(Some(&["kalareach/gemini-cli"]), &flags).await;
+    let note_of_a_read_that_timed_out = "could not be read from its admissions in time";
+
+    // Two refused launches come first, so that a note a refusal posts is not the same as the last
+    // one posted and left out as a repeat: in the first the integration is turned on and is left
+    // out by the fit, and in the second the package read times out and the specification has none.
+    for read_times_out in [false, true] {
+        if read_times_out {
+            daemon.controller.time_out_the_next_package_read();
+        }
+        daemon.controller.pad_the_next_specification(2 << 20);
+        let (creating, session_id, mut reader, _writer) = claimed_from(
+            &daemon,
+            create(daemon.environment_id, LaunchProfile::default()),
+        )
+        .await;
+        let answered = tokio::time::timeout(PATIENCE, reader.read_message::<ControlFrame>())
+            .await
+            .expect("the daemon answers in time");
+        assert!(
+            answered.is_err(),
+            "the worker is sent no specification: {answered:?}"
+        );
+        let told = tokio::time::timeout(PATIENCE, creating)
+            .await
+            .expect("the create is told in time")
+            .expect("the create's task ends")
+            .expect_err("the create is told its launch was refused");
+        assert_eq!(told.code, ErrorCode::ResourceUnavailable, "{told:?}");
+        let warnings = daemon.controller.catalogue_warnings().await;
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| !warning.contains(&session_id.to_string())),
+            "no integration is named for a refused session: {warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| !warning.contains(note_of_a_read_that_timed_out)),
+            "the read's note is not posted for a refused session: {warnings:?}"
+        );
+    }
+
+    // The controls: the configuration turns an integration on for a session that is launched, and
+    // a package read that times out is named for the doctor.
+    let specification = launched(&daemon).await;
+    assert!(
+        !specification
+            .create
+            .launch_profile
+            .command_integrations
+            .is_empty(),
+        "the configuration turns an integration on for this session"
+    );
+    daemon.controller.time_out_the_next_package_read();
+    let specification = launched(&daemon).await;
+    let warnings = daemon.controller.catalogue_warnings().await;
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains(note_of_a_read_that_timed_out)),
+        "a session whose read timed out is named for the doctor: {warnings:?}, for {}",
+        specification.session_id
+    );
 }
 
 /// The entry the Gemini CLI package's integration gives a session.
