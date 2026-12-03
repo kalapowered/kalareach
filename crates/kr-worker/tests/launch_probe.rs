@@ -55,6 +55,179 @@ fn encoded(script: &str) -> String {
     text
 }
 
+/// The Windows stand-in's program: the interpreter that the platform has.
+#[cfg(windows)]
+fn interpreter() -> PathBuf {
+    Path::new(&std::env::var_os("SystemRoot").expect("a system directory"))
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+}
+
+/// The arguments that run `script` in the Windows stand-in's interpreter.
+#[cfg(windows)]
+fn interpreter_arguments(script: &str) -> Vec<String> {
+    [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+    ]
+    .iter()
+    .map(|argument| (*argument).to_owned())
+    .chain(std::iter::once(encoded(script)))
+    .collect()
+}
+
+/// The longest that the machine's first start of the stand-in's interpreter is waited for, all its
+/// runs together. A machine that has no warm run within it cannot run the stand-ins, and the cases
+/// say so instead of waiting on.
+#[cfg(windows)]
+const FIRST_START_BOUND: Duration = Duration::from_secs(300);
+
+/// A run of the first start that takes less than this is a run on a warm machine, where the
+/// interpreter finds its commands at once. The first start is run until one run is that fast.
+#[cfg(windows)]
+const WARM_RUN: Duration = Duration::from_secs(5);
+
+/// The script of the machine's first start of the stand-in's interpreter. It uses at least one
+/// command of each module that the stand-in scripts use, `Out-File` and `Start-Sleep`, `Split-Path`,
+/// and a lookup of `Start-Process` that does not run it, so that it starts no process. It writes
+/// what each command gave to a file in its own directory, which the first start reads, and stops at
+/// an error.
+///
+/// The first lookup of a module's command in a process is slow until the interpreter has stored its
+/// analysis of the machine's modules for the user, which it does some seconds after an analysis, in
+/// a process that still lives: the open-source interpreter waits 10 s, and then until 3 s pass
+/// without a change. So when the commands took more than 3000 ms, the script holds for 20000 ms
+/// before it ends, 7 s past that wait, by a .NET wait that needs no lookup; else it ends at once.
+#[cfg(windows)]
+const FIRST_START_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'; $watch = [Diagnostics.Stopwatch]::StartNew(); [IO.File]::WriteAllText('main.pid', [string]$PID); 'ran' | Out-File -Encoding ascii ran.txt; Start-Sleep -Milliseconds 1; [IO.File]::WriteAllText('leaf.txt', (Split-Path -Leaf $PWD)); [IO.File]::WriteAllText('found.txt', (Get-Command Start-Process).Name); if ($watch.ElapsedMilliseconds -gt 3000) { [Threading.Thread]::Sleep(20000) }; exit 0"#;
+
+/// The creation flag that gives a process no console window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Ends `child`, and says what the kill and the wait answered where either failed.
+#[cfg(windows)]
+fn ended(child: &mut std::process::Child) -> String {
+    let answers = [("kill", child.kill()), ("wait", child.wait().map(|_| ()))];
+    answers
+        .into_iter()
+        .filter_map(|(what, answer)| {
+            answer
+                .err()
+                .map(|error| format!("; the {what} failed: {error}"))
+        })
+        .collect()
+}
+
+/// One run of the first start: the stand-in's interpreter, started with the same arguments and the
+/// same environment as in a case, with no input and no window, runs `FIRST_START_SCRIPT` in a
+/// directory of its own. Gives how long the run took once it ended with a success and wrote what
+/// each command gave, or why it did not. A run that is still going `FIRST_START_BOUND` after `begun`
+/// is ended.
+#[cfg(windows)]
+fn one_run(begun: Instant) -> Result<Duration, String> {
+    use std::os::windows::process::CommandExt;
+
+    let here = directory();
+    let started = Instant::now();
+    let mut child = std::process::Command::new(interpreter())
+        .args(interpreter_arguments(FIRST_START_SCRIPT))
+        .current_dir(here.path())
+        .env_clear()
+        .envs(given(&[]))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|error| format!("could not be started: {error}"))?;
+    let id = child.id();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if begun.elapsed() < FIRST_START_BOUND => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                return Err(format!(
+                    "did not end within {} ms{}",
+                    FIRST_START_BOUND.as_millis(),
+                    ended(&mut child)
+                ));
+            }
+            Err(error) => {
+                return Err(format!(
+                    "could not be waited for: {error}{}",
+                    ended(&mut child)
+                ));
+            }
+        }
+    };
+    let took = started.elapsed();
+    if !status.success() {
+        return Err(format!("ended with {status}"));
+    }
+    let name = here
+        .path()
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or("the directory has no name")?;
+    for (file, wanted) in [
+        ("main.pid", id.to_string()),
+        ("ran.txt", "ran".to_owned()),
+        ("leaf.txt", name.to_owned()),
+        ("found.txt", "Start-Process".to_owned()),
+    ] {
+        let held = std::fs::read_to_string(here.path().join(file))
+            .map_err(|error| format!("{file} was not written: {error}"))?;
+        if held.trim() != wanted {
+            return Err(format!("{file} holds {:?} and not {wanted:?}", held.trim()));
+        }
+    }
+    Ok(took)
+}
+
+/// The machine's first start of the stand-in's interpreter, made once in this test program: it runs
+/// `FIRST_START_SCRIPT` until one whole run is a warm one, within `FIRST_START_BOUND`, and gives the
+/// time of the start, or why it did not end with a warm run, which names every run's time.
+///
+/// The first lookup of a module's command in a process is slow until the interpreter has stored its
+/// analysis of the machine's modules for the user, which it does some seconds after an analysis, in
+/// a process that still lives. A case that ends the interpreter at its deadline never lets that
+/// happen, so every stand-in waits for this start, which no case's deadline holds, and then finds
+/// an interpreter that has stored it.
+#[cfg(windows)]
+fn first_start() -> &'static Result<Duration, String> {
+    static FIRST: OnceLock<Result<Duration, String>> = OnceLock::new();
+    FIRST.get_or_init(|| {
+        let begun = Instant::now();
+        let mut runs: Vec<u128> = Vec::new();
+        loop {
+            let number = runs.len() + 1;
+            let took = one_run(begun).map_err(|why| {
+                format!("run {number} failed: {why}; the runs before it took {runs:?} ms")
+            })?;
+            println!(
+                "launch probe timing: the first start of the stand-in's interpreter and its commands, run {number}, took {} ms",
+                took.as_millis()
+            );
+            runs.push(took.as_millis());
+            if took < WARM_RUN {
+                return Ok(begun.elapsed());
+            }
+            if begun.elapsed() >= FIRST_START_BOUND {
+                return Err(format!(
+                    "no run took less than {} ms within {} ms; the runs took {runs:?} ms",
+                    WARM_RUN.as_millis(),
+                    FIRST_START_BOUND.as_millis()
+                ));
+            }
+        }
+    })
+}
+
 impl Standin {
     /// A program that runs the script written for this platform.
     #[cfg(unix)]
@@ -66,22 +239,18 @@ impl Standin {
         }
     }
 
+    /// A program that runs the script written for this platform. Every stand-in waits for the
+    /// machine's first start of the interpreter, the two cases that never run theirs included.
     #[cfg(windows)]
     fn running(_unix: &str, windows: &str) -> Self {
+        let first = first_start();
+        assert!(
+            first.is_ok(),
+            "the machine's first start of the stand-in's interpreter: {first:?}"
+        );
         Self {
-            program: Path::new(&std::env::var_os("SystemRoot").expect("a system directory"))
-                .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
-            arguments: [
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-EncodedCommand",
-            ]
-            .iter()
-            .map(|argument| (*argument).to_owned())
-            .chain(std::iter::once(encoded(windows)))
-            .collect(),
+            program: interpreter(),
+            arguments: interpreter_arguments(windows),
             refused: vec!["elevated".to_owned()],
         }
     }
