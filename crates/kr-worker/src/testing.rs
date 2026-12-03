@@ -89,6 +89,7 @@ pub fn posix_script(script: &str) -> ShellCommand {
         arguments: vec!["-c".to_owned(), script.to_owned()],
         cwd: working_directory(),
         environment: environment(),
+        expected_start: None,
     }
 }
 
@@ -349,6 +350,7 @@ pub fn powershell_command(command: &str) -> ShellCommand {
         ],
         cwd: working_directory(),
         environment: environment(),
+        expected_start: None,
     }
 }
 

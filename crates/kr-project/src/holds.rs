@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use kr_protocol::ids::{SessionId, WorkspaceId};
 use kr_protocol::project::{IsolationMechanism, WorkspaceKind, WorkspaceState};
-use kr_transfer::{AuthorisedDirectory, ObjectIdentity};
+use kr_transfer::{ChainStop, ObjectIdentity, identity_chain_from};
 
 use crate::error::{ProjectError, Result};
 use crate::identity::OpenedRepository;
@@ -44,9 +44,6 @@ use crate::service::ProjectService;
 
 /// How long a hold lasts at most, by the monotonic clock, whatever its holder does.
 pub const HOLD_BOUND: Duration = Duration::from_secs(300);
-
-/// How many parents a chain of identities climbs at most.
-const MAX_CLIMB: usize = 256;
 
 /// A set of filesystem identities.
 pub type Identities = BTreeSet<ObjectIdentity>;
@@ -564,13 +561,10 @@ impl Drop for Hold {
 /// can be opened, and when a directory on the way cannot be looked at for any other reason: a
 /// mount whose server has stopped or answers with any error but a missing name, a directory this
 /// account may not search. That is not a missing name, and the directory above it says nothing of
-/// where the path leads. The same holds for a parent on the way up that opens neither from the
-/// handle of the directory below nor by its name: what is above it is not named. So does a climb
-/// that has made [`MAX_CLIMB`] parents and not reached the top.
-fn identity_chain(
-    environment_id: kr_protocol::ids::EnvironmentId,
-    path: &Path,
-) -> std::result::Result<Vec<ObjectIdentity>, ChainStop> {
+/// where the path leads. The same holds for a parent on the way up that does not open from the
+/// handle of the directory below: no name is tried instead, and what is above it is not named. So
+/// does a climb that has made [`kr_transfer::MAX_CLIMB`] parents and not reached the top.
+fn identity_chain(path: &Path) -> std::result::Result<Vec<ObjectIdentity>, ChainStop> {
     let mut candidate: PathBuf = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -596,69 +590,47 @@ fn identity_chain(
         Ok(_) => real.parent().ok_or(ChainStop::NothingOpens)?.to_path_buf(),
         Err(_) => return Err(ChainStop::NothingOpens),
     };
-    let mut here = AuthorisedDirectory::open_root(environment_id, &real)
-        .map_err(|_| ChainStop::NothingOpens)?;
-    let mut chain = vec![here.identity()];
-    let mut at_the_top = false;
-    // One pass more than the parents: the last of them is the one that finds the top above itself.
-    for _ in 0..=MAX_CLIMB {
-        // A directory is opened from its own handle where the platform can do that, so a rename
-        // above it while this climbs changes nothing; where it cannot, each parent is opened by the
-        // name the canonical path gives it.
-        let above = match here.parent() {
-            Ok(above) => above,
-            Err(_) => {
-                let Some(parent) = real.ancestors().nth(chain.len()) else {
-                    at_the_top = true;
-                    break;
-                };
-                // A parent that opens neither from the handle nor by its name says nothing of
-                // what is above it, so the climb that stopped there places nothing.
-                let Ok(above) = AuthorisedDirectory::open_root(environment_id, parent) else {
-                    return Err(ChainStop::ClimbStopped);
-                };
-                above
-            }
-        };
-        if above.identity() == here.identity() {
-            at_the_top = true;
-            break;
-        }
-        chain.push(above.identity());
-        here = above;
-    }
-    // A chain that stopped short of the top names only part of what is above the directory.
-    if !at_the_top {
-        return Err(ChainStop::ClimbStopped);
-    }
-    Ok(chain)
+    // The start is opened with the rights the worker opens it with, and with no others: a start
+    // the worker cannot enter is not placed, and one it can enter and not list is.
+    let held = kr_transfer::open_start_directory(&real).map_err(|_| ChainStop::NothingOpens)?;
+    let start = kr_transfer::dir_from_descriptor(&held).map_err(|_| ChainStop::NothingOpens)?;
+    #[cfg(test)]
+    after_the_open(&real);
+    identity_chain_from(start).map(|chain| chain.identities().to_vec())
 }
 
-/// Why no chain of identities could be made for a path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ChainStop {
-    /// Nothing of the path opens, or a directory on the way cannot be looked at.
-    NothingOpens,
-    /// The climb above the directory stopped before the top: a parent opened neither from the
-    /// handle below it nor by its name, or the climb made as many parents as it goes up.
-    ClimbStopped,
+/// What a unit case of this module does between the daemon's open of a start and its climb.
+#[cfg(test)]
+type AfterTheOpen = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// What a unit case of this module does on its own thread between the daemon's open of a start
+    /// and its climb, given the canonical path the start was opened by. It runs once.
+    static AFTER_THE_OPEN: std::cell::RefCell<Option<AfterTheOpen>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the hook a unit case set for this thread, if any.
+#[cfg(test)]
+fn after_the_open(real: &Path) {
+    let taken = AFTER_THE_OPEN.with(|slot| slot.borrow_mut().take());
+    if let Some(mut hook) = taken {
+        hook(real);
+    }
 }
 
 /// Where a session that is asked to start in `directory` starts, as [`ProjectService::session_place`]
 /// answers it, for a caller that has no service to ask: one that gives the work to a thread it
-/// may leave behind when the directory is on a mount that does not answer, which then holds only
-/// the environment's identity.
+/// may leave behind when the directory is on a mount that does not answer.
 #[must_use]
-pub fn session_place_in(
-    environment_id: kr_protocol::ids::EnvironmentId,
-    directory: Option<&str>,
-) -> SessionPlace {
+pub fn session_place_in(directory: Option<&str>) -> SessionPlace {
     let path = match directory {
         None => Path::new("/"),
         Some(named) if Path::new(named).is_absolute() => Path::new(named),
         Some(_) => return SessionPlace::Unknown,
     };
-    identity_chain(environment_id, path).map_or(SessionPlace::Unknown, |chain| {
+    identity_chain(path).map_or(SessionPlace::Unknown, |chain| {
         SessionPlace::Chain(chain.into_iter().collect())
     })
 }
@@ -679,11 +651,8 @@ struct KnownTree {
 
 /// The identities of the directories above the working tree a record names at `path`, nearest
 /// first, or `None` when the tree cannot be looked at.
-fn parents_of(
-    environment_id: kr_protocol::ids::EnvironmentId,
-    path: &str,
-) -> Option<Vec<ObjectIdentity>> {
-    identity_chain(environment_id, Path::new(path))
+fn parents_of(path: &str) -> Option<Vec<ObjectIdentity>> {
+    identity_chain(Path::new(path))
         .ok()
         .map(|chain| chain.into_iter().skip(1).collect())
 }
@@ -699,7 +668,7 @@ impl ProjectService {
     /// the directory cannot be opened.
     #[must_use]
     pub fn directory_chain(&self, path: &Path) -> Option<Vec<ObjectIdentity>> {
-        identity_chain(self.environment_id, path).ok()
+        identity_chain(path).ok()
     }
 
     /// Where a session that is asked to start in `directory` starts. No directory is the
@@ -710,7 +679,7 @@ impl ProjectService {
     /// mount on the way takes to answer.
     #[must_use]
     pub fn session_place(&self, directory: Option<&str>) -> SessionPlace {
-        session_place_in(self.environment_id, directory)
+        session_place_in(directory)
     }
 
     /// Registers a writer of the directory a path names, or of the one it would be in.
@@ -892,7 +861,7 @@ impl ProjectService {
         for known in self.known_trees()? {
             if known.repository == Some(git_dir) {
                 more.extend(known.tree);
-                let Some(parents) = parents_of(self.environment_id, &known.display_path) else {
+                let Some(parents) = parents_of(&known.display_path) else {
                     return Ok(Err(Refusal::TreeUnreadable));
                 };
                 more_ancestors.extend(parents);
@@ -935,11 +904,18 @@ impl ProjectService {
         {
             return Ok(Err(Refusal::TreeMoved));
         }
-        let chain = match identity_chain(self.environment_id, Path::new(&row.display_path)) {
+        let chain = match identity_chain(Path::new(&row.display_path)) {
             Ok(chain) => chain,
             // The directories above the tree cannot all be named, which is not a tree that moved.
             Err(ChainStop::ClimbStopped) => return Ok(Err(Refusal::TreeUnreadable)),
-            Err(ChainStop::NothingOpens) => return Ok(Err(Refusal::TreeMoved)),
+            // The look found no start to read, and the start's own open is asked again to say why.
+            Err(ChainStop::NothingOpens) => {
+                return Ok(Err(refusal_after_a_start_that_did_not_open(
+                    kr_transfer::open_start_directory(Path::new(&row.display_path))
+                        .map(drop)
+                        .map_err(|error| error.kind()),
+                )));
+            }
         };
         if chain.first() != Some(&work_tree) {
             return Ok(Err(Refusal::TreeMoved));
@@ -948,11 +924,31 @@ impl ProjectService {
     }
 }
 
+/// What a tree whose start did not open is refused as, given what the start's open said when it
+/// was asked a second time.
+///
+/// Only a name that is not there, or is no longer a directory, is not the tree the host recorded.
+/// Every other answer shows no move: a folder the host may not search, a right that came back
+/// between the two opens, on Unix a mount whose server stopped, a limit of open descriptors. One
+/// case is not told from those: a folder that the host may not search, put at the recorded name of
+/// a tree that moved away, reads as unreadable. On Windows a share that cannot be reached, a share
+/// name that is not there and a drive that is not there answer with the kind of an absent name, so
+/// such a tree reads as moved.
+fn refusal_after_a_start_that_did_not_open(
+    second_open: std::result::Result<(), ErrorKind>,
+) -> Refusal {
+    match second_open {
+        Err(ErrorKind::NotFound | ErrorKind::NotADirectory) => Refusal::TreeMoved,
+        _ => Refusal::TreeUnreadable,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use kr_protocol::scalars::Uuid;
+    use kr_transfer::AuthorisedDirectory;
 
     use super::*;
 
@@ -1348,12 +1344,12 @@ mod tests {
                 .identity()
         };
 
-        let chain = identity_chain(environment, &inner).expect("the directory opens");
+        let chain = identity_chain(&inner).expect("the directory opens");
         assert_eq!(chain[0], identity_of(&inner));
         assert!(chain.contains(&identity_of(&real.join("a"))));
         assert!(chain.contains(&identity_of(&real)), "the directory above");
         assert_eq!(
-            identity_chain(environment, &inner.join("missing")).expect("its parent opens")[0],
+            identity_chain(&inner.join("missing")).expect("its parent opens")[0],
             chain[0],
             "a name that is not there yet stands for the directory it would be in"
         );
@@ -1367,5 +1363,176 @@ mod tests {
         let placed = footprint_of_chain(Some(vec![identity(1), identity(2)]));
         assert!(!placed.anywhere);
         assert_eq!(placed.touch, identities(&[1, 2]));
+    }
+
+    /// Gives a directory its usual mode back when dropped, so that the folder it is in can be
+    /// removed.
+    #[cfg(unix)]
+    struct Searchable(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for Searchable {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    /// Makes the unit case on this thread do `act` between the daemon's open of a start and its
+    /// climb, once.
+    #[cfg(unix)]
+    fn between_the_open_and_the_climb(act: impl FnMut(&Path) + 'static) {
+        AFTER_THE_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(act)));
+    }
+
+    /// KR-REQ-14.32: a daemon's climb that cannot read a step above the start places nothing, and
+    /// no chain is made from the names instead: a folder above the start's parent loses the right
+    /// to be searched after the start was opened, and a step made to fail with every permission as
+    /// it was; the names would give a chain both times, and the look reads none. Where the probe
+    /// gets through, a mode stops nothing, and the first half then stands down and says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_climb_that_cannot_read_a_step_reads_unknown_and_not_a_name() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        let temp = tempfile::TempDir::new().expect("a directory");
+        let real = std::fs::canonicalize(temp.path()).expect("it resolves");
+        let start = real.join("a").join("b").join("c");
+        std::fs::create_dir_all(&start).expect("three directories");
+        let environment = kr_protocol::ids::EnvironmentId::new(Uuid::from_bytes([9; 16]));
+        let above_the_parent = real.join("a");
+        let by_name: Vec<ObjectIdentity> = start
+            .ancestors()
+            .map(|path| {
+                let found = std::fs::metadata(path).expect("a directory on the way up");
+                ObjectIdentity {
+                    device: found.dev(),
+                    file_id: found.ino(),
+                }
+            })
+            .collect();
+        assert!(by_name.len() > 3, "the names give a chain");
+        // The start, its parent and the folder above that, which no mount of a system's own
+        // layout stands between.
+        let nearest = |read: std::result::Result<Vec<ObjectIdentity>, ChainStop>| {
+            read.map(|chain| chain[..3].to_vec())
+        };
+        assert_eq!(
+            nearest(identity_chain(&start)),
+            Ok(by_name[..3].to_vec()),
+            "with nothing in the way the look reads the chain the names give"
+        );
+
+        // The real condition: at the hook, a folder above the start's parent may no longer be
+        // searched.
+        let _restored = Searchable(above_the_parent.clone());
+        std::fs::set_permissions(&above_the_parent, std::fs::Permissions::from_mode(0o000))
+            .expect("takes the right away");
+        let kept_out = match std::fs::metadata(above_the_parent.join("b")) {
+            Ok(_) => false,
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => true,
+            Err(error) => panic!("the probe failed for a reason that is not the right: {error}"),
+        };
+        std::fs::set_permissions(&above_the_parent, std::fs::Permissions::from_mode(0o700))
+            .expect("gives it back");
+        if kept_out {
+            let locked = above_the_parent.clone();
+            between_the_open_and_the_climb(move |_| {
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+                    .expect("takes the right away at the hook");
+            });
+            assert_eq!(
+                identity_chain(&start),
+                Err(ChainStop::ClimbStopped),
+                "a step that cannot be made places nothing"
+            );
+        } else {
+            kr_ipc::testing::stand_down(
+                "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+                 assertions that a climb stops at a folder that may not be searched did not run",
+            );
+        }
+        std::fs::set_permissions(&above_the_parent, std::fs::Permissions::from_mode(0o700))
+            .expect("gives it back");
+
+        // The fallback test: the step above the start's parent fails and every permission stays.
+        let opened = AuthorisedDirectory::open_root(environment, &start).expect("opens");
+        let failing = kr_transfer::authority::testing::fail_a_climb_step(opened.identity(), 1);
+        assert_eq!(
+            identity_chain(&start),
+            Err(ChainStop::ClimbStopped),
+            "the look reads no chain, though the names still give {by_name:?}"
+        );
+        drop(failing);
+        assert_eq!(
+            nearest(identity_chain(&start)),
+            Ok(by_name[..3].to_vec()),
+            "the step fails once"
+        );
+    }
+
+    /// KR-REQ-14.32: a start the host may read and not enter is not opened, so the look is
+    /// unknown and the moment between the open and the climb is never reached. An open that only
+    /// asked to see the folder would open it, and the search right that comes back at that moment
+    /// would then give a chain. The probe is a file made before the right is taken away: a refusal
+    /// of the right to search the folder it is in is what shows the right is kept from this
+    /// account, and the case stands down and says so only where the probe is reached anyway, as it
+    /// is for the superuser. Any other error fails the set-up.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_that_may_be_read_and_not_entered_is_not_opened() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::TempDir::new().expect("a directory");
+        let start = std::fs::canonicalize(temp.path())
+            .expect("it resolves")
+            .join("start");
+        std::fs::create_dir(&start).expect("a directory");
+        let probe = start.join("probe");
+        std::fs::write(&probe, b"probe").expect("a file to reach through the folder");
+        let _restored = Searchable(start.clone());
+        std::fs::set_permissions(&start, std::fs::Permissions::from_mode(0o600))
+            .expect("takes the search right away");
+        match std::fs::metadata(&probe) {
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => {}
+            Ok(_) => {
+                kr_ipc::testing::stand_down(
+                    "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+                     assertion that a start the host may not enter is not opened did not run",
+                );
+                return;
+            }
+            Err(error) => panic!("the probe failed for a reason that is not the right: {error}"),
+        }
+        let reached = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (seen, locked) = (reached.clone(), start.clone());
+        between_the_open_and_the_climb(move |_| {
+            seen.set(true);
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
+                .expect("gives the search right back at the hook");
+        });
+        assert_eq!(identity_chain(&start), Err(ChainStop::NothingOpens));
+        assert!(!reached.get(), "the start was opened, and the climb began");
+    }
+
+    /// KR-REQ-14.32: a tree whose start did not open is refused as moved only where the second
+    /// open says that its name is not there or is not a directory; every other answer, the
+    /// success of a right that came back included, shows no move and reads as unreadable.
+    #[test]
+    fn a_tree_whose_start_did_not_open_is_moved_only_where_its_name_is_absent_or_no_directory() {
+        for (second_open, refusal) in [
+            (Err(ErrorKind::NotFound), Refusal::TreeMoved),
+            (Err(ErrorKind::NotADirectory), Refusal::TreeMoved),
+            (Err(ErrorKind::PermissionDenied), Refusal::TreeUnreadable),
+            (Err(ErrorKind::Other), Refusal::TreeUnreadable),
+            (Ok(()), Refusal::TreeUnreadable),
+        ] {
+            assert_eq!(
+                refusal_after_a_start_that_did_not_open(second_open),
+                refusal,
+                "{second_open:?}"
+            );
+        }
     }
 }

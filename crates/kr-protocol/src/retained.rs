@@ -583,6 +583,33 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
                  released, so there is no shim: the public contract may change with a level move until public 1.0 \
                  freezes at the first client release (`docs/releases/packages.md`).",
         },
+        Compatible {
+            at: "WorkerReady.start_chain",
+            reason: "A member that is absent from the wire unless this build's worker read the \
+                 chain of the directory it started the root shell in, which it does only for a \
+                 launch that carried one. A worker of the retained level never writes it, and \
+                 this build's daemon reads a report without it as a start that was not verified, \
+                 which is what that level's worker gave. A report that carries the member is \
+                 written only by a worker of this build, once, to the daemon of the same release \
+                 that started it, and a daemon does not adopt a worker of a level it does not \
+                 retain, so no daemon that cannot read the member meets one. No client was \
+                 released, so there is no shim: the public contract may change with a level move \
+                 until public 1.0 freezes at the first client release \
+                 (`docs/releases/packages.md`).",
+        },
+        Compatible {
+            at: "WorkerLaunchSpec.start_chain",
+            reason: "A member that is absent from the wire unless the daemon read the chain of the \
+                 directory a session is to start in and sent it to the worker it launched. A \
+                 daemon of the retained level never writes it, and this build's worker reads a \
+                 specification without it as a start with nothing to compare, which is what that \
+                 level's daemon gave. A specification that carries the member is written only by \
+                 a daemon of this build, which launches only the worker program of its own \
+                 install, so no worker that cannot read the member meets one. No client was \
+                 released, so there is no shim: the public contract may change with a level move \
+                 until public 1.0 freezes at the first client release \
+                 (`docs/releases/packages.md`).",
+        },
     ],
 )
 .with_public_majors(include_str!("../retained/0.78/PUBLIC_MAJORS"))];

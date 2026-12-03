@@ -2179,6 +2179,7 @@ async fn add_worker(daemon: &HostedDaemon, apart: bool) -> Hosted {
             dimensions: session.geometry().dimensions,
             session: Box::new(session.summary()),
             gateway_peer_check: None,
+            start_chain: None,
         }
     };
     writer

@@ -126,6 +126,7 @@ impl Live {
                 arguments: vec!["-c".to_owned(), script],
                 cwd: temp.root().to_string_lossy().into_owned(),
                 environment: vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())],
+                expected_start: None,
             },
             shell_mode: ShellMode::NativeCompat,
             launch_profile: kr_protocol::session::LaunchProfile::default(),

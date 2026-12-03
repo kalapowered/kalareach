@@ -2394,6 +2394,7 @@ async fn a_worker_that_has_not_qualified_proves_nothing_and_is_found_when_it_doe
             arguments: Vec::new(),
             cwd: "/".to_owned(),
             environment: Vec::new(),
+            expected_start: None,
         },
         shell_mode: ShellMode::Managed,
         worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,

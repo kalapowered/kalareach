@@ -168,6 +168,7 @@ async fn hosted_listening(script: &str, listening: Option<DisplayNumber>) -> Hos
             // The host's own directories, so a command run *inside* the session reaches the same
             // host: that is how a person's session behaves, and it is what nesting needs.
             environment: session_environment(&temp),
+            expected_start: None,
         },
         shell_mode: ShellMode::NativeCompat,
         worker_profile: WorkerProfile::HeadlessUser,
@@ -340,6 +341,7 @@ async fn second_session(hosted: &Hosted, script: &str) -> (DisplayNumber, Arc<Se
             arguments: vec!["-c".to_owned(), script.to_owned()],
             cwd: "/".to_owned(),
             environment: session_environment(&hosted.temp),
+            expected_start: None,
         },
         shell_mode: ShellMode::NativeCompat,
         worker_profile: WorkerProfile::HeadlessUser,

@@ -1527,6 +1527,7 @@ async fn reported(script: &Arc<Scripted>, admitted: bool) -> Silent {
         dimensions: INVISIBLE_DEFAULT_DIMENSIONS,
         session: Box::new(script.answer(session_id).session),
         gateway_peer_check: None,
+        start_chain: None,
     };
     let worker = if admitted {
         controller

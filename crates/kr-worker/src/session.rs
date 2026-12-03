@@ -895,12 +895,13 @@ impl Session {
         // Before the shell exists, so that whatever it leaves behind stays this worker's.
         crate::ownership::adopt_orphans();
         // A session a workflow started is held to what the daemon accepted it for at the last
-        // moment before its process exists. The terminal reads the directory first and asks the
-        // terms after, and on Unix reads nothing once they have admitted the start, so a delay in
-        // any of that cannot carry the session past its moment and a directory that goes after the
-        // terms have looked is not looked for again. On Windows the system reads the directory as
-        // it creates the process, so the terms are asked again once the process exists and before
-        // it runs, and a start whose moment passed in that read is ended unstarted.
+        // moment before the root shell's process exists. The terminal reads the directory first and
+        // asks the terms after, and on Unix reads nothing once they have admitted the start, so a
+        // delay in any of that cannot carry the session past its moment and a directory that goes
+        // after the terms have looked is not looked for again. On Windows the system reads the
+        // directory as it creates the process, so the terms are asked again once the process
+        // exists and before it runs, and a start whose moment passed in that read is ended
+        // unstarted.
         let terms = self.start_terms;
         let admit = |directory_is_there: bool| {
             terms.admits(
@@ -1940,6 +1941,13 @@ impl Session {
         self.shell.as_ref().map(|shell| shell.identity().clone())
     }
 
+    /// Returns the identities of the directory the root shell started in and of every directory
+    /// above it, nearest first, when its start was given a chain to compare.
+    #[must_use]
+    pub fn start_chain(&self) -> Option<&[kr_transfer::ObjectIdentity]> {
+        self.shell.as_ref().and_then(RootShell::start_chain)
+    }
+
     /// Returns whether this session's terminal has been handed to a start of its root shell, for
     /// this host's own tests: false for a session whose start was refused before it began.
     #[cfg(feature = "testing")]
@@ -2501,9 +2509,9 @@ impl Session {
     /// process is a command the host started the session to run when it is, which every summary of
     /// the session then carries, the first one written at launch among them.
     ///
-    /// A process is created only if the machine's continuous clock has not reached the moment the
-    /// terms name and, for a command, the directory it runs in exists, both read immediately
-    /// before the process is created.
+    /// The root shell's process is created only if the machine's continuous clock has not reached
+    /// the moment the terms name and, for a command, the directory it runs in exists, both read
+    /// immediately before the process is created.
     pub const fn start_under(&mut self, terms: StartTerms) {
         if terms.root_is_command {
             self.root = Some(kr_protocol::session::SessionRoot::Command);
@@ -6361,6 +6369,7 @@ mod tests {
             arguments: Vec::new(),
             cwd: "/".to_owned(),
             environment: Vec::new(),
+            expected_start: None,
         };
         let terms = StartTerms {
             root_is_command: true,

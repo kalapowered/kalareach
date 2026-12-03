@@ -40,7 +40,7 @@ use kr_protocol::project::{
 };
 use kr_protocol::scalars::{Nullable, U64, Uuid};
 use kr_transfer::{
-    AuthorisedDirectory, Clock, RecordedIdentity, RelativeName, Settled, SystemClock,
+    AuthorisedDirectory, Clock, RecordedIdentity, RelativeName, Settled, SystemClock, wire_identity,
 };
 
 use crate::credential::{BrokerRegistry, ValidatedRemote};
@@ -48,7 +48,7 @@ use crate::error::{ProjectError, Result};
 use crate::git::ReadAdmission;
 use crate::git::{Cancellation, GitRequest, RestrictedProfile};
 use crate::identity::{
-    Decided, GitDirOutcome, GitDirectory, OpenedRepository, RecordedTree, Revised, wire_identity,
+    Decided, GitDirOutcome, GitDirectory, OpenedRepository, RecordedTree, Revised,
 };
 use crate::operation::{
     Cleanup, Destination, Reconciliation, STAGED_TREE, STAGING_PREFIX, StagedWitness,

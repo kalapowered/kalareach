@@ -190,6 +190,7 @@ async fn session_in(
             ],
             cwd: "/".to_owned(),
             environment: variables,
+            expected_start: None,
         },
         shell_mode: ShellMode::NativeCompat,
         worker_profile: WorkerProfile::HeadlessUser,

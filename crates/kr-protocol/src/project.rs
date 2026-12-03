@@ -188,11 +188,12 @@ pub enum ProjectState {
     Detached,
 }
 
-/// A repository's stable environment-local identity, as a client may show it.
+/// The identity of an object on a file system, as a client may show it: a repository's Git
+/// directory, a working tree, or a folder in the chain above a session's start.
 ///
-/// The two numbers are the device and the object number of the Git directory: the inode on Unix
-/// and the file index on Windows. They are metadata a client can display and compare; they are
-/// never an authority, because authority is the opened handle the host holds.
+/// The two numbers are the device and the object number of the object: the inode on Unix and the
+/// file index on Windows. They are metadata a client can display and compare; they are never an
+/// authority, because authority is the opened handle the host holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FilesystemIdentity {

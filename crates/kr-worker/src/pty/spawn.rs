@@ -1,12 +1,12 @@
 //! Starting the root shell on a Unix terminal without reading a path once the start is admitted.
 //!
-//! A start can be held to a moment: past it, no process is created. That is only as true as what
-//! stands between the last look at the clock and the process. A look at the directory by name
-//! after the last admission would let a directory that went in between run the shell somewhere
-//! nobody chose, and a look that waited on a mount would carry the start past its moment. So the
-//! directory is opened here, before the clock is read, and the shell is started in the directory
-//! that was opened: the child changes into the descriptor, and no path is read between the last
-//! admission and the process.
+//! A start can be held to a moment: past it, the root shell's process is not created. That is only
+//! as true as what stands between the last look at the clock and the process. A look at the
+//! directory by name after the last admission would let a directory that went in between run the
+//! shell somewhere nobody chose, and a look that waited on a mount would carry the start past its
+//! moment. So the directory is opened here, before the clock is read, and the shell is started in
+//! the directory that was opened: the child changes into the descriptor, and no path is read
+//! between the last admission and the process.
 //!
 //! A directory that does not open fails the start, whatever the reason: a missing name, a file, a
 //! name under a file, a mount that does not answer. The shell is never started in the account's
@@ -41,26 +41,54 @@ pub(super) struct Reads {
     /// The directory the shell starts in: the named one, opened, or why it did not open. The
     /// start fails with the reason; no other directory takes its place.
     opened: std::io::Result<OwnedFd>,
+    /// The identities of the opened directory and of every directory above it, nearest first, or
+    /// why they could not be read. It is kept apart from `opened`: a climb that stops is not a
+    /// directory that did not open. It is read only when the command carries the chain the
+    /// directory is expected to have, and only from a directory that opened.
+    climbed: Option<Result<Vec<kr_transfer::ObjectIdentity>, kr_transfer::ChainStop>>,
     /// What the child needs to find its descriptors, made here because the child cannot make it.
     room: kr_ipc::inheritance::TableRoom,
 }
 
 impl Reads {
-    /// Opens the directory `command` names. A directory that does not open is kept with the words
+    /// Opens the directory `command` names, and reads the chain above it when the command carries
+    /// the chain it is expected to have. A directory that does not open is kept with the words
     /// that say why, for the start to fail with; `named_is_there` tells one that is not there from
     /// one that is there and cannot be entered.
     pub(super) fn read(command: &ShellCommand) -> Self {
         let named = std::path::Path::new(&command.cwd);
         let opened = match directory::refuse_a_name_with_a_nul(&command.cwd) {
-            Ok(()) => open_directory(named).map_err(directory::why_it_does_not_open),
+            Ok(()) => {
+                kr_transfer::open_start_directory(named).map_err(directory::why_it_does_not_open)
+            }
             Err(refusal) => Err(refusal),
+        };
+        #[cfg(test)]
+        after_the_open(named);
+        let climbed = match (&command.expected_start, &opened) {
+            (Some(_), Ok(held)) => Some(
+                kr_transfer::dir_from_descriptor(held)
+                    .map_err(|_| kr_transfer::ChainStop::NothingOpens)
+                    .and_then(kr_transfer::identity_chain_from)
+                    .map(|chain| chain.identities().to_vec()),
+            ),
+            _ => None,
         };
         let named_is_there = opened.is_ok() || named.is_dir();
         Self {
             named_is_there,
             opened,
+            climbed,
             room: kr_ipc::inheritance::TableRoom::make(),
         }
+    }
+
+    /// The chain of the opened directory, or why it could not be read, when there was a chain to
+    /// hold it to and the directory opened.
+    pub(super) const fn climbed(
+        &self,
+    ) -> Option<&Result<Vec<kr_transfer::ObjectIdentity>, kr_transfer::ChainStop>> {
+        self.climbed.as_ref()
     }
 
     /// Whether the directory the command names was there.
@@ -69,37 +97,32 @@ impl Reads {
     }
 }
 
-/// Opens a directory for the one thing the start does with it, which is to enter it.
-///
-/// Entering a directory needs the right to search it and not the right to list it, so it is not
-/// opened for reading: a directory that can be entered and not listed is one a shell can start in.
-fn open_directory(path: &std::path::Path) -> std::io::Result<OwnedFd> {
-    #[cfg(target_os = "linux")]
-    let open = rustix::fs::OFlags::PATH;
-    #[cfg(target_vendor = "apple")]
-    let open = rustix::fs::OFlags::from_bits_retain(libc::O_SEARCH as _);
-    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
-    let open = rustix::fs::OFlags::RDONLY;
-    let directory = rustix::fs::open(
-        path,
-        open | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )?;
-    // A descriptor opened for the path alone needs no right to search the directory, and the
-    // child's change into it would fail later, in the child, with an error that names no
-    // directory. The right is asked of the system here, before any process exists. The plain
-    // check is made, which goes by the real ids: the worker is not a set-user-id program, so they
-    // are the ids the child's change into the directory goes by. The check by the effective ids
-    // is a newer system call (Linux 5.8), which a filter of system calls may refuse outright and
-    // so fail every start.
-    #[cfg(target_os = "linux")]
-    rustix::fs::accessat(
-        &directory,
-        ".",
-        rustix::fs::Access::EXEC_OK,
-        rustix::fs::AtFlags::empty(),
-    )?;
-    Ok(directory)
+/// What a unit case does between the open of the start and anything read above it.
+#[cfg(test)]
+type AfterTheOpen = Box<dyn FnMut(&std::path::Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// What a unit case does on its own thread between the open of the start and anything read
+    /// above it, given the name the start was opened by. It runs once.
+    static AFTER_THE_OPEN: std::cell::RefCell<Option<AfterTheOpen>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the hook a unit case set for this thread, if any.
+#[cfg(test)]
+fn after_the_open(named: &std::path::Path) {
+    let taken = AFTER_THE_OPEN.with(|slot| slot.borrow_mut().take());
+    if let Some(mut hook) = taken {
+        hook(named);
+    }
+}
+
+/// Makes the unit case on this thread do `act` between the open of a start and anything read above
+/// it, once, as the tree changes in the moment a real race would change it.
+#[cfg(test)]
+pub(super) fn between_the_open_and_the_climb(act: impl FnMut(&std::path::Path) + 'static) {
+    AFTER_THE_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(act)));
 }
 
 /// Starts `command` on `terminal` in `directory`, as a session leader with the terminal for its

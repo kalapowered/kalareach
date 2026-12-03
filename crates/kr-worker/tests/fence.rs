@@ -3108,6 +3108,7 @@ impl RealShell {
                 .arguments(kr_shell_integration::host::package::StartupMode::Interactive),
             cwd: home.path().display().to_string(),
             environment: variables,
+            expected_start: None,
         };
 
         let mut session = Session::open(config).expect("opens the session");

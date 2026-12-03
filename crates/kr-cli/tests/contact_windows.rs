@@ -263,6 +263,7 @@ async fn session_in(
             ],
             cwd: system_drive_root(),
             environment: variables,
+            expected_start: None,
         },
         shell_mode: ShellMode::NativeCompat,
         worker_profile: WorkerProfile::HeadlessUser,

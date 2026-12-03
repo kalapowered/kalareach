@@ -363,6 +363,7 @@ impl Session {
             arguments: vec!["-c".to_owned(), script],
             cwd: home.path().to_string_lossy().into_owned(),
             environment: variables,
+            expected_start: None,
         };
         let config = SessionConfig {
             session_id,

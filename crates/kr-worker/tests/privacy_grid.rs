@@ -72,6 +72,7 @@ fn config(temp: &kr_ipc::testing::TempHost, session_id: SessionId) -> SessionCon
             arguments: vec!["-c".to_owned(), "sleep 30".to_owned()],
             cwd: "/".to_owned(),
             environment: vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())],
+            expected_start: None,
         },
         shell_mode: ShellMode::NativeCompat,
         worker_profile: WorkerProfile::HeadlessUser,

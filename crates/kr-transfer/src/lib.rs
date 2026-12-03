@@ -109,8 +109,10 @@ mod windows;
 #[cfg(target_os = "macos")]
 pub use crate::apple::AppleAcl;
 pub use crate::authority::{
-    AccessControl, AuthorisedDirectory, AuthorisedFile, Escape, FileOwner, MountId, ObjectIdentity,
-    ObjectPolicy, Privacy, RelativeName,
+    AccessControl, AuthorisedDirectory, AuthorisedFile, ChainStop, Escape, FileOwner, MAX_CLIMB,
+    MountId, ObjectIdentity, ObjectPolicy, Privacy, ReadChain, RelativeName, StartDirectory,
+    default_start_directory, dir_from_descriptor, identity_chain_from, identity_from_wire,
+    open_start_directory, wire_identity,
 };
 pub use crate::clock::{Clock, ManualClock, SystemClock};
 pub use crate::download::{DownloadWriter, publish_transfer};

@@ -1627,8 +1627,7 @@ impl Controller {
             .iter()
             .map(|(_, directory)| directory.clone())
             .collect();
-        let places =
-            places_within(project.environment_id(), &directories, SESSION_PLACE_BUDGET).await;
+        let places = places_within(&directories, SESSION_PLACE_BUDGET).await;
         for (session_id, directory) in to_place {
             if let Some(place) = places.get(&directory) {
                 project.holds().place_session(session_id, place.clone());
@@ -2129,11 +2128,10 @@ fn unplaced_notice(
 ///
 /// Each directory is opened on a thread of its own that nothing waits for: a thread stuck on a
 /// mount that never answers is left there, so it holds neither the other directories nor the end
-/// of this daemon's runtime. It holds the environment's identity and nothing else. A thread that
-/// cannot be started leaves its directory without an answer. A call into a mount that does not
-/// stop on a fatal signal can still keep the process from finishing its exit.
+/// of this daemon's runtime. A thread that cannot be started leaves its directory without an
+/// answer. A call into a mount that does not stop on a fatal signal can still keep the process
+/// from finishing its exit.
 async fn places_within(
-    environment_id: kr_protocol::ids::EnvironmentId,
     directories: &BTreeSet<Option<String>>,
     budget: std::time::Duration,
 ) -> std::collections::BTreeMap<Option<String>, kr_project::holds::SessionPlace> {
@@ -2145,8 +2143,7 @@ async fn places_within(
         let started = std::thread::Builder::new()
             .name("kr-session-place".to_owned())
             .spawn(move || {
-                let place =
-                    kr_project::holds::session_place_in(environment_id, directory.as_deref());
+                let place = kr_project::holds::session_place_in(directory.as_deref());
                 let _ = answers.send((directory, place));
             });
         if started.is_ok() {
@@ -2336,18 +2333,12 @@ mod the_notice_of_directories_that_were_not_placed {
     /// made when every directory was placed.
     #[test]
     fn a_directory_that_answers_at_once_without_a_place_is_counted_as_one_that_does_not_answer() {
-        let environment = kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid());
         let placed = Some("/".to_owned());
         let unplaceable = Some("a/path/that/is/not/absolute".to_owned());
         let silent = Some("/a/directory/that/never/answered".to_owned());
         let answers: BTreeMap<Option<String>, SessionPlace> = [&placed, &unplaceable]
             .into_iter()
-            .map(|directory| {
-                (
-                    directory.clone(),
-                    session_place_in(environment, directory.as_deref()),
-                )
-            })
+            .map(|directory| (directory.clone(), session_place_in(directory.as_deref())))
             .collect();
         assert!(matches!(answers[&placed], SessionPlace::Chain(_)));
         assert_eq!(answers[&unplaceable], SessionPlace::Unknown);
@@ -2380,18 +2371,12 @@ mod the_notice_of_directories_that_were_not_placed {
     /// that were not placed, and is made when it is the only one.
     #[test]
     fn a_session_with_no_readable_request_is_counted_in_the_notice() {
-        let environment = kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid());
         let budget = std::time::Duration::from_secs(5);
         let placed = Some("/".to_owned());
         let unplaceable = Some("a/path/that/is/not/absolute".to_owned());
         let answers: BTreeMap<Option<String>, SessionPlace> = [&placed, &unplaceable]
             .into_iter()
-            .map(|directory| {
-                (
-                    directory.clone(),
-                    session_place_in(environment, directory.as_deref()),
-                )
-            })
+            .map(|directory| (directory.clone(), session_place_in(directory.as_deref())))
             .collect();
 
         let only_placed: BTreeSet<Option<String>> = [placed.clone()].into_iter().collect();
