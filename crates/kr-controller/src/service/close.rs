@@ -2232,6 +2232,14 @@ mod the_notice_of_directories_that_were_not_placed {
         let notice = unplaced_notice(&everything, &answers, 0, budget)
             .expect("two of the three directories were not placed");
         assert!(notice.contains("2 of 3"), "{notice}");
+        assert!(
+            notice.ends_with(
+                "the sessions that started in them count against every capture until they close \
+                 or their workers end, or a later start places them"
+            ),
+            "the words say when the count ends, for an open session and for one whose worker may \
+             still run: {notice}"
+        );
 
         let only_placed: BTreeSet<Option<String>> = [placed].into_iter().collect();
         let answers: BTreeMap<Option<String>, SessionPlace> = answers
@@ -2272,7 +2280,7 @@ mod the_notice_of_directories_that_were_not_placed {
         assert_eq!(
             alone,
             "kr-controller: 1 live session with no readable request could not be placed, so it \
-             counts against every capture until it closes",
+             counts against every capture until it closes or its worker ends",
             "one session, and no directory was left unplaced"
         );
 
@@ -2284,7 +2292,7 @@ mod the_notice_of_directories_that_were_not_placed {
             notice.lines().last(),
             Some(
                 "kr-controller: 2 live sessions with no readable request could not be placed, so \
-                 they count against every capture until they close"
+                 they count against every capture until they close or their workers end"
             ),
             "the many sessions are told after the directories: {notice}"
         );
