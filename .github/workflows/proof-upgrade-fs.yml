@@ -1,0 +1,221 @@
+# Runs the upgrade suite on hosted Linux runners twice in each job, and samples the runner while it
+# runs: the kernel's pressure figures for the disk, the processors and the memory, the pages that
+# wait to be written, each disk's write counters, the load, and the programs of this project that
+# run. The suite copies its programs for each case, and on the runner's own file system each copy
+# is written out in full. Half of the jobs give the suite a temporary folder on a file system that
+# shares the blocks of a copied file, and the other half build the programs without their symbol
+# tables, so that the two halves show what each saves. A push to a `proof/**` branch starts only the
+# jobs below. Their set-up steps are the steps of the same names in the `contract-tests` job of
+# core-ci.yml, on the same image, and the suite runs through the same script with the same
+# arguments. A run of the suite that fails is counted, and the next run still starts.
+name: proof-upgrade-fs
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-upgrade-fs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # As core-ci.yml has them, but for the colour, which a log that is read as text does not want.
+  CARGO_TERM_COLOR: never
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  upgrade-fs:
+    name: the upgrade suite on Linux, ${{ matrix.root }}, lane ${{ matrix.lane }}
+    runs-on: ubuntu-24.04
+    # The first run builds the programs, the test components and the release before.
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        root: [shared, stripped]
+        lane: [1, 2]
+    steps:
+      - name: Free the disk the build needs
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+
+      # The history and the release tags: the upgrade suite builds the release before from its
+      # commit, which a shallow checkout does not have.
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      - name: What this runner is
+        timeout-minutes: 2
+        run: |
+          uname -srm
+          echo "processors: $(nproc)"
+          free -g | awk 'NR==2 {print "memory: " $2 " GiB"}'
+          echo "XDG_RUNTIME_DIR: ${XDG_RUNTIME_DIR:-unset}"
+          echo "TMPDIR: ${TMPDIR:-unset}"
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Use the Ubuntu archive hosts
+        timeout-minutes: 2
+        run: bash scripts/ubuntu-archive-hosts.sh
+
+      - name: Restore the desktop packages' archives
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/desktop
+          key: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the desktop build dependencies
+        timeout-minutes: 35
+        run: |
+          bash scripts/apt-install.sh --deadline 1800 --archive ~/.cache/kalareach/apt/desktop \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libsoup-3.0-dev libjavascriptcoregtk-4.1-dev desktop-file-utils python3-gi
+
+      - name: Install the Windows cross-check target
+        run: rustup target add x86_64-pc-windows-gnu
+
+      - name: Restore the Windows cross compiler's archives
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/mingw
+          key: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the Windows cross compiler
+        timeout-minutes: 20
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if ! command -v x86_64-w64-mingw32-gcc > /dev/null; then
+            bash scripts/apt-install.sh --deadline 900 --archive ~/.cache/kalareach/apt/mingw \
+              gcc-mingw-w64-x86-64
+          fi
+          x86_64-w64-mingw32-gcc --version
+          x86_64-w64-mingw32-windres --version
+
+      - name: Fetch the crates of every target
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      - name: What the disks and the pressure files are
+        timeout-minutes: 2
+        run: |
+          findmnt -n -o SOURCE,FSTYPE,OPTIONS /
+          lsblk -d -o NAME,SIZE,ROTA,SCHED,MODEL
+          cat /proc/pressure/io || echo "this kernel gives no pressure files"
+          swapon --show || true
+
+      # A file system that shares the blocks of a copied file, in a file of its own on the runner's
+      # disk. A copy inside it writes no data. The step ends red when a copy there is not shared, so
+      # that the lane measures what its name says.
+      - name: Make a file system that shares copies for the suite's temporary folder
+        if: matrix.root == 'shared'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          if ! command -v mkfs.xfs > /dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends xfsprogs
+          fi
+          sudo truncate -s 48G /var/tmp/kt.img
+          sudo mkfs.xfs -q -m reflink=1 /var/tmp/kt.img
+          sudo mkdir -p /mnt/kt
+          sudo mount -o loop /var/tmp/kt.img /mnt/kt
+          sudo chmod 1777 /mnt/kt
+          findmnt /mnt/kt
+          head -c 104857600 /dev/urandom > /mnt/kt/probe-a
+          sync /mnt/kt/probe-a
+          before="$(df -k --output=used /mnt/kt | tail -n 1)"
+          cp --reflink=always /mnt/kt/probe-a /mnt/kt/probe-b
+          sync /mnt/kt/probe-b
+          after="$(df -k --output=used /mnt/kt | tail -n 1)"
+          echo "a copy of 102400 KB took $((after - before)) KB of the file system"
+          rm /mnt/kt/probe-a /mnt/kt/probe-b
+
+      # The sampler writes one line each 10 seconds to a file, and each run's lines are printed after
+      # the run, so that they do not stand between the lines of the cases. Its counters are totals
+      # since the runner's start. The script of the suite ends at its first failed command, so the
+      # loop takes its exit code and goes on.
+      - name: The upgrade suite, twice, with samples
+        timeout-minutes: 200
+        env:
+          SUITE_ROOT: ${{ matrix.root }}
+        run: |
+          samples="$RUNNER_TEMP/samples.txt"
+          : > "$samples"
+          (
+            while :; do
+              {
+                printf 'sample %s' "$(date -u +%H:%M:%S)"
+                awk '{printf " io-%s %s %s", $1, substr($2, 7), substr($3, 7)}' /proc/pressure/io
+                awk '{printf " cpu-%s %s", $1, substr($2, 7)}' /proc/pressure/cpu
+                awk '{printf " mem-%s %s", $1, substr($2, 7)}' /proc/pressure/memory
+                awk '/^(MemAvailable|Dirty|Writeback|Shmem):/ {printf " %s%d", $1, $2 / 1024}' /proc/meminfo
+                awk '$3 ~ /^(sd[a-z]|nvme[0-9]+n[0-9]+)$/ {printf " %s w=%s ws=%s wms=%s fl=%s busy=%s", $3, $8, $10, $11, $12, $13}' /proc/diskstats
+                printf ' load %s' "$(cut -d' ' -f1 /proc/loadavg)"
+                ps -e -o comm= | awk '$1 ~ /^kr/ {n[$1]++} END {for (k in n) printf " %s=%d", k, n[k]}'
+                printf '\n'
+              } >> "$samples" 2> /dev/null
+              sleep 10
+            done
+          ) > /dev/null 2>&1 < /dev/null &
+          sampler=$!
+          if [ "$SUITE_ROOT" = shared ]; then
+            export TMPDIR=/mnt/kt
+          fi
+          if [ "$SUITE_ROOT" = stripped ]; then
+            export CARGO_PROFILE_DEV_STRIP=symbols CARGO_PROFILE_TEST_STRIP=symbols
+          fi
+          root="${TMPDIR:-/tmp}"
+          echo "the suite's temporary folder: $root"
+          reds=0
+          for run in 1 2; do
+            echo "=== the upgrade suite, run $run of 2"
+            from=$(wc -l < "$samples")
+            code=0
+            bash scripts/contract-cases.sh upgrade || code=$?
+            if [ "$code" -ne 0 ]; then
+              echo "=== the upgrade suite, run $run of 2: RED (exit code $code)"
+              reds=$((reds + 1))
+            fi
+            echo "=== samples of run $run of 2"
+            tail -n "+$((from + 1))" "$samples"
+            echo "=== after run $run of 2"
+            df -m / "$root" | awk 'NR > 1 {print "used MB " $3 " of " $2 " at " $6}'
+            du -sm "$root"/kr-* 2> /dev/null | awk '{n++; s += $1} END {print "folders named kr-* in the temporary folder: " n + 0 ", MB in all: " s + 0}'
+            ps -e -o comm= | awk '$1 ~ /^kr/ {n[$1]++} END {for (k in n) printf "left running: %s=%d\n", k, n[k]}'
+            if [ -f /var/tmp/kt.img ]; then
+              echo "the file system's own file holds $(sudo du -m /var/tmp/kt.img | cut -f1) MB of the disk"
+            fi
+            stat -c 'program size %s %n' target/debug/kr target/debug/kr-controller target/debug/kr-worker 2> /dev/null || true
+          done
+          kill "$sampler" 2> /dev/null || true
+          echo "=== the upgrade suite: $reds reds in 2 runs"
+          [ "$reds" -eq 0 ]
+
+      - name: What the disk has left
+        if: ${{ !cancelled() }}
+        run: df -h /
