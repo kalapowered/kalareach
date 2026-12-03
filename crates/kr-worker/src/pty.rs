@@ -22,6 +22,8 @@ use portable_pty::{MasterPty, PtySize};
 use crate::error::{Result, WorkerError};
 
 mod directory;
+#[cfg(windows)]
+mod held_start;
 #[cfg(unix)]
 mod spawn;
 
