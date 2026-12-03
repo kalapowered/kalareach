@@ -908,7 +908,18 @@ impl ProjectService {
             Ok(chain) => chain,
             // The directories above the tree cannot all be named, which is not a tree that moved.
             Err(ChainStop::ClimbStopped) => return Ok(Err(Refusal::TreeUnreadable)),
-            Err(ChainStop::NothingOpens) => return Ok(Err(Refusal::TreeMoved)),
+            // A tree that is there and may not be searched did not move: only a tree that is not
+            // there, or is no longer a directory, is not the one the host recorded.
+            Err(ChainStop::NothingOpens) => {
+                return Ok(Err(
+                    match kr_transfer::open_start_directory(Path::new(&row.display_path)) {
+                        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                            Refusal::TreeUnreadable
+                        }
+                        _ => Refusal::TreeMoved,
+                    },
+                ));
+            }
         };
         if chain.first() != Some(&work_tree) {
             return Ok(Err(Refusal::TreeMoved));
