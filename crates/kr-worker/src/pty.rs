@@ -46,6 +46,28 @@ pub struct ShellCommand {
     pub expected_start: Option<Vec<kr_transfer::ObjectIdentity>>,
 }
 
+/// Returns the directory a session's root shell is to start in and where it came from: the one the
+/// create request named, or, when it named none, the root the platform gives
+/// ([`kr_transfer::default_start_directory`]), whichever directory the worker itself is in.
+#[must_use]
+pub fn start_directory(
+    named: Option<&str>,
+) -> (String, kr_protocol::session::WorkingDirectorySource) {
+    use kr_protocol::session::WorkingDirectorySource;
+
+    named.map_or_else(
+        || {
+            (
+                kr_transfer::default_start_directory()
+                    .to_string_lossy()
+                    .into_owned(),
+                WorkingDirectorySource::WorkerDefault,
+            )
+        },
+        |named| (named.to_owned(), WorkingDirectorySource::CreateRequest),
+    )
+}
+
 /// How a root shell ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellExit {
@@ -828,6 +850,24 @@ fn pty_size(dimensions: Dimensions) -> PtySize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A create that names a directory starts the shell in it and says the request named it; one
+    /// that names none starts it in the platform's default root and says the worker chose it.
+    #[test]
+    fn a_start_names_the_directory_it_was_given_or_the_default_and_says_which() {
+        use kr_protocol::session::WorkingDirectorySource;
+
+        let (named, source) = start_directory(Some("a-folder"));
+        assert_eq!(named, "a-folder");
+        assert_eq!(source, WorkingDirectorySource::CreateRequest);
+        let (default, source) = start_directory(None);
+        assert_eq!(
+            std::path::PathBuf::from(&default),
+            kr_transfer::default_start_directory(),
+            "the default is the platform's root"
+        );
+        assert_eq!(source, WorkingDirectorySource::WorkerDefault);
+    }
 
     /// KR-REQ-07.01: a terminal is created, at its size and with a reader, before any shell is
     /// launched into it; a shell can only be started inside a terminal that already exists.

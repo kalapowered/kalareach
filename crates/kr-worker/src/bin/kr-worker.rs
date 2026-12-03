@@ -47,7 +47,6 @@ use kr_protocol::local::{LocalClientKind, LocalHello};
 use kr_protocol::scalars::Uuid;
 use kr_protocol::session::{
     ClosureReason, DisplayNumber, SessionCreateParams, SessionEnvironmentSources, ShellMode,
-    WorkingDirectorySource,
 };
 use kr_protocol::worker::{GatewayPeerCheck, ReservationId, WorkerLaunchSpec, WorkerReady};
 use kr_shell_integration::host::HostError;
@@ -881,17 +880,8 @@ fn session_config(
         .unwrap_or(kr_protocol::session::INVISIBLE_DEFAULT_DIMENSIONS);
     // The directory the request named, or the root: where the shell started is said as one or the
     // other and never as the path.
-    let (cwd, cwd_source) = create.cwd.as_ref().cloned().map_or_else(
-        || {
-            (
-                kr_transfer::default_start_directory()
-                    .to_string_lossy()
-                    .into_owned(),
-                WorkingDirectorySource::WorkerDefault,
-            )
-        },
-        |named| (named, WorkingDirectorySource::CreateRequest),
-    );
+    let (cwd, cwd_source) =
+        kr_worker::pty::start_directory(create.cwd.as_ref().map(String::as_str));
     let sources = SessionEnvironmentSources {
         path: launch_environment.sources.path,
         locale: launch_environment.sources.locale,
