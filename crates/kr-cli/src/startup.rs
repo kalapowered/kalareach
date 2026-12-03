@@ -1459,15 +1459,14 @@ impl Expect<'_> {
         .then_some(listen)
     }
 
-    /// The record `line` holds when it is the line a daemon writes last when its security library
-    /// did not start, written by the process this command started.
+    /// Whether `library`, the record a daemon writes last when its security library did not start,
+    /// carries the number of the process this command started.
     ///
-    /// Taken only where `daemon` is `Some(pid)` and the line's number is that pid: the log is
-    /// shared by every start of the environment, and a start that holds no process cannot tell
-    /// whose line it is.
-    fn library_line(self, line: &str) -> Option<kr_ipc::listen::LibraryLine> {
-        let library = kr_ipc::listen::LibraryLine::parse(line)?;
-        (self.daemon == Some(library.daemon)).then_some(library)
+    /// Only where `daemon` is `Some(pid)` and the record's number is that pid: the log is shared by
+    /// every start of the environment, and a start that holds no process cannot tell whose record
+    /// it is. A number is not a process: a process that took the number of an ended one has it.
+    fn owns(self, library: &kr_ipc::listen::LibraryLine) -> bool {
+        self.daemon == Some(library.daemon)
     }
 }
 
@@ -1823,34 +1822,36 @@ pub(crate) fn start_as_before(
         })
 }
 
-/// What a failure says of the last line a daemon's log holds.
+/// What a failure says of a library record that the log ends with, when it did not see the daemon
+/// end on it: that the log ends with a record that a security library did not start, and no more.
+/// It says it plainly when the record's number is the one this start holds, and with a note that it
+/// may be another start's otherwise. A wait that saw the daemon end has its own words
+/// (`library_unstarted`).
+fn library_record_said(library: &kr_ipc::listen::LibraryLine, expect: Expect<'_>) -> Shown {
+    macro_rules! record {
+        () => {
+            "the log ends with a record that a security library did not start"
+        };
+    }
+    Shown::said(if expect.owns(library) {
+        record!()
+    } else {
+        concat!(record!(), "; it may not be from this start")
+    })
+}
+
+/// What a failure says of the last line a daemon's log holds, other than a library record.
 ///
 /// The daemon's refusal of an endpoint it could not bind is said from its fields, in this command's
 /// words, when the line is exactly the grammar and names an endpoint of this environment
 /// ([`Expect`]). Its refusal of an environment another daemon already holds is said, because it is
-/// the daemon's own sentence and names the environment by its identifier. A line that is exactly
-/// the one a daemon writes when its security library did not start is said to be the log's last
-/// record and no more. A wait that saw that daemon end has its own words (`library_unstarted`), so
-/// a line that reaches here is from a daemon this start has not seen end: its record is said
-/// plainly when its number is the one this start holds, and with a note that it may be another
-/// start's otherwise. Any other line is whatever the daemon, or a library it uses, wrote, so the
-/// failure says that the log holds one and names the log, rather than repeating it.
+/// the daemon's own sentence and names the environment by its identifier. Any other line is
+/// whatever the daemon, or a library it uses, wrote, so the failure says that the log holds one and
+/// names the log, rather than repeating it.
 fn last_line_said(line: &str, expect: Expect<'_>) -> Shown {
     const HELD: &str = "kr-controller: another control daemon already owns environment ";
     if let Some(listen) = expect.listen_line(line) {
         return listen_report(&listen, expect.environment);
-    }
-    if kr_ipc::listen::LibraryLine::parse(line).is_some() {
-        macro_rules! record {
-            () => {
-                "the log ends with a record that a security library did not start"
-            };
-        }
-        return Shown::said(if expect.library_line(line).is_some() {
-            record!()
-        } else {
-            concat!(record!(), "; it may not be from this start")
-        });
     }
     match line
         .strip_prefix(HELD)
@@ -2247,10 +2248,15 @@ impl Log {
         })
     }
 
-    /// What a failure says of this start's part of the log: its last line where that is the
-    /// daemon's own refusal, that it holds a line, `nothing`, the sentence for a log that holds
-    /// nothing since the start began, or that it could not be read.
+    /// What a failure says of this start's part of the log: the library record it ends with, its
+    /// last line where that is the daemon's own refusal, that it holds a line, `nothing`, the
+    /// sentence for a log that holds nothing since the start began, or that it could not be read.
     fn said(&self, nothing: &'static str, expect: Expect<'_>) -> Shown {
+        match self.library_record() {
+            Ok(Some(library)) => return library_record_said(&library, expect),
+            Ok(None) => {}
+            Err(error) => return shown!("its log could not be read: {}", Shown::io(&error)),
+        }
         match self.last_line() {
             Ok(Some(line)) => last_line_said(&line, expect),
             Ok(None) => Shown::said(nothing),
@@ -2269,21 +2275,43 @@ impl Log {
     /// The library line this start's part of the log ends with, when `expect` takes it.
     #[cfg(unix)]
     fn library_line(&self, expect: Expect<'_>) -> Option<kr_ipc::listen::LibraryLine> {
-        self.last_line()
+        self.library_record()
             .ok()
             .flatten()
-            .and_then(|line| expect.library_line(&line))
+            .filter(|library| expect.owns(library))
     }
 
-    /// The last line written since this start began, read through the handle that was checked.
+    /// The library record this start's part of the log ends with, whoever's number it carries.
     ///
-    /// Several starts can share the log, so the line is the log's rather than certainly this
-    /// start's daemon's. A read that fails is that failure, never a log that holds nothing.
-    fn last_line(&self) -> std::io::Result<Option<String>> {
+    /// The line is read as it was written, whole: the part must end with a line end, nothing is
+    /// trimmed, and a read that begins inside a line, where the tail's cut falls, leaves that piece
+    /// out. What is not a whole line is not the record, and the wait goes on.
+    fn library_record(&self) -> std::io::Result<Option<kr_ipc::listen::LibraryLine>> {
         let length = self.file.metadata()?.len();
         let begin = self.from.max(length.saturating_sub(self.tail));
-        let tail = usize::try_from(length.saturating_sub(begin)).map_err(std::io::Error::other)?;
-        let mut bytes = vec![0; tail];
+        let inside = begin > self.from;
+        // A cut read takes the byte before it as well, to see whether it begins a line.
+        let bytes = self.read_range(begin - u64::from(inside), length)?;
+        let mut text = bytes.as_slice();
+        if inside {
+            match text.iter().position(|byte| *byte == b'\n') {
+                Some(end) => text = &text[end + 1..],
+                None => return Ok(None),
+            }
+        }
+        let Some(whole) = text.strip_suffix(b"\n") else {
+            return Ok(None);
+        };
+        let line = whole.rsplit(|byte| *byte == b'\n').next().unwrap_or(whole);
+        Ok(std::str::from_utf8(line)
+            .ok()
+            .and_then(kr_ipc::listen::LibraryLine::parse))
+    }
+
+    /// The bytes of the log from `begin` to `end`, read through the handle that was checked.
+    fn read_range(&self, begin: u64, end: u64) -> std::io::Result<Vec<u8>> {
+        let size = usize::try_from(end.saturating_sub(begin)).map_err(std::io::Error::other)?;
+        let mut bytes = vec![0; size];
         let mut read = 0;
         while read < bytes.len() {
             match read_at(&self.file, &mut bytes[read..], begin + read as u64) {
@@ -2294,6 +2322,17 @@ impl Log {
             }
         }
         bytes.truncate(read);
+        Ok(bytes)
+    }
+
+    /// The last line written since this start began, read through the handle that was checked.
+    ///
+    /// Several starts can share the log, so the line is the log's rather than certainly this
+    /// start's daemon's. A read that fails is that failure, never a log that holds nothing.
+    fn last_line(&self) -> std::io::Result<Option<String>> {
+        let length = self.file.metadata()?.len();
+        let begin = self.from.max(length.saturating_sub(self.tail));
+        let bytes = self.read_range(begin, length)?;
         Ok(String::from_utf8_lossy(&bytes)
             .lines()
             .map(str::trim)
