@@ -508,17 +508,26 @@ jobs:
       # service recorded was (three in the transfer service, six in the project service and three
       # in the change-set service). Ubuntu 24.04 denies an unprivileged account that namespace
       # unless AppArmor's restriction on it is lifted, and each check fails rather than passes
-      # where it cannot make one, so the workspace test above leaves them out. This step lifts the
-      # restriction for itself on this runner and puts it back however the step ends, shows the
-      # namespace refused before and given after, and runs the twenty-one by name, one command
-      # each. A name that matched no test would run nothing and still exit 0, so the step counts
-      # the twenty-one it saw pass. A check passed when its command exited 0 and its summary says
-      # one test passed: every check starts the test binary again inside the namespace with the
-      # same output, so the lines of several checks run side by side can run into each other, and
-      # a check's own line is not a verdict to read.
+      # where it cannot make one, so the workspace test above leaves them out. Five more checks, in
+      # the transfer authority's climb above a start folder, are not ignored in the workspace test:
+      # they bind a folder onto its own child, bind the root onto a folder and onto itself, take a
+      # bind off while a folder in it is held, and change the process's root, and they stand down
+      # with a printed reason where no namespace can be made. This step lifts the restriction for
+      # itself on this runner and puts it back however the step ends, shows the namespace refused
+      # before and given after, and runs the twenty-six by name, one command each. It sets
+      # `KR_REQUIRE_MOUNT_NAMESPACE`, so that a stand-down of those five fails the step. A name that
+      # matched no test would run nothing and still exit 0, so the step counts the twenty-six it
+      # saw pass. A check passed when its command exited 0 and its summary says one test passed:
+      # every check starts the test binary again inside the namespace with the same output, so the
+      # lines of several checks run side by side can run into each other, and a check's own line is
+      # not a verdict to read.
       - name: Mount checks inside a mount namespace of this account's own
         # Whatever the steps before it did, like the boundary step above.
         if: ${{ !cancelled() }}
+        env:
+          # The climb's checks stand down with a printed reason where no namespace can be made,
+          # and pass. Here a runner that cannot make one fails them.
+          KR_REQUIRE_MOUNT_NAMESPACE: "1"
         run: |
           set -euo pipefail
           restriction=kernel.apparmor_restrict_unprivileged_userns
@@ -545,6 +554,11 @@ jobs:
             "kr-project workspaces a_workspace_tree_on_another_filesystem_is_not_read_whatever_its_numbers"
             "kr-project workspaces a_filesystem_mounted_over_a_registered_subdirectory_is_not_read_as_it"
             "kr-project workspaces a_directory_bound_over_a_registered_subdirectorys_parent_is_not_read_as_it"
+            "kr-transfer lib authority::tests::climb::a_folder_bound_onto_its_own_child_keeps_the_folders_above_it_in_the_chain"
+            "kr-transfer lib authority::tests::climb::nested_binds_of_the_root_keep_the_folders_above_the_first_bind_in_the_chain"
+            "kr-transfer lib authority::tests::climb::a_bind_taken_off_while_a_folder_in_it_is_held_gives_no_chain"
+            "kr-transfer lib authority::tests::climb::a_cover_over_the_root_stops_the_climb_that_reaches_it"
+            "kr-transfer lib authority::tests::climb::a_folder_held_from_outside_the_root_of_the_process_gives_no_chain"
           )
           log="$RUNNER_TEMP/mount-checks.log"
           : >"$log"
@@ -580,7 +594,7 @@ jobs:
             if [ "$target" = lib ]; then selector=(--lib); fi
             : >"$log"
             ran=0
-            cargo test --locked -p "$package" "${selector[@]}" -- --ignored --exact --color never \
+            cargo test --locked -p "$package" "${selector[@]}" -- --include-ignored --exact --color never \
               "$check" 2>&1 | tee "$log" || ran=1
             if [ "$ran" -eq 0 ] && grep -q -E '^test result: ok\. 1 passed; 0 failed' "$log"; then
               passed=$((passed + 1))
