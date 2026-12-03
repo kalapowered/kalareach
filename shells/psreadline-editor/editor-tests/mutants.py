@@ -1,10 +1,20 @@
 # The mutant rows of the patched editor's reader. One text substitution per row.
-# A row runs ONLY its named case in a program built from the mutated text. A row is KILLED only when the named
-# case fails by a failed assertion whose innermost test frame is in the case body (ReaderTests.cs); a failed
-# assertion in a fixture helper is listed as KILLED-HELPER (not counted), any other failure as OTHER (not counted).
+# A row runs ONLY its named case in a program built from the mutated text. The verdict of a row is one of:
+#   KILLED     the named case has a failed result, the failure is an xUnit assertion, and the innermost frame of the test
+#              assembly lies inside the named case's own method. The adapter prints the type of every other exception before
+#              the message ("System.X : text") and shows the frames of the code that threw above the test code, but hides
+#              the frames of the assertion itself; so an assertion is a message with no such prefix whose first frame is test code.
+#   SET-UP     the named case failed by an assertion that stands in a fixture helper or in a helper method of the cases
+#   ERROR      the named case failed by another exception
+#   SURVIVED   the named case passed
+#   NOT-RUN    no result of the named case ran
+#   NOT-BUILT  the mutated program does not build, or the row's text did not match exactly once
+# The unmutated baseline must be green, with a Passed result for every named case, else the run stops before any row.
+# The exit code is 0 only when every row is KILLED. The rows named in DEFENSIVE are counted apart from the kills.
 # Nothing here signals a process or removes a file: the mutants only change the reader's logic in the test process,
 # and the driver never removes anything (it overwrites the five mutable files in one mutant copy).
 #   usage (after . env.sh <work folder>): python3 -I mutants.py <patched build tree> <mutant tree> <log> [row ids...]
+#   the driver's own checks (one made-up result for each verdict and for the baseline test): python3 -I mutants.py --self-check
 # The patched build tree is the one that make-green.sh made (<work folder>/green). The mutant tree is a copy of it that this
 # driver makes in a folder that does not exist yet and then overwrites in place; the cases are the files beside this script.
 # The log ends with the three counts (killed, limit, not built) and the name of every row that is not killed.
@@ -339,7 +349,18 @@ ROWS = [
    "if (_console.KeyAvailable)\n                        {\n                            _charMap.ProcessKey")]),
 ]
 
-NOT_ASSERT = re.compile(r"^\S+(Exception|Error) : ")
+# Rows that change a check which the owner test of the same function makes unreachable: no state of the product reaches them,
+# so a case that kills them does so by a state the product never has. They are counted apart from the kills.
+DEFENSIVE = {
+ "MP1": "the park's own test of a second active read is unreachable: the thread that owns a serve always has one read and one serve",
+ "MP2": "the park's own test of a serve in progress is unreachable: the thread that owns a serve always has the serve counted",
+}
+
+# The adapter prints the type of every exception that is not an xUnit assertion before the message.
+NOT_ASSERT = re.compile(r"^[A-Za-z_][\w.+`\[\]]*(Exception|Error) : ")
+TEST_FILES = ("ReaderTests.cs", "Fixture.cs")
+FRAME = re.compile(r"^\s+at (.+?)(?: in (.+?):line (\d+))?\s*$")
+RESULT_LINE = re.compile(r"^  (Passed|Failed|Skipped) (\S+)")
 
 def read(p):
     with open(p, encoding="utf-8-sig") as f:
@@ -366,56 +387,118 @@ def run_case(case_ids):
     return p.returncode, p.stdout
 
 def parse(out):
-    """Return a list of (status, fqn, first message line, innermost test file:line) per case result."""
+    """Return one dict per case result: status, fqn, the first message line, and the stack frames as (text, file, line)."""
     lines = out.split("\n")
     res = []
     i = 0
     while i < len(lines):
-        m = re.match(r"^  (Passed|Failed|Skipped) (\S+)", lines[i])
+        m = RESULT_LINE.match(lines[i])
         if m:
-            status, fqn = m.group(1), m.group(2)
-            msg, where = "", ""
-            if status == "Failed":
+            r = {"status": m.group(1), "fqn": m.group(2), "msg": "", "frames": []}
+            if r["status"] == "Failed":
                 j = i + 1
-                while j < len(lines) and not re.match(r"^  (Passed|Failed|Skipped) ", lines[j]) and not lines[j].startswith("Test Run") and not lines[j].startswith("Failed!") and not lines[j].startswith("Passed!"):
+                while j < len(lines) and not RESULT_LINE.match(lines[j]) and not lines[j].startswith("Test Run") and not lines[j].startswith("Failed!") and not lines[j].startswith("Passed!"):
                     if "Error Message:" in lines[j] and j + 1 < len(lines):
-                        msg = lines[j + 1].strip()
-                    if not where:
-                        mm = re.search(r"in \S*/(ReaderTests\.cs|Fixture\.cs):line (\d+)", lines[j])
-                        if mm:
-                            where = mm.group(1) + ":" + mm.group(2)
+                        r["msg"] = lines[j + 1].strip()
+                    fm = FRAME.match(lines[j])
+                    if fm:
+                        r["frames"].append((fm.group(1), os.path.basename(fm.group(2)) if fm.group(2) else "", fm.group(3) or ""))
                     j += 1
-            res.append((status, fqn, msg, where))
+            res.append(r)
         i += 1
     return res
+
+def one_verdict(r):
+    """The verdict of one failed result and a detail text."""
+    method = re.split(r"[(\[ ]", r["fqn"].split(".")[-1])[0]
+    msg, frames = r["msg"], r["frames"]
+    first = "%s | %s" % (msg[:140], method[:60])
+    if NOT_ASSERT.match(msg):
+        return "ERROR", "an exception that is no assertion | " + first
+    if not frames:
+        return "ERROR", "no stack frame | " + first
+    if not frames[0][1] in TEST_FILES:
+        return "ERROR", "a frame of the product or the runtime stands above the test code (%s) | %s" % (frames[0][0][:70], first)
+    text, fname, line = frames[0]
+    if fname == "Fixture.cs":
+        return "SET-UP", "Fixture.cs:%s in %s | %s" % (line, text.split("(")[0].split(".")[-1], first)
+    if ("." + method + "(") in text or ("<" + method + ">") in text:
+        return "KILLED", "ReaderTests.cs:%s | %s" % (line, first)
+    return "SET-UP", "ReaderTests.cs:%s in %s, a helper of the cases | %s" % (line, text.split("(")[0].split(".")[-1], first)
 
 def classify(case, out):
     if "error CS" in out or "Build FAILED" in out or "Build failed" in out:
         errs = [l.strip() for l in out.split("\n") if "error CS" in l][:2]
         return "NOT-BUILT", "; ".join(errs)
     res = parse(out)
-    mine = [r for r in res if ("." + case + "_") in r[1]]
+    mine = [r for r in res if ("." + case + "_") in r["fqn"] and r["status"] in ("Passed", "Failed")]
     if not mine:
-        return "NOT-RUN", "no result line for the named case"
-    failed = [r for r in mine if r[0] == "Failed"]
+        return "NOT-RUN", "no result of the named case"
+    failed = [r for r in mine if r["status"] == "Failed"]
     if not failed:
         return "SURVIVED", "%d result(s) Passed" % len(mine)
-    kinds = []
-    for st, fqn, msg, where in failed:
-        if NOT_ASSERT.match(msg):
-            kinds.append(("OTHER", fqn, msg[:140], where))
-        elif where.startswith("Fixture.cs"):
-            kinds.append(("KILLED-HELPER", fqn, msg[:140], where))
-        elif where.startswith("ReaderTests.cs"):
-            kinds.append(("KILLED", fqn, msg[:140], where))
-        else:
-            kinds.append(("OTHER", fqn, msg[:140], where or "no test frame"))
-    order = ["KILLED", "KILLED-HELPER", "OTHER"]
-    kinds.sort(key=lambda k: order.index(k[0]))
-    k = kinds[0]
-    return k[0], "%s | %s | %s" % (k[3], k[2], k[1].split(".")[-1][:60])
+    kinds = [one_verdict(r) for r in failed]
+    for want in ("KILLED", "SET-UP", "ERROR"):
+        for k in kinds:
+            if k[0] == want:
+                return k
+    return kinds[0]
+
+def baseline_ok(cases, res):
+    """The unmutated tree is green when no result failed or skipped and every named case has a Passed result."""
+    bad = [r for r in res if r["status"] != "Passed"]
+    missing = [c for c in cases if not any(("." + c + "_") in r["fqn"] and r["status"] == "Passed" for r in res)]
+    return not bad and not missing, bad, missing
+
+def made_up(status, name, msg="", frames=()):
+    """A result block in the shape of the console logger's normal output."""
+    s = "  %s KalaReach.Tests.Guard.%s [3 s]\n" % (status, name)
+    if status == "Failed":
+        s += "  Error Message:\n   %s\n  Stack Trace:\n" % msg
+        for f in frames:
+            s += "     at %s\n" % f
+        s += "   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)\n"
+    return s
+
+def self_check():
+    """One made-up result for each verdict and for the baseline test; exit 0 only when every check holds."""
+    case_frame = "KalaReach.Tests.Guard.G1_a_case() in /m/kr-test/ReaderTests.cs:line 10"
+    lam_frame = "KalaReach.Tests.Guard.<>c__DisplayClass0_0.<G1_a_case>b__0() in /m/kr-test/ReaderTests.cs:line 11"
+    checks = [
+      ("KILLED", "KILLED", made_up("Failed", "G1_a_case", "state 3, wanted 1", [case_frame])),
+      ("KILLED in a lambda of the case", "KILLED", made_up("Failed", "G1_a_case", "Assert.True() Failure", [lam_frame, case_frame])),
+      ("SET-UP, a fixture helper", "SET-UP", made_up("Failed", "G1_a_case", "state 0, wanted 1", ["KalaReach.Tests.Machine.WaitState(Int32 state, Int32 ms) in /m/kr-test/Fixture.cs:line 328", case_frame])),
+      ("SET-UP, a helper of the cases", "SET-UP", made_up("Failed", "G1_a_case", "x", ["KalaReach.Tests.Guard.Prime(Machine m) in /m/kr-test/ReaderTests.cs:line 5", case_frame])),
+      ("ERROR, a typed exception", "ERROR", made_up("Failed", "G1_a_case", "System.NullReferenceException : Object reference not set", [case_frame])),
+      ("ERROR, a frame of the product above the test code", "ERROR", made_up("Failed", "G1_a_case", "x", ["Microsoft.PowerShell.PSConsoleReadLine.Foo() in /m/PSReadLine/ReadLine.cs:line 9", case_frame])),
+      ("SURVIVED", "SURVIVED", made_up("Passed", "G1_a_case")),
+      ("SURVIVED, another case failed", "SURVIVED", made_up("Passed", "G1_a_case") + made_up("Failed", "G2_other", "x", ["KalaReach.Tests.Guard.G2_other() in /m/kr-test/ReaderTests.cs:line 20"])),
+      ("NOT-RUN, no result of the case", "NOT-RUN", made_up("Passed", "G2_other")),
+      ("NOT-RUN, the case skipped", "NOT-RUN", made_up("Skipped", "G1_a_case")),
+      ("NOT-BUILT", "NOT-BUILT", "/m/kr-test/ReaderTests.cs(5,1): error CS1002: ; expected\nBuild FAILED.\n"),
+    ]
+    bad = 0
+    for name, want, out in checks:
+        got = classify("G1", out)[0]
+        ok = got == want
+        bad += 0 if ok else 1
+        print("== self-check %s: %s%s" % (name, "ok" if ok else "FAIL, got ", "" if ok else got))
+    green = parse(made_up("Passed", "G1_a_case") + made_up("Passed", "G2_other"))
+    for name, cases, res, want in [
+      ("baseline green", ["G1", "G2"], green, True),
+      ("baseline with a failed result", ["G1"], parse(made_up("Failed", "G1_a_case", "x", [case_frame])), False),
+      ("baseline with a case that did not run", ["G1", "G3"], green, False),
+      ("baseline with a skipped result", ["G1"], parse(made_up("Passed", "G1_a_case") + made_up("Skipped", "G2_other")), False),
+    ]:
+        got = baseline_ok(cases, res)[0]
+        bad += 0 if got == want else 1
+        print("== self-check %s: %s" % (name, "ok" if got == want else "FAIL"))
+    print("== self-check %s" % ("all checks hold" if not bad else "%d check(s) FAIL" % bad))
+    return 0 if not bad else 1
 
 def main():
+    if sys.argv[1:] == ["--self-check"]:
+        sys.exit(self_check())
     if len(sys.argv) < 4:
         sys.exit("usage: python3 -I mutants.py <patched build tree> <mutant tree> <log> [row ids...]")
     logp = sys.argv[3]
@@ -435,11 +518,16 @@ def main():
     reset_files()
     rc, out = run_case(cases)
     base = parse(out)
-    npass = sum(1 for r in base if r[0] == "Passed"); nfail = sum(1 for r in base if r[0] == "Failed")
+    npass = sum(1 for r in base if r["status"] == "Passed"); nfail = sum(1 for r in base if r["status"] == "Failed")
     say("== BASE unmutated, named cases %s: %d passed, %d failed (results %d)" % (",".join(cases), npass, nfail, len(base)))
-    if nfail:
-        for r in base:
-            if r[0] == "Failed": say("   BASE FAILED: %s %s %s" % (r[1], r[2][:100], r[3]))
+    ok, bad, missing = baseline_ok(cases, base)
+    if not ok:
+        for r in bad:
+            say("   BASE NOT PASSED: %s %s %s" % (r["status"], r["fqn"], r["msg"][:100]))
+        for c in missing:
+            say("   BASE NO PASSED RESULT FOR CASE: %s" % c)
+        say("== BASE NOT GREEN: the run stops before any row")
+        sys.exit(2)
     rows = [r for r in ROWS if not want or r[0] in want]
     summary = []
     for rid, case, desc, subs in rows:
@@ -470,12 +558,20 @@ def main():
     for rid, case, status, detail in summary:
         say("   %-5s %-4s %-13s %s" % (rid, case, status, detail))
     c = {}
-    for _, _, s, _ in summary:
-        c[s] = c.get(s, 0) + 1
-    say("== COUNTS killed=%d survived=%d not-built=%d not-run=%d killed-helper=%d other=%d" % (
-        c.get("KILLED", 0), c.get("SURVIVED", 0), c.get("NOT-BUILT", 0), c.get("NOT-RUN", 0), c.get("KILLED-HELPER", 0), c.get("OTHER", 0)))
-    say("== THREE COUNTS killed=%d limit=0 not-built=%d (rows %d)" % (c.get("KILLED", 0), c.get("NOT-BUILT", 0), len(summary)))
+    d = {}
+    for rid, _, s, _ in summary:
+        t = d if rid in DEFENSIVE else c
+        t[s] = t.get(s, 0) + 1
+    say("== COUNTS (production rows) killed=%d survived=%d set-up=%d error=%d not-run=%d not-built=%d" % (
+        c.get("KILLED", 0), c.get("SURVIVED", 0), c.get("SET-UP", 0), c.get("ERROR", 0), c.get("NOT-RUN", 0), c.get("NOT-BUILT", 0)))
+    say("== DEFENSIVE rows (counted apart from the kills): %d, killed %d" % (sum(d.values()), d.get("KILLED", 0)))
+    for rid in DEFENSIVE:
+        if any(r[0] == rid for r in summary):
+            say("   %s: %s" % (rid, DEFENSIVE[rid]))
+    say("== THREE COUNTS killed=%d limit=0 not-built=%d (rows %d, of which defensive %d)" % (
+        c.get("KILLED", 0), c.get("NOT-BUILT", 0) + d.get("NOT-BUILT", 0), len(summary), sum(d.values())))
     sv = ["%s(%s)" % (rid, s) for rid, _, s, _ in summary if s != "KILLED"]
     say("== NOT KILLED: %s" % (", ".join(sv) if sv else "none"))
+    sys.exit(0 if not sv else 1)
 
 main()
