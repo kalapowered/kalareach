@@ -290,7 +290,7 @@
      <SuppressNETCoreSdkPreviewMessage>true</SuppressNETCoreSdkPreviewMessage>
 --- /dev/null
 +++ b/PSReadLine/KalaReachReader.cs
-@@ -0,0 +1,903 @@
+@@ -0,0 +1,912 @@
 +// Copyright (c) 2013, Jason Shirk
 +// Copyright (c) Microsoft Corporation.  All rights reserved.
 +// Copyright (c) 2026, KalaReach contributors
@@ -549,8 +549,9 @@
 +        // is not measured and no code here bounds it, and more than one Alt character can be lost in one loop. Every call of
 +        // the runtime's KeyAvailable on this thread is a site: the head and the batch of ReadOneOrMoreKeys and the escape branch
 +        // (upstream calls it there too, with a window that the peek makes smaller), the DONE publication and the wait loop
-+        // (new against upstream, which waits inside ReadKey and keeps the record). The record lost is an Alt key-up that
-+        // carries a character (an Alt+numpad entry, an IME character or a pasted character with no key). A typed Alt+numpad
++        // (new against upstream, which waits inside ReadKey and keeps the record). The records lost are an Alt key-up that
++        // carries a character (an Alt+numpad entry, an IME character or a pasted character with no key) and a modifier key-down
++        // that carries a character (the same discard removes it, and the .NET 8 ReadKey returns it). A typed Alt+numpad
 +        // entry is not exposed: the peek counts its digit key-downs and the thread is inside ReadKey when the character comes;
 +        // only a source that sends the key-up alone, with no counted record before it, is. Closing the window needs the thread
 +        // to consume the counted records itself and to follow the runtime's repeat cache, which is a design of its own.
@@ -716,7 +717,7 @@
 +                {
 +                    // A stop gives the request one outcome in every order: it is kept, whether or not the action took the token
 +                    // before the stop (the engine puts an interrupted action back in its queue, and its copy finds a dead token),
-+                    // and the serve does not count toward the re-arm limit. The action is repeatable (A3's binding entry).
++                    // and the serve does not count toward the re-arm limit. The action is repeatable: the module's binding entry may run the action again.
 +                    Interlocked.Exchange(ref _krDeferred, 1);
 +                }
 +                else if (taken)
@@ -791,11 +792,15 @@
 +        /// Call on the reader's thread (the action of the host's request). 1 when input may be pending (a record in the console, a key being read, a key in the queue,
 +        /// or input held by the character map or the runtime), 0 only when none is. While a serve runs, a call from any thread but the serve's answers 1
 +        /// without a look at the state.
-+        /// An Alt key-down with a numpad or navigation key, which the peek counts and the runtime's ReadKey skips, holds the key thread in Reading until the
-+        /// person's next key (that key ends the wait and is read as any key): the answer stays 1 and every park returns false while it lasts, so a launch is
-+        /// refused and never lost; measured with Alt+Up held for 600 ms and a request raised while it was held and after its release, on PowerShell 7.4.22
-+        /// (.NET 8) the word stayed Reading, the answer 1 and the request unserved, in a classic console window and in a pseudoconsole, and on PowerShell 7.6.10
-+        /// (.NET 10) the word was Waiting, the answer 0 and the request served, in both.
++        /// A record that the peek counts and the runtime's ReadKey skips holds the key thread in Reading until the next record that ReadKey returns (that record
++        /// ends the wait and is read as any key). Two kinds are known: an Alt key-down with a numpad key or a navigation key (on .NET 8 any such key; on .NET 9 and 10
++        /// the numpad keys and the navigation keys without the enhanced flag), and, on .NET 9 and 10, a modifier key-down that carries a character (only the
++        /// .NET 8 ReadKey returns it). While the hold lasts the answer stays 1 and every park returns false. A request raised meanwhile is not lost and is not
++        /// promised a launch: its flag stays set, each tick tries again, and the first read head that finds no input pending after the next key serves it. A launch is
++        /// refused only for an action that is already in its serve (its park returns false). Measured with six console records injected through WriteConsoleInputW
++        /// (Alt+Up, which carries the enhanced flag, held 600 ms; not a key held on hardware) and a request raised while it was held and after its release: on
++        /// PowerShell 7.4.22 (.NET 8) the word stayed Reading, the answer 1 and the request unserved, in a classic console window and in a pseudoconsole, and on
++        /// PowerShell 7.6.10 (.NET 10) the word was Waiting, the answer 0 and the request served, in both.
 +        /// </summary>
 +        public static int KalaReachInputPending()
 +        {
@@ -843,7 +848,9 @@
 +        /// <summary>
 +        /// Call on the reader's thread only, from the action of the host's request while it is served: false
 +        /// at any other time and from any other thread. Park the key thread: true when it is not reading and will not read until asked, false
-+        /// when it could not be stopped within the bound or a nested read is active.
++        /// when it could not be stopped within the bound or a nested read is active. A true park can leave the key thread in Done with a key
++        /// in the queue (the thread read it before it stopped), so the action reads KalaReachInputPending AFTER a true park and
++        /// launches only when it answers 0: a guard read only before the park would launch while that key waits, and the key would then come after the launched line.
 +        /// </summary>
 +        public static bool KalaReachPark()
 +        {
@@ -880,7 +887,7 @@
 +        // Asked loses its swap at most once (only the reader's Ask writes Asked), and the bound ends a cancel only once the word is
 +        // Stopping. True when the thread is not reading and will not read until asked, and the console is not closing. The
 +        // guarantee holds until the next Ask: an action that parks and then enters a nested read can grant a new right with that
-+        // read's head, so it checks the guard and parks again before a later launch. Called only on the thread that serves the request.
++        // read's head, so it parks again and then reads the guard before a later launch. Called only on the thread that serves the request.
 +        private bool KalaReachWithdraw(bool cancel)
 +        {
 +            var clock = Stopwatch.StartNew();
@@ -1034,8 +1041,10 @@
 +        // True when a record that ReadKey of the runtime returns is in the console. The filter is a
 +        // superset of both predicates in the supported runtimes: a key-down that is not Shift, Control,
 +        // Alt, Caps Lock, Num Lock or Scroll Lock (or that carries a character), and an Alt key-up that
-+        // carries a character. Records the runtime then skips (Alt with a numpad or navigation key) count
-+        // until the thread discards them. A key-up alone is clear. A full buffer or a failed call counts.
++        // carries a character. The records that the runtime's ReadKey then skips count too (an Alt key-down with a numpad or
++        // navigation key and, on .NET 9 and 10, a modifier key-down that carries a character): the thread waits inside the
++        // runtime's ReadKey until the next record that it returns (see KalaReachInputPending). A key-up alone is clear. A full
++        // buffer or a failed call counts.
 +        internal static bool KalaReachPeekConsole(IntPtr handle)
 +        {
 +            var buffer = new KrInputRecord[KrPeekCapacity];
