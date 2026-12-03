@@ -554,11 +554,15 @@ jobs:
             "kr-project workspaces a_workspace_tree_on_another_filesystem_is_not_read_whatever_its_numbers"
             "kr-project workspaces a_filesystem_mounted_over_a_registered_subdirectory_is_not_read_as_it"
             "kr-project workspaces a_directory_bound_over_a_registered_subdirectorys_parent_is_not_read_as_it"
-            "kr-transfer lib authority::tests::climb::a_folder_bound_onto_its_own_child_keeps_the_folders_above_it_in_the_chain"
-            "kr-transfer lib authority::tests::climb::nested_binds_of_the_root_keep_the_folders_above_the_first_bind_in_the_chain"
-            "kr-transfer lib authority::tests::climb::a_bind_taken_off_while_a_folder_in_it_is_held_gives_no_chain"
-            "kr-transfer lib authority::tests::climb::a_cover_over_the_root_stops_the_climb_that_reaches_it"
-            "kr-transfer lib authority::tests::climb::a_folder_held_from_outside_the_root_of_the_process_gives_no_chain"
+          )
+          # The climb's checks are not ignored, so they are run without `--ignored`; each is a case
+          # of kr-transfer's unit tests.
+          climb_checks=(
+            a_folder_bound_onto_its_own_child_keeps_the_folders_above_it_in_the_chain
+            nested_binds_of_the_root_keep_the_folders_above_the_first_bind_in_the_chain
+            a_bind_taken_off_while_a_folder_in_it_is_held_gives_no_chain
+            a_cover_over_the_root_stops_the_climb_that_reaches_it
+            a_folder_held_from_outside_the_root_of_the_process_gives_no_chain
           )
           log="$RUNNER_TEMP/mount-checks.log"
           : >"$log"
@@ -594,7 +598,7 @@ jobs:
             if [ "$target" = lib ]; then selector=(--lib); fi
             : >"$log"
             ran=0
-            cargo test --locked -p "$package" "${selector[@]}" -- --include-ignored --exact --color never \
+            cargo test --locked -p "$package" "${selector[@]}" -- --ignored --exact --color never \
               "$check" 2>&1 | tee "$log" || ran=1
             if [ "$ran" -eq 0 ] && grep -q -E '^test result: ok\. 1 passed; 0 failed' "$log"; then
               passed=$((passed + 1))
@@ -603,8 +607,21 @@ jobs:
               failed=1
             fi
           done
-          echo "$passed of the ${#checks[@]} mount checks passed"
-          [ "$failed" -eq 0 ] && [ "$passed" -eq "${#checks[@]}" ]
+          for check in "${climb_checks[@]}"; do
+            : >"$log"
+            ran=0
+            cargo test --locked -p kr-transfer --lib -- --exact --color never \
+              "authority::tests::climb::$check" 2>&1 | tee "$log" || ran=1
+            if [ "$ran" -eq 0 ] && grep -q -E '^test result: ok\. 1 passed; 0 failed' "$log"; then
+              passed=$((passed + 1))
+            else
+              echo "$check did not pass" >&2
+              failed=1
+            fi
+          done
+          total=$((${#checks[@]} + ${#climb_checks[@]}))
+          echo "$passed of the $total mount checks passed"
+          [ "$failed" -eq 0 ] && [ "$passed" -eq "$total" ]
 
       # The rule that the desktop demonstrations apply to a state folder that a wrapper names
       # (scripts/lib/e2e-state-folder.sh): a folder below the temporary directory in a chain that
