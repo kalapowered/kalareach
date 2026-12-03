@@ -15,7 +15,7 @@
 //! release says so and ends them, and nothing else is skipped; a checkout with no release tags at all fails them. They print `inside the level:` and
 //! the release they chose, or that they have none, so run them with `--nocapture` to see it.
 //! The suite is behind the `upgrade-suite` feature, because building a second tree takes minutes
-//! and a network. A tree and its build take about 12 GB, and `KR_UPGRADE_CACHE` names another
+//! and a network. A tree and its build are large, and `KR_UPGRADE_CACHE` names another
 //! absolute folder to keep them in. The suite removes from it only folders that are named by a
 //! commit, so a person's own folders there stay.
 
@@ -452,10 +452,11 @@ fn cache_lock() -> std::fs::File {
 /// and the folder `target` its programs are built into.
 ///
 /// The build always runs without debug information, whether or not the cache folder is named.
-/// Debug information makes each program many times larger, and every case copies the set of them
-/// more than once, so a build that carried it would write hundreds of gigabytes in a run. The
-/// programs are also copied away from `target`, and a copy that carried a macOS debug map would
-/// still name the folder's object files.
+/// Debug information makes each program many times larger, and each install of the release before
+/// copies the set twice (the harness writes the release's tree, then that release's own
+/// `kr host install` copies it into the store), so a build that carried it would write hundreds of
+/// gigabytes in a run. The programs are also copied away from `target`, and a copy that carried a
+/// macOS debug map would still name the folder's object files.
 fn previous_build_environment(
     inherited: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
     target: &Path,
