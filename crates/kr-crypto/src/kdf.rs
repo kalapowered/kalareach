@@ -1,8 +1,9 @@
 //! Key derivation: HKDF-SHA256 and HMAC-SHA256 for pairing, `crypto_kdf` for recovery.
 //!
-//! Two different libraries, because the specification names two different things. Section 10's
-//! pairing derivations use maintained RustCrypto HKDF-SHA256 and HMAC-SHA256; section 20's
-//! recovery seed uses libsodium's own KDF with context `KRRECOV1`. Neither is implemented here.
+//! `hkdf_sha256` derives through the maintained RustCrypto `hkdf` crate, and `verify_hmac_sha256`
+//! verifies a tag through the RustCrypto `hmac` crate. `hmac_sha256` and `hmac_sha256_secret`
+//! compute their tag through libsodium, and section 20's recovery seed uses libsodium's own KDF
+//! with context `KRRECOV1`. No primitive is implemented here.
 
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
