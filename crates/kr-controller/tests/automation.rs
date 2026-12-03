@@ -11312,16 +11312,19 @@ async fn a_stored_apply_node_applies_only_after_the_owner_enables_it() {
 type CreateAnswer = std::result::Result<ParamsValue, ProtocolError>;
 
 /// The parameters of an invisible session in `directory`.
-fn the_create_in(host: &Host, directory: &Path) -> kr_protocol::session::SessionCreateParams {
+fn the_create_in(
+    environment_id: EnvironmentId,
+    directory: &Path,
+) -> kr_protocol::session::SessionCreateParams {
     kr_protocol::session::SessionCreateParams {
-        environment_id: host.environment_id,
+        environment_id,
         presentation: kr_protocol::session::Presentation::Invisible,
         shell: Nullable::some("/bin/sh".to_owned()),
         shell_mode: kr_protocol::session::ShellMode::NativeCompat,
         cwd: Nullable::some(directory.display().to_string()),
         dimensions: Nullable::null(),
         worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
-        environment_snapshot: StartedEnvironment::within(host._temp.root()).snapshot_home(),
+        environment_snapshot: Vec::new(),
         palette: Nullable::null(),
         launch_profile: kr_protocol::session::LaunchProfile::default(),
         terminal: Nullable::null(),
@@ -11335,7 +11338,7 @@ fn a_create_under(
     directory: &Path,
 ) -> tokio::task::JoinHandle<CreateAnswer> {
     let (environment_id, endpoint) = (host.environment_id, host.endpoint.clone());
-    let params = the_create_in(host, directory);
+    let params = the_create_in(environment_id, directory);
     tokio::spawn(async move {
         let mut control = LocalClient::connect(&endpoint, LocalClientKind::Cli, build())
             .await
@@ -11377,7 +11380,7 @@ async fn a_create_to_repeat(
             Method::SessionCreate,
             ActionId::new(token),
             ActionTarget::environment(host.environment_id),
-            &the_create_in(host, directory),
+            &the_create_in(host.environment_id, directory),
         )
         .await
         .expect("the create is composed");
