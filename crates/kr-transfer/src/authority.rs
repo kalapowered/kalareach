@@ -660,11 +660,11 @@ pub fn open_start_directory(path: &Path) -> std::io::Result<StartDirectory> {
     )?;
     // A descriptor opened for the path alone needs no right to search the directory, and the
     // child's change into it would fail later, in the child, with an error that names no
-    // directory. The right is asked of the system here, before any process exists. The plain
-    // check is made, which goes by the real ids: the worker is not a set-user-id program, so they
-    // are the ids the child's change into the directory goes by. The check by the effective ids
-    // is a newer system call (Linux 5.8), which a filter of system calls may refuse outright and
-    // so fail every start.
+    // directory. The right is asked of the system here, before the child that enters it exists.
+    // The plain check is made, which goes by the real ids: the worker is not a set-user-id
+    // program, so they are the ids the child's change into the directory goes by. The check by the
+    // effective ids is a newer system call (Linux 5.8), which a filter of system calls may refuse
+    // outright and so fail every start.
     #[cfg(target_os = "linux")]
     rustix::fs::accessat(
         &directory,

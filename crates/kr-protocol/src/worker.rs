@@ -379,7 +379,7 @@ pub struct WorkerLaunchSpec {
     /// it, nearest first, as the daemon read them before it launched this worker.
     ///
     /// Absent from the wire when absent. A worker that is given a chain reads the same chain from
-    /// the directory it opens and starts no process when the two differ or when it cannot read
+    /// the directory it opens and starts no root shell when the two differ or when it cannot read
     /// its own; a worker that is given none starts in the directory the create named and reads
     /// nothing above it. The whole list travels and never a digest of it, so the worker compares
     /// each identity in its place.
@@ -498,8 +498,8 @@ pub struct WorkerReady {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_peer_check: Option<GatewayPeerCheck>,
     /// The identities of the directory the root shell started in and of every directory above it,
-    /// nearest first, as the worker read them from the directory it opened before any process
-    /// existed.
+    /// nearest first, as the worker read them from the directory it opened before the root shell's
+    /// process existed.
     ///
     /// Absent from the wire when absent: a worker that was given no chain to compare reads none,
     /// so the daemon reads a report without it as a start that was not verified.

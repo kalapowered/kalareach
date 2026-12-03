@@ -2483,10 +2483,11 @@ async fn a_command_does_not_start_in_a_directory_that_is_not_there() {
 
 /// KR-REQ-14.32: a shell whose directory does not open does not start, whether the name is
 /// missing, is a file, lies under one or holds a NUL character after a directory that is there:
-/// the session closes with the record of a launch that failed, no process is created, and the
-/// shell is not started in the account's home directory or in the directory in front of the NUL
-/// instead. What decides that no process was created is the record of creations, which a start
-/// writes before it creates one; the mark a process would have left is read too early to say.
+/// the session closes with the record of a launch that failed, the root shell's process is not
+/// created, and the shell is not started in the account's home directory or in the directory in
+/// front of the NUL instead. What decides that the root shell's process was not created is the record of
+/// creations, which a start writes before it creates one; the mark a process would have left is
+/// read too early to say.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shell_does_not_start_in_a_directory_that_does_not_open() {
     let host = kr_ipc::testing::TempHost::create();
@@ -2543,7 +2544,8 @@ async fn a_shell_does_not_start_in_a_directory_that_does_not_open() {
 
 /// KR-REQ-14.32: a shell does not start where the host did not place the session: the folder it
 /// was to start in is not the one whose chain it was given, so the session closes with the record
-/// of a launch that failed, no process is created, and nothing the shell would have done is done.
+/// of a launch that failed, the root shell's process is not created, and nothing the shell would
+/// have done is done.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shell_does_not_start_where_the_host_did_not_place_it() {

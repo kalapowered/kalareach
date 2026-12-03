@@ -39,8 +39,8 @@ pub struct ShellCommand {
     /// The identities of the directory the shell is to start in and of every directory above it,
     /// nearest first, as the host read them when it placed the session, when it did.
     ///
-    /// A start that carries them is refused, before any process exists, unless the directory it
-    /// opens has the same chain.
+    /// A start that carries them is refused, before the root shell or any process of the session
+    /// exists, unless the directory it opens has the same chain.
     pub expected_start: Option<Vec<kr_transfer::ObjectIdentity>>,
 }
 
@@ -188,8 +188,8 @@ impl Pty {
     /// without it having run, and the start fails with it. `admit` is given whether the directory
     /// the command named was there, both times. A directory that does not open fails the start,
     /// with words that say why, whether or not `admit` allowed it, and the shell is not started
-    /// in another directory instead. A start it refuses before a process exists leaves
-    /// the terminal unused, and the shell can be started in it later; one it refuses afterwards
+    /// in another directory instead. A start it refuses before the root shell's process exists
+    /// leaves the terminal unused, and the shell can be started in it later; one it refuses afterwards
     /// has handed the terminal to the process it ended.
     ///
     /// The environment is replaced outright rather than inherited: the worker's own environment is
@@ -225,7 +225,9 @@ impl Pty {
         #[cfg(unix)]
         let named_is_there = reads.named_is_there();
         // The chain is held to what the host placed the session by before anything is admitted and
-        // before any process exists.
+        // before the root shell or any process of the session exists. The worker's own questions to
+        // the platform, which a profile bound to a desktop asks earlier, are not given the start path
+        // and set no folder, so each starts in the worker's own.
         #[cfg(unix)]
         let start_chain = held_to_the_expected_chain(command, &reads)?;
         #[cfg(windows)]
@@ -243,7 +245,7 @@ impl Pty {
         let mut child = {
             // The system reads the directory as it creates the process, and reads a name up to its
             // first NUL: a directory that does not open fails the start here, in the words every
-            // platform gives, before any process exists.
+            // platform gives, before the root shell's process exists.
             looked_at.map_err(|error| WorkerError::pty("start the root shell", error))?;
             let mut builder = CommandBuilder::new(&command.program);
             for argument in &command.arguments {
@@ -1268,9 +1270,10 @@ mod tests {
 
     /// KR-REQ-14.32: a directory that is not there is told to the admission, and when the
     /// admission allows the start it still fails, with words that say what is wrong with the
-    /// directory, the same words on every platform: no process is created, so the shell is not
-    /// started in the account's home directory or in the directory in front of a NUL character
-    /// instead, whether the name is missing, is a file, lies under one or holds a NUL character.
+    /// directory, the same words on every platform: the root shell's process is not created, so
+    /// the shell is not started in the account's home directory or in the directory in front of a
+    /// NUL character instead, whether the name is missing, is a file, lies under one or holds a
+    /// NUL character.
     #[test]
     fn a_directory_that_does_not_open_is_told_to_the_admission_and_the_start_fails() {
         let host = kr_ipc::testing::TempHost::create();
@@ -1405,13 +1408,13 @@ mod tests {
     }
 
     /// KR-REQ-14.32: a start whose folder and the folders above it are not the ones the start was
-    /// given is refused before the admission is asked and before any process exists: another
-    /// folder, the same number on another device, another number on the same device, a different
-    /// first or last folder above, the folders above in another order, a longer chain, a shorter
-    /// one and an empty one.
+    /// given is refused before the admission is asked and before the root shell or any process of
+    /// the session exists: another folder, the same number on another device, another number on
+    /// the same device, a different first or last folder above, the folders above in another
+    /// order, a longer chain, a shorter one and an empty one.
     #[cfg(unix)]
     #[test]
-    fn a_start_in_another_place_than_the_one_expected_is_refused_before_a_process_exists() {
+    fn a_start_in_another_place_than_the_one_expected_is_refused_before_the_root_shell_exists() {
         let host = kr_ipc::testing::TempHost::create();
         let runtime = record_creations_in(host.root());
         let _entered = runtime.enter();
@@ -1578,10 +1581,10 @@ mod tests {
     }
 
     /// KR-REQ-14.32: a start whose climb cannot read a step above its folder is refused before the
-    /// admission is asked and before any process exists. The real condition: a folder above the
-    /// start's parent loses the right to be searched after the start's folder was opened, in the
-    /// moment a real race would change it. Run as the superuser, a mode stops nothing, and the case
-    /// then stands down and says so.
+    /// admission is asked and before the root shell or any process of the session exists. The real
+    /// condition: a folder above the start's parent loses the right to be searched after the
+    /// start's folder was opened, in the moment a real race would change it. Run as the
+    /// superuser, a mode stops nothing, and the case then stands down and says so.
     #[cfg(unix)]
     #[test]
     fn a_start_whose_climb_cannot_read_a_step_because_a_folder_may_not_be_searched_is_refused() {
