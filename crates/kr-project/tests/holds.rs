@@ -676,13 +676,13 @@ impl Drop for Unreadable {
     }
 }
 
-/// KR-REQ-14.32: a start directory whose climb cannot go on is placed nowhere. A directory above
-/// the one a session started in that can be reached and neither opened from the directory below
-/// nor by its name leaves the identities of everything above it unknown, so the session is not
-/// placed at the part of the climb that was made: it counts against every hold, and a writer there
-/// writes anywhere.
+/// KR-REQ-14.32: a start below a directory this account may search and not read is placed with
+/// the chain it has. Going up through a directory needs the right to search it and not the right
+/// to list it, so the climb is not stopped there: the session counts against the tree it started
+/// in and not against every hold, and a writer there does not write anywhere. Run as the
+/// superuser, a mode stops nothing, and the case then stands down and says so.
 #[test]
-fn a_climb_that_stops_at_a_parent_it_cannot_open_places_the_session_nowhere() {
+fn a_start_below_a_search_only_ancestor_is_placed() {
     let fixture = Fixture::create();
     let project = adopt(&fixture, "source", 1);
     let linked = worktree(&fixture, project, "linked", 2);
@@ -695,50 +695,80 @@ fn a_climb_that_stops_at_a_parent_it_cannot_open_places_the_session_nowhere() {
     let control = service.session_place(Some(&named(&inside)));
     assert!(
         matches!(control, SessionPlace::Chain(_)),
-        "a directory whose parents can be opened is placed"
+        "a directory whose parents can be read is placed"
     );
-    let registration = service
-        .holds()
-        .begin_session(session(1), control)
-        .expect("nothing is held");
-    assert_eq!(
-        hold(service, linked).expect_err("the session started in the tree"),
-        Refusal::SessionsBound(1)
-    );
-    drop(registration);
 
     let (_held, kept_out) = Unreadable::make(&locked);
     if !kept_out {
         kr_ipc::testing::stand_down(
-            "the assertions that a climb stopped at a parent it could not open places the \
-             session nowhere did not run: this account is not kept out of a directory by its mode",
-        );
-        return;
-    }
-    // The climb stops only where the parent opens neither from the handle below it nor by its
-    // name. Where the platform opens a directory it may search and not read, it does not stop.
-    let environment = fixture.environment_id();
-    let from_the_handle = kr_transfer::AuthorisedDirectory::open_root(environment, &inside)
-        .expect("the directory below opens")
-        .parent()
-        .is_ok();
-    let by_name = kr_transfer::AuthorisedDirectory::open_root(environment, &locked).is_ok();
-    if from_the_handle || by_name {
-        kr_ipc::testing::stand_down(
-            "the assertions that a climb stopped at a parent it could not open places the \
-             session nowhere did not run: this platform opens a directory that is searchable \
-             and not readable, so the climb goes on and the session is placed",
+            "NOT RUN: runs as root: the assertions that a start below a search-only directory is \
+             placed did not run: this account is not kept out of a directory by its mode",
         );
         return;
     }
     let place = service.session_place(Some(&named(&inside)));
     assert_eq!(
-        place,
-        SessionPlace::Unknown,
-        "the climb stopped at the parent it could not open, so nothing is said of what is above"
+        place, control,
+        "the climb goes through a directory that may be searched and not read, so the chain is \
+         the one it was"
     );
     assert!(
-        service.footprint_inside(&inside).anywhere,
+        !service.footprint_inside(&inside).anywhere,
+        "and a writer there does not write anywhere"
+    );
+    let _registration = service
+        .holds()
+        .begin_session(session(1), place)
+        .expect("nothing is held");
+    assert_eq!(
+        hold(service, linked).expect_err("the session started in the tree"),
+        Refusal::SessionsBound(1)
+    );
+}
+
+/// KR-REQ-14.32: a start this account may read and not search is placed nowhere. A shell cannot
+/// be started in it, and the climb from it needs the right to search it, so the host cannot say
+/// where a session there is: it counts against every hold, and a writer there writes anywhere, and
+/// neither is placed in the directory above it by its name. Run as the superuser, a mode stops
+/// nothing, and the case then stands down and says so.
+#[test]
+fn a_start_the_account_may_read_and_not_search_reads_unknown() {
+    let fixture = Fixture::create();
+    let project = adopt(&fixture, "source", 1);
+    let linked = worktree(&fixture, project, "linked", 2);
+    let service = fixture.service();
+    let start = fixture.work().join("linked/start");
+    std::fs::create_dir_all(&start).expect("a directory in the tree");
+    write(
+        &start,
+        "probe",
+        "a file to be reached through the directory\n",
+    );
+    let named = |path: &std::path::Path| path.display().to_string();
+
+    let control = service.session_place(Some(&named(&start)));
+    assert!(
+        matches!(control, SessionPlace::Chain(_)),
+        "a directory that can be searched is placed"
+    );
+
+    let (_held, kept_out) = Unsearchable::make(&start, &start.join("probe"));
+    if !kept_out {
+        kr_ipc::testing::stand_down(
+            "NOT RUN: runs as root: the assertions that a start the account may read and not \
+             search reads unknown did not run: this account is not kept out of a directory by \
+             its mode",
+        );
+        return;
+    }
+    let place = service.session_place(Some(&named(&start)));
+    assert_eq!(
+        place,
+        SessionPlace::Unknown,
+        "a start that cannot be searched says nothing of where a session in it is"
+    );
+    assert!(
+        service.footprint_inside(&start).anywhere,
         "and a writer there writes anywhere"
     );
     let _registration = service
