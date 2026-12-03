@@ -130,6 +130,6 @@ pub use crate::volume::{VolumeFacts, chain_can_be_verified};
 pub use crate::volume::{process_directory_in_drive_form, start_can_be_verified};
 #[cfg(windows)]
 pub use crate::windows::{
-    AclEntry, Sid, WindowsAcl, account_named, final_path, final_path_in_volume_form,
-    read_access_control, set_access_control, volume_facts,
+    AclEntry, Sid, WindowsAcl, account_named, final_path, read_access_control, set_access_control,
+    volume_facts,
 };
