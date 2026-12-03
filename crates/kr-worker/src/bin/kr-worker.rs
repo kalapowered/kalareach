@@ -138,8 +138,9 @@ fn serve() -> ExitCode {
         return ExitCode::FAILURE;
     }
     // Then the arguments, which answer `--help`, `--version` and a mistake themselves. The security
-    // library starts after them and before anything is read, written or connected: a worker whose
-    // library cannot start says why, to the standard error its starter keeps, and does not run.
+    // library starts after them and before the worker reads, writes or connects for its session: a
+    // worker whose library cannot start says why, to the standard error its starter keeps, and does
+    // not run.
     let arguments = Arguments::parse();
     if let Err(failure) = kr_crypto::start::start() {
         tell(format_args!("{}", failure.sentence(Ask::Session)));

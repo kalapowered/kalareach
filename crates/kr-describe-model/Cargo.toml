@@ -9,8 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The start of the security library, which the description process makes before it verifies a
-# profile.
+# The start check of the security library, which the description process makes before it verifies
+# a profile.
 kr-crypto.workspace = true
 # The description service: the serving code and model seam the description process runs, the
 # signed profiles whose assets it verifies, and the service the benchmark drives. That crate holds

@@ -51,10 +51,10 @@ that recover from a release the current one refuses to the store's current relea
 the call, before it admits itself to a store and before it reads, writes or connects for any other
 command; `--help`, `--version` and a usage mistake are answered before the call. The worker makes
 the call after it has become a session leader, taken its release hold and read its arguments, and
-before it connects to anything. The plugin host makes it after it has connected to the launcher
-that started it, so that the launcher is told why the host stops, and before it makes a key, a
-folder or an endpoint. The description process makes it after it has read its arguments and
-before it verifies a profile.
+before it connects to anything. The plugin host makes it after it has read its arguments, built its
+runtime and connected to the launcher that started it, so that the launcher is told why the host
+stops, and before it makes a key, a folder or an endpoint. The description process makes it after
+it has read its arguments and before it verifies a profile.
 
 The call runs `sodium_init` once and then compares with the linked library's own accessors the
 lengths of the X25519 agreement output and scalar, the `crypto_box` public key, secret key, seed,
