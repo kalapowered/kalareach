@@ -18091,7 +18091,7 @@
     },
     "FilesystemIdentity": {
       "additionalProperties": false,
-      "description": "A repository's stable environment-local identity, as a client may show it.\n\nThe two numbers are the device and the object number of the Git directory: the inode on Unix\nand the file index on Windows. They are metadata a client can display and compare; they are\nnever an authority, because authority is the opened handle the host holds.",
+      "description": "The identity of an object on a file system, as a client may show it: a repository's Git\ndirectory, a working tree, or a folder in the chain above a session's start.\n\nThe two numbers are the device and the object number of the object: the inode on Unix and the\nfile index on Windows. They are metadata a client can display and compare; they are never an\nauthority, because authority is the opened handle the host holds.",
       "properties": {
         "device": {
           "$ref": "#/$defs/U64",

@@ -9637,11 +9637,12 @@ export interface RootCommand {
   interpreter: string
 }
 /**
- * A repository's stable environment-local identity, as a client may show it.
+ * The identity of an object on a file system, as a client may show it: a repository's Git
+ * directory, a working tree, or a folder in the chain above a session's start.
  *
- * The two numbers are the device and the object number of the Git directory: the inode on Unix
- * and the file index on Windows. They are metadata a client can display and compare; they are
- * never an authority, because authority is the opened handle the host holds.
+ * The two numbers are the device and the object number of the object: the inode on Unix and the
+ * file index on Windows. They are metadata a client can display and compare; they are never an
+ * authority, because authority is the opened handle the host holds.
  */
 export interface FilesystemIdentity {
   /**
@@ -12714,11 +12715,12 @@ export interface VersionRef {
   version: string
 }
 /**
- * A repository's stable environment-local identity, as a client may show it.
+ * The identity of an object on a file system, as a client may show it: a repository's Git
+ * directory, a working tree, or a folder in the chain above a session's start.
  *
- * The two numbers are the device and the object number of the Git directory: the inode on Unix
- * and the file index on Windows. They are metadata a client can display and compare; they are
- * never an authority, because authority is the opened handle the host holds.
+ * The two numbers are the device and the object number of the object: the inode on Unix and the
+ * file index on Windows. They are metadata a client can display and compare; they are never an
+ * authority, because authority is the opened handle the host holds.
  */
 export interface FilesystemIdentity1 {
   /**
@@ -12756,11 +12758,12 @@ export interface TreeSummary {
   total_paths: string
 }
 /**
- * A repository's stable environment-local identity, as a client may show it.
+ * The identity of an object on a file system, as a client may show it: a repository's Git
+ * directory, a working tree, or a folder in the chain above a session's start.
  *
- * The two numbers are the device and the object number of the Git directory: the inode on Unix
- * and the file index on Windows. They are metadata a client can display and compare; they are
- * never an authority, because authority is the opened handle the host holds.
+ * The two numbers are the device and the object number of the object: the inode on Unix and the
+ * file index on Windows. They are metadata a client can display and compare; they are never an
+ * authority, because authority is the opened handle the host holds.
  */
 export interface FilesystemIdentity2 {
   /**
@@ -13153,11 +13156,12 @@ export interface MaterialisationRecord {
   version: VersionRef1
 }
 /**
- * A repository's stable environment-local identity, as a client may show it.
+ * The identity of an object on a file system, as a client may show it: a repository's Git
+ * directory, a working tree, or a folder in the chain above a session's start.
  *
- * The two numbers are the device and the object number of the Git directory: the inode on Unix
- * and the file index on Windows. They are metadata a client can display and compare; they are
- * never an authority, because authority is the opened handle the host holds.
+ * The two numbers are the device and the object number of the object: the inode on Unix and the
+ * file index on Windows. They are metadata a client can display and compare; they are never an
+ * authority, because authority is the opened handle the host holds.
  */
 export interface FilesystemIdentity3 {
   /**
@@ -15990,11 +15994,12 @@ export interface DiffReadResult {
   worktree_identity: FilesystemIdentity5
 }
 /**
- * A repository's stable environment-local identity, as a client may show it.
+ * The identity of an object on a file system, as a client may show it: a repository's Git
+ * directory, a working tree, or a folder in the chain above a session's start.
  *
- * The two numbers are the device and the object number of the Git directory: the inode on Unix
- * and the file index on Windows. They are metadata a client can display and compare; they are
- * never an authority, because authority is the opened handle the host holds.
+ * The two numbers are the device and the object number of the object: the inode on Unix and the
+ * file index on Windows. They are metadata a client can display and compare; they are never an
+ * authority, because authority is the opened handle the host holds.
  */
 export interface FilesystemIdentity4 {
   /**
@@ -16007,11 +16012,12 @@ export interface FilesystemIdentity4 {
   file_id: string
 }
 /**
- * A repository's stable environment-local identity, as a client may show it.
+ * The identity of an object on a file system, as a client may show it: a repository's Git
+ * directory, a working tree, or a folder in the chain above a session's start.
  *
- * The two numbers are the device and the object number of the Git directory: the inode on Unix
- * and the file index on Windows. They are metadata a client can display and compare; they are
- * never an authority, because authority is the opened handle the host holds.
+ * The two numbers are the device and the object number of the object: the inode on Unix and the
+ * file index on Windows. They are metadata a client can display and compare; they are never an
+ * authority, because authority is the opened handle the host holds.
  */
 export interface FilesystemIdentity5 {
   /**
@@ -25083,11 +25089,12 @@ export interface ProjectSummary {
   workspace_count: string
 }
 /**
- * A repository's stable environment-local identity, as a client may show it.
+ * The identity of an object on a file system, as a client may show it: a repository's Git
+ * directory, a working tree, or a folder in the chain above a session's start.
  *
- * The two numbers are the device and the object number of the Git directory: the inode on Unix
- * and the file index on Windows. They are metadata a client can display and compare; they are
- * never an authority, because authority is the opened handle the host holds.
+ * The two numbers are the device and the object number of the object: the inode on Unix and the
+ * file index on Windows. They are metadata a client can display and compare; they are never an
+ * authority, because authority is the opened handle the host holds.
  */
 export interface FilesystemIdentity6 {
   /**
