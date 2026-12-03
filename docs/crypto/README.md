@@ -45,11 +45,11 @@ its own rule.
 `start::start()` is the one explicit start check of the library. `kr`, the session worker, the
 plugin host and the description process make it. The other programs of a release, the control
 daemon, `kr-hook` and `kr-attach-guard`, make no start check: each starts the library at the first
-call that needs it, if it makes one, and a failed start there is the error of that call. `kr` first
-takes its release hold, reads its arguments and, for a package manager's copy, hands the commands
-that recover from a release the current one refuses to the store's current release. It then makes
-the call, before it admits itself to a store and before it reads, writes or connects for any other
-command; `--help`, `--version` and a usage mistake are answered before the call. The worker makes
+call that needs it, if it makes one. `kr` first takes its release hold, reads its arguments, builds
+its runtime and, for a package manager's copy, hands the commands that recover from a release the
+current one refuses to the store's current release. It then makes the call, before it admits itself
+to a store and before it reads, writes or connects for any other command; `--help`, `--version` and
+a usage mistake are answered before the call. The worker makes
 the call after it has become a session leader, taken its release hold and read its arguments, and
 before it connects to anything. The plugin host makes it after it has read its arguments, built its
 runtime and connected to the launcher that started it, so that the launcher is told why the host
