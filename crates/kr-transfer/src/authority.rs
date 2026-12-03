@@ -4394,14 +4394,18 @@ mod tests {
         let first = by_name[0];
 
         // The daemon's look climbs on a thread other than the one that armed the step, so both
-        // climbs here run on threads of their own.
+        // climbs here run on threads of their own. Each thread is a plain one that sends its
+        // result, read for thirty seconds at most: a thread that never answers is a failed
+        // assertion here, and a scope that joined it would wait as long as it did.
         fn on_another_thread(held: &StartDirectory) -> Result<Vec<ObjectIdentity>, ChainStop> {
-            std::thread::scope(|scope| {
-                scope
-                    .spawn(|| chain_of_held(held))
-                    .join()
-                    .expect("the climb ends")
-            })
+            let copy = held.try_clone().expect("a copy of the descriptor");
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = send.send(chain_of_held(&copy));
+            });
+            receive
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the climb ended within thirty seconds")
         }
 
         let armed = testing::fail_a_climb_step(first, 1);
