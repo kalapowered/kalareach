@@ -73,8 +73,8 @@ Three rules are easy to get wrong:
   local hello and its acknowledgement and `build` of the bridge hello acknowledgement, `history`,
   `screen_basis`, `workflow_run_id` and `lease` of a forwarded request or mutation, and the optional
   members of a worker launch and of an authority revision notice, `gateway_peer_check` and
-  `start_chain` of a worker's ready report, and `after_input` of a release, a detach and a launch, and `fenced_bytes` of a
-  release's answer and of a detach's. The generated schema and
+  `start_chain` of a worker's ready report, and `after_input` of a release, a detach and a launch,
+  and `fenced_bytes` of a release's answer and of a detach's. The generated schema and
   TypeScript type accept the explicit default that the decoder refuses: null for an optional member
   and `false` for a flag. The host configuration document, which is JSON read from a file and not a
   wire message, leaves out its sections of later levels, its `disable_policy` and a test suite's

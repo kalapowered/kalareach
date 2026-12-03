@@ -41,8 +41,8 @@ pub struct ShellCommand {
     /// The identities of the directory the shell is to start in and of every directory above it,
     /// nearest first, as the host read them when it placed the session, when it did.
     ///
-    /// A start that carries them is refused, before any process exists, unless the directory it
-    /// opens has the same chain.
+    /// A start that carries them is refused, before the root shell or any process of the session
+    /// exists, unless the directory it opens has the same chain.
     pub expected_start: Option<Vec<kr_transfer::ObjectIdentity>>,
 }
 
@@ -217,9 +217,9 @@ impl Pty {
     /// whether the directory
     /// the command named was there, both times. A directory that does not open fails the start,
     /// with words that say why, whether or not `admit` allowed it, and the shell is not started
-    /// in another directory instead. A start it refuses before a process exists leaves
-    /// the terminal unused, and the shell can be started in it later; one it refuses afterwards
-    /// has handed the terminal to the process it ended.
+    /// in another directory instead. A start it refuses before the root shell's process exists
+    /// leaves the terminal unused, and the shell can be started in it later; one it refuses
+    /// afterwards has handed the terminal to the process it ended.
     ///
     /// The environment is replaced outright rather than inherited: the worker's own environment is
     /// not the session's, and section 7 decides what the session gets.
@@ -254,7 +254,9 @@ impl Pty {
         #[cfg(unix)]
         let named_is_there = reads.named_is_there();
         // The chain is held to what the host placed the session by before anything is admitted and
-        // before any process exists.
+        // before the root shell or any process of the session exists. The worker's own questions to
+        // the platform, which a profile bound to a desktop asks earlier, are not given the start
+        // path and set no folder, so each starts in the worker's own.
         #[cfg(unix)]
         let start_chain = held_to_the_expected_chain(command, &reads)?;
         #[cfg(windows)]
@@ -280,7 +282,7 @@ impl Pty {
         let mut child = {
             // The system reads the directory as it creates the process, and reads a name up to its
             // first NUL: a directory that does not open fails the start here, in the words every
-            // platform gives, before any process exists.
+            // platform gives, before the root shell's process exists.
             looked_at.map_err(|error| WorkerError::pty("start the root shell", error))?;
             let mut builder = CommandBuilder::new(&command.program);
             for argument in &command.arguments {
@@ -1349,9 +1351,10 @@ mod tests {
 
     /// KR-REQ-14.32: a directory that is not there is told to the admission, and when the
     /// admission allows the start it still fails, with words that say what is wrong with the
-    /// directory, the same words on every platform: no process is created, so the shell is not
-    /// started in the account's home directory or in the directory in front of a NUL character
-    /// instead, whether the name is missing, is a file, lies under one or holds a NUL character.
+    /// directory, the same words on every platform: the root shell's process is not created, so
+    /// the shell is not started in the account's home directory or in the directory in front of a
+    /// NUL character instead, whether the name is missing, is a file, lies under one or holds a
+    /// NUL character.
     #[test]
     fn a_directory_that_does_not_open_is_told_to_the_admission_and_the_start_fails() {
         let host = kr_ipc::testing::TempHost::create();
@@ -1460,27 +1463,6 @@ mod tests {
         (outcome, asked.get(), pty)
     }
 
-    /// Asserts that a start was refused with `words`, before the admission was asked and before a
-    /// process was made.
-    #[cfg(unix)]
-    fn assert_refused_before_a_process(
-        what: &str,
-        (outcome, asked, _pty): (Result<RootShell>, usize, Pty),
-        words: &str,
-        root: &std::path::Path,
-    ) {
-        let Err(refused @ WorkerError::Pty { .. }) = outcome else {
-            panic!("{what}: the start is refused: {outcome:?}");
-        };
-        assert!(refused.to_string().contains(words), "{what}: {refused}");
-        assert_eq!(asked, 0, "{what}: the admission was not asked");
-        let created = creations_in(root);
-        assert!(
-            created.is_empty(),
-            "{what}: no process was to be created: {created:?}"
-        );
-    }
-
     /// Gives a folder its usual mode back when dropped, so that the folder it is in can be removed.
     #[cfg(unix)]
     struct Searchable(std::path::PathBuf);
@@ -1495,7 +1477,9 @@ mod tests {
     }
 
     /// Takes the right to search a folder away and says whether that kept this account out of it:
-    /// an account that ignores folder modes (root) is not kept out. The mode is given back at once.
+    /// a refusal for want of the right is `true`, a probe that gets through is `false`, and any
+    /// other error is a panic that names it, since it is not evidence of a missing right. The mode
+    /// is given back at once.
     #[cfg(unix)]
     fn mode_keeps_this_account_out(folder: &std::path::Path, inside: &str) -> bool {
         use std::os::unix::fs::PermissionsExt as _;
@@ -1503,17 +1487,74 @@ mod tests {
         let _restored = Searchable(folder.to_path_buf());
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o000))
             .expect("takes the right away");
-        std::fs::metadata(folder.join(inside)).is_err()
+        match std::fs::metadata(folder.join(inside)) {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => true,
+            Err(error) => panic!("the probe failed for a reason that is not the right: {error}"),
+        }
+    }
+
+    /// Waits for the shell to end for ten seconds at most and says whether it did, so that a shell
+    /// that does not end is a failed assertion of the case that waits and not a case that stands
+    /// for as long as the row driver allows. The terminal is read as the wait goes on: on macOS a
+    /// shell that cannot name its folder says so on the terminal, and does not end while that line
+    /// is unread. The read does not hold the loop: the terminal answers a read with nothing to read
+    /// rather than waiting (`answer_rather_than_wait`), and the case below holds that, since it
+    /// asks the helper to wait for a silent shell that does not end.
+    #[cfg(unix)]
+    fn ended_within_ten_seconds(shell: &mut RootShell, pty: &Pty) -> bool {
+        let mut reader = pty.reader().expect("the terminal is read");
+        let mut unread = [0_u8; 256];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let _ = reader.read(&mut unread);
+            if shell
+                .try_wait()
+                .expect("the shell's status is read")
+                .is_some()
+            {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// The bound of the wait stands: a shell that sleeps past it and writes nothing is answered
+    /// with `false` at the bound, and not waited for. The shell is then ended by force, and the
+    /// helper says it ended, so that nothing of it stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_wait_for_a_silent_shell_that_does_not_end_gives_up_at_its_bound() {
+        let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
+        let mut shell = pty
+            .launch(&crate::testing::posix_script("sleep 30"), |_| Ok(()))
+            .expect("launches");
+        let started = std::time::Instant::now();
+        let ended = ended_within_ten_seconds(&mut shell, &pty);
+        let waited = started.elapsed();
+        shell.force_stop().expect("forces");
+        let gone = ended_within_ten_seconds(&mut shell, &pty);
+        assert!(
+            !ended,
+            "a shell that sleeps for thirty seconds has not ended"
+        );
+        assert!(
+            waited >= std::time::Duration::from_secs(9)
+                && waited < std::time::Duration::from_secs(15),
+            "the wait ended at its bound: {waited:?}"
+        );
+        assert!(gone, "the shell that was ended by force is gone");
     }
 
     /// KR-REQ-14.32: a start whose folder and the folders above it are not the ones the start was
-    /// given is refused before the admission is asked and before any process exists: another
-    /// folder, the same number on another device, another number on the same device, a different
-    /// first or last folder above, the folders above in another order, a longer chain, a shorter
-    /// one and an empty one.
+    /// given is refused before the admission is asked and before the root shell or any process of
+    /// the session exists: another folder, the same number on another device, another number on
+    /// the same device, a different first or last folder above, the folders above in another
+    /// order, a longer chain, a shorter one and an empty one.
     #[cfg(unix)]
     #[test]
-    fn a_start_in_another_place_than_the_one_expected_is_refused_before_a_process_exists() {
+    fn a_start_in_another_place_than_the_one_expected_is_refused_before_the_root_shell_exists() {
         let host = kr_ipc::testing::TempHost::create();
         let runtime = record_creations_in(host.root());
         let _entered = runtime.enter();
@@ -1556,9 +1597,19 @@ mod tests {
             let mut command = crate::testing::posix_script(": > ran-here");
             command.cwd = work.display().to_string();
             command.expected_start = Some(chain);
-            let launched = launch_counting(&command);
-            assert_refused_before_a_process(what, launched, CHANGED, host.root());
+            let (outcome, asked, pty) = launch_counting(&command);
+            let Err(refused @ WorkerError::Pty { .. }) = outcome else {
+                panic!("{what}: the start is refused: {outcome:?}");
+            };
+            assert!(refused.to_string().contains(CHANGED), "{what}: {refused}");
+            assert_eq!(asked, 0, "{what}: the admission was not asked");
+            let created = creations_in(host.root());
+            assert!(
+                created.is_empty(),
+                "{what}: no process was to be created: {created:?}"
+            );
             assert!(!work.join("ran-here").exists(), "{what}: the shell ran");
+            assert!(pty.slave.is_some(), "{what}: the terminal was not used");
         }
     }
 
@@ -1573,13 +1624,67 @@ mod tests {
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = work.display().to_string();
         command.expected_start = Some(chain_of(&work));
-        let (outcome, asked, _pty) = launch_counting(&command);
-        let mut shell = outcome.expect("a start in the place that was expected starts");
+        let expected = chain_of(&work);
+        let (outcome, asked, pty) = launch_counting(&command);
+        let Ok(mut shell) = outcome else {
+            panic!("a start in the place that was expected starts: {outcome:?}");
+        };
         assert_eq!(asked, 1, "the admission was asked once");
-        shell.wait().expect("the shell ends");
+        assert_eq!(
+            shell.start_chain(),
+            Some(expected.as_slice()),
+            "the shell reports the chain it started in"
+        );
+        assert!(
+            ended_within_ten_seconds(&mut shell, &pty),
+            "the shell did not end within ten seconds"
+        );
         assert!(
             work.join("ran-here").exists(),
             "the shell ran in the folder"
+        );
+    }
+
+    /// KR-REQ-14.32: the chain a start is held to is read from the folder that was opened and not
+    /// from its name: at the moment of the race the folder is moved away and another folder is put
+    /// at its name, and the start still goes ahead in the folder that was opened, with that
+    /// folder's chain.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_is_read_from_the_folder_that_was_opened_and_not_from_its_name() {
+        let host = kr_ipc::testing::TempHost::create();
+        let (work, moved) = (host.root().join("work"), host.root().join("moved"));
+        std::fs::create_dir(&work).expect("the folder the shell is to start in");
+        let expected = chain_of(&work);
+        let (named, taken_away) = (work.clone(), moved.clone());
+        spawn::between_the_open_and_the_climb(move |_| {
+            std::fs::rename(&named, &taken_away).expect("the folder goes");
+            std::fs::create_dir(&named).expect("another folder takes its name");
+        });
+        let mut command = crate::testing::posix_script(": > ran-here");
+        command.cwd = work.display().to_string();
+        command.expected_start = Some(expected.clone());
+        let (outcome, asked, pty) = launch_counting(&command);
+        let Ok(mut shell) = outcome else {
+            panic!("the start goes ahead in the folder that was opened: {outcome:?}");
+        };
+        assert_eq!(asked, 1, "the admission was asked once");
+        assert_eq!(
+            shell.start_chain(),
+            Some(expected.as_slice()),
+            "the chain read is the one of the folder that was opened"
+        );
+        assert!(
+            ended_within_ten_seconds(&mut shell, &pty),
+            "the shell did not end within ten seconds"
+        );
+        assert!(
+            moved.join("ran-here").exists(),
+            "the shell ran in the folder that was opened"
+        );
+        assert!(
+            !work.join("ran-here").exists(),
+            "and not in the folder that took its name"
         );
     }
 
@@ -1622,10 +1727,10 @@ mod tests {
     }
 
     /// KR-REQ-14.32: a start whose climb cannot read a step above its folder is refused before the
-    /// admission is asked and before any process exists. The real condition: a folder above the
-    /// start's parent loses the right to be searched after the start's folder was opened, in the
-    /// moment a real race would change it. Run as the superuser, a mode stops nothing, and the case
-    /// then stands down and says so.
+    /// admission is asked and before the root shell or any process of the session exists. The real
+    /// condition: a folder above the start's parent loses the right to be searched after the
+    /// start's folder was opened, in the moment a real race would change it. Where the probe gets
+    /// through, a mode stops nothing, and the case then stands down and says so.
     #[cfg(unix)]
     #[test]
     fn a_start_whose_climb_cannot_read_a_step_because_a_folder_may_not_be_searched_is_refused() {
@@ -1640,9 +1745,9 @@ mod tests {
         let expected = chain_of(&work);
         if !mode_keeps_this_account_out(&above, "b") {
             kr_ipc::testing::stand_down(
-                "NOT RUN: runs as root: the assertions that a start is refused when a folder above \
-                 it may not be searched did not run: this account is not kept out of a folder by \
-                 its mode",
+                "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+                 assertions that a start is refused when a folder above it may not be searched \
+                 did not run",
             );
             return;
         }
@@ -1655,13 +1760,19 @@ mod tests {
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = work.display().to_string();
         command.expected_start = Some(expected);
-        let launched = launch_counting(&command);
-        assert_refused_before_a_process(
-            "a folder above that may not be searched",
-            launched,
-            UNREADABLE,
-            host.root(),
+        let (outcome, asked, pty) = launch_counting(&command);
+        let Err(refused @ WorkerError::Pty { .. }) = outcome else {
+            panic!("a folder above that may not be searched: the start is refused: {outcome:?}");
+        };
+        assert!(refused.to_string().contains(UNREADABLE), "{refused}");
+        assert_eq!(asked, 0, "the admission was not asked");
+        let created = creations_in(host.root());
+        assert!(
+            created.is_empty(),
+            "no process was to be created: {created:?}"
         );
+        assert!(!work.join("ran-here").exists(), "the shell ran");
+        assert!(pty.slave.is_some(), "the terminal was not used");
     }
 
     /// KR-REQ-14.32: the same refusal when a step is made to fail with every permission as it was,
@@ -1674,6 +1785,9 @@ mod tests {
         let _entered = runtime.enter();
         let work = host.root().join("work");
         std::fs::create_dir(&work).expect("the folder the shell is to start in");
+        // The canonical path, so that the names and the descriptor read the same folders even when
+        // the temporary folder lies below a link.
+        let work = std::fs::canonicalize(&work).expect("the folder has a canonical path");
         let expected = chain_of(&work);
         assert_eq!(
             chain_by_name(&work),
@@ -1684,13 +1798,26 @@ mod tests {
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = work.display().to_string();
         command.expected_start = Some(expected);
-        let launched = launch_counting(&command);
-        assert_refused_before_a_process("a step made to fail", launched, UNREADABLE, host.root());
+        let (outcome, asked, pty) = launch_counting(&command);
+        let Err(refused @ WorkerError::Pty { .. }) = outcome else {
+            panic!("a step made to fail: the start is refused: {outcome:?}");
+        };
+        assert!(refused.to_string().contains(UNREADABLE), "{refused}");
+        assert_eq!(asked, 0, "the admission was not asked");
+        let created = creations_in(host.root());
+        assert!(
+            created.is_empty(),
+            "no process was to be created: {created:?}"
+        );
+        assert!(!work.join("ran-here").exists(), "the shell ran");
+        assert!(pty.slave.is_some(), "the terminal was not used");
     }
 
     /// KR-REQ-14.32: a start given no chain to compare reads no folder above its own: a folder
     /// above its parent that has lost the right to be searched does not refuse it, no step of a
-    /// climb is made, and the shell reports no chain.
+    /// climb is made, and the shell reports no chain. Where the probe gets through, a mode stops
+    /// nothing: the case says so for the folder that loses its right and asserts the rest all the
+    /// same, since the count of steps and the chain hold on every host.
     #[cfg(unix)]
     #[test]
     fn a_start_with_no_expectation_reads_no_ancestor() {
@@ -1700,18 +1827,28 @@ mod tests {
         let above = host.root().join("a");
         let work = above.join("b").join("work");
         std::fs::create_dir_all(&work).expect("the folder the shell is to start in");
+        let kept_out = mode_keeps_this_account_out(&above, "b");
+        if !kept_out {
+            kr_ipc::testing::stand_down(
+                "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+                 part that takes the search right away at the moment of the race did not run; the \
+                 start, the count of climb steps and the chain are asserted all the same",
+            );
+        }
         let first = chain_of(&work)[0];
         let made = kr_transfer::authority::testing::climb_steps_made(first);
         let _restored = Searchable(above.clone());
-        let locked = above.clone();
-        spawn::between_the_open_and_the_climb(move |_| {
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
-                .expect("takes the right away at the moment of the race");
-        });
+        if kept_out {
+            let locked = above.clone();
+            spawn::between_the_open_and_the_climb(move |_| {
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+                    .expect("takes the right away at the moment of the race");
+            });
+        }
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = work.display().to_string();
         assert_eq!(command.expected_start, None);
-        let (outcome, asked, _pty) = launch_counting(&command);
+        let (outcome, asked, pty) = launch_counting(&command);
         let mut shell = outcome.expect("a start with nothing to compare starts");
         assert_eq!(asked, 1);
         assert_eq!(
@@ -1720,7 +1857,10 @@ mod tests {
             "no step of a climb was made"
         );
         assert_eq!(shell.start_chain(), None, "and no chain was read");
-        shell.wait().expect("the shell ends");
+        assert!(
+            ended_within_ten_seconds(&mut shell, &pty),
+            "the shell did not end within ten seconds"
+        );
     }
 
     /// A program that cannot be run is a start that failed: it is reported when the start is
@@ -1782,8 +1922,8 @@ mod tests {
 
     /// KR-REQ-14.32: a directory that is there and cannot be entered is a start that fails, with
     /// the words of a directory that may not be entered, on Linux as on macOS, and the shell is not
-    /// started in the home directory instead. Run as the superuser, a mode stops nothing, and the
-    /// case then stands down and says so.
+    /// started in the home directory instead. Where the probe gets through, a mode stops nothing,
+    /// and the case then stands down and says so.
     #[cfg(unix)]
     #[test]
     fn a_directory_that_is_there_and_cannot_be_entered_is_a_start_that_fails() {
@@ -1795,9 +1935,14 @@ mod tests {
         let (work, home) = (host.root().join("work"), host.root().join("home"));
         std::fs::create_dir(&work).expect("the directory the shell is to start in");
         std::fs::create_dir(&home).expect("the home directory");
+        let _restored = Searchable(work.clone());
         std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o000))
             .expect("that cannot be entered");
-        let enforced = std::fs::read_dir(&work).is_err();
+        let enforced = match std::fs::read_dir(&work) {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => true,
+            Err(error) => panic!("the probe failed for a reason that is not the right: {error}"),
+        };
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = work.display().to_string();
         command

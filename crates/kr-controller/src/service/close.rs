@@ -2002,9 +2002,9 @@ fn unplaced_notice(
 ///
 /// Each directory is opened on a thread of its own that nothing waits for: a thread stuck on a
 /// mount that never answers is left there, so it holds neither the other directories nor the end
-/// of this daemon's runtime. A thread that
-/// cannot be started leaves its directory without an answer. A call into a mount that does not
-/// stop on a fatal signal can still keep the process from finishing its exit.
+/// of this daemon's runtime. A thread that cannot be started leaves its directory without an
+/// answer. A call into a mount that does not stop on a fatal signal can still keep the process
+/// from finishing its exit.
 async fn places_within(
     directories: &BTreeSet<Option<String>>,
     budget: std::time::Duration,

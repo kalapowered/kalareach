@@ -572,14 +572,16 @@ fn a_session_that_began_before_its_tree_was_known_still_blocks_the_hold() {
 }
 
 /// Takes the right to search a directory away until it is dropped, and says whether that kept
-/// this account out: an account that ignores directory modes (root) is not kept out.
+/// this account out: a refusal for want of the right says so, a probe that gets through says it
+/// did not, and any other error stops the case, since it is not evidence of a missing right.
 struct Unsearchable {
     directory: std::path::PathBuf,
 }
 
 impl Unsearchable {
     /// Makes `directory` readable and writable but not searchable, and returns it with whether
-    /// `through` can no longer be reached.
+    /// `through` can no longer be reached: `true` for a refusal for want of the right, `false`
+    /// for a probe that gets through, and a panic that names any other error.
     fn make(directory: &std::path::Path, through: &std::path::Path) -> (Self, bool) {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -588,7 +590,11 @@ impl Unsearchable {
         let held = Self {
             directory: directory.to_owned(),
         };
-        let kept_out = std::fs::metadata(through).is_err();
+        let kept_out = match std::fs::metadata(through) {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => true,
+            Err(error) => panic!("the probe failed for a reason that is not the right: {error}"),
+        };
         (held, kept_out)
     }
 }
@@ -646,15 +652,16 @@ fn a_directory_that_cannot_be_looked_at_is_placed_nowhere_and_not_at_the_one_abo
 }
 
 /// Takes the right to read a directory away until it is dropped, leaving it searchable, and says
-/// whether that kept this account from opening it: an account that ignores directory modes (root)
-/// is not kept out.
+/// whether that kept this account from opening it: a refusal for want of the right says so, a
+/// probe that gets through says it did not, and any other error stops the case.
 struct Unreadable {
     directory: std::path::PathBuf,
 }
 
 impl Unreadable {
     /// Makes `directory` searchable and writable but not readable, and returns it with whether it
-    /// can no longer be opened.
+    /// can no longer be opened: `true` for a refusal for want of the right, `false` for a probe
+    /// that gets through, and a panic that names any other error.
     fn make(directory: &std::path::Path) -> (Self, bool) {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -663,7 +670,11 @@ impl Unreadable {
         let held = Self {
             directory: directory.to_owned(),
         };
-        let kept_out = std::fs::read_dir(directory).is_err();
+        let kept_out = match std::fs::read_dir(directory) {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => true,
+            Err(error) => panic!("the probe failed for a reason that is not the right: {error}"),
+        };
         (held, kept_out)
     }
 }
@@ -679,8 +690,8 @@ impl Drop for Unreadable {
 /// KR-REQ-14.32: a start below a directory this account may search and not read is placed with
 /// the chain it has. Going up through a directory needs the right to search it and not the right
 /// to list it, so the climb is not stopped there: the session counts against the tree it started
-/// in and not against every hold, and a writer there does not write anywhere. Run as the
-/// superuser, a mode stops nothing, and the case then stands down and says so.
+/// in and not against every hold, and a writer there does not write anywhere. Where the probe
+/// gets through, a mode stops nothing, and the case then stands down and says so.
 #[test]
 fn a_start_below_a_search_only_ancestor_is_placed() {
     let fixture = Fixture::create();
@@ -701,8 +712,8 @@ fn a_start_below_a_search_only_ancestor_is_placed() {
     let (_held, kept_out) = Unreadable::make(&locked);
     if !kept_out {
         kr_ipc::testing::stand_down(
-            "NOT RUN: runs as root: the assertions that a start below a search-only directory is \
-             placed did not run: this account is not kept out of a directory by its mode",
+            "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+             assertions that a start below a search-only directory is placed did not run",
         );
         return;
     }
@@ -729,8 +740,8 @@ fn a_start_below_a_search_only_ancestor_is_placed() {
 /// KR-REQ-14.32: a start this account may read and not search is placed nowhere. A shell cannot
 /// be started in it, and the climb from it needs the right to search it, so the host cannot say
 /// where a session there is: it counts against every hold, and a writer there writes anywhere, and
-/// neither is placed in the directory above it by its name. Run as the superuser, a mode stops
-/// nothing, and the case then stands down and says so.
+/// neither is placed in the directory above it by its name. Where the probe gets through, a mode
+/// stops nothing, and the case then stands down and says so.
 #[test]
 fn a_start_the_account_may_read_and_not_search_reads_unknown() {
     let fixture = Fixture::create();
@@ -755,9 +766,9 @@ fn a_start_the_account_may_read_and_not_search_reads_unknown() {
     let (_held, kept_out) = Unsearchable::make(&start, &start.join("probe"));
     if !kept_out {
         kr_ipc::testing::stand_down(
-            "NOT RUN: runs as root: the assertions that a start the account may read and not \
-             search reads unknown did not run: this account is not kept out of a directory by \
-             its mode",
+            "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+             assertions that a start the account may read and not search reads unknown did not \
+             run",
         );
         return;
     }
@@ -784,8 +795,8 @@ fn a_start_the_account_may_read_and_not_search_reads_unknown() {
 /// KR-REQ-14.32: a start this account may search and not read is placed. A shell starts in it, the
 /// start is entered and never listed, and the climb above it needs only the right to search it; the
 /// host opens the start with the rights the worker opens it with, so it reads the same chain as
-/// before the mode changed. Run as the superuser, a mode stops nothing, and the case then stands
-/// down and says so.
+/// before the mode changed. Where the probe gets through, a mode stops nothing, and the case then
+/// stands down and says so.
 #[test]
 fn a_start_the_account_may_search_and_not_read_is_placed() {
     let fixture = Fixture::create();
@@ -805,8 +816,8 @@ fn a_start_the_account_may_search_and_not_read_is_placed() {
     let (_held, kept_out) = Unreadable::make(&start);
     if !kept_out {
         kr_ipc::testing::stand_down(
-            "NOT RUN: runs as root: the assertions that a start the account may search and not \
-             read is placed did not run: this account is not kept out of a directory by its mode",
+            "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+             assertions that a start the account may search and not read is placed did not run",
         );
         return;
     }
@@ -957,6 +968,60 @@ fn a_recorded_tree_that_cannot_be_looked_at_keeps_a_hold_from_being_granted() {
         hold(service, linked).expect_err("a tree of the repository cannot be looked at"),
         Refusal::TreeUnreadable
     );
+}
+
+/// KR-REQ-14.32: a hold on a tree that the host may not search is refused as a tree that cannot
+/// be read, and not as one that is not the working tree this host recorded: the tree is where it
+/// was recorded and nothing moved it. Two legs: the folder above the tree loses the right to be
+/// searched after the tree was recorded, and the tree's own folder does. In the second the look
+/// reaches the start itself and its own open is the one that fails, where in the first the name
+/// cannot be resolved at all.
+#[test]
+fn a_tree_the_host_may_not_search_is_refused_as_unreadable_and_not_as_moved() {
+    let fixture = Fixture::create();
+    let project = adopt(&fixture, "source", 1);
+    let guarded = fixture.work().join("guarded");
+    std::fs::create_dir(&guarded).expect("a directory to hold the tree");
+    let tree = create(
+        &fixture,
+        project,
+        WorkspaceKind::Isolated,
+        Some(IsolationMechanism::GitWorktree),
+        &guarded,
+        "held",
+        2,
+    )
+    .expect("the worktree is made");
+    let service = fixture.service();
+    let identity = service
+        .open_workspace_repository(tree)
+        .expect("the workspace opens")
+        .identity();
+
+    let own = guarded.join("held");
+    for (leg, locked, through) in [
+        ("the folder above the tree", guarded.clone(), own.clone()),
+        ("the tree's own folder", own.clone(), own.join(".git")),
+    ] {
+        let (held, kept_out) = Unsearchable::make(&locked, &through);
+        if !kept_out {
+            kr_ipc::testing::stand_down(
+                "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+                 assertions that a tree the host may not search is refused as unreadable did not \
+                 run",
+            );
+            return;
+        }
+        let refused = service
+            .hold_workspace(tree, identity.work_tree, identity.git_dir)
+            .expect("the records can be read");
+        assert_eq!(
+            refused.expect_err("the tree cannot be opened"),
+            Refusal::TreeUnreadable,
+            "{leg}"
+        );
+        drop(held);
+    }
 }
 
 fn adopt_existing(fixture: &Fixture, name: &str, seed: u8) -> ProjectRepositoryId {

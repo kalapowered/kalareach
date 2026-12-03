@@ -1,12 +1,12 @@
 //! Starting the root shell on a Unix terminal without reading a path once the start is admitted.
 //!
-//! A start can be held to a moment: past it, no process is created. That is only as true as what
-//! stands between the last look at the clock and the process. A look at the directory by name
-//! after the last admission would let a directory that went in between run the shell somewhere
-//! nobody chose, and a look that waited on a mount would carry the start past its moment. So the
-//! directory is opened here, before the clock is read, and the shell is started in the directory
-//! that was opened: the child changes into the descriptor, and no path is read between the last
-//! admission and the process.
+//! A start can be held to a moment: past it, the root shell's process is not created. That is only
+//! as true as what stands between the last look at the clock and the process. A look at the
+//! directory by name after the last admission would let a directory that went in between run the
+//! shell somewhere nobody chose, and a look that waited on a mount would carry the start past its
+//! moment. So the directory is opened here, before the clock is read, and the shell is started in
+//! the directory that was opened: the child changes into the descriptor, and no path is read
+//! between the last admission and the process.
 //!
 //! A directory that does not open fails the start, whatever the reason: a missing name, a file, a
 //! name under a file, a mount that does not answer. The shell is never started in the account's

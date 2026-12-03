@@ -908,12 +908,38 @@ impl ProjectService {
             Ok(chain) => chain,
             // The directories above the tree cannot all be named, which is not a tree that moved.
             Err(ChainStop::ClimbStopped) => return Ok(Err(Refusal::TreeUnreadable)),
-            Err(ChainStop::NothingOpens) => return Ok(Err(Refusal::TreeMoved)),
+            // The look found no start to read, and the start's own open is asked again to say why.
+            Err(ChainStop::NothingOpens) => {
+                return Ok(Err(refusal_after_a_start_that_did_not_open(
+                    kr_transfer::open_start_directory(Path::new(&row.display_path))
+                        .map(drop)
+                        .map_err(|error| error.kind()),
+                )));
+            }
         };
         if chain.first() != Some(&work_tree) {
             return Ok(Err(Refusal::TreeMoved));
         }
         Ok(Ok(chain))
+    }
+}
+
+/// What a tree whose start did not open is refused as, given what the start's open said when it
+/// was asked a second time.
+///
+/// Only a name that is not there, or is no longer a directory, is not the tree the host recorded.
+/// Every other answer shows no move: a folder the host may not search, a right that came back
+/// between the two opens, on Unix a mount whose server stopped, a limit of open descriptors. One
+/// case is not told from those: a folder that the host may not search, put at the recorded name of
+/// a tree that moved away, reads as unreadable. On Windows a share that cannot be reached, a share
+/// name that is not there and a drive that is not there answer with the kind of an absent name, so
+/// such a tree reads as moved.
+fn refusal_after_a_start_that_did_not_open(
+    second_open: std::result::Result<(), ErrorKind>,
+) -> Refusal {
+    match second_open {
+        Err(ErrorKind::NotFound | ErrorKind::NotADirectory) => Refusal::TreeMoved,
+        _ => Refusal::TreeUnreadable,
     }
 }
 
@@ -1363,8 +1389,8 @@ mod tests {
     /// KR-REQ-14.32: a daemon's climb that cannot read a step above the start places nothing, and
     /// no chain is made from the names instead: a folder above the start's parent loses the right
     /// to be searched after the start was opened, and a step made to fail with every permission as
-    /// it was; the names would give a chain both times, and the look reads none. Run as the
-    /// superuser, a mode stops nothing, and the first half then stands down and says so.
+    /// it was; the names would give a chain both times, and the look reads none. Where the probe
+    /// gets through, a mode stops nothing, and the first half then stands down and says so.
     #[cfg(unix)]
     #[test]
     fn a_daemon_climb_that_cannot_read_a_step_reads_unknown_and_not_a_name() {
@@ -1403,7 +1429,11 @@ mod tests {
         let _restored = Searchable(above_the_parent.clone());
         std::fs::set_permissions(&above_the_parent, std::fs::Permissions::from_mode(0o000))
             .expect("takes the right away");
-        let kept_out = std::fs::metadata(above_the_parent.join("b")).is_err();
+        let kept_out = match std::fs::metadata(above_the_parent.join("b")) {
+            Ok(_) => false,
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => true,
+            Err(error) => panic!("the probe failed for a reason that is not the right: {error}"),
+        };
         std::fs::set_permissions(&above_the_parent, std::fs::Permissions::from_mode(0o700))
             .expect("gives it back");
         if kept_out {
@@ -1419,8 +1449,8 @@ mod tests {
             );
         } else {
             kr_ipc::testing::stand_down(
-                "NOT RUN: runs as root: the assertions that a climb stops at a folder that may not \
-                 be searched did not run: this account is not kept out of a folder by its mode",
+                "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+                 assertions that a climb stops at a folder that may not be searched did not run",
             );
         }
         std::fs::set_permissions(&above_the_parent, std::fs::Permissions::from_mode(0o700))
@@ -1440,5 +1470,69 @@ mod tests {
             Ok(by_name[..3].to_vec()),
             "the step fails once"
         );
+    }
+
+    /// KR-REQ-14.32: a start the host may read and not enter is not opened, so the look is
+    /// unknown and the moment between the open and the climb is never reached. An open that only
+    /// asked to see the folder would open it, and the search right that comes back at that moment
+    /// would then give a chain. The probe is a file made before the right is taken away: a refusal
+    /// of the right to search the folder it is in is what shows the right is kept from this
+    /// account, and the case stands down and says so only where the probe is reached anyway, as it
+    /// is for the superuser. Any other error fails the set-up.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_that_may_be_read_and_not_entered_is_not_opened() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::TempDir::new().expect("a directory");
+        let start = std::fs::canonicalize(temp.path())
+            .expect("it resolves")
+            .join("start");
+        std::fs::create_dir(&start).expect("a directory");
+        let probe = start.join("probe");
+        std::fs::write(&probe, b"probe").expect("a file to reach through the folder");
+        let _restored = Searchable(start.clone());
+        std::fs::set_permissions(&start, std::fs::Permissions::from_mode(0o600))
+            .expect("takes the search right away");
+        match std::fs::metadata(&probe) {
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => {}
+            Ok(_) => {
+                kr_ipc::testing::stand_down(
+                    "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+                     assertion that a start the host may not enter is not opened did not run",
+                );
+                return;
+            }
+            Err(error) => panic!("the probe failed for a reason that is not the right: {error}"),
+        }
+        let reached = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (seen, locked) = (reached.clone(), start.clone());
+        between_the_open_and_the_climb(move |_| {
+            seen.set(true);
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
+                .expect("gives the search right back at the hook");
+        });
+        assert_eq!(identity_chain(&start), Err(ChainStop::NothingOpens));
+        assert!(!reached.get(), "the start was opened, and the climb began");
+    }
+
+    /// KR-REQ-14.32: a tree whose start did not open is refused as moved only where the second
+    /// open says that its name is not there or is not a directory; every other answer, the
+    /// success of a right that came back included, shows no move and reads as unreadable.
+    #[test]
+    fn a_tree_whose_start_did_not_open_is_moved_only_where_its_name_is_absent_or_no_directory() {
+        for (second_open, refusal) in [
+            (Err(ErrorKind::NotFound), Refusal::TreeMoved),
+            (Err(ErrorKind::NotADirectory), Refusal::TreeMoved),
+            (Err(ErrorKind::PermissionDenied), Refusal::TreeUnreadable),
+            (Err(ErrorKind::Other), Refusal::TreeUnreadable),
+            (Ok(()), Refusal::TreeUnreadable),
+        ] {
+            assert_eq!(
+                refusal_after_a_start_that_did_not_open(second_open),
+                refusal,
+                "{second_open:?}"
+            );
+        }
     }
 }

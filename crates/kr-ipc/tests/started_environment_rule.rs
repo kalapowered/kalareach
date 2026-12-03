@@ -452,10 +452,17 @@ const SNAPSHOTS: &[Counted] = &[
     },
     Counted {
         file: "crates/kr-controller/tests/automation.rs",
-        places: 3,
-        reason: "every place is an invisible create (a create-session node, which the product also refuses when it carries a variable, and two creates from the client), so each session takes the host's environment of its file's daemon: every daemon of the file is started by `start_daemon_with`, which calls `set_host_environment` with the helper's variables, the home of the case's own tree",
+        places: 4,
+        reason: "every place is an invisible create (a create-session node, which the product also refuses when it carries a variable, and three creates from the client, one of which names a directory that does not open, so its worker refuses the start before the root shell exists and no shell of it reads a startup file), so each session that starts takes the host's environment of its file's daemon: every daemon of the file is started by `start_daemon_with`, which calls `set_host_environment` with the helper's variables, the home of the case's own tree",
         removal: INVISIBLE_CREATE_REMOVAL,
-        holds: |text| text.contains("fn create_session_node(") && text.contains("fn session_in("),
+        holds: |text| {
+            text.contains("fn create_session_node(")
+                && text.contains("fn session_in(")
+                && text.contains(
+                    "fn a_session_whose_directory_does_not_open_is_refused_and_binds_no_hold(",
+                )
+                && text.contains("set_host_environment(")
+        },
     },
     Counted {
         file: "crates/kr-controller/tests/barrier.rs",
