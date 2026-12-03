@@ -22,6 +22,8 @@ use portable_pty::{MasterPty, PtySize};
 use crate::error::{Result, WorkerError};
 
 mod directory;
+#[cfg(windows)]
+mod held_start;
 #[cfg(unix)]
 mod spawn;
 
@@ -42,6 +44,28 @@ pub struct ShellCommand {
     /// A start that carries them is refused, before the root shell or any process of the session
     /// exists, unless the directory it opens has the same chain.
     pub expected_start: Option<Vec<kr_transfer::ObjectIdentity>>,
+}
+
+/// Returns the directory a session's root shell is to start in and where it came from: the one the
+/// create request named, or, when it named none, the root the platform gives
+/// ([`kr_transfer::default_start_directory`]), whichever directory the worker itself is in.
+#[must_use]
+pub fn start_directory(
+    named: Option<&str>,
+) -> (String, kr_protocol::session::WorkingDirectorySource) {
+    use kr_protocol::session::WorkingDirectorySource;
+
+    named.map_or_else(
+        || {
+            (
+                kr_transfer::default_start_directory()
+                    .to_string_lossy()
+                    .into_owned(),
+                WorkingDirectorySource::WorkerDefault,
+            )
+        },
+        |named| (named.to_owned(), WorkingDirectorySource::CreateRequest),
+    )
 }
 
 /// How a root shell ended.
@@ -185,7 +209,12 @@ impl Pty {
     /// Windows the system looks at the directory and for the program as it creates the process,
     /// and a read that waits there can carry the start past its moment, so `admit` is asked a
     /// second time once the process exists and before it runs: a refusal then ends the process
-    /// without it having run, and the start fails with it. `admit` is given whether the directory
+    /// without it having run, and the start fails with it. A start on Windows that carries a chain
+    /// also holds the directory open from before the process exists until the shell's status is
+    /// collected, compares the chain of the directory it holds before `admit` is asked, gives the
+    /// process the path the handle reports, and reads the directory again at the second `admit`: a
+    /// directory that is no longer the one it held refuses the start there. `admit` is given
+    /// whether the directory
     /// the command named was there, both times. A directory that does not open fails the start,
     /// with words that say why, whether or not `admit` allowed it, and the shell is not started
     /// in another directory instead. A start it refuses before the root shell's process exists
@@ -234,6 +263,14 @@ impl Pty {
         let looked_at = directory::look_at(&command.cwd);
         #[cfg(windows)]
         let named_is_there = looked_at.is_ok();
+        // A start that carries a chain holds the folder open and compares its chain, before
+        // anything is admitted and before any process exists. A folder that is not there fails
+        // the start below, in the words every platform gives.
+        #[cfg(windows)]
+        let held = match (&command.expected_start, &looked_at) {
+            (Some(expected), Ok(())) => Some(held_start::HeldStart::hold(&command.cwd, expected)?),
+            _ => None,
+        };
         admit(named_is_there)?;
         let slave = self.slave.take().ok_or_else(running)?;
         #[cfg(unix)]
@@ -255,9 +292,21 @@ impl Pty {
             for (name, value) in &command.environment {
                 builder.env(name, value);
             }
-            builder.cwd(&command.cwd);
+            // The process is created in the folder the held handle reports, and a start that holds
+            // nothing is created in the folder by the name it was given.
+            match &held {
+                Some(held) => builder.cwd(held.process_directory()),
+                None => builder.cwd(&command.cwd),
+            };
             slave
-                .start(&builder, || admit(named_is_there))
+                .start(&builder, || {
+                    // The second look at the folder: a lasting substitution of its name is
+                    // refused here, and the process that exists ends without having run.
+                    if let Some(held) = &held {
+                        held.is_still_there()?;
+                    }
+                    admit(named_is_there)
+                })
                 .map_err(|failure| match failure {
                     crate::windows::conpty::StartFailure::Os(error) => {
                         WorkerError::pty("start the root shell", error)
@@ -299,7 +348,9 @@ impl Pty {
             #[cfg(unix)]
             start_chain,
             #[cfg(windows)]
-            start_chain: None,
+            start_chain: held.as_ref().map(|held| held.chain().to_vec()),
+            #[cfg(windows)]
+            start_directory: held,
             #[cfg(target_os = "linux")]
             held: None,
             #[cfg(target_os = "linux")]
@@ -507,13 +558,10 @@ fn held_to_the_expected_chain(
     };
     match climbed {
         Ok(chain) if chain == expected => Ok(Some(chain.clone())),
-        Ok(_) => Err(WorkerError::pty(
-            "start the root shell",
-            "the place the session was to start in changed while the session started",
-        )),
+        Ok(_) => Err(WorkerError::pty("start the root shell", directory::CHANGED)),
         Err(_) => Err(WorkerError::pty(
             "start the root shell",
-            "the place the session was to start in could not be read while the session started",
+            directory::UNREADABLE,
         )),
     }
 }
@@ -542,6 +590,13 @@ pub struct RootShell {
     /// through the console, and force is the separate step that follows if it does not go.
     #[cfg(windows)]
     console_input: std::sync::Arc<crate::windows::conpty::Input>,
+    /// The folder the shell was started in, held open from before the process was created until
+    /// the shell has ended and its status is collected, when the start was given a chain to
+    /// compare. It is released in the two calls that return the status, and not when this value
+    /// is dropped: the session keeps this value after the shell has ended, and the folder would
+    /// stay held for the life of the session.
+    #[cfg(windows)]
+    start_directory: Option<held_start::HeldStart>,
 }
 
 impl std::fmt::Debug for RootShell {
@@ -587,6 +642,10 @@ impl RootShell {
             .map_err(|error| WorkerError::pty("read the root shell's status", error))?;
         #[cfg(target_os = "linux")]
         self.note_waited(before, status.is_some());
+        #[cfg(windows)]
+        if status.is_some() {
+            self.start_directory = None;
+        }
         Ok(status.map(exit_from))
     }
 
@@ -604,6 +663,10 @@ impl RootShell {
             .map_err(|error| WorkerError::pty("wait for the root shell", error))?;
         #[cfg(target_os = "linux")]
         self.note_waited(before, true);
+        #[cfg(windows)]
+        {
+            self.start_directory = None;
+        }
         Ok(exit_from(status))
     }
 
@@ -789,6 +852,24 @@ fn pty_size(dimensions: Dimensions) -> PtySize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A create that names a directory starts the shell in it and says the request named it; one
+    /// that names none starts it in the platform's default root and says the worker chose it.
+    #[test]
+    fn a_start_names_the_directory_it_was_given_or_the_default_and_says_which() {
+        use kr_protocol::session::WorkingDirectorySource;
+
+        let (named, source) = start_directory(Some("a-folder"));
+        assert_eq!(named, "a-folder");
+        assert_eq!(source, WorkingDirectorySource::CreateRequest);
+        let (default, source) = start_directory(None);
+        assert_eq!(
+            std::path::PathBuf::from(&default),
+            kr_transfer::default_start_directory(),
+            "the default is the platform's root"
+        );
+        assert_eq!(source, WorkingDirectorySource::WorkerDefault);
+    }
 
     /// KR-REQ-07.01: a terminal is created, at its size and with a reader, before any shell is
     /// launched into it; a shell can only be started inside a terminal that already exists.

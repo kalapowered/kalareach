@@ -12,6 +12,8 @@
 //!   pipe of its own, whose list is protected and its owner's.
 //! - A local caller on a worker's pipe is served as the owner the pipe admits, and the worker
 //!   still holds it to its own session.
+//! - The folder a shell starts in: `cmd.exe` and PowerShell run in the folder that was held when the
+//!   start was checked, and the volume form of that folder's name is tried with each.
 //!
 //! Most of these drive the terminal directly rather than through a session, because what is under
 //! test is the platform half: the console, the job and the interrupt. The session's own behaviour on
@@ -2307,5 +2309,275 @@ fn a_process_a_case_made_is_ended_by_its_guard_when_an_assertion_fails_before_th
     assert!(
         ended.is_some(),
         "the guard ended the process the failed case made"
+    );
+}
+
+/// The variable that asks the program a shell runs to say where it is.
+const REPORT_DIRECTORY: &str = "KR_REPORT_DIRECTORY_IDENTITY";
+
+/// The name of the case that a shell runs as a program, to read the identity of its own current
+/// directory.
+const REPORTING_CASE: &str = "a_process_reads_and_reports_the_identity_of_its_current_directory";
+
+/// A process reads the volume serial and the file index of its own current directory from the
+/// directory itself, and says them when a shell that a case started asks it to. Run on its own it
+/// only reads them.
+#[test]
+fn a_process_reads_and_reports_the_identity_of_its_current_directory() {
+    use std::os::windows::io::AsHandle as _;
+
+    let here = kr_transfer::open_start_directory(std::path::Path::new("."))
+        .expect("the current directory opens");
+    let facts = kr_transfer::volume_facts(here.as_handle()).expect("the volume describes it");
+    assert!(
+        facts.serial != 0 && facts.file_index != 0,
+        "the current directory has a serial and an index to report: {facts:?}"
+    );
+    if std::env::var_os(REPORT_DIRECTORY).is_some() {
+        println!("kr-identity:{}:{}:done", facts.serial, facts.file_index);
+    }
+}
+
+/// The shells that a start is tried with.
+#[derive(Clone, Copy, Debug)]
+enum Shell {
+    Cmd,
+    PowerShell,
+}
+
+/// The identities of the folder at `path` and of every folder above it, read from a handle on it as
+/// the host and the worker read them.
+fn chain_of(path: &std::path::Path) -> Vec<kr_transfer::ObjectIdentity> {
+    let opened = kr_transfer::open_start_directory(path).expect("the folder opens");
+    let copy = kr_transfer::dir_from_descriptor(&opened).expect("a second handle on it");
+    kr_transfer::identity_chain_from(copy)
+        .expect("the chain of the folder reads")
+        .into_parts()
+        .0
+}
+
+/// The command that starts `shell` in `cwd`, running this test program for the one case that
+/// reports its own current directory.
+fn command_that_reports_where_it_is(
+    shell: Shell,
+    cwd: &std::path::Path,
+    expected_start: Option<Vec<kr_transfer::ObjectIdentity>>,
+) -> kr_worker::pty::ShellCommand {
+    let program = std::env::current_exe().expect("the path of this test program");
+    let program = program.display().to_string();
+    assert!(
+        !program.contains([' ', '\'', '"']),
+        "the path of this test program has a space or a quote in it, which this case does not quote for a shell: {program}"
+    );
+    let mut command = powershell_command("");
+    command.cwd = cwd.display().to_string();
+    command.expected_start = expected_start;
+    command
+        .environment
+        .push((REPORT_DIRECTORY.to_owned(), "1".to_owned()));
+    let report = format!("{program} --exact {REPORTING_CASE} --nocapture");
+    match shell {
+        Shell::Cmd => {
+            command.program = system_program("cmd.exe").display().to_string();
+            command.arguments = ["/d", "/s", "/c", report.as_str()]
+                .map(str::to_owned)
+                .to_vec();
+        }
+        Shell::PowerShell => {
+            command.arguments = vec![
+                "-NoLogo".to_owned(),
+                "-NoProfile".to_owned(),
+                "-NonInteractive".to_owned(),
+                "-Command".to_owned(),
+                format!("& '{program}' --exact {REPORTING_CASE} --nocapture"),
+            ];
+        }
+    }
+    command
+}
+
+/// Starts the command in a console, waits for the shell to end and returns the identity its
+/// program reported for its own current directory, as the volume serial and the file index; when it
+/// reported none, says what happened: the refusal, or what the console showed.
+fn identity_reported_by_the_shell_in(
+    command: &kr_worker::pty::ShellCommand,
+) -> Result<(u64, u64), String> {
+    let mut pty = Pty::open(Dimensions::new(200, 24)).expect("the console opens");
+    let mut reader = pty.reader().expect("a reader");
+    let mut shell = pty
+        .launch(command, |_| Ok(()))
+        .map_err(|refusal| format!("the start was refused: {refusal}"))?;
+    let (_, seen) = drain_until_it_ends(&pty, &mut reader, &mut shell);
+    let marker = "kr-identity:";
+    let reported = seen
+        .find(marker)
+        .map(|at| &seen[at + marker.len()..])
+        .and_then(|rest| rest.split(":done").next())
+        .and_then(|numbers| {
+            let (serial, index) = numbers.split_once(':')?;
+            Some((serial.parse().ok()?, index.parse().ok()?))
+        });
+    reported.ok_or_else(|| format!("the shell reported no identity; the console showed {seen:?}"))
+}
+
+/// A start that carries the chain the host read, started by `cmd.exe` and by PowerShell, runs in
+/// the folder that was held: the identity its program reads from its own current directory is the
+/// held folder's. A process that is merely created does not show it; this reads where the process
+/// really is. The report tells one folder from another: the same shell started in a second folder
+/// reports that one's.
+#[test]
+fn cmd_and_powershell_run_in_the_folder_that_was_held_when_the_start_was_checked() {
+    let host = kr_ipc::testing::TempHost::create();
+    let start = host.root().join("start");
+    let other = host.root().join("other");
+    std::fs::create_dir_all(&start).expect("the start folder");
+    std::fs::create_dir_all(&other).expect("a second folder");
+    let chain = chain_of(&start);
+    let held = (chain[0].device, chain[0].file_id);
+    let second = chain_of(&other)[0];
+    for shell in [Shell::Cmd, Shell::PowerShell] {
+        let command = command_that_reports_where_it_is(shell, &start, Some(chain.clone()));
+        let reported = identity_reported_by_the_shell_in(&command)
+            .unwrap_or_else(|why| panic!("{shell:?} in the held folder: {why}"));
+        assert_eq!(
+            reported, held,
+            "{shell:?} runs in the folder that was held, and not in another"
+        );
+        let command = command_that_reports_where_it_is(shell, &other, None);
+        let apart = identity_reported_by_the_shell_in(&command)
+            .unwrap_or_else(|why| panic!("{shell:?} in a second folder: {why}"));
+        assert_eq!(
+            apart,
+            (second.device, second.file_id),
+            "{shell:?} reports the second folder when it starts there"
+        );
+        assert_ne!(
+            apart, reported,
+            "{shell:?}: the report tells one folder from the other"
+        );
+    }
+}
+
+/// The name of a folder in the form that names its volume and not a drive letter, tried as the
+/// directory `cmd.exe` and PowerShell are started in: each is asked where it ends up, and the case
+/// says for each whether that is the held folder, another folder, or a refusal. It asserts nothing
+/// about the outcome, because the outcome is what decides the form the worker gives the system:
+/// the lines it prints name it.
+#[test]
+fn the_volume_form_of_a_folders_name_is_tried_with_cmd_and_powershell() {
+    use std::os::windows::io::AsHandle as _;
+
+    let host = kr_ipc::testing::TempHost::create();
+    let start = host.root().join("start");
+    std::fs::create_dir_all(&start).expect("the start folder");
+    let held = {
+        let identity = chain_of(&start)[0];
+        (identity.device, identity.file_id)
+    };
+    let opened = kr_transfer::open_start_directory(&start).expect("the folder opens");
+    let volume_form =
+        kr_transfer::final_path_in_volume_form(opened.as_handle()).expect("its path in that form");
+    assert!(
+        volume_form.to_string_lossy().starts_with(r"\\?\Volume{"),
+        "the form that names the volume: {volume_form:?}"
+    );
+    for shell in [Shell::Cmd, Shell::PowerShell] {
+        let command = command_that_reports_where_it_is(shell, &volume_form, None);
+        let finding = match identity_reported_by_the_shell_in(&command) {
+            Ok(found) if found == held => "it runs in the held folder".to_owned(),
+            Ok(found) => format!("it runs in another folder, which reads as {found:?}"),
+            Err(why) => why,
+        };
+        println!("kr-finding: {shell:?} started in {volume_form:?}: {finding}");
+    }
+}
+
+/// The name of the case that a case runs as a program, to say what start the worker gives a
+/// session whose create names no directory.
+const DEFAULT_START_CASE: &str =
+    "a_process_reports_the_start_it_gives_a_create_that_names_no_directory";
+
+/// A process says the directory the worker would start a session in when the create names none,
+/// and where that came from, when a case that started it asks; run on its own it only checks that
+/// the answer names a directory that is there.
+#[test]
+fn a_process_reports_the_start_it_gives_a_create_that_names_no_directory() {
+    let (directory, source) = kr_worker::pty::start_directory(None);
+    assert!(
+        std::path::Path::new(&directory).is_dir(),
+        "the default start is a directory that is there: {directory:?}"
+    );
+    if std::env::var_os(REPORT_DIRECTORY).is_some() {
+        println!("kr-default-start|{directory}|{}|done", source.as_str());
+    }
+}
+
+/// The start the worker gives a create that names no directory is the root of the volume the
+/// system directory is on, said as the worker's default, whichever directory the worker is in: a
+/// process that is in a folder on another volume than the system's gives the same answer, and a
+/// shell started in the directory it names runs in that root. The root is read from the system
+/// directory's own drive and not from the default. When no other volume can be had for the
+/// process's current directory the case says that it cannot show the difference.
+#[test]
+fn a_create_that_names_no_directory_starts_the_shell_in_the_root_of_the_system_volume() {
+    let system =
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("a system directory"));
+    let mut root = std::path::PathBuf::new();
+    for component in system.components().take(2) {
+        root.push(component.as_os_str());
+    }
+    let volume_of = |path: &std::path::Path| {
+        path.components()
+            .next()
+            .map(|c| c.as_os_str().to_ascii_uppercase())
+    };
+    let candidates = [
+        std::env::current_dir().expect("a current directory"),
+        std::env::temp_dir(),
+    ];
+    let elsewhere = candidates
+        .iter()
+        .find(|folder| volume_of(folder) != volume_of(&system));
+    let in_folder = elsewhere.unwrap_or(&candidates[1]);
+    let output = std::process::Command::new(std::env::current_exe().expect("this test program"))
+        .args(["--exact", DEFAULT_START_CASE, "--nocapture"])
+        .env(REPORT_DIRECTORY, "1")
+        .current_dir(in_folder)
+        .output()
+        .expect("the test program runs");
+    let seen = String::from_utf8_lossy(&output.stdout).into_owned();
+    let reported = seen
+        .split_once("kr-default-start|")
+        .and_then(|(_, rest)| rest.split_once("|done"))
+        .and_then(|(fields, _)| fields.split_once('|'))
+        .unwrap_or_else(|| panic!("the program reported no start: {seen:?}"));
+    let (directory, source) = reported;
+    assert_eq!(
+        source, "worker_default",
+        "the worker says the default is its own"
+    );
+    let expected = chain_of(&root)[0];
+    let named = chain_of(std::path::Path::new(directory))[0];
+    assert_eq!(
+        named, expected,
+        "a worker in {in_folder:?} starts the shell in the root of the system volume {root:?}, and not in {directory:?}"
+    );
+    let command =
+        command_that_reports_where_it_is(Shell::PowerShell, std::path::Path::new(directory), None);
+    let reported = identity_reported_by_the_shell_in(&command).unwrap_or_else(|why| {
+        panic!("a shell in the default start directory {directory:?}: {why}")
+    });
+    assert_eq!(
+        reported,
+        (expected.device, expected.file_id),
+        "the shell runs in the root of the system volume"
+    );
+    println!(
+        "kr-finding: the worker was in {in_folder:?}: {}",
+        if elsewhere.is_some() {
+            "on another volume than the system's, so the default does not follow the current drive"
+        } else {
+            "on the system volume, so this case cannot show that the default does not follow the current drive"
+        }
     );
 }

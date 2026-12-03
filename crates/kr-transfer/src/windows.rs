@@ -703,12 +703,40 @@ const LONGEST_PATH: usize = 32_768;
 ///
 /// A rename that never replaces has no form relative to a handle this host can hold, so a
 /// publication names both directories by the paths their handles report, as `cap-std` does for
-/// every rename and link it makes on this platform.
+/// every rename and link it makes on this platform. A session's worker gives the process it
+/// starts the path its held start directory reports, and not the name the host sent.
 ///
 /// # Errors
 ///
 /// Returns the operating system's error when the handle's path cannot be read.
-pub(crate) fn final_path(handle: BorrowedHandle<'_>) -> std::io::Result<std::path::PathBuf> {
+pub fn final_path(handle: BorrowedHandle<'_>) -> std::io::Result<std::path::PathBuf> {
+    final_path_named(
+        handle,
+        windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_DOS,
+    )
+}
+
+/// Returns the path by which the directory an open handle holds is reached now, with its volume
+/// named by the volume's own name (`\\?\Volume{...}\`) and not by a drive letter.
+///
+/// A drive letter belongs to a logon session and can be defined again by any process of the
+/// account; the volume's own name does not. This reports the form so that a program can be tried
+/// with it.
+///
+/// # Errors
+///
+/// Returns the operating system's error when the handle's path cannot be read.
+pub fn final_path_in_volume_form(
+    handle: BorrowedHandle<'_>,
+) -> std::io::Result<std::path::PathBuf> {
+    final_path_named(
+        handle,
+        windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_GUID,
+    )
+}
+
+/// Reads the path a handle reports, with the volume named in the given form.
+fn final_path_named(handle: BorrowedHandle<'_>, form: u32) -> std::io::Result<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt as _;
 
     use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
@@ -719,7 +747,7 @@ pub(crate) fn final_path(handle: BorrowedHandle<'_>) -> std::io::Result<std::pat
         // SAFETY: the handle is borrowed for the whole call, and the buffer is this function's own
         // with its length given, so the call writes inside it.
         let reported = unsafe {
-            GetFinalPathNameByHandleW(handle.as_raw_handle(), buffer.as_mut_ptr(), capacity, 0)
+            GetFinalPathNameByHandleW(handle.as_raw_handle(), buffer.as_mut_ptr(), capacity, form)
         };
         let reported = usize::try_from(reported).unwrap_or(usize::MAX);
         if reported == 0 {
@@ -740,6 +768,93 @@ pub(crate) fn final_path(handle: BorrowedHandle<'_>) -> std::io::Result<std::pat
         }
         buffer.resize(reported, 0);
     }
+}
+
+/// The units of the longest name of a file system the platform gives, with its NUL.
+const FILE_SYSTEM_NAME_UNITS: usize = 261;
+
+/// The characteristic of a device that is reached over a network.
+const FILE_REMOTE_DEVICE: u32 = 0x10;
+
+/// Reads what an open handle says about the volume it is on and about the object it holds: the
+/// name of the volume's file system, whether the volume is reached over a network, the volume's
+/// serial number and the object's file index.
+///
+/// The serial number and the file index are the two halves of the identity that `cap-std` reads
+/// for the same handle, so a start's place is judged from the numbers its identities hold.
+///
+/// # Errors
+///
+/// Returns the operating system's error when the volume's file system, its device or the object's
+/// index cannot be read.
+pub fn volume_facts(handle: BorrowedHandle<'_>) -> std::io::Result<crate::volume::VolumeFacts> {
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FileFsDeviceInformation, NtQueryVolumeInformationFile,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle, GetVolumeInformationByHandleW,
+    };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    let raw = handle.as_raw_handle();
+
+    // SAFETY: all zeroes is a structure of integers and times.
+    let mut object: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is borrowed for the whole call, and the structure is a local of the size
+    // the call writes.
+    if unsafe { GetFileInformationByHandle(raw, &raw mut object) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    let mut name = [0_u16; FILE_SYSTEM_NAME_UNITS];
+    // SAFETY: the handle is borrowed for the whole call, the name buffer is a local with its length
+    // given, and every output this call is not asked for is null.
+    let read = unsafe {
+        GetVolumeInformationByHandleW(
+            raw,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            u32::try_from(name.len()).unwrap_or(0),
+        )
+    };
+    if read == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let length = name
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(name.len());
+
+    // The information class returns two 32-bit words: the device's type, then its characteristics.
+    let mut device = [0_u32; 2];
+    let mut status_block = IO_STATUS_BLOCK::default();
+    // SAFETY: the handle is borrowed for the whole call, and the buffer is a local of the size of
+    // the structure the information class returns.
+    let status = unsafe {
+        NtQueryVolumeInformationFile(
+            raw,
+            &raw mut status_block,
+            device.as_mut_ptr().cast(),
+            u32::try_from(size_of_val(&device)).unwrap_or(0),
+            FileFsDeviceInformation,
+        )
+    };
+    if status < 0 {
+        return Err(std::io::Error::other(format!(
+            "the platform would not say what device the volume is: status {status:#010x}"
+        )));
+    }
+
+    Ok(crate::volume::VolumeFacts {
+        file_system: String::from_utf16_lossy(&name[..length]),
+        remote: device[1] & FILE_REMOTE_DEVICE != 0,
+        serial: object.dwVolumeSerialNumber,
+        file_index: (u64::from(object.nFileIndexHigh) << 32) | u64::from(object.nFileIndexLow),
+    })
 }
 
 /// Returns the root of the volume the system's Windows directory is on, read once.
