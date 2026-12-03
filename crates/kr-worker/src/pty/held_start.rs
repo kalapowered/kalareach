@@ -8,6 +8,137 @@
 //! folder above it, so no other folder can take its place under the name the process is created
 //! with.
 
+use std::os::windows::io::AsHandle as _;
+use std::path::{Component, Path, PathBuf, Prefix};
+
+use kr_transfer::{ObjectIdentity, StartDirectory};
+
+use super::directory;
+use crate::error::{Result, WorkerError};
+
+/// A start folder held open, with the identities it was read as.
+pub(super) struct HeldStart {
+    /// The handle. While it is held the folder and every folder above it keep their names.
+    _folder: StartDirectory,
+    /// The identities of the folder and of every folder above it, nearest first.
+    chain: Vec<ObjectIdentity>,
+    /// The path the handle reports.
+    path: PathBuf,
+}
+
+impl HeldStart {
+    /// Opens the folder `named` names and holds it, reads the identity of it and of every folder
+    /// above it from the handle, and compares them with `expected`.
+    ///
+    /// Nothing is read by name after the open, and nothing is created: a start that is refused
+    /// here is refused before any process exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal, in the words of a folder that does not open, when it does not open;
+    /// in the words of a place that changed, when the chain read from it is not `expected`; and
+    /// in the words of a place that could not be read, when no chain can be read from it, when
+    /// its volume is not one whose identities can be verified, or when the handle reports no path.
+    pub(super) fn hold(named: &str, expected: &[ObjectIdentity]) -> Result<Self> {
+        let folder = kr_transfer::open_start_directory(Path::new(named)).map_err(|error| {
+            WorkerError::pty(
+                "start the root shell",
+                directory::why_it_does_not_open(error),
+            )
+        })?;
+        let chain = read_chain(&folder).ok_or_else(unreadable)?;
+        if chain != expected {
+            return Err(changed());
+        }
+        let path = kr_transfer::final_path(folder.as_handle()).map_err(|_| unreadable())?;
+        Ok(Self {
+            _folder: folder,
+            chain,
+            path,
+        })
+    }
+
+    /// Returns the identities of the folder and of every folder above it that the start was
+    /// held to, nearest first.
+    pub(super) fn chain(&self) -> &[ObjectIdentity] {
+        &self.chain
+    }
+
+    /// Returns the path the process is created in: the one the held handle reports, with the
+    /// prefix that lifts the length limit left off a path that begins with a drive letter, which
+    /// is the form the console's own programs read.
+    pub(super) fn process_directory(&self) -> PathBuf {
+        let mut components = self.path.components();
+        if let Some(Component::Prefix(prefix)) = components.next()
+            && let Prefix::VerbatimDisk(letter) = prefix.kind()
+        {
+            let mut drive = PathBuf::from(format!("{}:\\", char::from(letter)));
+            drive.extend(components.filter(|component| !matches!(component, Component::RootDir)));
+            return drive;
+        }
+        self.path.clone()
+    }
+
+    /// Reads the folder again by the path its handle reports and compares what it reads with
+    /// what the start was held to. This is a second look and not the guarantee: it reads a name,
+    /// and so shows a lasting substitution and nothing of what the system used to create the
+    /// process.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal, in the words of a place that changed, when the chain read is not the
+    /// one held, and in the words of a place that could not be read, when none can be read.
+    pub(super) fn is_still_there(&self) -> Result<()> {
+        #[cfg(test)]
+        let replaced = seam::replaced_recheck();
+        #[cfg(not(test))]
+        let replaced: Option<Vec<ObjectIdentity>> = None;
+        let now = match replaced {
+            Some(chain) => chain,
+            None => {
+                let folder =
+                    kr_transfer::open_start_directory(&self.path).map_err(|_| unreadable())?;
+                read_chain(&folder).ok_or_else(unreadable)?
+            }
+        };
+        if now == self.chain {
+            Ok(())
+        } else {
+            Err(changed())
+        }
+    }
+}
+
+/// Reads the identities of the folder a handle holds and of every folder above it, from the
+/// handle, and says nothing when the chain cannot be read or is on a volume whose identities
+/// cannot be verified.
+fn read_chain(folder: &StartDirectory) -> Option<Vec<ObjectIdentity>> {
+    #[cfg(test)]
+    if seam::reads_no_identity() {
+        return None;
+    }
+    let copy = kr_transfer::dir_from_descriptor(folder).ok()?;
+    let (identities, directories) = kr_transfer::identity_chain_from(copy).ok()?.into_parts();
+    #[cfg(test)]
+    let verifiable = seam::replaced_facts().map_or_else(
+        || kr_transfer::start_can_be_verified(&directories),
+        |facts| kr_transfer::chain_can_be_verified(&facts),
+    );
+    #[cfg(not(test))]
+    let verifiable = kr_transfer::start_can_be_verified(&directories);
+    verifiable.then_some(identities)
+}
+
+/// The refusal of a start whose folder is not the one the host placed the session by.
+fn changed() -> WorkerError {
+    WorkerError::pty("start the root shell", directory::CHANGED)
+}
+
+/// The refusal of a start whose folder's identity cannot be read or verified.
+fn unreadable() -> WorkerError {
+    WorkerError::pty("start the root shell", directory::UNREADABLE)
+}
+
 /// The replacements a test makes of what the start reads, so that a case reaches a branch no
 /// volume of the machine it runs on can show.
 #[cfg(test)]
@@ -61,6 +192,26 @@ pub(super) mod seam {
     pub(in crate::pty) fn facts_asked() -> usize {
         FACTS_ASKED.with(Cell::get)
     }
+
+    /// Returns the chain the recheck is to read, when a case replaced it.
+    pub(super) fn replaced_recheck() -> Option<Vec<ObjectIdentity>> {
+        RECHECK.with(|slot| slot.borrow().clone())
+    }
+
+    /// Returns whether the read of the held folder's chain is to find no identity.
+    pub(super) fn reads_no_identity() -> bool {
+        NO_IDENTITY.with(Cell::get)
+    }
+
+    /// Returns the facts the volumes are to read as, when a case replaced them, and counts the
+    /// ask.
+    pub(super) fn replaced_facts() -> Option<Vec<VolumeFacts>> {
+        let facts = FACTS.with(|slot| slot.borrow().clone());
+        if facts.is_some() {
+            FACTS_ASKED.with(|asked| asked.set(asked.get() + 1));
+        }
+        facts
+    }
 }
 
 #[cfg(test)]
@@ -74,15 +225,9 @@ mod tests {
 
     use super::seam;
     use crate::error::{Result, WorkerError};
+    use crate::pty::directory::{CHANGED, UNREADABLE};
     use crate::pty::{Pty, Room, RootShell, ShellCommand};
     use crate::windows::conpty::{CREATED, OutputWaiter, RESUMED};
-
-    /// What a refused start says when the folder it was to start in is not the one it was given.
-    const CHANGED: &str = "the place the session was to start in changed while the session started";
-
-    /// What a refused start says when the folders above its own could not be read.
-    const UNREADABLE: &str =
-        "the place the session was to start in could not be read while the session started";
 
     /// The identities of `directory` and of every folder above it, nearest first, as the start
     /// reads them.

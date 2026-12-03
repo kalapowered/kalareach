@@ -12,6 +12,16 @@
 /// What every refusal of a start directory begins with.
 const START_PLACE: &str = "the place the session was to start in";
 
+/// What a refused start says when the folder it was to start in is not the one the host placed
+/// the session by.
+pub(super) const CHANGED: &str =
+    "the place the session was to start in changed while the session started";
+
+/// What a refused start says when the identity of the folder it was to start in, or of the folders
+/// above it, could not be read.
+pub(super) const UNREADABLE: &str =
+    "the place the session was to start in could not be read while the session started";
+
 /// The error of a start directory that did not open, with words that name what is wrong with it.
 pub(super) fn why_it_does_not_open(error: std::io::Error) -> std::io::Error {
     let words = match error.kind() {
