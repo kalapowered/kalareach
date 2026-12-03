@@ -13,7 +13,7 @@
 //! - A local caller on a worker's pipe is served as the owner the pipe admits, and the worker
 //!   still holds it to its own session.
 //! - The folder a shell starts in: `cmd.exe` and PowerShell run in the folder that was held when the
-//!   start was checked, and the volume form of that folder's name is tried with each.
+//!   start was checked, and a start whose folder the system would read as another one is refused.
 //!
 //! Most of these drive the terminal directly rather than through a session, because what is under
 //! test is the platform half: the console, the job and the interrupt. The session's own behaviour on
@@ -2396,28 +2396,57 @@ fn command_that_reports_where_it_is(
     command
 }
 
-/// Starts the command in a console, waits for the shell to end and returns the identity its
-/// program reported for its own current directory, as the volume serial and the file index; when it
-/// reported none, says what happened: the refusal, or what the console showed.
-fn identity_reported_by_the_shell_in(
-    command: &kr_worker::pty::ShellCommand,
-) -> Result<(u64, u64), String> {
+/// What came of starting a command in a console.
+struct Started {
+    /// How many times the start asked for the admission: none when it was refused before the
+    /// first, which is before any process exists.
+    admissions: usize,
+    /// The refusal, when the start was refused.
+    refusal: Option<String>,
+    /// The volume serial and the file index that the shell's program reported for its own current
+    /// directory, when it reported them.
+    reported: Option<(u64, u64)>,
+    /// What the console showed, when the shell ran.
+    console: String,
+}
+
+/// Starts the command in a console, waits for the shell to end (the wait gives up after a minute
+/// and ends the shell with the console) and says what came of it.
+fn started_in_a_console(command: &kr_worker::pty::ShellCommand) -> Started {
     let mut pty = Pty::open(Dimensions::new(200, 24)).expect("the console opens");
     let mut reader = pty.reader().expect("a reader");
-    let mut shell = pty
-        .launch(command, |_| Ok(()))
-        .map_err(|refusal| format!("the start was refused: {refusal}"))?;
-    let (_, seen) = drain_until_it_ends(&pty, &mut reader, &mut shell);
+    let mut admissions = 0_usize;
+    let launched = pty.launch(command, |_| {
+        admissions += 1;
+        Ok(())
+    });
+    let mut shell = match launched {
+        Ok(shell) => shell,
+        Err(refusal) => {
+            return Started {
+                admissions,
+                refusal: Some(refusal.to_string()),
+                reported: None,
+                console: String::new(),
+            };
+        }
+    };
+    let (_, console) = drain_until_it_ends(&pty, &mut reader, &mut shell);
     let marker = "kr-identity:";
-    let reported = seen
+    let reported = console
         .find(marker)
-        .map(|at| &seen[at + marker.len()..])
+        .map(|at| &console[at + marker.len()..])
         .and_then(|rest| rest.split(":done").next())
         .and_then(|numbers| {
             let (serial, index) = numbers.split_once(':')?;
             Some((serial.parse().ok()?, index.parse().ok()?))
         });
-    reported.ok_or_else(|| format!("the shell reported no identity; the console showed {seen:?}"))
+    Started {
+        admissions,
+        refusal: None,
+        reported,
+        console,
+    }
 }
 
 /// A start that carries the chain the host read, started by `cmd.exe` and by PowerShell, runs in
@@ -2437,58 +2466,168 @@ fn cmd_and_powershell_run_in_the_folder_that_was_held_when_the_start_was_checked
     let second = chain_of(&other)[0];
     for shell in [Shell::Cmd, Shell::PowerShell] {
         let command = command_that_reports_where_it_is(shell, &start, Some(chain.clone()));
-        let reported = identity_reported_by_the_shell_in(&command)
-            .unwrap_or_else(|why| panic!("{shell:?} in the held folder: {why}"));
+        let started = started_in_a_console(&command);
         assert_eq!(
-            reported, held,
-            "{shell:?} runs in the folder that was held, and not in another"
+            started.reported,
+            Some(held),
+            "{shell:?} runs in the folder that was held, and not in another (refusal {:?}, console {:?})",
+            started.refusal,
+            started.console
         );
         let command = command_that_reports_where_it_is(shell, &other, None);
-        let apart = identity_reported_by_the_shell_in(&command)
-            .unwrap_or_else(|why| panic!("{shell:?} in a second folder: {why}"));
+        let apart = started_in_a_console(&command);
         assert_eq!(
-            apart,
-            (second.device, second.file_id),
-            "{shell:?} reports the second folder when it starts there"
+            apart.reported,
+            Some((second.device, second.file_id)),
+            "{shell:?} reports the second folder when it starts there (refusal {:?}, console {:?})",
+            apart.refusal,
+            apart.console
         );
         assert_ne!(
-            apart, reported,
+            apart.reported, started.reported,
             "{shell:?}: the report tells one folder from the other"
         );
     }
 }
 
-/// The name of a folder in the form that names its volume and not a drive letter, tried as the
-/// directory `cmd.exe` and PowerShell are started in: each is asked where it ends up, and the case
-/// says for each whether that is the held folder, another folder, or a refusal. It asserts nothing
-/// about the outcome, because the outcome is what decides the form the worker gives the system:
-/// the lines it prints name it.
-#[test]
-fn the_volume_form_of_a_folders_name_is_tried_with_cmd_and_powershell() {
-    use std::os::windows::io::AsHandle as _;
+/// A folder made by its verbatim name, which the system reads literally, and a second folder whose
+/// name is the first's without the last characters: the system, given the first's name without the
+/// prefix, would enter the second.
+struct Lookalikes {
+    /// Keeps the folders until the case ends.
+    _host: kr_ipc::testing::TempHost,
+    /// The name of the held folder, with the prefix.
+    held: std::path::PathBuf,
+    /// The identity of the second folder, which the system would enter.
+    sibling: (u64, u64),
+}
 
-    let host = kr_ipc::testing::TempHost::create();
-    let start = host.root().join("start");
-    std::fs::create_dir_all(&start).expect("the start folder");
-    let held = {
-        let identity = chain_of(&start)[0];
-        (identity.device, identity.file_id)
-    };
-    let opened = kr_transfer::open_start_directory(&start).expect("the folder opens");
-    let volume_form =
-        kr_transfer::final_path_in_volume_form(opened.as_handle()).expect("its path in that form");
-    assert!(
-        volume_form.to_string_lossy().starts_with(r"\\?\Volume{"),
-        "the form that names the volume: {volume_form:?}"
-    );
+impl Lookalikes {
+    /// Makes `start` followed by `tail`, by its verbatim name, and `start` beside it.
+    fn make(tail: &str) -> Self {
+        let host = kr_ipc::testing::TempHost::create();
+        let root = std::fs::canonicalize(host.root()).expect("the verbatim name of the root");
+        let sibling = root.join("start");
+        let held = root.join(format!("start{tail}"));
+        std::fs::create_dir(&sibling).expect("the second folder");
+        std::fs::create_dir(&held).expect("the held folder, by its verbatim name");
+        let identity = chain_of(&sibling)[0];
+        assert_ne!(
+            chain_of(&held)[0],
+            identity,
+            "the two folders are two folders"
+        );
+        Self {
+            sibling: (identity.device, identity.file_id),
+            held,
+            _host: host,
+        }
+    }
+}
+
+/// A folder whose name ends in a period, made by its verbatim name, is not started in under the
+/// name of the folder beside it that lacks the period.
+#[test]
+fn a_start_folder_whose_name_ends_in_a_period_is_refused_before_any_process_exists() {
+    let folders = Lookalikes::make(".");
+    let chain = chain_of(&folders.held);
     for shell in [Shell::Cmd, Shell::PowerShell] {
-        let command = command_that_reports_where_it_is(shell, &volume_form, None);
-        let finding = match identity_reported_by_the_shell_in(&command) {
-            Ok(found) if found == held => "it runs in the held folder".to_owned(),
-            Ok(found) => format!("it runs in another folder, which reads as {found:?}"),
-            Err(why) => why,
-        };
-        println!("kr-finding: {shell:?} started in {volume_form:?}: {finding}");
+        let command = command_that_reports_where_it_is(shell, &folders.held, Some(chain.clone()));
+        let started = started_in_a_console(&command);
+        assert!(
+            started.refusal.as_deref().is_some_and(|words| {
+                words.contains(
+                "the place the session was to start in could not be read while the session started"
+            )
+            }),
+            "{shell:?} in a folder named with a period at its end: the start is refused in the \
+             words of a place that could not be read (refusal {:?}; the shell reported {:?}, and \
+             the second folder reads {:?})",
+            started.refusal,
+            started.reported,
+            folders.sibling
+        );
+        assert_eq!(
+            started.admissions, 0,
+            "{shell:?}: the refusal came before the first admission"
+        );
+        assert_eq!(
+            started.reported, None,
+            "{shell:?}: no shell ran, so none reported a folder"
+        );
+    }
+}
+
+/// A folder whose name ends in a space, made by its verbatim name, is not started in under the
+/// name of the folder beside it that lacks the space.
+#[test]
+fn a_start_folder_whose_name_ends_in_a_space_is_refused_before_any_process_exists() {
+    let folders = Lookalikes::make(" ");
+    let chain = chain_of(&folders.held);
+    for shell in [Shell::Cmd, Shell::PowerShell] {
+        let command = command_that_reports_where_it_is(shell, &folders.held, Some(chain.clone()));
+        let started = started_in_a_console(&command);
+        assert!(
+            started.refusal.as_deref().is_some_and(|words| {
+                words.contains(
+                "the place the session was to start in could not be read while the session started"
+            )
+            }),
+            "{shell:?} in a folder named with a space at its end: the start is refused in the \
+             words of a place that could not be read (refusal {:?}; the shell reported {:?}, and \
+             the second folder reads {:?})",
+            started.refusal,
+            started.reported,
+            folders.sibling
+        );
+        assert_eq!(
+            started.admissions, 0,
+            "{shell:?}: the refusal came before the first admission"
+        );
+        assert_eq!(
+            started.reported, None,
+            "{shell:?}: no shell ran, so none reported a folder"
+        );
+    }
+}
+
+/// A start in a folder whose drive form is longer than the path limit of the system never ends in
+/// another folder: it is refused, or its shell runs in the held folder. What it does is printed.
+#[test]
+fn a_start_folder_whose_drive_form_is_longer_than_the_path_limit_never_starts_another_folder() {
+    let host = kr_ipc::testing::TempHost::create();
+    let root = std::fs::canonicalize(host.root()).expect("the verbatim name of the root");
+    let mut held = root;
+    for level in [
+        "a".repeat(90),
+        "b".repeat(90),
+        "c".repeat(90),
+        "start".to_owned(),
+    ] {
+        held.push(level);
+    }
+    std::fs::create_dir_all(&held).expect("the long folder, by its verbatim name");
+    assert!(
+        held.to_string_lossy().len() > 260 + 4,
+        "the drive form is longer than the path limit: {held:?}"
+    );
+    let identity = chain_of(&held)[0];
+    let held_identity = (identity.device, identity.file_id);
+    let chain = chain_of(&held);
+    for shell in [Shell::Cmd, Shell::PowerShell] {
+        let command = command_that_reports_where_it_is(shell, &held, Some(chain.clone()));
+        let started = started_in_a_console(&command);
+        println!(
+            "kr-finding: {shell:?} in a folder whose drive form is longer than the limit: refusal {:?}, reported {:?}",
+            started.refusal, started.reported
+        );
+        assert!(
+            started.refusal.is_some() || started.reported == Some(held_identity),
+            "{shell:?}: the start is refused or runs in the held folder, and never in another \
+             (reported {:?}, console {:?})",
+            started.reported,
+            started.console
+        );
     }
 }
 
@@ -2539,13 +2678,41 @@ fn a_create_that_names_no_directory_starts_the_shell_in_the_root_of_the_system_v
         .iter()
         .find(|folder| volume_of(folder) != volume_of(&system));
     let in_folder = elsewhere.unwrap_or(&candidates[1]);
-    let output = std::process::Command::new(std::env::current_exe().expect("this test program"))
-        .args(["--exact", DEFAULT_START_CASE, "--nocapture"])
-        .env(REPORT_DIRECTORY, "1")
-        .current_dir(in_folder)
-        .output()
-        .expect("the test program runs");
-    let seen = String::from_utf8_lossy(&output.stdout).into_owned();
+    let mut program =
+        std::process::Command::new(std::env::current_exe().expect("this test program"))
+            .args(["--exact", DEFAULT_START_CASE, "--nocapture"])
+            .env(REPORT_DIRECTORY, "1")
+            .current_dir(in_folder)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the test program starts");
+    let mut stdout = program.stdout.take().expect("its output is piped");
+    let reading = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    });
+    // The wait has a bound of its own: a program that gives no answer is ended, and the case fails.
+    let deadline = Instant::now() + PATIENCE;
+    let mut ended = false;
+    while Instant::now() < deadline {
+        if program.try_wait().expect("the program is asked").is_some() {
+            ended = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !ended {
+        let _ = program.kill();
+        let _ = program.wait();
+    }
+    let seen = String::from_utf8_lossy(&reading.join().expect("the output is read")).into_owned();
+    assert!(
+        ended,
+        "the test program ended within {PATIENCE:?}; it had written {seen:?}"
+    );
     let reported = seen
         .split_once("kr-default-start|")
         .and_then(|(_, rest)| rest.split_once("|done"))
@@ -2564,13 +2731,13 @@ fn a_create_that_names_no_directory_starts_the_shell_in_the_root_of_the_system_v
     );
     let command =
         command_that_reports_where_it_is(Shell::PowerShell, std::path::Path::new(directory), None);
-    let reported = identity_reported_by_the_shell_in(&command).unwrap_or_else(|why| {
-        panic!("a shell in the default start directory {directory:?}: {why}")
-    });
+    let started = started_in_a_console(&command);
     assert_eq!(
-        reported,
-        (expected.device, expected.file_id),
-        "the shell runs in the root of the system volume"
+        started.reported,
+        Some((expected.device, expected.file_id)),
+        "the shell runs in the root of the system volume (refusal {:?}, console {:?})",
+        started.refusal,
+        started.console
     );
     println!(
         "kr-finding: the worker was in {in_folder:?}: {}",
