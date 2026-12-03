@@ -221,7 +221,7 @@ namespace KalaReach.Tests
             Assert.True(PSConsoleReadLine.KalaReachPark());
             Assert.Equal(Done, m.State);
             Assert.Equal(1, m.C.ReadKeyCalls);
-            Assert.Equal(1, m.Q.Count);
+            Assert.Single(m.Q);
             Assert.NotEqual(0, PSConsoleReadLine.KalaReachInputPending());
             Assert.Empty(m.Finish());
         }
@@ -509,6 +509,50 @@ namespace KalaReach.Tests
             Assert.Equal(1, m.C.ReadKeyCalls);
             Assert.True(PSConsoleReadLine.KalaReachIsReadKeyRecord(1, 1, 0x11, 'x'));   // the .NET 8 ReadKey returns it, so the filter counts it
             Assert.False(PSConsoleReadLine.KalaReachIsReadKeyRecord(1, 1, 0x11, 0));    // with no character it is a modifier alone
+            Assert.Empty(m.Finish());
+        }
+
+        [Fact]
+        public void G13_a_modifier_key_down_that_carries_a_character_holds_the_thread_in_reading_when_the_runtime_skips_it()
+        {
+            using var m = new Machine();
+            m.Ctx();                                                   // the reader's context: one read, serving the request
+            m.C.Runtime8 = false;                                      // .NET 9 and 10: ReadKey skips the record that the filter counts
+            Assert.True(m.S.KalaReachAsk());
+            m.WaitState(Waiting);
+            m.C.Push(ModChar('x'));
+            Assert.True(Wait.Until(() => m.State == Reading), "the counted record did not send the thread into ReadKey: state " + m.State);
+            Assert.Equal(1, PSConsoleReadLine.KalaReachInputPending());
+            Assert.False(PSConsoleReadLine.KalaReachPark());
+            Assert.True(Wait.Holds(() => m.State == Reading && m.Q.Count == 0, 200), "the thread left Reading without a key");
+            m.C.Push(K('a'));                                          // the next key that ReadKey returns ends the hold
+            Assert.True(Wait.Until(() => m.State == Done), "the key was lost: state " + m.State);
+            Assert.Equal("a", m.Q.Dequeue().KeyChar.ToString());
+            Assert.Equal(1, m.C.ReadKeyCalls);
+            Assert.Empty(m.Q);
+            Assert.Empty(m.Finish());
+        }
+
+        [Fact]
+        public void G14_a_request_raised_during_the_hold_of_a_skipped_modifier_record_is_served_after_the_next_key()
+        {
+            using var m = new Machine(engine: true);
+            m.C.Runtime8 = false;                                      // .NET 9 and 10
+            var read = m.Read();
+            Assert.True(Wait.Until(() => m.State == Waiting));
+            m.C.Push(ModChar('x'));
+            Assert.True(Wait.Until(() => m.State == Reading), "the counted record did not send the thread into ReadKey: state " + m.State);
+            m.S.KalaReachWake();                                       // a request raised during the hold
+            Assert.True(Wait.Holds(() => Hook.Requests == 0 && m.State == Reading, 300), "the request was served during the hold: state " + m.State);
+            m.C.Push(K('a'));                                          // the next key that ReadKey returns ends the hold
+            Assert.True(read.Wait(3000));
+            Assert.Equal('a', read.Result.KeyChar);
+            Assert.Equal(0, Hook.Requests);                            // a key that waits is read before a request is served
+            var next = m.Read(top: true);
+            Assert.True(Wait.Until(() => Hook.Requests == 1), "the request raised during the hold was not served after the key");
+            m.C.Push(K('b'));
+            Assert.True(next.Wait(3000));
+            Assert.Equal('b', next.Result.KeyChar);
             Assert.Empty(m.Finish());
         }
 
@@ -1103,7 +1147,7 @@ namespace KalaReach.Tests
             Assert.IsType<OperationCanceledException>(read.Exception?.InnerException);
             Assert.Equal(Idle, m.State);
             Assert.Equal(1, m.C.Count);                        // the record was not taken
-            Assert.Equal(0, m.Q.Count);
+            Assert.Empty(m.Q);
             m.S._krSeamGate = null;
             var next = m.Read();
             Assert.True(next.Wait(3000));
@@ -1161,7 +1205,7 @@ namespace KalaReach.Tests
             hold.Set();
             Assert.True(Wait.Until(() => m.State == Idle || m.State == Done, 3000), "the thread did not settle");
             Assert.Equal(1, m.C.Count);                        // the record was not taken
-            Assert.Equal(0, m.Q.Count);
+            Assert.Empty(m.Q);
             Assert.Equal(Idle, m.State);
             Assert.Equal(Stopping, atReturn);                  // no rollback at the bound: the right is not given back
             Assert.Equal(1, m.S._krBounds);
@@ -1205,7 +1249,7 @@ namespace KalaReach.Tests
             avail.Set();                                       // the check returns
             Assert.True(Wait.Until(() => m.State == Idle || m.State == Done, 3000), "the thread did not settle");
             Assert.Equal(1, m.C.Count);                        // the record was not taken
-            Assert.Equal(0, m.Q.Count);
+            Assert.Empty(m.Q);
             Assert.Equal(0, m.C.ReadKeyCalls);
             Assert.Equal(Idle, m.State);
             Assert.Equal(Stopping, atReturn);                  // marked at once, before the thread acted
@@ -1255,7 +1299,7 @@ namespace KalaReach.Tests
             avail.Set();                                       // the check returns
             Assert.True(Wait.Until(() => m.State == Idle || m.State == Done, 3000), "the thread did not settle");
             Assert.Equal(1, m.C.Count);                        // the record was not taken
-            Assert.Equal(0, m.Q.Count);
+            Assert.Empty(m.Q);
             Assert.Equal(0, m.C.ReadKeyCalls);
             Assert.Equal(Idle, m.State);
             Assert.Equal(Stopping, atReturn);                  // revoked at expiry: not left Reading
@@ -1299,7 +1343,7 @@ namespace KalaReach.Tests
             avail.Set();                                       // the check returns
             Assert.True(Wait.Until(() => m.State == Idle || m.State == Done, 3000), "the thread did not settle");
             Assert.Equal(1, m.C.Count);                        // the record was not taken
-            Assert.Equal(0, m.Q.Count);
+            Assert.Empty(m.Q);
             Assert.Equal(0, m.C.ReadKeyCalls);
             Assert.Equal(Idle, m.State);
             Assert.Equal(Stopping, atReturn);
@@ -1349,7 +1393,7 @@ namespace KalaReach.Tests
             woke.Set();                                        // the thread wakes on the stop, finds Stopping and goes Idle
             Assert.True(Wait.Until(() => m.State == Idle || m.State == Done, 3000), "the thread did not settle");
             Assert.Equal(1, m.C.Count);                        // the record was not taken
-            Assert.Equal(0, m.Q.Count);
+            Assert.Empty(m.Q);
             Assert.Equal(0, m.C.ReadKeyCalls);
             Assert.Equal(Idle, m.State);
             Assert.Equal(Stopping, atReturn);
@@ -1408,7 +1452,7 @@ namespace KalaReach.Tests
             Assert.True(Wait.Until(() => m.State == Idle || m.State == Done, 3000), "the thread did not settle");
             Assert.Equal(Stopping, atReturn);                  // revoked while it held the right in Reading
             Assert.Equal(1, m.C.Count);                        // the record was not taken
-            Assert.Equal(0, m.Q.Count);
+            Assert.Empty(m.Q);
             Assert.Equal(0, m.C.ReadKeyCalls);
             Assert.Equal(Idle, m.State);
             m.S._krSeamGate = null;
@@ -1457,17 +1501,17 @@ namespace KalaReach.Tests
             Assert.IsType<OperationCanceledException>(read.Exception?.InnerException);
             Assert.Equal(1, passes);                           // one exchange, no second pass
             Assert.Equal(Done, m.State);                       // Stopping was put back to Done
-            Assert.Equal(1, m.Q.Count);
+            Assert.Single(m.Q);
             m.S._krSeamGate = null;
             var first = m.Read();                              // the next read gets the key once, and takes Done
             Assert.True(first.Wait(3000));
             Assert.Equal('a', first.Result.KeyChar);
             Assert.Equal(Idle, m.State);
-            Assert.Equal(0, m.Q.Count);
+            Assert.Empty(m.Q);
             var second = m.Read();                             // and the rest comes once
             Assert.True(second.Wait(3000));
             Assert.Equal('a', second.Result.KeyChar);
-            Assert.Equal(0, m.Q.Count);
+            Assert.Empty(m.Q);
             Assert.Equal(2, m.C.ReadKeyCalls);
             Assert.Empty(m.Finish());
         }
@@ -1532,22 +1576,22 @@ namespace KalaReach.Tests
             Assert.True(held, "the thread did not hold a key at its publication");
             Assert.IsType<OperationCanceledException>(read.Exception?.InnerException);
             Assert.Equal(Stopping, m.State);                   // marked before the release
-            Assert.Equal(1, m.Q.Count);
+            Assert.Single(m.Q);
             hold.Set();
             Assert.True(Wait.Until(() => m.State == Done, 3000), "Stopping did not go to Done: state " + m.State);   // the keys are queued
-            Assert.Equal(1, m.Q.Count);
+            Assert.Single(m.Q);
             m.S._krSeamGate = null;
             var first = m.Read();                              // the next read gets the key once, and takes Done
             Assert.True(first.Wait(3000));
             Assert.Equal('a', first.Result.KeyChar);
             Assert.Equal(Idle, m.State);
-            Assert.Equal(0, m.Q.Count);
+            Assert.Empty(m.Q);
             Assert.False(m.C.Peek());                          // the repeat cache is invisible to the peek
             Assert.NotEqual(0, PSConsoleReadLine.KalaReachInputPending());
             var second = m.Read();                             // and the rest comes once
             Assert.True(second.Wait(3000));
             Assert.Equal('a', second.Result.KeyChar);
-            Assert.Equal(0, m.Q.Count);
+            Assert.Empty(m.Q);
             Assert.Equal(2, m.C.ReadKeyCalls);
             Assert.Empty(m.Finish());
         }
