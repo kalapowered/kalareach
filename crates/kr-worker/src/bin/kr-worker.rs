@@ -1287,6 +1287,227 @@ mod tests {
         );
     }
 
+    /// A launch specification as the daemon sends it, with no start chain.
+    #[cfg(unix)]
+    fn a_specification() -> kr_protocol::worker::WorkerLaunchSpec {
+        use kr_protocol::admission::{AdmissionsHeader, FrameId};
+        use kr_protocol::ids::{ControllerGeneration, EnvironmentId, SessionEpoch, SessionId};
+        use kr_protocol::scalars::{AuthorisationKey, Nullable, U64, Uuid};
+        use kr_protocol::session::{LaunchProfile, Presentation, SessionCreateParams, ShellMode};
+        use kr_protocol::worker::{EnvironmentOrigin, PrivacyLaunch, WorkerLaunchSpec};
+        use kr_protocol::{identity::WorkerProfile, session::DisplayNumber};
+
+        let environment_id = EnvironmentId::new(Uuid::from_bytes([2; 16]));
+        WorkerLaunchSpec {
+            session_id: SessionId::new(Uuid::from_bytes([1; 16])),
+            session_epoch: SessionEpoch::V1,
+            environment_id,
+            display_number: DisplayNumber::new(1),
+            create: SessionCreateParams {
+                environment_id,
+                presentation: Presentation::Invisible,
+                shell: Nullable::null(),
+                shell_mode: ShellMode::NativeCompat,
+                cwd: Nullable::some("/".to_owned()),
+                dimensions: Nullable::null(),
+                worker_profile: WorkerProfile::HeadlessUser,
+                environment_snapshot: Vec::new(),
+                palette: Nullable::null(),
+                launch_profile: LaunchProfile::default(),
+                terminal: Nullable::null(),
+            },
+            shell_package: Nullable::null(),
+            controller_public_key: AuthorisationKey::from_bytes([3; 32]),
+            controller_generation: ControllerGeneration::new(1),
+            release: "0".to_owned(),
+            plugins: AdmissionsHeader {
+                frame: FrameId {
+                    generation: ControllerGeneration::new(1),
+                    revision: U64::new(1),
+                    round: U64::new(1),
+                },
+                parts: 1,
+            },
+            privacy: PrivacyLaunch {
+                generation: U64::new(0),
+                enabled: false,
+            },
+            environment_origin: EnvironmentOrigin::CreatorSnapshot,
+            environment_additions: Vec::new(),
+            holds_local_access: false,
+            root_command: None,
+            workflow: None,
+            start_not_after_boot_ms: None,
+            start_chain: None,
+        }
+    }
+
+    /// The identities of `directory` and of every folder above it, nearest first, as the start
+    /// reads them.
+    #[cfg(unix)]
+    fn chain_of(directory: &std::path::Path) -> Vec<kr_transfer::ObjectIdentity> {
+        let held = kr_transfer::open_start_directory(directory).expect("the folder opens");
+        let copy = kr_transfer::dir_from_descriptor(&held).expect("a copy of the descriptor");
+        kr_transfer::identity_chain_from(copy)
+            .expect("the chain is read")
+            .identities()
+            .to_vec()
+    }
+
+    /// KR-REQ-14.32: the start chain of a launch specification becomes the expectation of the
+    /// shell's start, and its absence becomes none; the ready report carries the chain the root
+    /// shell read when its start had one to compare, and leaves the member out when it had none.
+    #[cfg(unix)]
+    #[test]
+    fn a_specification_with_a_chain_gives_the_shell_an_expectation() {
+        use kr_protocol::identity::{DesktopBinding, WorkerProfile};
+        use kr_protocol::ids::{SessionEpoch, SessionId};
+        use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
+        use kr_worker::session::{Session, SessionConfig};
+
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let endpoint = environment
+            .worker_endpoint(DisplayNumber::new(1))
+            .expect("an endpoint");
+        let chain = chain_of(host.root());
+        let configured = |specification: &kr_protocol::worker::WorkerLaunchSpec| {
+            super::session_config(
+                specification,
+                &environment,
+                DisplayNumber::new(1),
+                None,
+                None,
+                &endpoint,
+                None,
+            )
+            .0
+        };
+
+        let mut specification = a_specification();
+        assert_eq!(configured(&specification).shell.expected_start, None);
+        specification.start_chain = Some(
+            chain
+                .iter()
+                .copied()
+                .map(kr_transfer::wire_identity)
+                .collect(),
+        );
+        assert_eq!(
+            configured(&specification).shell.expected_start,
+            Some(chain.clone()),
+            "the chain the daemon sent is the chain the start is held to"
+        );
+
+        let reported = |expected_start: Option<Vec<kr_transfer::ObjectIdentity>>| {
+            let session_id = SessionId::new(kr_ipc::new_uuid());
+            let mut shell = kr_worker::testing::posix_script("exec cat");
+            shell.cwd = host.root().display().to_string();
+            shell.expected_start = expected_start;
+            let mut session = Session::open(SessionConfig {
+                session_id,
+                session_epoch: SessionEpoch::V1,
+                environment_id: host.environment_id(),
+                display_number: DisplayNumber::new(1),
+                shell,
+                shell_mode: ShellMode::NativeCompat,
+                worker_profile: WorkerProfile::HeadlessUser,
+                desktop: DesktopBinding::none(),
+                dimensions: Dimensions::new(80, 24),
+                journal_path: None,
+                spool_directory: None,
+                worker_endpoint: None,
+                send_queue_bytes: 1024 * 1024,
+                resident_bytes: 64 * 1024,
+                time: kr_worker::action::time::TimeSources::system(),
+                launch_profile: LaunchProfile::default(),
+            })
+            .expect("opens the session");
+            session.launch().expect("launches the shell");
+            super::ready_report(session_id, &endpoint, &session, None)
+                .expect("a report")
+                .start_chain
+        };
+        assert_eq!(
+            reported(Some(chain.clone())),
+            Some(
+                chain
+                    .iter()
+                    .copied()
+                    .map(kr_transfer::wire_identity)
+                    .collect()
+            ),
+            "the report carries the chain the root shell read"
+        );
+        assert_eq!(
+            reported(None),
+            None,
+            "a start with nothing to compare reads no chain, and the report states none"
+        );
+    }
+
+    /// KR-REQ-14.32: a ready report that cannot be encoded as one control frame is refused by the
+    /// codec the worker writes it with, which is the condition of the branch where the worker's
+    /// session goes on and the daemon recovers it by challenge: a path past the frame limit.
+    #[test]
+    fn a_ready_report_that_cannot_encode_is_refused_by_the_codec() {
+        use kr_protocol::envelope::ControlFrame;
+        use kr_protocol::frame::{FrameCodec, FrameError, StreamKind};
+        use kr_protocol::limits::MAX_CONTROL_FRAME_LEN;
+
+        use kr_protocol::identity::{DesktopBinding, WorkerProfile};
+        use kr_protocol::ids::{SessionEpoch, SessionId};
+        use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
+        use kr_worker::session::{Session, SessionConfig};
+
+        let host = kr_ipc::testing::TempHost::create();
+        let endpoint = host
+            .environment()
+            .worker_endpoint(DisplayNumber::new(1))
+            .expect("an endpoint");
+        let report = {
+            let session_id = SessionId::new(kr_ipc::new_uuid());
+            let mut session = Session::open(SessionConfig {
+                session_id,
+                session_epoch: SessionEpoch::V1,
+                environment_id: host.environment_id(),
+                display_number: DisplayNumber::new(1),
+                shell: kr_worker::testing::posix_script("exec cat"),
+                shell_mode: ShellMode::NativeCompat,
+                worker_profile: WorkerProfile::HeadlessUser,
+                desktop: DesktopBinding::none(),
+                dimensions: Dimensions::new(80, 24),
+                journal_path: None,
+                spool_directory: None,
+                worker_endpoint: None,
+                send_queue_bytes: 1024 * 1024,
+                resident_bytes: 64 * 1024,
+                time: kr_worker::action::time::TimeSources::system(),
+                launch_profile: LaunchProfile::default(),
+            })
+            .expect("opens the session");
+            session.launch().expect("launches the shell");
+            super::ready_report(session_id, &endpoint, &session, None).expect("a report")
+        };
+        let codec = FrameCodec::new(StreamKind::Control);
+        codec
+            .encode_message(&ControlFrame::WorkerReady(report.clone()))
+            .expect("an ordinary report encodes");
+
+        let mut padded = report;
+        padded.shell_path = "p".repeat(MAX_CONTROL_FRAME_LEN + 1);
+        let refused = codec
+            .encode_message(&ControlFrame::WorkerReady(padded))
+            .expect_err("a report past the frame limit does not encode");
+        assert!(
+            matches!(
+                refused,
+                FrameError::PayloadTooLarge { .. } | FrameError::Cbor(_)
+            ),
+            "{refused:?}"
+        );
+    }
+
     /// A session's worker holds a scheduler thread per processor up to four, and no
     /// more on a larger host, so a worker's scheduler threads do not grow with the host.
     #[test]

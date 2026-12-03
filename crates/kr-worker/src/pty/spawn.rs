@@ -94,6 +94,13 @@ fn after_the_open(named: &std::path::Path) {
     }
 }
 
+/// Makes the unit case on this thread do `act` between the open of a start and anything read above
+/// it, once, as the tree changes in the moment a real race would change it.
+#[cfg(test)]
+pub(super) fn between_the_open_and_the_climb(act: impl FnMut(&std::path::Path) + 'static) {
+    AFTER_THE_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(act)));
+}
+
 /// Starts `command` on `terminal` in `directory`, as a session leader with the terminal for its
 /// controlling terminal, and with nothing of the worker's descriptors but the terminal.
 ///

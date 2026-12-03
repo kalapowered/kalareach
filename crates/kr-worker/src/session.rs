@@ -1940,6 +1940,13 @@ impl Session {
         self.shell.as_ref().map(|shell| shell.identity().clone())
     }
 
+    /// Returns the identities of the directory the root shell started in and of every directory
+    /// above it, nearest first, when its start was given a chain to compare.
+    #[must_use]
+    pub fn start_chain(&self) -> Option<&[kr_transfer::ObjectIdentity]> {
+        self.shell.as_ref().and_then(RootShell::start_chain)
+    }
+
     /// Returns whether this session's terminal has been handed to a start of its root shell, for
     /// this host's own tests: false for a session whose start was refused before it began.
     #[cfg(feature = "testing")]

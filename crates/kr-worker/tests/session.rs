@@ -2541,6 +2541,52 @@ async fn a_shell_does_not_start_in_a_directory_that_does_not_open() {
     }
 }
 
+/// KR-REQ-14.32: a shell does not start where the host did not place the session: the folder it
+/// was to start in is not the one whose chain it was given, so the session closes with the record
+/// of a launch that failed, no process is created, and nothing the shell would have done is done.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_does_not_start_where_the_host_did_not_place_it() {
+    let host = kr_ipc::testing::TempHost::create();
+    kr_ipc::testing::created::begin(host.root()).expect("the record of creations is made");
+    let (work, placed) = (host.root().join("work"), host.root().join("placed"));
+    std::fs::create_dir(&work).expect("the folder the shell is to start in");
+    std::fs::create_dir(&placed).expect("the folder the host placed the session in");
+    let held = kr_transfer::open_start_directory(&placed).expect("the placed folder opens");
+    let expected = kr_transfer::identity_chain_from(
+        kr_transfer::dir_from_descriptor(&held).expect("a copy of the descriptor"),
+    )
+    .expect("the chain is read")
+    .identities()
+    .to_vec();
+
+    let marker = host.root().join("the-shell-ran");
+    let mut config = configuration(&host, &leaves_mark(&marker));
+    config.shell.cwd = work.display().to_string();
+    config.shell.expected_start = Some(expected);
+    let mut session = Session::open(config).expect("opens");
+    let error = session
+        .launch()
+        .expect_err("the shell does not start where the host did not place it");
+    assert_eq!(
+        error.code(),
+        kr_protocol::error::ErrorCode::ResourceUnavailable
+    );
+    assert_eq!(
+        session
+            .closure()
+            .expect("a refused start leaves its record")
+            .reason,
+        ClosureReason::RootLaunchFailed
+    );
+    let created = kr_ipc::testing::created::read(host.root()).expect("the record is read");
+    assert!(
+        created.is_empty(),
+        "no process was to be created: {created:?}"
+    );
+    assert!(!marker.exists(), "and so left no mark");
+}
+
 /// The control of the two above: the same command, before its moment and in a directory that is
 /// there, runs, and its session says from the first summary on that its root is a command.
 #[tokio::test(flavor = "multi_thread")]
