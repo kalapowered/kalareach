@@ -109,8 +109,12 @@ impl Launcher {
                 command
             }
             Self::Podman => {
+                // Every `podman unshare` of this account joins the one user and mount namespace
+                // that podman keeps, so what one program mounts there is seen by every other that
+                // runs at the same time, and stays. Each program gets a mount namespace of its own
+                // inside it.
                 let mut command = std::process::Command::new("podman");
-                command.arg("unshare");
+                command.args(["unshare", "unshare", "-m", "--propagation", "private", "--"]);
                 command
             }
         }
