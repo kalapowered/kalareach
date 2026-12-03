@@ -9,6 +9,9 @@
 //!
 //! The words never direct a removal from a refused connect alone: "move it away" is said only of
 //! an object a person can see and identify, or after a check the sentence names.
+//!
+//! The same log carries one more line that the command line reads back: [`LibraryLine`], the last
+//! of the three lines a daemon writes when its security library did not start.
 
 /// What stands at an endpoint address that is not a socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -489,16 +492,22 @@ pub struct LibraryLine {
 impl LibraryLine {
     /// The line for the process `daemon`, without its line end.
     #[must_use]
-    pub fn written(_daemon: u32) -> String {
-        String::new()
+    pub fn written(daemon: u32) -> String {
+        format!("{LIBRARY_LINE_PREFIX}{daemon})")
     }
 
     /// The record a line holds, or `None` for a line that is not exactly the grammar: another
     /// prefix, a number that is not plain digits or does not fit, a space or a character more or
     /// less, or text after the closing bracket.
     #[must_use]
-    pub fn parse(_line: &str) -> Option<Self> {
-        None
+    pub fn parse(line: &str) -> Option<Self> {
+        let number = line.strip_prefix(LIBRARY_LINE_PREFIX)?.strip_suffix(')')?;
+        if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        Some(Self {
+            daemon: number.parse().ok()?,
+        })
     }
 }
 

@@ -38,11 +38,12 @@ use crate::sodium;
 /// another cause.
 pub const EXIT: u8 = 69;
 
-/// What happened, in one sentence.
+/// What happened, in one sentence, without the full stop that ends it: a sentence adds it, and a
+/// line that carries the cause and goes on does not.
 macro_rules! cause {
     () => {
         "This copy of KalaReach cannot start its security library, so it did not run and changed \
-         nothing."
+         nothing"
     };
 }
 
@@ -70,9 +71,9 @@ macro_rules! ask_session {
     };
 }
 
-const SENTENCE_COMMAND: &str = concat!(cause!(), " ", ask_command!());
-const SENTENCE_HOST: &str = concat!(cause!(), " ", ask_host!());
-const SENTENCE_SESSION: &str = concat!(cause!(), " ", ask_session!());
+const SENTENCE_COMMAND: &str = concat!(cause!(), ". ", ask_command!());
+const SENTENCE_HOST: &str = concat!(cause!(), ". ", ask_host!());
+const SENTENCE_SESSION: &str = concat!(cause!(), ". ", ask_session!());
 
 /// How a program is started, which decides what its person can do about a failed start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,11 +153,12 @@ pub struct Words {
 }
 
 /// The words of a failed start of the library, for a reader that has no failure of its own. A
-/// [`StartFailure`] says `cause`, a full stop and `ask` as its [`sentence`](StartFailure::sentence).
+/// [`StartFailure`] says `cause`, a full stop and `ask` as its [`sentence`](StartFailure::sentence),
+/// and both are made from the same text, so no sentence is written twice.
 #[must_use]
 pub const fn words(ask: Ask) -> Words {
     Words {
-        cause: "",
+        cause: cause!(),
         ask: match ask {
             Ask::Command => ask_command!(),
             Ask::Host => ask_host!(),
