@@ -1009,7 +1009,7 @@ pub fn table() -> Vec<Store> {
                 // budget, which a rearm reads back to find the runs the budget paused.
                 Kept::Words(
                     "the start of a chain's refusal text",
-                    vec!["causal limit exhausted for root ".to_owned()],
+                    vec![kr_automation::error::CHAIN_REFUSAL_PREFIX.to_owned()],
                 ),
             ],
         },
