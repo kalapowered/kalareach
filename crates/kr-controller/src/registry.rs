@@ -2883,9 +2883,17 @@ impl Registry {
                 ],
             )
             .map_err(ControllerError::registry)?;
+        // The row is read inside the transaction, before it commits: a read that fails after the
+        // commit would leave a claim that the caller never saw, and one that fails here rolls the
+        // claim back with the transaction. Nothing that can fail follows the commit.
+        let committed = read_reservation(
+            &transaction,
+            RESERVATION_BY_ID,
+            params![reservation_id.get().as_bytes().as_slice()],
+        )?
+        .ok_or_else(|| ControllerError::rendezvous("the reservation vanished"))?;
         transaction.commit().map_err(ControllerError::registry)?;
-        self.reservation(reservation_id)?
-            .ok_or_else(|| ControllerError::rendezvous("the reservation vanished"))
+        Ok(committed)
     }
 
     /// Resolves a reservation as a launch that produced no session, when it is still waiting for
@@ -2941,13 +2949,30 @@ impl Registry {
         Ok(changed > 0)
     }
 
-    /// Fences a reservation, whatever phase it is in.
+    /// Fences a reservation whose launch is still open, and says whether it changed a row.
+    ///
+    /// A launch that has failed or closed is settled: a connection that is not the launcher's does
+    /// not turn it into a question again, so a `failed` or `closed` row stays as it is. The phase
+    /// test and the write are one statement.
     ///
     /// # Errors
     ///
     /// Returns [`ControllerError::RegistryUnavailable`] when the write fails.
-    pub fn fence(&mut self, reservation_id: ReservationId) -> Result<()> {
-        self.set_phase(reservation_id, LaunchPhase::Fenced)
+    pub fn fence(&mut self, reservation_id: ReservationId) -> Result<bool> {
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE reservations SET phase = ?2
+                 WHERE reservation_id = ?1 AND phase NOT IN (?3, ?4)",
+                params![
+                    reservation_id.get().as_bytes().as_slice(),
+                    LaunchPhase::Fenced.as_str(),
+                    LaunchPhase::Failed.as_str(),
+                    LaunchPhase::Closed.as_str()
+                ],
+            )
+            .map_err(ControllerError::registry)?;
+        Ok(changed > 0)
     }
 
     /// Moves a reservation to a new phase.
@@ -2971,11 +2996,9 @@ impl Registry {
     ///
     /// Returns [`ControllerError::RegistryUnavailable`] when the read fails.
     pub fn reservation(&self, reservation_id: ReservationId) -> Result<Option<Reservation>> {
-        self.read_reservation(
-            "SELECT reservation_id, actor_id, create_token, payload_digest, session_id,
-                    display_number, phase, launcher_pid, launcher_source, launcher_start,
-                    created_at_ms, create_intent, claimed_key
-             FROM reservations WHERE reservation_id = ?1",
+        read_reservation(
+            &self.connection,
+            RESERVATION_BY_ID,
             params![reservation_id.get().as_bytes().as_slice()],
         )
     }
@@ -2989,7 +3012,8 @@ impl Registry {
     ///
     /// Returns [`ControllerError::RegistryUnavailable`] when the read fails.
     pub fn reservation_for_session(&self, session_id: SessionId) -> Result<Option<Reservation>> {
-        self.read_reservation(
+        read_reservation(
+            &self.connection,
             "SELECT reservation_id, actor_id, create_token, payload_digest, session_id,
                     display_number, phase, launcher_pid, launcher_source, launcher_start,
                     created_at_ms, create_intent, claimed_key
@@ -3029,42 +3053,14 @@ impl Registry {
         actor_id: &ActorId,
         create_token: Uuid,
     ) -> Result<Option<Reservation>> {
-        self.read_reservation(
+        read_reservation(
+            &self.connection,
             "SELECT reservation_id, actor_id, create_token, payload_digest, session_id,
                     display_number, phase, launcher_pid, launcher_source, launcher_start,
                     created_at_ms, create_intent, claimed_key
              FROM reservations WHERE actor_id = ?1 AND create_token = ?2",
             params![actor_id.as_str(), create_token.as_bytes().as_slice()],
         )
-    }
-
-    fn read_reservation(
-        &self,
-        query: &str,
-        parameters: impl rusqlite::Params,
-    ) -> Result<Option<Reservation>> {
-        self.connection
-            .query_row(query, parameters, |row| {
-                Ok(RawReservation {
-                    reservation: row.get(0)?,
-                    actor: row.get(1)?,
-                    token: row.get(2)?,
-                    digest: row.get(3)?,
-                    session: row.get(4)?,
-                    display: row.get(5)?,
-                    phase: row.get(6)?,
-                    pid: row.get(7)?,
-                    source: row.get(8)?,
-                    start: row.get(9)?,
-                    created: row.get(10)?,
-                    create_intent: row.get(11)?,
-                    claimed_key: row.get(12)?,
-                })
-            })
-            .optional()
-            .map_err(ControllerError::registry)?
-            .map(RawReservation::into_reservation)
-            .transpose()
     }
 
     /// Returns every reservation whose session has closed.
@@ -3602,6 +3598,43 @@ fn begin_write(connection: &mut Connection) -> Result<rusqlite::Transaction<'_>>
     connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(ControllerError::registry)
+}
+
+/// The query for one reservation by its identifier, with the columns [`read_reservation`] reads.
+const RESERVATION_BY_ID: &str = "SELECT reservation_id, actor_id, create_token, payload_digest,
+            session_id, display_number, phase, launcher_pid, launcher_source, launcher_start,
+            created_at_ms, create_intent, claimed_key
+     FROM reservations WHERE reservation_id = ?1";
+
+/// Reads the one reservation `query` selects over `connection`, which can be a transaction's: a
+/// caller that has written a row in a transaction reads it back from there before it commits.
+fn read_reservation(
+    connection: &Connection,
+    query: &str,
+    parameters: impl rusqlite::Params,
+) -> Result<Option<Reservation>> {
+    connection
+        .query_row(query, parameters, |row| {
+            Ok(RawReservation {
+                reservation: row.get(0)?,
+                actor: row.get(1)?,
+                token: row.get(2)?,
+                digest: row.get(3)?,
+                session: row.get(4)?,
+                display: row.get(5)?,
+                phase: row.get(6)?,
+                pid: row.get(7)?,
+                source: row.get(8)?,
+                start: row.get(9)?,
+                created: row.get(10)?,
+                create_intent: row.get(11)?,
+                claimed_key: row.get(12)?,
+            })
+        })
+        .optional()
+        .map_err(ControllerError::registry)?
+        .map(RawReservation::into_reservation)
+        .transpose()
 }
 
 /// Whether this build refuses a registry at `version`: 17, 20, 24 and 26, which no release wrote, and

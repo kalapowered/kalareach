@@ -1359,7 +1359,7 @@ impl Controller {
             slow_closure_watches: Arc::new(
                 std::sync::Mutex::new(std::collections::BTreeSet::new()),
             ),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             closure_watch_bounds: std::sync::Mutex::new(None),
             openings: std::sync::Mutex::new(BTreeMap::new()),
             task_holds: Arc::new(super::barrier::TaskHolds::default()),
@@ -1426,6 +1426,18 @@ impl Controller {
             after_an_organisation_restriction_commits: crate::attention::Pause::default(),
             #[cfg(feature = "testing")]
             after_the_claim: ReadPause::default(),
+            #[cfg(feature = "testing")]
+            before_the_refusal_tells: ReadPause::default(),
+            #[cfg(feature = "testing")]
+            step_to_fail: std::sync::Mutex::new(None),
+            #[cfg(feature = "testing")]
+            package_read_times_out: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            specification_padding: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(feature = "testing")]
+            create_wait: std::sync::Mutex::new(None),
+            #[cfg(feature = "testing")]
+            watches_over_a_worker_end: Arc::new(super::close::WatchCounts::default()),
             #[cfg(feature = "testing")]
             after_a_feed_request_was_carried_out: ReadPause::default(),
             #[cfg(feature = "testing")]
@@ -1762,7 +1774,9 @@ impl Controller {
         // And what is left alive after recovery is registered as the writers it is, before
         // anything is served: a capture that holds a repository still has to count the sessions
         // an earlier daemon started in it.
-        controller.register_the_sessions_found_alive().await?;
+        if let Some(notice) = controller.register_the_sessions_found_alive().await? {
+            eprintln!("{notice}");
+        }
         // Recovery has settled every reservation it can, so what is left under the workers
         // directory that no session claims is nothing's.
         controller.sweep_worker_dirs().await?;

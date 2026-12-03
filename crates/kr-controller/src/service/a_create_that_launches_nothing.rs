@@ -4344,7 +4344,12 @@ async fn still_counted_after_the_worker_ends(
     never_claimed: bool,
 ) -> bool {
     let holds = Arc::clone(controller.project().service().holds());
-    let watching = controller.watch_for_a_worker_to_end(session_id, identity, never_claimed);
+    let watching = controller.watch_for_a_worker_to_end(
+        session_id,
+        identity,
+        never_claimed,
+        crate::service::close::WatchEnd::AtTheBound,
+    );
     for _ in 0..8 {
         tokio::task::yield_now().await;
     }
@@ -4632,4 +4637,164 @@ fn a_managed_create_waits_for_the_workers_reason_for_as_long_as_the_worker_takes
         "a caller of another door gives up no later than the create does"
     );
     assert_eq!(worker_wait(ShellMode::NativeCompat), RENDEZVOUS_TIMEOUT);
+}
+
+/// The claim of `reservation` as the daemon admitted it, and the process that made it: the refusal
+/// reads only the claim's identifiers and does not verify its signature again.
+fn an_admitted_claim(
+    reservation: &crate::registry::Reservation,
+) -> (
+    kr_protocol::worker::WorkerRendezvous,
+    kr_protocol::identity::ProcessStartIdentity,
+) {
+    use kr_crypto::keys::AuthorisationKeyPair;
+
+    let keys = AuthorisationKeyPair::generate().expect("a key");
+    let process = kr_ipc::identity::current_process_start_identity().expect("this process");
+    let claim = kr_protocol::worker::WorkerRendezvous {
+        reservation_id: kr_protocol::worker::ReservationId::new(reservation.reservation_id.get()),
+        session_id: reservation.session_id,
+        worker_public_key: *keys.public(),
+        boot_identity: kr_ipc::identity::boot_identity().expect("a boot identity"),
+        process_start_identity: process.clone(),
+        signature: kr_crypto::sign::sign_elements(&keys, "kr-test/refusal", Vec::new())
+            .expect("a signature"),
+    };
+    (claim, process)
+}
+
+/// The refusal of a claim whose row it wrote gives back the worker's folder and ends the bridge's
+/// member for the session, and a refusal of a row that is no longer `claimed` does neither: the
+/// row was fenced by a second claim, and the folder and the member are that question's until it is
+/// answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_cleans_up_only_where_it_wrote_its_row() {
+    let (_temp, controller, _asked) = daemon().await;
+    let actor_id = kr_protocol::ids::ActorId::new("local:test").expect("a principal");
+    for fenced_first in [false, true] {
+        let reservation = seed_claim(&controller, &actor_id).await;
+        let session_id = reservation.session_id;
+        let (claim, process) = an_admitted_claim(&reservation);
+        let folder = controller.paths.worker_dir(session_id);
+        std::fs::create_dir_all(&folder).expect("the worker's folder is made");
+        std::fs::write(folder.join("kept"), b"x").expect("the folder holds a file");
+        controller
+            .plugin_bridge
+            .claimed(session_id, Some(process.clone()));
+        if fenced_first {
+            controller
+                .registry
+                .lock()
+                .await
+                .fence(reservation.reservation_id)
+                .expect("the row is fenced");
+        }
+
+        let told = controller
+            .refuse_unstarted_claim(
+                &claim,
+                process,
+                crate::error::ControllerError::supervision("the specification does not fit"),
+            )
+            .await;
+        assert!(told.to_string().contains("does not fit"), "{told}");
+
+        let phase = controller
+            .registry
+            .lock()
+            .await
+            .reservation(reservation.reservation_id)
+            .expect("reads")
+            .expect("the row is there")
+            .phase;
+        if fenced_first {
+            assert_eq!(phase, LaunchPhase::Fenced, "a fence is kept");
+            assert!(
+                controller.plugin_bridge.holds(session_id),
+                "the member stays where the refusal wrote nothing"
+            );
+            assert!(
+                folder.exists(),
+                "the folder stays where the refusal wrote nothing"
+            );
+        } else {
+            assert_eq!(phase, LaunchPhase::Failed, "the claim is undone");
+            assert!(
+                !controller.plugin_bridge.holds(session_id),
+                "the member ends where the refusal wrote its row"
+            );
+            // Where a worker still holds its folder on Windows the removal can fail, and what is
+            // left is empty and is taken by the daemon's sweep at its start.
+            #[cfg(unix)]
+            assert!(
+                !folder.exists(),
+                "the folder is given back where the refusal wrote its row"
+            );
+        }
+    }
+}
+
+/// The refusal of a claim that got no specification takes the reservation's own hold before it
+/// takes the registry's lock, as recovery does: a look that holds the reservation reads the row and
+/// then the create's entry, and the refusal does not write between the two. While another holder
+/// has the reservation the refusal waits at the hold, with the row still `claimed`; once it is
+/// given back the row is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_waits_for_the_reservation_hold_before_it_writes_its_row() {
+    let (_temp, controller, _asked) = daemon().await;
+    let actor_id = kr_protocol::ids::ActorId::new("local:test").expect("a principal");
+    let reservation = seed_claim(&controller, &actor_id).await;
+    let (claim, process) = an_admitted_claim(&reservation);
+
+    let held = controller
+        .hold_reservation(reservation.reservation_id)
+        .await;
+    let refusing = {
+        let controller = Arc::clone(&controller);
+        tokio::spawn(async move {
+            controller
+                .refuse_unstarted_claim(
+                    &claim,
+                    process,
+                    crate::error::ControllerError::supervision("the specification does not fit"),
+                )
+                .await
+        })
+    };
+    let started = std::time::Instant::now();
+    while controller.reservations.waiting() == 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the refusal waits for the reservation's hold"
+        );
+        assert!(!refusing.is_finished(), "the refusal waits for the hold");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        controller
+            .registry
+            .lock()
+            .await
+            .reservation(reservation.reservation_id)
+            .expect("reads")
+            .expect("the row is there")
+            .phase,
+        LaunchPhase::Claimed,
+        "the row is not written while another holder has the reservation"
+    );
+
+    drop(held);
+    refusing.await.expect("the refusal ends");
+    assert_eq!(
+        controller
+            .registry
+            .lock()
+            .await
+            .reservation(reservation.reservation_id)
+            .expect("reads")
+            .expect("the row is there")
+            .phase,
+        LaunchPhase::Failed,
+        "and it is written once the hold is given back"
+    );
 }

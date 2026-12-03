@@ -863,9 +863,9 @@ impl Controller {
     }
 
     /// How long a closure is watched closely, and how often it is looked at after that. A case
-    /// of this crate's own can set both shorter, so that it need not wait out a minute.
+    /// can set both shorter, so that it need not wait out a minute.
     fn closure_watch_bounds(&self) -> (std::time::Duration, std::time::Duration) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         if let Some(bounds) = *self
             .closure_watch_bounds
             .lock()
@@ -877,9 +877,9 @@ impl Controller {
     }
 
     /// Sets how long a closure is watched closely and how often it is looked at after that, for
-    /// this crate's own tests.
-    #[cfg(test)]
-    pub(super) fn set_closure_watch_bounds_for_tests(
+    /// tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_closure_watch_bounds(
         &self,
         timeout: std::time::Duration,
         slow_look: std::time::Duration,
@@ -1537,7 +1537,7 @@ impl Controller {
                 let Some(identity) = launched else {
                     return;
                 };
-                self.end_session_when_ended(session_id, identity, false);
+                self.end_session_when_ended(session_id, identity, false, WatchEnd::AtTheBound);
             }
         }
     }
@@ -1561,10 +1561,13 @@ impl Controller {
     /// directory answered, and only if it is still registered; one whose directory did not answer
     /// stays unplaced, which every hold waits for, until it ends.
     ///
+    /// Returns what the daemon is to say about the sessions it could not place, if anything
+    /// ([`unplaced_notice`]); the caller says it.
+    ///
     /// # Errors
     ///
     /// Returns an error when the registry cannot be read.
-    pub(super) async fn register_the_sessions_found_alive(&self) -> Result<()> {
+    pub(super) async fn register_the_sessions_found_alive(&self) -> Result<Option<String>> {
         use crate::registry::LaunchPhase;
         let project = Arc::clone(self.project().service());
         let (to_place, unreadable) = {
@@ -1597,21 +1600,26 @@ impl Controller {
                     unaccounted.push((reservation, identity));
                 }
             }
-            for reservation in open
+            // The sessions found alive, the open ones and then the unaccounted ones: one list for
+            // the registration and for the directories they ask for, so the two cannot differ.
+            let live: Vec<&crate::registry::Reservation> = open
                 .iter()
                 .chain(unaccounted.iter().map(|(reservation, _)| reservation))
-            {
+                .collect();
+            for reservation in &live {
                 project.holds().adopt_session(
                     reservation.session_id,
                     kr_project::holds::SessionPlace::Unknown,
                 );
             }
-            let asked = directories_asked_for(
-                open.iter()
-                    .chain(unaccounted.iter().map(|(reservation, _)| reservation)),
-            );
+            let asked = directories_asked_for(live.iter().copied());
             for (reservation, identity) in unaccounted {
-                self.end_session_when_ended(reservation.session_id, identity, false);
+                self.end_session_when_ended(
+                    reservation.session_id,
+                    identity,
+                    false,
+                    WatchEnd::AtTheBound,
+                );
             }
             asked
         };
@@ -1625,12 +1633,12 @@ impl Controller {
                 project.holds().place_session(session_id, place.clone());
             }
         }
-        if let Some(notice) =
-            unplaced_notice(&directories, &places, unreadable, SESSION_PLACE_BUDGET)
-        {
-            eprintln!("{notice}");
-        }
-        Ok(())
+        Ok(unplaced_notice(
+            &directories,
+            &places,
+            unreadable,
+            SESSION_PLACE_BUDGET,
+        ))
     }
 
     /// Takes a closed session out of what this daemon holds of its workers.
@@ -1878,44 +1886,69 @@ impl Controller {
     /// registration ends on a worker's end alone, whether the create did not come to a session or
     /// the daemon closed a session over a death it could not confirm.
     ///
-    /// A worker that no claim took started no session, so its registration ends with its process.
-    /// One that was claimed closes whatever it started before it ends and keeps its own record of
+    /// A worker that was sent no specification (`sent_no_specification`: no claim took its launch,
+    /// or its claim was refused before the specification) started no session, so its registration
+    /// ends with its process. One that was sent one closes whatever it started before it ends and
+    /// keeps its own record of
     /// how it ended, so when it ended the record is read, and the registration ends only if the
     /// journal shows a closure with nothing left running. A worker still running after the bound
     /// keeps the registration until its closure or until the daemon restarts, and so does one that
-    /// left a process behind or whose record shows nothing.
+    /// left a process behind or whose record shows nothing; with [`WatchEnd::WhenTheWorkerEnds`]
+    /// the watch has no bound and the registration ends when the worker's process has.
     pub(super) fn end_session_when_ended(
         &self,
         session_id: SessionId,
         identity: kr_protocol::identity::ProcessStartIdentity,
-        never_claimed: bool,
+        sent_no_specification: bool,
+        end: WatchEnd,
     ) {
-        drop(self.watch_for_a_worker_to_end(session_id, identity, never_claimed));
+        drop(self.watch_for_a_worker_to_end(session_id, identity, sent_no_specification, end));
     }
 
     /// The watch [`Self::end_session_when_ended`] starts, which finishes when it has ended the
     /// registration or decided not to.
+    ///
+    /// It looks every 200 milliseconds until the first bound of [`Self::closure_watch_bounds`].
+    /// From there [`WatchEnd::AtTheBound`] gives up, and [`WatchEnd::WhenTheWorkerEnds`] goes on
+    /// looking at the slow look until the kernel says the process has ended: a look that cannot
+    /// tell is not an end. The task holds only the holds, the archive and the identity, so it
+    /// keeps no daemon alive, and one for a worker that never ends costs one look at each slow
+    /// look.
     pub(super) fn watch_for_a_worker_to_end(
         &self,
         session_id: SessionId,
         identity: kr_protocol::identity::ProcessStartIdentity,
-        never_claimed: bool,
+        sent_no_specification: bool,
+        end: WatchEnd,
     ) -> tokio::task::JoinHandle<()> {
         let holds = Arc::clone(self.project().service().holds());
+        let (timeout, slow_look) = self.closure_watch_bounds();
+        #[cfg(feature = "testing")]
+        let counted = WatchCounted::begin(Arc::clone(&self.watches_over_a_worker_end));
         // The kernel says this worker's process has ended before the journal is read, so the
         // store is not a live worker's and the daemon's evidence is not asked: this look is the
         // only one, and a store held back for a busy registry would keep the registration for
         // good.
         let archive = crate::archive::ArchiveService::new(self.paths.clone());
         tokio::spawn(async move {
-            let deadline = tokio::time::Instant::now() + CLOSURE_WATCH_TIMEOUT;
-            while tokio::time::Instant::now() < deadline {
+            #[cfg(feature = "testing")]
+            let mut counted = counted;
+            let deadline = tokio::time::Instant::now() + timeout;
+            loop {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    if end == WatchEnd::AtTheBound {
+                        return;
+                    }
+                    #[cfg(feature = "testing")]
+                    counted.past_the_first_bound();
+                }
                 if matches!(
                     kr_ipc::identity::process_state(&identity),
                     kr_ipc::identity::ProcessState::Ended
                 ) {
                     let left_nothing = tokio::task::spawn_blocking(move || {
-                        worker_left_nothing(&archive, session_id, never_claimed)
+                        worker_left_nothing(&archive, session_id, sent_no_specification)
                     })
                     .await
                     .unwrap_or(false);
@@ -1924,9 +1957,102 @@ impl Controller {
                     }
                     return;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                tokio::time::sleep(if now < deadline {
+                    std::time::Duration::from_millis(200)
+                } else {
+                    slow_look
+                })
+                .await;
             }
         })
+    }
+
+    /// How many watches over a worker's end have started, how many of them have gone past their
+    /// first bound, and how many have finished, so that a case waits for a state and not for a
+    /// time.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn watch_phases(&self) -> WatchPhases {
+        let counts = &self.watches_over_a_worker_end;
+        WatchPhases {
+            started: counts.started.load(std::sync::atomic::Ordering::SeqCst),
+            past_the_first_bound: counts
+                .past_the_first_bound
+                .load(std::sync::atomic::Ordering::SeqCst),
+            finished: counts.finished.load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+}
+
+/// Where a watch over a worker's end stops looking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WatchEnd {
+    /// At the first bound: a worker that has not ended by then keeps its registration until its
+    /// closure or until the daemon restarts.
+    AtTheBound,
+    /// Not before the worker's process has ended: past the first bound the watch looks at the slow
+    /// look, for a worker that was sent no specification and so leaves no closure behind.
+    WhenTheWorkerEnds,
+}
+
+/// What [`Controller::watch_phases`] counts.
+#[cfg(feature = "testing")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WatchPhases {
+    /// The watches that have started.
+    pub started: usize,
+    /// The watches that have gone past their first bound and look at the slow look.
+    pub past_the_first_bound: usize,
+    /// The watches that have finished, however they ended.
+    pub finished: usize,
+}
+
+/// The counts behind [`WatchPhases`].
+#[cfg(feature = "testing")]
+#[derive(Debug, Default)]
+pub(super) struct WatchCounts {
+    started: std::sync::atomic::AtomicUsize,
+    past_the_first_bound: std::sync::atomic::AtomicUsize,
+    finished: std::sync::atomic::AtomicUsize,
+}
+
+/// One watch's place in the counts, which it gives back as finished when it ends, however it
+/// ends.
+#[cfg(feature = "testing")]
+struct WatchCounted {
+    counts: Arc<WatchCounts>,
+    past_the_first_bound: bool,
+}
+
+#[cfg(feature = "testing")]
+impl WatchCounted {
+    fn begin(counts: Arc<WatchCounts>) -> Self {
+        counts
+            .started
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self {
+            counts,
+            past_the_first_bound: false,
+        }
+    }
+
+    /// Counts the watch once as past its first bound.
+    fn past_the_first_bound(&mut self) {
+        if !self.past_the_first_bound {
+            self.past_the_first_bound = true;
+            self.counts
+                .past_the_first_bound
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(feature = "testing")]
+impl Drop for WatchCounted {
+    fn drop(&mut self) {
+        self.counts
+            .finished
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -1974,17 +2100,17 @@ fn unplaced_notice(
         format!(
             "kr-controller: {unplaced} of {} directories that live sessions started in were not \
              placed, because they did not answer within {} seconds or answered with no place, so \
-             the sessions that started in them count against every capture until they close or a \
-             later start places them",
+             the sessions that started in them count against every capture until they close or \
+             their workers end, or a later start places them",
             directories.len(),
             budget.as_secs()
         )
     });
     let requests_notice = (unreadable > 0).then(|| {
         let (sessions, they_count, they_close) = if unreadable == 1 {
-            ("session", "it counts", "it closes")
+            ("session", "it counts", "it closes or its worker ends")
         } else {
-            ("sessions", "they count", "they close")
+            ("sessions", "they count", "they close or their workers end")
         };
         format!(
             "kr-controller: {unreadable} live {sessions} with no readable request could not be \
@@ -2069,11 +2195,11 @@ impl HoldAfter {
     }
 }
 
-/// Whether a worker that has ended shows that its session left nothing running: no claim took its
-/// launch, so it started no session, or its journal holds a closure that lists and counts no
-/// survivor. A worker that was claimed and kept no journal (it starts its shell even when it
-/// cannot open one), a journal with no closure in it, and one that cannot be looked for or read
-/// show nothing. A program the session's worker started outside the session's job is not what the
+/// Whether a worker that has ended shows that its session left nothing running: it was sent no
+/// specification (`sent_no_specification`), so it started no session, or its journal holds a
+/// closure that lists and counts no survivor. A worker that was sent one and kept no journal (it
+/// starts its shell even when it cannot open one), a journal with no closure in it, and one that
+/// cannot be looked for or read show nothing. A program the session's worker started outside the session's job is not what the
 /// session left.
 ///
 /// A journal an earlier release wrote is brought forward first, which the archive does only once
@@ -2081,9 +2207,9 @@ impl HoldAfter {
 pub(super) fn worker_left_nothing(
     archive: &crate::archive::ArchiveService,
     session_id: SessionId,
-    never_claimed: bool,
+    sent_no_specification: bool,
 ) -> bool {
-    if never_claimed {
+    if sent_no_specification {
         return true;
     }
     archive.bring_forward(session_id);
@@ -2223,6 +2349,14 @@ mod the_notice_of_directories_that_were_not_placed {
         let notice = unplaced_notice(&everything, &answers, 0, budget)
             .expect("two of the three directories were not placed");
         assert!(notice.contains("2 of 3"), "{notice}");
+        assert!(
+            notice.ends_with(
+                "the sessions that started in them count against every capture until they close \
+                 or their workers end, or a later start places them"
+            ),
+            "the words say when the count ends, for an open session and for one whose worker may \
+             still run: {notice}"
+        );
 
         let only_placed: BTreeSet<Option<String>> = [placed].into_iter().collect();
         let answers: BTreeMap<Option<String>, SessionPlace> = answers
@@ -2257,7 +2391,7 @@ mod the_notice_of_directories_that_were_not_placed {
         assert_eq!(
             alone,
             "kr-controller: 1 live session with no readable request could not be placed, so it \
-             counts against every capture until it closes",
+             counts against every capture until it closes or its worker ends",
             "one session, and no directory was left unplaced"
         );
 
@@ -2269,7 +2403,7 @@ mod the_notice_of_directories_that_were_not_placed {
             notice.lines().last(),
             Some(
                 "kr-controller: 2 live sessions with no readable request could not be placed, so \
-                 they count against every capture until they close"
+                 they count against every capture until they close or their workers end"
             ),
             "the many sessions are told after the directories: {notice}"
         );

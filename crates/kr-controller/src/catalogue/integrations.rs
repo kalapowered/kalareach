@@ -186,23 +186,34 @@ pub const MAX_REPORTS: usize = 256;
 /// rest of it has the other checks, the configuration and the catalogue's notes to carry.
 pub const MAX_REPORT_BYTES: usize = 384 * 1024;
 
+/// What fitting a launch specification into one control frame came to.
+#[derive(Debug)]
+pub struct Fit {
+    /// The entries left out, the largest first.
+    pub omitted: Vec<CommandIntegration>,
+    /// Whether the specification now encodes as one control frame, by the codec that writes it. It
+    /// is false only when no integration is left to leave out and the specification still does not
+    /// encode.
+    pub fits: bool,
+}
+
+/// The control frame that carries `specification`, or `None` where it does not encode as one.
+fn encoded_specification(specification: &kr_protocol::worker::WorkerLaunchSpec) -> Option<Vec<u8>> {
+    kr_protocol::frame::FrameCodec::new(kr_protocol::frame::StreamKind::Control)
+        .encode_message(&kr_protocol::envelope::ControlFrame::LaunchSpec(Box::new(
+            specification.clone(),
+        )))
+        .ok()
+}
+
 /// Leaves out of `specification` the command integrations one control frame cannot carry beside
-/// the rest of it, the largest first, and returns the entries it left out: a session is launched
-/// without an integration rather than not launched at all.
+/// the rest of it, the largest first, and says which it left out and whether the specification
+/// then fits: a session is launched without an integration rather than not launched at all, and
+/// one whose specification does not fit with every integration left out is not launched.
 #[must_use]
-pub fn fit_launch_specification(
-    specification: &mut kr_protocol::worker::WorkerLaunchSpec,
-) -> Vec<CommandIntegration> {
-    let codec = kr_protocol::frame::FrameCodec::new(kr_protocol::frame::StreamKind::Control);
-    let fits = |specification: &kr_protocol::worker::WorkerLaunchSpec| {
-        codec
-            .encode_message(&kr_protocol::envelope::ControlFrame::LaunchSpec(Box::new(
-                specification.clone(),
-            )))
-            .is_ok()
-    };
+pub fn fit_launch_specification(specification: &mut kr_protocol::worker::WorkerLaunchSpec) -> Fit {
     let mut omitted = Vec::new();
-    while !fits(specification) {
+    while encoded_specification(specification).is_none() {
         let entries = &mut specification.create.launch_profile.command_integrations;
         let largest = entries
             .iter()
@@ -211,11 +222,17 @@ pub fn fit_launch_specification(
             .map(|(index, _)| index);
         let Some(largest) = largest else {
             // What does not fit without any integration is not theirs to make fit.
-            break;
+            return Fit {
+                omitted,
+                fits: false,
+            };
         };
         omitted.push(entries.remove(largest));
     }
-    omitted
+    Fit {
+        omitted,
+        fits: true,
+    }
 }
 
 /// What the doctor reads of this host beside its admissions.

@@ -622,6 +622,123 @@ fn only_the_reservation_a_failure_report_claimed_is_resolved_by_it() {
     );
 }
 
+/// A reservation after the worker's claim, with a key of its own.
+fn claimed_reservation(
+    registry: &mut Registry,
+    number: u8,
+) -> kr_controller::registry::Reservation {
+    let reservation = registry
+        .reserve(
+            &actor("local:501"),
+            kr_ipc::new_uuid(),
+            digest(number),
+            &intent(),
+            TimestampMs::new(1),
+        )
+        .expect("reserves")
+        .reservation;
+    registry
+        .set_phase(reservation.reservation_id, LaunchPhase::Spawned)
+        .expect("moves to spawned");
+    registry
+        .claim_rendezvous(
+            reservation.reservation_id,
+            kr_protocol::scalars::AuthorisationKey::from_bytes([number; 32]),
+        )
+        .expect("the worker claims its reservation")
+}
+
+/// A claim returns the row it committed: claimed, with the worker's key, as a read after it shows.
+#[test]
+fn a_claim_returns_the_row_it_committed() {
+    let (_host, mut registry) = registry();
+    let claimed = claimed_reservation(&mut registry, 5);
+    assert_eq!(claimed.phase, LaunchPhase::Claimed);
+    assert_eq!(
+        claimed.claimed_key,
+        Some(kr_protocol::scalars::AuthorisationKey::from_bytes(
+            [5_u8; 32]
+        )),
+        "the row carries the key the claim wrote"
+    );
+    assert_eq!(
+        registry
+            .reservation(claimed.reservation_id)
+            .expect("reads")
+            .expect("the row is there"),
+        claimed,
+        "and equals what a read after the claim shows"
+    );
+    let refused = registry
+        .claim_rendezvous(
+            claimed.reservation_id,
+            kr_protocol::scalars::AuthorisationKey::from_bytes([6_u8; 32]),
+        )
+        .expect_err("a second claim is refused");
+    assert!(
+        matches!(
+            refused,
+            kr_controller::ControllerError::RendezvousRefused { .. }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        registry
+            .reservation(claimed.reservation_id)
+            .expect("reads")
+            .expect("the row is there")
+            .phase,
+        LaunchPhase::Fenced,
+        "and the second claim fences the first"
+    );
+}
+
+/// A connection that is not the launcher's fences a reservation whose launch is still open, and
+/// leaves one that has failed or closed as it is: a failed launch is not made a question again, and
+/// a closed session is not reopened as one.
+#[test]
+fn a_stray_connection_after_a_failed_launch_leaves_the_row_failed() {
+    let (_host, mut registry) = registry();
+    let phase_of = |registry: &Registry, id| {
+        registry
+            .reservation(id)
+            .expect("reads")
+            .expect("the row is there")
+            .phase
+    };
+    let open = claimed_reservation(&mut registry, 7);
+    registry.fence(open.reservation_id).expect("fences");
+    assert_eq!(
+        phase_of(&registry, open.reservation_id),
+        LaunchPhase::Fenced,
+        "a launch that is still open is fenced"
+    );
+
+    let failed = claimed_reservation(&mut registry, 8);
+    assert!(
+        registry
+            .resolve_claim(failed.reservation_id, LaunchPhase::Failed)
+            .expect("the launch fails")
+    );
+    registry.fence(failed.reservation_id).expect("fences");
+    assert_eq!(
+        phase_of(&registry, failed.reservation_id),
+        LaunchPhase::Failed,
+        "a failed launch stays failed"
+    );
+
+    let closed = claimed_reservation(&mut registry, 9);
+    registry
+        .set_phase(closed.reservation_id, LaunchPhase::Closed)
+        .expect("closes");
+    registry.fence(closed.reservation_id).expect("fences");
+    assert_eq!(
+        phase_of(&registry, closed.reservation_id),
+        LaunchPhase::Closed,
+        "a closed session stays closed"
+    );
+}
+
 /// KR-REQ-07.10: a create token stays bound to the session it made after that session has closed.
 /// The closed session's row is its tombstone, so a replay of the same request, however late,
 /// resolves to the session that already ran rather than starting another.

@@ -11306,3 +11306,511 @@ async fn a_stored_apply_node_applies_only_after_the_owner_enables_it() {
     );
     host.clients.abort();
 }
+
+// A claim that the daemon admits and then gives no specification.
+
+type CreateAnswer = std::result::Result<ParamsValue, ProtocolError>;
+
+/// The parameters of an invisible session in `directory`.
+fn the_create_in(
+    environment_id: EnvironmentId,
+    directory: &Path,
+) -> kr_protocol::session::SessionCreateParams {
+    kr_protocol::session::SessionCreateParams {
+        environment_id,
+        presentation: kr_protocol::session::Presentation::Invisible,
+        shell: Nullable::some("/bin/sh".to_owned()),
+        shell_mode: kr_protocol::session::ShellMode::NativeCompat,
+        cwd: Nullable::some(directory.display().to_string()),
+        dimensions: Nullable::null(),
+        worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+        environment_snapshot: Vec::new(),
+        palette: Nullable::null(),
+        launch_profile: kr_protocol::session::LaunchProfile::default(),
+        terminal: Nullable::null(),
+    }
+}
+
+/// A create under `token` in `directory`, made on a connection of its own in another task.
+fn a_create_under(
+    host: &Host,
+    token: Uuid,
+    directory: &Path,
+) -> tokio::task::JoinHandle<CreateAnswer> {
+    let (environment_id, endpoint) = (host.environment_id, host.endpoint.clone());
+    let params = the_create_in(environment_id, directory);
+    tokio::spawn(async move {
+        let mut control = LocalClient::connect(&endpoint, LocalClientKind::Cli, build())
+            .await
+            .expect("connects to the control endpoint");
+        control
+            .mutate(
+                Method::SessionCreate,
+                ActionId::new(token),
+                ActionTarget::environment(environment_id),
+                &params,
+            )
+            .await
+            .unwrap_or_else(|error| {
+                Err(ProtocolError::new(
+                    ErrorCode::OutcomeUnknown,
+                    format!("the daemon did not answer: {error}"),
+                ))
+            })
+    })
+}
+
+/// A create under `token` in `directory` that can be repeated: composed on a connection of its own
+/// and sent from another task, with the composed request, which a repeat from another connection
+/// sends as it is (the host answers an exact duplicate, window and all, and refuses the same token
+/// under another window as a reused identifier).
+async fn a_create_to_repeat(
+    host: &Host,
+    token: Uuid,
+    directory: &Path,
+) -> (
+    tokio::task::JoinHandle<CreateAnswer>,
+    kr_protocol::envelope::MutationRequest,
+) {
+    let mut control = LocalClient::connect(&host.endpoint, LocalClientKind::Cli, build())
+        .await
+        .expect("connects to the control endpoint");
+    let composed = control
+        .compose(
+            Method::SessionCreate,
+            ActionId::new(token),
+            ActionTarget::environment(host.environment_id),
+            &the_create_in(host.environment_id, directory),
+        )
+        .await
+        .expect("the create is composed");
+    let sent = composed.clone();
+    let task = tokio::spawn(async move {
+        control.repeat(&sent).await.unwrap_or_else(|error| {
+            Err(ProtocolError::new(
+                ErrorCode::OutcomeUnknown,
+                format!("the daemon did not answer: {error}"),
+            ))
+        })
+    });
+    (task, composed)
+}
+
+/// The exact request of an earlier create, sent again on a connection of its own.
+async fn the_create_again(
+    host: &Host,
+    composed: &kr_protocol::envelope::MutationRequest,
+) -> CreateAnswer {
+    let mut control = LocalClient::connect(&host.endpoint, LocalClientKind::Cli, build())
+        .await
+        .expect("connects to the control endpoint");
+    control.repeat(composed).await.unwrap_or_else(|error| {
+        Err(ProtocolError::new(
+            ErrorCode::OutcomeUnknown,
+            format!("the daemon did not answer: {error}"),
+        ))
+    })
+}
+
+/// A host whose creates wait `wait` for their worker, with a repository a hold can be asked for.
+struct Refusing {
+    host: Host,
+    tree: WorkspaceId,
+    source: PathBuf,
+}
+
+async fn a_host_that_refuses(wait: std::time::Duration) -> Refusing {
+    let host = working_host().await;
+    host.controller.shorten_the_create_wait(wait);
+    let mut control = client(&host).await;
+    let (project, _checkout) =
+        adopted_project(&mut control, host.environment_id, host.work()).await;
+    let tree = worktree_of(
+        &mut control,
+        host.environment_id,
+        project,
+        host.work(),
+        "tree",
+    )
+    .await;
+    let source = host.work().join("source");
+    Refusing { host, tree, source }
+}
+
+impl Refusing {
+    /// Whether a capture of the repository the session starts in is turned away.
+    fn hold_is_refused(&self) -> bool {
+        let service = Arc::clone(self.host.controller.project().service());
+        let opened = service
+            .open_workspace_repository(self.tree)
+            .expect("the worktree opens")
+            .identity();
+        service
+            .hold_workspace(self.tree, opened.work_tree, opened.git_dir)
+            .expect("the records read")
+            .is_err()
+    }
+
+    /// The phase the registry holds for the daemon's one reservation.
+    fn phase(&self) -> String {
+        rusqlite::Connection::open(self.host._temp.environment().registry_database())
+            .expect("opens the registry")
+            .query_row("SELECT phase FROM reservations", [], |row| row.get(0))
+            .expect("the one reservation")
+    }
+
+    /// Runs `statement` against the daemon's registry, as a second writer.
+    fn write(&self, statement: &str) {
+        rusqlite::Connection::open(self.host._temp.environment().registry_database())
+            .expect("opens the registry")
+            .execute_batch(statement)
+            .expect("the statement runs");
+    }
+
+    /// The process the daemon started for the one reservation, as it is while it runs.
+    fn the_workers_identity(&self) -> kr_protocol::identity::ProcessStartIdentity {
+        let pid: i64 =
+            rusqlite::Connection::open(self.host._temp.environment().registry_database())
+                .expect("opens the registry")
+                .query_row("SELECT launcher_pid FROM reservations", [], |row| {
+                    row.get(0)
+                })
+                .expect("the worker's process is recorded");
+        kr_ipc::identity::process_start_identity(u32::try_from(pid).expect("a process number"))
+            .expect("the worker is running")
+    }
+
+    /// Waits until the worker's process has ended, polled and not timed.
+    async fn until_the_worker_ends(&self, identity: &kr_protocol::identity::ProcessStartIdentity) {
+        until("the worker's process to end", || {
+            matches!(
+                kr_ipc::identity::process_state(identity),
+                kr_ipc::identity::ProcessState::Ended
+            )
+        })
+        .await;
+    }
+
+    /// Waits until a capture of the repository is no longer turned away.
+    async fn until_the_hold_is_granted(&self, what: &str) {
+        until(what, || !self.hold_is_refused()).await;
+    }
+}
+
+/// Waits for the refusal to reach its pause. The create is answered instead where no refusal
+/// runs, and the case fails there, by this assertion.
+async fn until_the_refusal_pauses(
+    arrived: tokio::sync::oneshot::Receiver<()>,
+    create: &mut tokio::task::JoinHandle<CreateAnswer>,
+) {
+    tokio::select! {
+        reached = arrived => reached.expect("the refusal reached its pause"),
+        answered = &mut *create => {
+            panic!("the create was answered before any refusal reached its pause: {answered:?}")
+        }
+    }
+}
+
+/// A process held through a descriptor, so that a signal reaches that process and never one that
+/// took its number: its identity is read before the descriptor is opened and again after. It is
+/// continued when this is dropped, so that a failed assertion never leaves it stopped.
+#[cfg(target_os = "linux")]
+struct HeldProcess {
+    descriptor: rustix::fd::OwnedFd,
+}
+
+#[cfg(target_os = "linux")]
+impl HeldProcess {
+    fn of(identity: &kr_protocol::identity::ProcessStartIdentity) -> Self {
+        let raw = i32::try_from(identity.pid.get()).expect("a process number");
+        let pid = rustix::process::Pid::from_raw(raw).expect("a valid process number");
+        let held = || {
+            kr_ipc::identity::process_start_identity(u32::try_from(raw).expect("a process number"))
+                .is_ok_and(|now| now == *identity)
+        };
+        assert!(held(), "the process is the one the registry recorded");
+        let descriptor = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
+            .expect("the kernel gives a process descriptor");
+        assert!(held(), "and it still is once the descriptor is open");
+        Self { descriptor }
+    }
+
+    fn stop(&self) {
+        rustix::process::pidfd_send_signal(&self.descriptor, rustix::process::Signal::STOP)
+            .expect("the process is stopped");
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for HeldProcess {
+    fn drop(&mut self) {
+        let _ = rustix::process::pidfd_send_signal(&self.descriptor, rustix::process::Signal::CONT);
+    }
+}
+
+/// A specification that does not fit one control frame is refused when the claim has been
+/// admitted: the create is told the launch failed, the row is `failed`, and nothing stays that
+/// marks the session as live. The registration ends with the worker's process, and not before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_specification_that_does_not_fit_is_refused_and_leaves_nothing_behind() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(10)).await;
+    let controller = &refusing.host.controller;
+    let (arrived, release) = controller.pause_the_refusal_before_it_tells();
+    controller.pad_the_next_specification(2 << 20);
+    let token = kr_ipc::new_uuid();
+    let (mut create, composed) = a_create_to_repeat(&refusing.host, token, &refusing.source).await;
+    until_the_refusal_pauses(arrived, &mut create).await;
+
+    assert_eq!(
+        refusing.phase(),
+        "failed",
+        "the refusal wrote its row before it told the create"
+    );
+    assert!(!create.is_finished(), "the create has not been told yet");
+    assert!(
+        refusing.hold_is_refused(),
+        "the session still counts as a writer while its worker's process lives"
+    );
+    let identity = refusing.the_workers_identity();
+    #[cfg(target_os = "linux")]
+    let worker = {
+        let worker = HeldProcess::of(&identity);
+        worker.stop();
+        worker
+    };
+    release.send(()).expect("the refusal goes on");
+    let told = create
+        .await
+        .expect("the create's task ends")
+        .expect_err("the create is told its launch was refused");
+    assert_eq!(told.code, ErrorCode::ResourceUnavailable, "{told:?}");
+    assert_eq!(refusing.phase(), "failed");
+    #[cfg(target_os = "linux")]
+    {
+        assert!(
+            matches!(
+                kr_ipc::identity::process_state(&identity),
+                kr_ipc::identity::ProcessState::Running
+            ),
+            "the stopped worker's process has not ended"
+        );
+        assert!(
+            refusing.hold_is_refused(),
+            "the registration stands until the process has ended"
+        );
+        drop(worker);
+    }
+    refusing.until_the_worker_ends(&identity).await;
+    refusing
+        .until_the_hold_is_granted("the registration to end with the worker's process")
+        .await;
+
+    let repeat = the_create_again(&refusing.host, &composed)
+        .await
+        .expect_err("a repeat of a refused create is told it failed");
+    assert_eq!(repeat.code, ErrorCode::ResourceUnavailable, "{repeat:?}");
+}
+
+/// A refusal that goes on after its create has stopped waiting still ends the registration when
+/// the worker's process has ended, and the create is not told twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_after_the_create_has_stopped_ends_the_registration_when_the_worker_has_ended() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(3)).await;
+    let controller = &refusing.host.controller;
+    let (arrived, release) = controller.pause_the_refusal_before_it_tells();
+    controller.pad_the_next_specification(2 << 20);
+    let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source);
+    until_the_refusal_pauses(arrived, &mut create).await;
+    let identity = refusing.the_workers_identity();
+    #[cfg(target_os = "linux")]
+    let worker = {
+        let worker = HeldProcess::of(&identity);
+        worker.stop();
+        worker
+    };
+    let answered = create
+        .await
+        .expect("the create's task ends")
+        .expect_err("a create that has waited its time is not told the launch");
+    assert_eq!(answered.code, ErrorCode::OutcomeUnknown, "{answered:?}");
+    release.send(()).expect("the refusal goes on");
+    assert_eq!(refusing.phase(), "failed");
+    #[cfg(target_os = "linux")]
+    {
+        assert!(
+            refusing.hold_is_refused(),
+            "the registration stands while the worker's process lives"
+        );
+        drop(worker);
+    }
+    refusing.until_the_worker_ends(&identity).await;
+    refusing
+        .until_the_hold_is_granted("the registration to end with the worker's process")
+        .await;
+}
+
+/// A refusal keeps a fence a second claim wrote: the row stays `fenced`, the create is told, and
+/// the registration stays, also once the worker's process has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_keeps_a_fence() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(10)).await;
+    let controller = &refusing.host.controller;
+    let (claimed, resume) = controller.pause_rendezvous_after_claim();
+    let (arrived, release) = controller.pause_the_refusal_before_it_tells();
+    controller.pad_the_next_specification(2 << 20);
+    let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source);
+    tokio::time::timeout(std::time::Duration::from_secs(60), claimed)
+        .await
+        .expect("the worker claimed its launch")
+        .expect("the claim was committed");
+    refusing.write("UPDATE reservations SET phase = 'fenced'");
+    let identity = refusing.the_workers_identity();
+    resume.send(()).expect("the rendezvous goes on");
+    until_the_refusal_pauses(arrived, &mut create).await;
+    assert_eq!(refusing.phase(), "fenced", "the refusal left the fence");
+    release.send(()).expect("the refusal goes on");
+    let told = create
+        .await
+        .expect("the create's task ends")
+        .expect_err("the create is told");
+    assert_eq!(told.code, ErrorCode::ResourceUnavailable, "{told:?}");
+    assert_eq!(refusing.phase(), "fenced", "and the fence is still there");
+    refusing.until_the_worker_ends(&identity).await;
+    assert!(
+        refusing.hold_is_refused(),
+        "a fence has no end: the registration stays after the worker's process has ended"
+    );
+}
+
+/// A registry that refuses the refusal's write leaves the row `claimed`: the create is told, a
+/// repeat is told the outcome is unknown while its worker lives, and a list that finds the worker
+/// ended closes the session as a crash.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_whose_registry_write_fails_leaves_the_base_result() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(10)).await;
+    let controller = &refusing.host.controller;
+    refusing.write(
+        "CREATE TRIGGER refuse_failed BEFORE UPDATE OF phase ON reservations
+         WHEN NEW.phase = 'failed'
+         BEGIN SELECT RAISE(ABORT, 'refused by this test'); END;",
+    );
+    let (arrived, release) = controller.pause_the_refusal_before_it_tells();
+    controller.pad_the_next_specification(2 << 20);
+    let token = kr_ipc::new_uuid();
+    let (mut create, composed) = a_create_to_repeat(&refusing.host, token, &refusing.source).await;
+    until_the_refusal_pauses(arrived, &mut create).await;
+    assert_eq!(refusing.phase(), "claimed", "the write was refused");
+    let identity = refusing.the_workers_identity();
+    let repeat = the_create_again(&refusing.host, &composed)
+        .await
+        .expect_err("a repeat while the worker lives has no answer yet");
+    assert_eq!(repeat.code, ErrorCode::OutcomeUnknown, "{repeat:?}");
+    release.send(()).expect("the refusal goes on");
+    let told = create
+        .await
+        .expect("the create's task ends")
+        .expect_err("the create is told");
+    assert_eq!(told.code, ErrorCode::ResourceUnavailable, "{told:?}");
+    refusing.until_the_worker_ends(&identity).await;
+    let mut control = client(&refusing.host).await;
+    let started = std::time::Instant::now();
+    while refusing.phase() != "closed" {
+        assert!(
+            started.elapsed() < LIVENESS,
+            "a list closed the session as a crash within {} s",
+            LIVENESS.as_secs()
+        );
+        let _ = all_sessions(&mut control).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        refusing.hold_is_refused(),
+        "and the registration stays: a crash closure with no journal keeps it until a restart"
+    );
+}
+
+/// A refusal's watch goes on past its first bound until the worker's process has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_goes_on_watching_past_the_first_bound_until_the_worker_ends() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(10)).await;
+    let controller = &refusing.host.controller;
+    controller.set_closure_watch_bounds(
+        std::time::Duration::from_millis(500),
+        std::time::Duration::from_millis(100),
+    );
+    let (arrived, release) = controller.pause_the_refusal_before_it_tells();
+    controller.pad_the_next_specification(2 << 20);
+    let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source);
+    until_the_refusal_pauses(arrived, &mut create).await;
+    let identity = refusing.the_workers_identity();
+    #[cfg(target_os = "linux")]
+    let worker = {
+        let worker = HeldProcess::of(&identity);
+        worker.stop();
+        worker
+    };
+    release.send(()).expect("the refusal goes on");
+    create
+        .await
+        .expect("the create's task ends")
+        .expect_err("the create is told");
+    until("the refusal's watch to pass its first bound", || {
+        controller.watch_phases().past_the_first_bound >= 1
+    })
+    .await;
+    #[cfg(target_os = "linux")]
+    {
+        assert!(
+            matches!(
+                kr_ipc::identity::process_state(&identity),
+                kr_ipc::identity::ProcessState::Running
+            ),
+            "the worker's process is still running"
+        );
+        assert!(refusing.hold_is_refused(), "the registration stands");
+        drop(worker);
+    }
+    refusing.until_the_worker_ends(&identity).await;
+    refusing
+        .until_the_hold_is_granted("the registration to end once the worker has ended")
+        .await;
+    until("the watch to finish", || {
+        let phases = controller.watch_phases();
+        phases.finished == phases.started
+    })
+    .await;
+}
+
+/// Every failure after the claim is undone the same way: the create is told the launch failed,
+/// and the registration ends with the worker's process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_failure_after_the_claim_is_undone() {
+    use kr_controller::service::StepAfterTheClaim;
+    for step in [
+        StepAfterTheClaim::RecordedRequest,
+        StepAfterTheClaim::ReadRequest,
+        StepAfterTheClaim::Environment,
+        StepAfterTheClaim::FirstAdmissions,
+        StepAfterTheClaim::PrivacyState,
+    ] {
+        let refusing = a_host_that_refuses(std::time::Duration::from_secs(10)).await;
+        refusing
+            .host
+            .controller
+            .fail_the_next_step_after_the_claim(step);
+        let told = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source)
+            .await
+            .expect("the create's task ends")
+            .expect_err("a create whose launch was undone is told so");
+        assert_eq!(
+            told.code,
+            ErrorCode::ResourceUnavailable,
+            "{step:?}: {told:?}"
+        );
+        assert_eq!(refusing.phase(), "failed", "{step:?}");
+        refusing
+            .until_the_hold_is_granted("the registration to end with the worker's process")
+            .await;
+        refusing.host.clients.abort();
+    }
+}

@@ -6250,7 +6250,7 @@ async fn the_sessions_noted_at_a_first_start_are_settled_once_none_of_them_can_r
     {
         let mut registry = controller.registry.lock().await;
         registry
-            .fence(fenced.reservation_id)
+            .set_phase(fenced.reservation_id, LaunchPhase::Fenced)
             .expect("fences the reservation");
         registry
             .record_launch(
