@@ -455,10 +455,10 @@ the unit it derives them for. Nothing a caller sends names any of them.
   continued run keeps the grant its own workflow acts under, so a re-arm made by a device also
   continues the workflows of the owner's that sit in its chain, under their own grants. The runs
   that start execute once the re-arm has committed. A daemon that stops between the two finds them
-  running in the journal and takes them up when it starts. A descendant of a run from the previous
-  generation that arrives afterwards carries that earlier generation and is refused as late. It is
-  refused before any rate or limit is read, so it spends no allowance and cannot pause its workflow
-  by breaching one. A replay of a continued trigger is a duplicate.
+  running in the journal and takes them up when it starts. A descendant of a node that settled
+  before the re-arm, or of a run that the re-arm left behind, carries the earlier generation and is
+  refused as late. It is refused before any rate or limit is read, so it spends no allowance and
+  cannot pause its workflow by breaching one. A replay of a continued trigger is a duplicate.
 * **A repeat of a re-arm.** The generation the request names is what tells a repeat from a second
   re-arm. The request that moves a chain from generation 0 to generation 1 is answered with
   generation 1. Sent again, because its reply was lost, it finds the chain on generation 1, is
@@ -479,10 +479,10 @@ the unit it derives them for. Nothing a caller sends names any of them.
   comes first. The same re-arm under a new identifier is a repeat all the same, and the generation
   it names answers it.
 * **What a re-arm resumes.** A run that a ceiling of the chain stopped at a node goes on from that
-  node. The ceiling is the action, session, spend or lifetime allowance, or a sibling run having
-  exhausted the chain first. The run keeps its identifier, nodes that already ran do not run
-  again, and it waits for a slot of its workflow like any other pending run, then starts with a
-  fresh deadline: the time it spent paused does not count against it. The re-arm starts none of
+  node. The ceiling is the action, session, spend or lifetime allowance, or a sibling run that
+  exhausted the chain first. The run keeps its identifier, and nodes that already ran do not run
+  again. It waits for a slot of its workflow like any other pending run, then starts with a fresh
+  deadline, so the time it spent paused does not count against it. The re-arm starts none of
   these runs itself, and a run of a revision that is paused or disabled starts when the owner
   enables the revision. A resumed run counts toward the workflow's pending limit, so a large resume
   can make the next trigger of that workflow pause its revision. A run that is waiting for a slot
@@ -490,29 +490,34 @@ the unit it derives them for. Nothing a caller sends names any of them.
 * **What a re-arm does not do.** It continues the descendants the budget refused when the chain
   tried to admit them, which is how a chain that reached its depth or run ceiling goes on. It
   resumes no run that was paused for another reason: a review that waits on a predecessor that did
-  not settle, a refused grant, a paused workflow, a stale generation, or a storage error. A run
-  with a node that creates a session, paused or still to come, in a chain whose host admits no
-  session stays paused as it was, because a re-arm cannot give it a session, and a ceiling the host
-  raises later does not widen a chain that is already running. A run that a ceiling paused in a
-  chain that an earlier release re-armed stays paused too, because a re-arm resumes only the runs
-  paused in the generation it leaves. None of these paused runs holds a running slot or counts
-  toward a pending limit, and no method stops such a run at this level: a new trigger starts a new
-  run that repeats the nodes that already ran, so it is not a continuation. A run that is waiting
-  for a slot or running when the re-arm comes, in a chain whose host admits no session, and that
-  still has a node to run that creates a session, stays on its old budget: it pauses at its next
-  reservation with the stale-generation text and stays paused, and until then it counts toward
-  the pending limit or holds a running slot like any other run. A re-arm gives a host that admits
-  no session no session, so a continuation or a descendant whose workflow creates one exhausts the
-  chain again, as before. A new external trigger starts an independent chain with a
-  root of its own and spends none of this chain's budget.
-* **What a re-arm does to the attention item.** A re-arm ends the attention item the exhausted
-  chain raised: it writes the record that ends the item, before it continues any descendant, in the
-  same transaction as the new budget. A chain that runs out a second time raises a new item, also
-  when the new budget refuses a continuation the re-arm hands over. `workflow.read` lists no record
-  that ends a chain's item, since it asks nothing of the person; a record that ends a workflow
-  revision's pause is listed as before. The first re-arm of a journal raises the journal's stored
-  version to 10, which a release before this one does not read, so a rollback to such a release is
-  refused for that host, as `docs/host/updates.md` says.
+  not settle, a refused grant, a paused workflow, a stale generation, or a storage error. When the
+  chain's host admits no session, a run with a node that creates a session, paused or still to
+  come, stays paused as it was, because a re-arm cannot give it a session. A ceiling the host
+  raises later does not widen a chain that is already running. In such a chain, a definition that
+  cannot be read fails the re-arm when it belongs to a run that the re-arm would move or resume,
+  and the re-arm changes nothing. A repeat fails the same way while the document stays as it is. A
+  run that a ceiling paused in a chain that an earlier release re-armed stays paused too, because
+  a re-arm resumes only the runs paused in the generation it leaves. None of these paused runs
+  holds a running slot or counts toward a pending limit, and no method stops such a run at this
+  level. A new trigger starts a new run that repeats the nodes that already ran, so that run is not
+  a continuation. A run that is waiting for a slot or running when the re-arm comes, in a chain
+  whose host admits no session, stays on its old budget if it still has a node to run that creates
+  a session. Until its next reservation it counts toward the pending limit or holds a running slot
+  like any other run. At that reservation it pauses with the stale-generation text and stays
+  paused. A re-arm gives a chain no session when its host admits none, so a continuation or a
+  descendant whose workflow creates one exhausts the chain again, as before. A new external
+  trigger starts an independent chain with a root of its own and spends none of this chain's
+  budget.
+* **What a re-arm does to the attention item.** A re-arm ends the attention item that the
+  exhausted chain raised. It writes the record that ends the item in the same transaction as the
+  new budget, before it continues any descendant. A chain that runs out a second time raises a new
+  item, including when the new budget refuses a continuation the re-arm hands over. `workflow.read`
+  lists no record that ends a chain's item, because it shows every record of a chain as a limit the
+  chain reached, and the ending record would read as a new one; a record that ends a workflow
+  revision's pause is listed as before. The first re-arm that moves a chain's budget to its next
+  generation raises the journal to version 10. A refused re-arm, a repeat and a re-arm that fails
+  later leave the version as it is. A release before this one does not read version 10, so a
+  rollback to such a release is refused for that host, as `docs/host/updates.md` says.
 * **External triggers.** A trigger with no verifiable causal parent, an unauthenticated callback
   among them, is a new external trigger: the host mints its root and host-wide admission bounds
   it. It can never adopt a causal root of its choosing. The host does not claim to recover
