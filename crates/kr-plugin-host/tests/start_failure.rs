@@ -440,8 +440,11 @@ async fn the_endpoint_stays_held_from_the_bind_until_the_daemon_accepts() {
         .expect("the host connects")
         .expect("an accepted connection");
     let (mut reader, _writer) = split(connection, StreamKind::Control);
-    // The claim is read and no answer is given.
-    reader.read_payload().await.expect("the host's claim");
+    // The claim is read, within the bound of the accept above, and no answer is given.
+    tokio::time::timeout(Duration::from_secs(20), reader.read_payload())
+        .await
+        .expect("the host sends its claim")
+        .expect("the host's claim");
     assert!(
         Listener::bind(&setup.endpoint()).is_err(),
         "a second bind of the host's endpoint is refused while the host holds it"
