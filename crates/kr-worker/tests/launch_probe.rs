@@ -82,12 +82,13 @@ fn interpreter_arguments(script: &str) -> Vec<String> {
 
 /// The longest that the runs of the machine's first start of the stand-in's interpreter are waited
 /// for, all together. A run starts only when the bound has not passed at the check just before its
-/// spawn, and a run that ends after the bound is the bound's error whatever its status. So the
-/// first start ends within the bound plus `END_WAIT` and one poll's sleep, except for the calls to
-/// which the standard library gives no bound, the spawn and the reads and writes of files, and none
-/// is built here: the product's own start of a probe, in every case of this program, has the same
-/// exposure to the spawn. When no run is warm within the bound, each Windows case fails with the
-/// first start's error.
+/// start, and a run that ends after the bound is the bound's error whatever its status. The `spawn`
+/// call runs on a thread of its own, as the product's probe does, and the caller's wait for it ends
+/// at the bound: a thread whose spawn never returns stays until the program ends, and a process
+/// that its spawn gives after the bound is ended by that thread. So the first start ends within the
+/// bound plus `END_WAIT` and one poll's sleep, except for the reads and writes of files, which have
+/// no bound. When no run is warm within the bound, each Windows case fails with the first start's
+/// error.
 #[cfg(windows)]
 const FIRST_START_BOUND: Duration = Duration::from_secs(300);
 
@@ -225,17 +226,63 @@ impl Run {
     }
 }
 
+/// Starts `command` on a thread of its own, as the product's probe is started, and waits for the
+/// process until `FIRST_START_BOUND` has passed from `begun`. The thread hands the result of the
+/// `spawn` over a channel with no room, so that it is either taken by this wait or comes back to the
+/// thread in the error of its send when this wait has ended: a started process has exactly one
+/// owner. In that second case the thread ends the process with `asked_to_end` and prints what that
+/// said, if it said anything; a spawn that gave an error is let go. The thread is not joined. Gives
+/// the started process, or why there is none: the spawn's own error, that the spawn had not
+/// returned when the bound passed, that the thread could not be made, or that it ended without an
+/// answer.
+#[cfg(windows)]
+fn spawned_on_a_thread(
+    mut command: std::process::Command,
+    begun: Instant,
+) -> Result<std::process::Child, String> {
+    use std::sync::mpsc::{RecvTimeoutError, SendError, sync_channel};
+
+    let (sender, receiver) = sync_channel::<std::io::Result<std::process::Child>>(0);
+    std::thread::Builder::new()
+        .name("first start spawn".to_owned())
+        .spawn(move || {
+            let Err(SendError(Ok(mut child))) = sender.send(command.spawn()) else {
+                return;
+            };
+            let said = asked_to_end(&mut child);
+            if !said.is_empty() {
+                println!(
+                    "launch probe timing: the first start's process, which its spawn gave after the bound: {}",
+                    said.trim_start_matches("; ")
+                );
+            }
+        })
+        .map_err(|error| format!("the thread that starts the interpreter could not be made: {error}"))?;
+    match receiver.recv_timeout(FIRST_START_BOUND.saturating_sub(begun.elapsed())) {
+        Ok(Ok(child)) => Ok(child),
+        Ok(Err(error)) => Err(format!("could not be started: {error}")),
+        Err(RecvTimeoutError::Timeout) => Err(format!(
+            "the spawn had not returned when the bound of {} ms passed; its thread ends the process if the spawn gives one later",
+            FIRST_START_BOUND.as_millis()
+        )),
+        Err(RecvTimeoutError::Disconnected) => {
+            Err("the thread that starts the interpreter ended without an answer".to_owned())
+        }
+    }
+}
+
 /// One run of the first start: the stand-in's interpreter, started with the same program, argument
 /// form and variables as in a case, with no input and no window, runs `first_start_script()` in a
 /// directory of its own, with its standard error in a file there. The start is not the product's
 /// start of a probe. Gives the run once the interpreter has ended with a success before the bound
-/// and the files that are checked hold what they should, or why not. Each error after the spawn
-/// names this run's own time and the interpreter's standard error; the errors before it carry
-/// neither. The bound `FIRST_START_BOUND` from `begun` is checked after the run's directory and
-/// error file are made and directly before the spawn, at each poll, and after the exit before the
-/// status. A run still going at the bound is asked to end and waited for up to `END_WAIT`. Each
-/// failure of its own is an error and not a panic: `encoded` takes chunks that are never empty and
-/// indexes its alphabet with six bits, so it cannot fail.
+/// and the files that are checked hold what they should, or why not. Each error from the making of
+/// the start's thread on names this run's own time and the interpreter's standard error; the errors
+/// before it carry neither. The bound `FIRST_START_BOUND` from `begun` is checked after the run's
+/// directory and error file are made and directly before the start, waited for in
+/// `spawned_on_a_thread`, at each poll, and after the exit before the status. A run still going at
+/// the bound is asked to end and waited for up to `END_WAIT`. Each failure of its own is an error
+/// and not a panic: `encoded` takes chunks that are never empty and indexes its alphabet with six
+/// bits, so it cannot fail.
 #[cfg(windows)]
 fn one_run(begun: Instant) -> Result<Run, String> {
     use std::os::windows::process::CommandExt;
@@ -259,7 +306,8 @@ fn one_run(begun: Instant) -> Result<Run, String> {
             standard_error(here.path())
         )
     };
-    let mut child = std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    command
         .args(interpreter_arguments(&first_start_script()))
         .current_dir(here.path())
         .env_clear()
@@ -267,9 +315,9 @@ fn one_run(begun: Instant) -> Result<Run, String> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::from(standard_error_file))
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|error| fail(format!("could not be started: {error}"), started.elapsed()))?;
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child =
+        spawned_on_a_thread(command, begun).map_err(|why| fail(why, started.elapsed()))?;
     let id = child.id();
     let status = loop {
         match child.try_wait() {
