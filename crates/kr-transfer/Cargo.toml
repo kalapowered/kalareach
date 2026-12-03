@@ -29,8 +29,10 @@ libc.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 
 [features]
-# What this crate's own tests use to act at each step at the end of a directory's removal and to
-# stop a finish between two of its own steps. Without this feature none of it is compiled.
+# What this crate's own tests, and the tests of the crates that read a start directory's chain, use
+# to act at each step at the end of a directory's removal, to stop a finish between two of its own
+# steps, and to make one step of a climb above a directory fail. Without this feature none of it is
+# compiled.
 testing = []
 
 [target.'cfg(windows)'.dependencies]
@@ -38,7 +40,7 @@ testing = []
 cap-primitives = "=4.0.3"
 # An opened object's owner and discretionary access-control list are read and written through
 # `advapi32`, which is what this feature brings in beyond the workspace's own list.
-windows-sys = { workspace = true, features = ["Win32_Security_Authorization"] }
+windows-sys = { workspace = true, features = ["Win32_Security_Authorization", "Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The mount race places and removes a bind mount inside a namespace of its own.

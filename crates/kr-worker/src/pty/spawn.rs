@@ -52,9 +52,13 @@ impl Reads {
     pub(super) fn read(command: &ShellCommand) -> Self {
         let named = std::path::Path::new(&command.cwd);
         let opened = match directory::refuse_a_name_with_a_nul(&command.cwd) {
-            Ok(()) => open_directory(named).map_err(directory::why_it_does_not_open),
+            Ok(()) => {
+                kr_transfer::open_start_directory(named).map_err(directory::why_it_does_not_open)
+            }
             Err(refusal) => Err(refusal),
         };
+        #[cfg(test)]
+        after_the_open(named);
         let named_is_there = opened.is_ok() || named.is_dir();
         Self {
             named_is_there,
@@ -69,37 +73,25 @@ impl Reads {
     }
 }
 
-/// Opens a directory for the one thing the start does with it, which is to enter it.
-///
-/// Entering a directory needs the right to search it and not the right to list it, so it is not
-/// opened for reading: a directory that can be entered and not listed is one a shell can start in.
-fn open_directory(path: &std::path::Path) -> std::io::Result<OwnedFd> {
-    #[cfg(target_os = "linux")]
-    let open = rustix::fs::OFlags::PATH;
-    #[cfg(target_vendor = "apple")]
-    let open = rustix::fs::OFlags::from_bits_retain(libc::O_SEARCH as _);
-    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
-    let open = rustix::fs::OFlags::RDONLY;
-    let directory = rustix::fs::open(
-        path,
-        open | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )?;
-    // A descriptor opened for the path alone needs no right to search the directory, and the
-    // child's change into it would fail later, in the child, with an error that names no
-    // directory. The right is asked of the system here, before any process exists. The plain
-    // check is made, which goes by the real ids: the worker is not a set-user-id program, so they
-    // are the ids the child's change into the directory goes by. The check by the effective ids
-    // is a newer system call (Linux 5.8), which a filter of system calls may refuse outright and
-    // so fail every start.
-    #[cfg(target_os = "linux")]
-    rustix::fs::accessat(
-        &directory,
-        ".",
-        rustix::fs::Access::EXEC_OK,
-        rustix::fs::AtFlags::empty(),
-    )?;
-    Ok(directory)
+/// What a unit case does between the open of the start and anything read above it.
+#[cfg(test)]
+type AfterTheOpen = Box<dyn FnMut(&std::path::Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// What a unit case does on its own thread between the open of the start and anything read
+    /// above it, given the name the start was opened by. It runs once.
+    static AFTER_THE_OPEN: std::cell::RefCell<Option<AfterTheOpen>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the hook a unit case set for this thread, if any.
+#[cfg(test)]
+fn after_the_open(named: &std::path::Path) {
+    let taken = AFTER_THE_OPEN.with(|slot| slot.borrow_mut().take());
+    if let Some(mut hook) = taken {
+        hook(named);
+    }
 }
 
 /// Starts `command` on `terminal` in `directory`, as a session leader with the terminal for its

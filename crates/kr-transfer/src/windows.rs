@@ -742,6 +742,51 @@ pub(crate) fn final_path(handle: BorrowedHandle<'_>) -> std::io::Result<std::pat
     }
 }
 
+/// Returns the root of the volume the system's Windows directory is on, read once.
+///
+/// The system's own answer is used and not the `SystemDrive` variable, which the environment of
+/// the process can change. Where the system gives no answer, the root of the process's current
+/// drive is returned, which is where a session that named no directory started before this was
+/// asked.
+pub(crate) fn system_volume_root() -> std::path::PathBuf {
+    static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        read_system_windows_directory().map_or_else(
+            || std::path::PathBuf::from("\\"),
+            |directory| directory.components().take(2).collect(),
+        )
+    })
+    .clone()
+}
+
+/// Asks the system for its Windows directory.
+fn read_system_windows_directory() -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+
+    let mut buffer = vec![0_u16; 512];
+    loop {
+        let capacity = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+        // SAFETY: the buffer is this function's own with its length given, so the call writes
+        // inside it.
+        let reported = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), capacity) };
+        let reported = usize::try_from(reported).unwrap_or(usize::MAX);
+        if reported == 0 || reported > LONGEST_PATH {
+            return None;
+        }
+        // A path that fits is reported by its length without the NUL; one that does not, by the
+        // length it needs with the NUL.
+        if reported < buffer.len() {
+            buffer.truncate(reported);
+            return Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+                &buffer,
+            )));
+        }
+        buffer.resize(reported, 0);
+    }
+}
+
 /// What the id query says about one open handle.
 pub(crate) struct FileId {
     /// The serial number of the volume the handle is on, 64 bits.

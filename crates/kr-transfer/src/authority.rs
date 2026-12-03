@@ -553,7 +553,11 @@ pub fn identity_chain_from(start: Dir) -> Result<ReadChain, ChainStop> {
     let mut here = first;
     let mut at_the_top = false;
     // One pass more than the parents: the last of them is the one that finds the top above itself.
-    for _ in 0..=MAX_CLIMB {
+    for _step in 0..=MAX_CLIMB {
+        #[cfg(feature = "testing")]
+        if testing::before_a_climb_step(first, _step) {
+            return Err(ChainStop::ClimbStopped);
+        }
         let Some(below) = directories.last() else {
             return Err(ChainStop::NothingOpens);
         };
@@ -613,6 +617,113 @@ fn climb_step(here: &Dir, _here_identity: ObjectIdentity) -> Result<Climb, StepF
         return Err(StepFailed);
     }
     Ok(Climb::Above(above, identity))
+}
+
+/// What a start directory is held as: on Unix the descriptor the worker keeps for its change into
+/// the directory, on Windows the directory itself.
+#[cfg(unix)]
+pub type StartDirectory = std::os::fd::OwnedFd;
+
+/// What a start directory is held as: on Unix the descriptor the worker keeps for its change into
+/// the directory, on Windows the directory itself.
+#[cfg(windows)]
+pub type StartDirectory = Dir;
+
+/// Opens a directory for the one thing a start does with it, which is to enter it.
+///
+/// Entering a directory needs the right to search it and not the right to list it, so it is not
+/// opened for reading: a directory that can be entered and not listed is one a shell can start in.
+/// The daemon and the worker open a start with this function and no other, so both need the same
+/// rights for it.
+///
+/// # Errors
+///
+/// Returns the operating system's error when the directory does not open or may not be entered.
+#[cfg(unix)]
+pub fn open_start_directory(path: &Path) -> std::io::Result<StartDirectory> {
+    let directory = rustix::fs::open(
+        path,
+        search_only() | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?;
+    // A descriptor opened for the path alone needs no right to search the directory, and the
+    // child's change into it would fail later, in the child, with an error that names no
+    // directory. The right is asked of the system here, before any process exists. The plain
+    // check is made, which goes by the real ids: the worker is not a set-user-id program, so they
+    // are the ids the child's change into the directory goes by. The check by the effective ids
+    // is a newer system call (Linux 5.8), which a filter of system calls may refuse outright and
+    // so fail every start.
+    #[cfg(target_os = "linux")]
+    rustix::fs::accessat(
+        &directory,
+        ".",
+        rustix::fs::Access::EXEC_OK,
+        rustix::fs::AtFlags::empty(),
+    )?;
+    Ok(directory)
+}
+
+/// Opens a directory for the one thing a start does with it, which is to enter it.
+///
+/// The directory is opened the way [`AuthorisedDirectory::open_root`] opens it: with backup
+/// semantics, with read and write sharing and never with delete sharing.
+///
+/// # Errors
+///
+/// Returns the operating system's error when the directory does not open.
+#[cfg(windows)]
+pub fn open_start_directory(path: &Path) -> std::io::Result<StartDirectory> {
+    Dir::open_ambient_dir(path, cap_std::ambient_authority())
+}
+
+/// The flags a directory is opened with when it is only entered: the right to search it and no
+/// other.
+#[cfg(unix)]
+fn search_only() -> rustix::fs::OFlags {
+    #[cfg(target_os = "linux")]
+    {
+        rustix::fs::OFlags::PATH
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        rustix::fs::OFlags::from_bits_retain(libc::O_SEARCH as _)
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    {
+        rustix::fs::OFlags::RDONLY
+    }
+}
+
+/// Makes a directory the climb can read from a start directory the caller keeps: a copy of its
+/// descriptor on Unix, a copy of its handle on Windows. The caller's own stays what it was.
+///
+/// # Errors
+///
+/// Returns the operating system's error when the descriptor cannot be copied.
+pub fn dir_from_descriptor(start: &StartDirectory) -> std::io::Result<Dir> {
+    #[cfg(unix)]
+    {
+        Ok(Dir::from_std_file(std::fs::File::from(start.try_clone()?)))
+    }
+    #[cfg(windows)]
+    {
+        start.try_clone()
+    }
+}
+
+/// Returns the directory a session that names none starts in, which the daemon and the worker both
+/// ask: the root on Unix and, on Windows, the root of the volume the system's Windows directory is
+/// on, which the process's own environment cannot change and which is read once.
+#[must_use]
+pub fn default_start_directory() -> PathBuf {
+    #[cfg(unix)]
+    {
+        PathBuf::from("/")
+    }
+    #[cfg(windows)]
+    {
+        crate::windows::system_volume_root()
+    }
 }
 
 /// Which mount an opened directory was resolved through.
@@ -2243,13 +2354,17 @@ fn remove_empty_directory(directory: &Dir, entry: &OsStr) -> std::io::Result<()>
 }
 
 /// What this crate's own tests use to stand at each step at the end of a directory's removal,
-/// where what somebody else does to the directory's name decides what the removal can report.
+/// where what somebody else does to the directory's name decides what the removal can report, and
+/// what the tests of the crates that read a start directory's chain use to make one step of the
+/// climb above it fail.
 ///
 /// Compiled only with this crate's `testing` feature, which the crate's own tests enable and the
 /// product never turns on.
 #[cfg(feature = "testing")]
 pub mod testing {
     use std::cell::RefCell;
+
+    use super::ObjectIdentity;
 
     /// A step at the end of removing one directory the removal has emptied.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2306,6 +2421,79 @@ pub mod testing {
                 }
             });
         }
+    }
+
+    /// The steps of a climb that tests have armed to fail, each as the identity of the directory
+    /// the climb began at and the number of the step.
+    static CLIMB_FAILURES: std::sync::Mutex<Vec<(ObjectIdentity, usize)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// How many steps the climbs that began at each directory have made, by its identity.
+    static CLIMB_STEPS: std::sync::Mutex<Vec<(ObjectIdentity, usize)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Takes a lock whose holder panicked: what these tables hold is still what it was.
+    fn locked<T>(table: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Makes step number `step` of the climb that begins at the directory with identity `start`
+    /// fail, once, until the returned guard is dropped. Step 0 is the one from the directory to
+    /// its parent. Every permission stays as it was, so what a name would still give can be shown.
+    ///
+    /// The failure is keyed by the identity of the directory the climb began at and not by the
+    /// thread, because a climb may run on a thread of its own: a climb of any other directory, on
+    /// any thread, sees nothing of it.
+    #[must_use = "the failure is disarmed when the guard is dropped"]
+    pub fn fail_a_climb_step(start: ObjectIdentity, step: usize) -> ClimbStepFailure {
+        locked(&CLIMB_FAILURES).push((start, step));
+        ClimbStepFailure { start, step }
+    }
+
+    /// Disarms the failure [`fail_a_climb_step`] armed, when it is dropped.
+    #[derive(Debug)]
+    pub struct ClimbStepFailure {
+        start: ObjectIdentity,
+        step: usize,
+    }
+
+    impl Drop for ClimbStepFailure {
+        fn drop(&mut self) {
+            let armed = (self.start, self.step);
+            locked(&CLIMB_FAILURES).retain(|entry| *entry != armed);
+        }
+    }
+
+    /// Returns how many steps the climbs that began at the directory with identity `start` have
+    /// made in this process, the one that failed included.
+    #[must_use]
+    pub fn climb_steps_made(start: ObjectIdentity) -> usize {
+        locked(&CLIMB_STEPS)
+            .iter()
+            .find(|(counted, _)| *counted == start)
+            .map_or(0, |(_, made)| *made)
+    }
+
+    /// Counts the step about to be made and says whether it is the one armed to fail, which is
+    /// then disarmed.
+    pub(super) fn before_a_climb_step(start: ObjectIdentity, step: usize) -> bool {
+        {
+            let mut steps = locked(&CLIMB_STEPS);
+            match steps.iter_mut().find(|(counted, _)| *counted == start) {
+                Some((_, made)) => *made += 1,
+                None => steps.push((start, 1)),
+            }
+        }
+        let mut armed = locked(&CLIMB_FAILURES);
+        armed
+            .iter()
+            .position(|entry| *entry == (start, step))
+            .is_some_and(|index| {
+                armed.remove(index);
+                true
+            })
     }
 }
 

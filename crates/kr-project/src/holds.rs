@@ -599,7 +599,30 @@ fn identity_chain(
         .handle()
         .try_clone()
         .map_err(|_| ChainStop::NothingOpens)?;
+    #[cfg(test)]
+    after_the_open(&real);
     identity_chain_from(start).map(|chain| chain.identities().to_vec())
+}
+
+/// What a unit case of this module does between the daemon's open of a start and its climb.
+#[cfg(test)]
+type AfterTheOpen = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// What a unit case of this module does on its own thread between the daemon's open of a start
+    /// and its climb, given the canonical path the start was opened by. It runs once.
+    static AFTER_THE_OPEN: std::cell::RefCell<Option<AfterTheOpen>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the hook a unit case set for this thread, if any.
+#[cfg(test)]
+fn after_the_open(real: &Path) {
+    let taken = AFTER_THE_OPEN.with(|slot| slot.borrow_mut().take());
+    if let Some(mut hook) = taken {
+        hook(real);
+    }
 }
 
 /// Where a session that is asked to start in `directory` starts, as [`ProjectService::session_place`]
