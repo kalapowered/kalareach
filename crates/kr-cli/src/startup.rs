@@ -4365,6 +4365,34 @@ mod tests {
         }
     }
 
+    /// After the bound, the library line of the process this start made is said to be the log's last
+    /// record with no doubt whose it is, and with no more words than the record: the number is this
+    /// start's own. A start that holds no process cannot say that, and keeps the doubt.
+    #[cfg(unix)]
+    #[test]
+    fn after_the_bound_a_library_line_of_this_starts_own_process_is_said_without_a_doubt() {
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let marker = kr_ipc::listen::LibraryLine::written(4242);
+        let mine = Expect {
+            environment: &environment,
+            daemon: Some(4242),
+        };
+        assert_eq!(
+            last_line_said(&marker, mine).as_str(),
+            "the log ends with a record that a security library did not start"
+        );
+        let anyones = Expect {
+            environment: &environment,
+            daemon: None,
+        };
+        assert_eq!(
+            last_line_said(&marker, anyones).as_str(),
+            "the log ends with a record that a security library did not start; it may not be \
+             from this start"
+        );
+    }
+
     /// What a start says when its daemon wrote that its security library did not start: that the
     /// daemon did not start and why, in the library's own words for a command, where the daemon's log
     /// is and what a person can do.

@@ -139,8 +139,26 @@ fn a_standalone_start_whose_daemon_cannot_start_its_library_says_so_in_seconds()
     assert_the_daemon_did_not_start(&output, &said, began.elapsed());
 }
 
+/// Takes the variable that fails a daemon's start out of the case's own manager again.
+#[cfg(target_os = "linux")]
+struct TakenOut<'a>(&'a user_manager::UserManager);
+
+#[cfg(target_os = "linux")]
+impl Drop for TakenOut<'_> {
+    fn drop(&mut self) {
+        let _ = user_manager::bounded(
+            self.0.systemctl(&["unset-environment", DOWN]),
+            user_manager::TEARDOWN_BOUND,
+        );
+    }
+}
+
 /// KR-REQ-07.12: the same through the user's service manager: the manager's daemon wrote its three
 /// lines and ended, and the command says so as soon as it has read them.
+///
+/// The case needs a user service manager of its own, which a host may not have. It then says why on
+/// standard error in one line that begins `stood down` and names the case; a run that sets
+/// `KR_REQUIRE_SERVICE_MANAGER` fails it instead.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
@@ -156,6 +174,10 @@ fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
     let one = with_keys_in_files(Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1));
     host.install(&one);
     let daemon = daemon_image(&host, &one);
+    // The variable names this case's own daemon image and no other, so no other daemon of the
+    // manager fails its start; it is taken out of the manager again when the case ends, and when
+    // it panics.
+    let _taken_out_again = TakenOut(&manager);
     // The units the manager starts take their environment from the manager, not from `kr`.
     let set = user_manager::bounded(
         manager.systemctl(&["set-environment", &format!("{DOWN}={}", daemon.display())]),
@@ -195,7 +217,10 @@ fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
 /// KR-REQ-07.12: a standalone wait does not stop at the library line while the process it started
 /// is still running. The stand-in daemon writes that line with its own process number and stays
 /// alive, so only a wait that skipped the check that the child ended would stop on it; this one
-/// waits out its bound and says what it found, which is a daemon that is still running.
+/// waits out its bound and says what it found, which is a daemon that is still running, and that
+/// the log ends with a record of a library that did not start, without a doubt whose it is: the
+/// number is this start's own. It ends as a daemon that did not answer does, and not as one whose
+/// library did not start.
 #[test]
 fn a_standalone_wait_does_not_stop_at_a_library_line_while_its_daemon_is_still_running() {
     let host = Host::bare();
@@ -246,5 +271,63 @@ fn a_standalone_wait_does_not_stop_at_a_library_line_while_its_daemon_is_still_r
     assert!(
         !message.contains("did not start:"),
         "and did not take the line for the daemon's end: {message}"
+    );
+    assert_eq!(said["exit_code"], 1, "{said}");
+    assert!(
+        message.contains("the log ends with a record that a security library did not start"),
+        "and said what the log ends with: {message}"
+    );
+    assert!(
+        !message.contains("may not be from this start"),
+        "which is this start's own daemon's record, so it carries no doubt: {message}"
+    );
+}
+
+/// KR-REQ-07.12: a start whose daemon answers late is waited for while another process's library
+/// line is the last line the log holds. The program the start runs ends at once, as one does that
+/// finds another daemon serving the environment, having written that line with the number of
+/// another process; the daemon that serves is that process, and it answers a few seconds later. The
+/// start does not take the line for its own child's, so the late answer is the end of the start.
+#[test]
+fn a_daemon_that_answers_late_is_waited_for_while_another_process_library_line_stands() {
+    let host = Host::bare();
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1)
+        .with_program(
+            "kr-controller-real",
+            &Assembled::program_bytes("kr-controller"),
+        )
+        .with_program(
+            "kr-controller",
+            "#!/bin/sh\ncase \"$1\" in --version) echo kr-controller; exit 0;; esac\n\
+             real=\"$(dirname \"$0\")/kr-controller-real\"\n\
+             ( sleep 4; exec \"$real\" --secret-store file \"$@\" ) </dev/null >/dev/null 2>&1 &\n\
+             printf 'kr-controller: its security library did not start (process %s)\\n' \"$!\" >&2\n\
+             exit 0\n"
+                .as_bytes(),
+        );
+    host.install(&one);
+    select_standalone(&host);
+
+    let began = Instant::now();
+    let (output, said) = host.kr_json_with(
+        &[],
+        &new_session_arguments(&host)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    );
+    assert!(
+        output.status.success(),
+        "the start waited for the daemon that answered: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !said.to_string().contains("security library"),
+        "and said nothing of a library that did not start: {said}"
+    );
+    assert!(
+        began.elapsed() >= Duration::from_secs(3),
+        "the daemon that answered is the one that came up late, after {:?}",
+        began.elapsed()
     );
 }
