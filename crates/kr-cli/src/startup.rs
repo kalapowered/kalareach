@@ -1465,7 +1465,6 @@ impl Expect<'_> {
     /// Taken only where `daemon` is `Some(pid)` and the line's number is that pid: the log is
     /// shared by every start of the environment, and a start that holds no process cannot tell
     /// whose line it is.
-    #[cfg(unix)]
     fn library_line(self, line: &str) -> Option<kr_ipc::listen::LibraryLine> {
         let library = kr_ipc::listen::LibraryLine::parse(line)?;
         (self.daemon == Some(library.daemon)).then_some(library)
@@ -1831,20 +1830,27 @@ pub(crate) fn start_as_before(
 /// ([`Expect`]). Its refusal of an environment another daemon already holds is said, because it is
 /// the daemon's own sentence and names the environment by its identifier. A line that is exactly
 /// the one a daemon writes when its security library did not start is said to be the log's last
-/// record and no more: a wait that stops on it has its own words (`library_unstarted`), so one that
-/// reaches here could not tell whose it is. Any other line is whatever the daemon, or a library it
-/// uses, wrote, so the failure says that the log holds one and names the log, rather than
-/// repeating it.
+/// record and no more. A wait that saw that daemon end has its own words (`library_unstarted`), so
+/// a line that reaches here is from a daemon this start has not seen end: its record is said
+/// plainly when its number is the one this start holds, and with a note that it may be another
+/// start's otherwise. Any other line is whatever the daemon, or a library it uses, wrote, so the
+/// failure says that the log holds one and names the log, rather than repeating it.
 fn last_line_said(line: &str, expect: Expect<'_>) -> Shown {
     const HELD: &str = "kr-controller: another control daemon already owns environment ";
     if let Some(listen) = expect.listen_line(line) {
         return listen_report(&listen, expect.environment);
     }
     if kr_ipc::listen::LibraryLine::parse(line).is_some() {
-        return Shown::said(
-            "the log ends with a record that a security library did not start; it may not be \
-             from this start",
-        );
+        macro_rules! record {
+            () => {
+                "the log ends with a record that a security library did not start"
+            };
+        }
+        return Shown::said(if expect.library_line(line).is_some() {
+            record!()
+        } else {
+            concat!(record!(), "; it may not be from this start")
+        });
     }
     match line
         .strip_prefix(HELD)
