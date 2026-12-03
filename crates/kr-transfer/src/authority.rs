@@ -536,9 +536,10 @@ enum Climb {
 struct StepFailed;
 
 /// Reads the identity of a directory the caller holds and of every parent above it, nearest first,
-/// each parent opened from the handle of the directory below it, so that a rename above the
-/// directory while this climbs changes nothing. No name is read for the climb: a step that fails
-/// stops it, and what is above the directory is not named.
+/// each parent opened from the handle of the directory below it. A rename above the directory
+/// while this climbs can change the parents that are read after it: the handle names the folder it
+/// was opened on, and each step reads what is above the folder the step before it opened. No name
+/// is read for the climb: a step that fails stops it, and what is above the directory is not named.
 ///
 /// # Errors
 ///
@@ -688,7 +689,8 @@ pub fn open_start_directory(path: &Path) -> std::io::Result<StartDirectory> {
 }
 
 /// The flags a directory is opened with when it is only entered: the right to search it and no
-/// other.
+/// other on Linux and on Apple systems. Any other Unix target opens it with `O_RDONLY`, which also
+/// needs the right to read it.
 #[cfg(unix)]
 fn search_only() -> rustix::fs::OFlags {
     #[cfg(target_os = "linux")]
@@ -724,7 +726,9 @@ pub fn dir_from_descriptor(start: &StartDirectory) -> std::io::Result<Dir> {
 
 /// Returns the directory a session that names none starts in, which the daemon and the worker both
 /// ask: the root on Unix and, on Windows, the root of the volume the system's Windows directory is
-/// on, which the process's own environment cannot change and which is read once.
+/// on, which the process's own environment cannot change and which is read once. When the system
+/// cannot say where its Windows directory is, the root of the current drive is given, as it was
+/// before this function existed, and nothing reports that the query failed.
 #[must_use]
 pub fn default_start_directory() -> PathBuf {
     #[cfg(unix)]
@@ -4389,14 +4393,25 @@ mod tests {
         let by_name = identities_by_name(&start);
         let first = by_name[0];
 
+        // The daemon's look climbs on a thread other than the one that armed the step, so both
+        // climbs here run on threads of their own.
+        fn on_another_thread(held: &StartDirectory) -> Result<Vec<ObjectIdentity>, ChainStop> {
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(|| chain_of_held(held))
+                    .join()
+                    .expect("the climb ends")
+            })
+        }
+
         let armed = testing::fail_a_climb_step(first, 1);
         assert_eq!(
-            chain_of_held(&other_held).map(|chain| chain.len()),
+            on_another_thread(&other_held).map(|chain| chain.len()),
             Ok(by_name.len()),
             "another start sees nothing of it"
         );
         let made = testing::climb_steps_made(first);
-        assert_eq!(chain_of_held(&held), Err(ChainStop::ClimbStopped));
+        assert_eq!(on_another_thread(&held), Err(ChainStop::ClimbStopped));
         assert_eq!(
             testing::climb_steps_made(first) - made,
             2,
@@ -4436,6 +4451,14 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&golden).expect("encodes"),
             r#"{"device":"81985529216486895","file_id":"18364758544493064720"}"#
+        );
+        let high = wire_identity(ObjectIdentity {
+            device: (1 << 63) | 5,
+            file_id: u64::MAX,
+        });
+        assert_eq!(
+            serde_json::to_string(&high).expect("encodes"),
+            r#"{"device":"9223372036854775813","file_id":"18446744073709551615"}"#
         );
     }
 }
