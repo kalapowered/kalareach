@@ -926,12 +926,18 @@ impl ProjectService {
 
 /// What a tree whose start did not open is refused as, given what the start's open said when it
 /// was asked a second time.
+///
+/// Only a name that is not there, or is no longer a directory, is not the tree the host recorded.
+/// Every other answer shows no move: a folder the host may not search, a right that came back
+/// between the two opens, a mount whose server stopped, a limit of open descriptors. One case is
+/// not told from those: a folder that the host may not search, put at the recorded name of a tree
+/// that moved away, reads as unreadable.
 fn refusal_after_a_start_that_did_not_open(
     second_open: std::result::Result<(), ErrorKind>,
 ) -> Refusal {
     match second_open {
-        Err(ErrorKind::PermissionDenied) => Refusal::TreeUnreadable,
-        _ => Refusal::TreeMoved,
+        Err(ErrorKind::NotFound | ErrorKind::NotADirectory) => Refusal::TreeMoved,
+        _ => Refusal::TreeUnreadable,
     }
 }
 
