@@ -2855,6 +2855,7 @@ async fn a_create_dropped_while_it_ends_its_wait_leaves_nothing_registered() {
     let mut hold = super::create::CreateHold::open(
         &controller,
         reservation_id,
+        kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()),
         super::create::SessionEnvironment::of_creator(vec![
             kr_protocol::session::EnvironmentVariable {
                 name: "SECRET_NAME".to_owned(),

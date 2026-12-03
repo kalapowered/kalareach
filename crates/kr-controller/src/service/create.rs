@@ -285,6 +285,9 @@ fn withdraw(slot: &HeldEnvironment) -> bool {
 pub(super) struct CreateHold {
     controller: Arc<Controller>,
     reservation_id: ReservationId,
+    /// The session the worker is for, whose look at where it starts stays open until the worker
+    /// has reported or this create stops waiting for it.
+    session_id: SessionId,
     environment: HeldEnvironment,
     /// Whether the wait has been ended and its entry removed.
     ended: bool,
@@ -295,6 +298,7 @@ impl CreateHold {
     pub(super) async fn open(
         controller: &Arc<Controller>,
         reservation_id: ReservationId,
+        session_id: SessionId,
         environment: SessionEnvironment,
         ready: oneshot::Sender<std::result::Result<WorkerReady, ProtocolError>>,
     ) -> Self {
@@ -309,9 +313,19 @@ impl CreateHold {
         Self {
             controller: Arc::clone(controller),
             reservation_id,
+            session_id,
             environment,
             ended: false,
         }
+    }
+
+    /// Lets go of the directories the daemon's look at where this session starts kept open.
+    fn release_the_look(&self) {
+        self.controller
+            .project()
+            .service()
+            .holds()
+            .release_look(self.session_id);
     }
 
     /// Ends this create's wait, and says whether a worker's claim had already taken the environment.
@@ -329,6 +343,9 @@ impl CreateHold {
         // Only once the entry is gone: a future dropped while it waits for the lock is a create
         // that has not removed it, and the drop does.
         self.ended = true;
+        // A create that stops waiting is done with the look, however it stopped: a worker that
+        // reports later is compared with the place the registration holds, with no directory.
+        self.release_the_look();
         taken
     }
 }
@@ -336,6 +353,7 @@ impl CreateHold {
 impl Drop for CreateHold {
     fn drop(&mut self) {
         withdraw(&self.environment);
+        self.release_the_look();
         if self.ended {
             return;
         }
@@ -775,8 +793,14 @@ impl Controller {
         };
 
         let (sender, receiver) = oneshot::channel();
-        let mut hold =
-            CreateHold::open(self, reservation.reservation_id, environment, sender).await;
+        let mut hold = CreateHold::open(
+            self,
+            reservation.reservation_id,
+            reservation.session_id,
+            environment,
+            sender,
+        )
+        .await;
 
         // The address the worker meets this daemon at. It comes from this environment's paths
         // alone, so it is known before anything is spent on the launch, and a host whose runtime
@@ -1036,6 +1060,15 @@ impl Controller {
                 return Err(ControllerError::Supervision { detail });
             }
         };
+        #[cfg(feature = "testing")]
+        if self
+            .next_record_launch_fails
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(ControllerError::registry(
+                "the launch could not be recorded",
+            ));
+        }
         {
             let mut registry = self.registry.lock().await;
             registry.record_launch(reservation.reservation_id, &identity)?;

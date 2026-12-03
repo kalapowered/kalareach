@@ -570,6 +570,7 @@ async fn creating(
     super::create::CreateHold::open(
         controller,
         reservation_id,
+        session_id,
         super::create::SessionEnvironment::of_creator(Vec::new()),
         ready,
     )

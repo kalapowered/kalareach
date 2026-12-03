@@ -877,6 +877,12 @@ impl Controller {
         registry.record_worker(reservation_id, &record, &ready.session.desktop)?;
         drop(registry);
         self.compare_the_start_chain(reservation.session_id, ready);
+        // The worker has reported, so what its report says is compared and the directories of the
+        // look are no longer needed.
+        self.project()
+            .service()
+            .holds()
+            .release_look(reservation.session_id);
 
         let descriptor = WorkerDescriptor {
             session_id: reservation.session_id,
