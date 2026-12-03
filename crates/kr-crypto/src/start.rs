@@ -8,11 +8,11 @@
 //! error. A failed start is cached for the life of the process, so asking again cannot succeed: the
 //! person's way on is to run the program again.
 //!
-//! `kr`, the session worker, the plugin host and the description process call it. The other
-//! programs of a release, the control daemon, `kr-hook` and `kr-attach-guard`, do not: each starts
-//! the library at the first call that needs it, if it makes one, and a failed start there is the
-//! error of that call. Each of the four that call it does so after the steps named here, none of
-//! which needs the library, and before its own work:
+//! `kr`, the session worker, the plugin host, the description process and the control daemon call
+//! it. The other programs of a release, `kr-hook` and `kr-attach-guard`, do not: each starts the
+//! library at the first call that needs it, if it makes one, and a failed start there is the error
+//! of that call. Each of the five that call it does so after the steps named here, none of which
+//! needs the library, and before its own work:
 //!
 //! - `kr` after it has taken its release hold, read its arguments and, for a package manager's
 //!   copy, handed the commands that recover from a release the current one refuses to the store's
@@ -22,7 +22,13 @@
 //! - the plugin host after it has read its arguments, built its runtime and connected to the
 //!   launcher that started it, which is waiting on that connection and is told why the host stops,
 //!   and before it makes a key, a folder or an endpoint;
-//! - the description process after it has read its arguments, and before it verifies a profile.
+//! - the description process after it has read its arguments, and before it verifies a profile;
+//! - the control daemon after it has read its arguments, put itself in a session of its own where
+//!   its platform has that step, taken its release hold and read its manifest, and before it builds
+//!   its runtime or makes a socket, a lock, a store or an identity. Its starter mode, which only
+//!   creates the daemon, makes no call. When the start fails the daemon writes three lines to its
+//!   log and stops: its sentence for the host, the library's own account of the failure, and a last
+//!   line that the command which started it reads back.
 //!
 //! The sentences live here and nowhere else, so that each program that calls it says the same thing
 //! in the same words.
