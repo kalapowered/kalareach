@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use kr_protocol::ids::{SessionId, WorkspaceId};
 use kr_protocol::project::{IsolationMechanism, WorkspaceKind, WorkspaceState};
-use kr_transfer::{AuthorisedDirectory, ObjectIdentity};
+use kr_transfer::{AuthorisedDirectory, ChainStop, ObjectIdentity, identity_chain_from};
 
 use crate::error::{ProjectError, Result};
 use crate::identity::OpenedRepository;
@@ -44,9 +44,6 @@ use crate::service::ProjectService;
 
 /// How long a hold lasts at most, by the monotonic clock, whatever its holder does.
 pub const HOLD_BOUND: Duration = Duration::from_secs(300);
-
-/// How many parents a chain of identities climbs at most.
-const MAX_CLIMB: usize = 256;
 
 /// A set of filesystem identities.
 pub type Identities = BTreeSet<ObjectIdentity>;
@@ -564,9 +561,9 @@ impl Drop for Hold {
 /// can be opened, and when a directory on the way cannot be looked at for any other reason: a
 /// mount whose server has stopped or answers with any error but a missing name, a directory this
 /// account may not search. That is not a missing name, and the directory above it says nothing of
-/// where the path leads. The same holds for a parent on the way up that opens neither from the
-/// handle of the directory below nor by its name: what is above it is not named. So does a climb
-/// that has made [`MAX_CLIMB`] parents and not reached the top.
+/// where the path leads. The same holds for a parent on the way up that does not open from the
+/// handle of the directory below: no name is tried instead, and what is above it is not named. So
+/// does a climb that has made [`kr_transfer::MAX_CLIMB`] parents and not reached the top.
 fn identity_chain(
     environment_id: kr_protocol::ids::EnvironmentId,
     path: &Path,
@@ -596,52 +593,13 @@ fn identity_chain(
         Ok(_) => real.parent().ok_or(ChainStop::NothingOpens)?.to_path_buf(),
         Err(_) => return Err(ChainStop::NothingOpens),
     };
-    let mut here = AuthorisedDirectory::open_root(environment_id, &real)
+    let opened = AuthorisedDirectory::open_root(environment_id, &real)
         .map_err(|_| ChainStop::NothingOpens)?;
-    let mut chain = vec![here.identity()];
-    let mut at_the_top = false;
-    // One pass more than the parents: the last of them is the one that finds the top above itself.
-    for _ in 0..=MAX_CLIMB {
-        // A directory is opened from its own handle where the platform can do that, so a rename
-        // above it while this climbs changes nothing; where it cannot, each parent is opened by the
-        // name the canonical path gives it.
-        let above = match here.parent() {
-            Ok(above) => above,
-            Err(_) => {
-                let Some(parent) = real.ancestors().nth(chain.len()) else {
-                    at_the_top = true;
-                    break;
-                };
-                // A parent that opens neither from the handle nor by its name says nothing of
-                // what is above it, so the climb that stopped there places nothing.
-                let Ok(above) = AuthorisedDirectory::open_root(environment_id, parent) else {
-                    return Err(ChainStop::ClimbStopped);
-                };
-                above
-            }
-        };
-        if above.identity() == here.identity() {
-            at_the_top = true;
-            break;
-        }
-        chain.push(above.identity());
-        here = above;
-    }
-    // A chain that stopped short of the top names only part of what is above the directory.
-    if !at_the_top {
-        return Err(ChainStop::ClimbStopped);
-    }
-    Ok(chain)
-}
-
-/// Why no chain of identities could be made for a path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ChainStop {
-    /// Nothing of the path opens, or a directory on the way cannot be looked at.
-    NothingOpens,
-    /// The climb above the directory stopped before the top: a parent opened neither from the
-    /// handle below it nor by its name, or the climb made as many parents as it goes up.
-    ClimbStopped,
+    let start = opened
+        .handle()
+        .try_clone()
+        .map_err(|_| ChainStop::NothingOpens)?;
+    identity_chain_from(start).map(|chain| chain.identities().to_vec())
 }
 
 /// Where a session that is asked to start in `directory` starts, as [`ProjectService::session_place`]

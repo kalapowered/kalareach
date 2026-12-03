@@ -489,6 +489,132 @@ pub const fn identity_from_wire(wire: FilesystemIdentity) -> ObjectIdentity {
     }
 }
 
+/// How many parents a chain of identities climbs at most.
+pub const MAX_CLIMB: usize = 256;
+
+/// Why no chain of identities could be made for a directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainStop {
+    /// Nothing of the path opens, or a directory on the way cannot be looked at.
+    NothingOpens,
+    /// The climb above the directory stopped before the top: a step above it failed, or the climb
+    /// made as many parents as it goes up.
+    ClimbStopped,
+}
+
+/// The identities of a directory and of every parent above it, nearest first, with the directory
+/// each of them was read from.
+#[derive(Debug)]
+pub struct ReadChain {
+    identities: Vec<ObjectIdentity>,
+    directories: Vec<Dir>,
+}
+
+impl ReadChain {
+    /// Returns the identities, nearest first: the directory the climb began at, then each parent.
+    #[must_use]
+    pub fn identities(&self) -> &[ObjectIdentity] {
+        &self.identities
+    }
+
+    /// Returns the identities and the directories they were read from, in the same order.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<ObjectIdentity>, Vec<Dir>) {
+        (self.identities, self.directories)
+    }
+}
+
+/// What one step of a climb found above a directory.
+enum Climb {
+    /// The directory above, with its identity.
+    Above(Dir, ObjectIdentity),
+    /// The directory climbed from is the top: nothing is above it.
+    Top,
+}
+
+/// A step of a climb that could not be made.
+struct StepFailed;
+
+/// Reads the identity of a directory the caller holds and of every parent above it, nearest first,
+/// each parent opened from the handle of the directory below it, so that a rename above the
+/// directory while this climbs changes nothing. No name is read for the climb: a step that fails
+/// stops it, and what is above the directory is not named.
+///
+/// # Errors
+///
+/// Returns [`ChainStop::NothingOpens`] when the directory's own identity cannot be read, and
+/// [`ChainStop::ClimbStopped`] when a step above it fails or the climb makes [`MAX_CLIMB`] parents
+/// and does not reach the top.
+pub fn identity_chain_from(start: Dir) -> Result<ReadChain, ChainStop> {
+    let first = directory_identity(&start, Path::new("the start directory"))
+        .map_err(|_| ChainStop::NothingOpens)?;
+    let mut identities = vec![first];
+    let mut directories = vec![start];
+    let mut here = first;
+    let mut at_the_top = false;
+    // One pass more than the parents: the last of them is the one that finds the top above itself.
+    for _ in 0..=MAX_CLIMB {
+        let Some(below) = directories.last() else {
+            return Err(ChainStop::NothingOpens);
+        };
+        match climb_step(below, here) {
+            Ok(Climb::Above(above, identity)) => {
+                identities.push(identity);
+                directories.push(above);
+                here = identity;
+            }
+            Ok(Climb::Top) => {
+                at_the_top = true;
+                break;
+            }
+            Err(StepFailed) => return Err(ChainStop::ClimbStopped),
+        }
+    }
+    // A chain that stopped short of the top names only part of what is above the directory.
+    if !at_the_top {
+        return Err(ChainStop::ClimbStopped);
+    }
+    Ok(ReadChain {
+        identities,
+        directories,
+    })
+}
+
+/// One step of a climb: opens the directory above `here` from `here`'s own handle. A parent that
+/// opens neither from the handle below it nor by any name says nothing of what is above it, so the
+/// step fails and the climb that made it places nothing.
+#[cfg(unix)]
+fn climb_step(here: &Dir, here_identity: ObjectIdentity) -> Result<Climb, StepFailed> {
+    let above = parent_of(here, "..").map_err(|_| StepFailed)?;
+    let identity = directory_identity(&above, Path::new("..")).map_err(|_| StepFailed)?;
+    if identity == here_identity {
+        return Ok(Climb::Top);
+    }
+    Ok(Climb::Above(above, identity))
+}
+
+/// One step of a climb: this platform does not open a directory's parent from its handle, so the
+/// path the handle reports is read, its parent is opened by that path, and the parent's own path
+/// must be the held handle's without its last component. A path that cannot be read stops the
+/// climb.
+#[cfg(windows)]
+fn climb_step(here: &Dir, _here_identity: ObjectIdentity) -> Result<Climb, StepFailed> {
+    use std::os::windows::io::AsHandle as _;
+
+    let held = crate::windows::final_path(here.as_handle()).map_err(|_| StepFailed)?;
+    let Some(parent) = held.parent() else {
+        return Ok(Climb::Top);
+    };
+    let above =
+        Dir::open_ambient_dir(parent, cap_std::ambient_authority()).map_err(|_| StepFailed)?;
+    let identity = directory_identity(&above, parent).map_err(|_| StepFailed)?;
+    let named = crate::windows::final_path(above.as_handle()).map_err(|_| StepFailed)?;
+    if named != parent {
+        return Err(StepFailed);
+    }
+    Ok(Climb::Above(above, identity))
+}
+
 /// Which mount an opened directory was resolved through.
 ///
 /// Two parts, because one platform answers more than another. Linux names the mount itself, which
