@@ -4316,8 +4316,8 @@ mod tests {
     }
 
     /// KR-REQ-14.32: the same race, with the folder the start was moved under one this account may
-    /// search and not read: the climb goes through it. Run as the superuser, a mode stops nothing,
-    /// and the case then stands down and says so.
+    /// search and not read: the climb goes through it. Where the probe gets through, a mode stops
+    /// nothing, and the case then stands down and says so.
     #[cfg(unix)]
     #[test]
     fn a_chain_read_from_a_descriptor_goes_through_a_folder_that_may_be_searched_and_not_read() {

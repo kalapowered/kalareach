@@ -2485,9 +2485,9 @@ async fn a_command_does_not_start_in_a_directory_that_is_not_there() {
 /// missing, is a file, lies under one or holds a NUL character after a directory that is there:
 /// the session closes with the record of a launch that failed, the root shell's process is not
 /// created, and the shell is not started in the account's home directory or in the directory in
-/// front of the NUL instead. What decides that the root shell's process was not created is the record of
-/// creations, which a start writes before it creates one; the mark a process would have left is
-/// read too early to say.
+/// front of the NUL instead. What decides that the root shell's process was not created is the
+/// record of creations, which a start writes before it creates one; the mark a process would
+/// have left is read too early to say.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shell_does_not_start_in_a_directory_that_does_not_open() {
     let host = kr_ipc::testing::TempHost::create();

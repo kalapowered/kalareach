@@ -895,12 +895,13 @@ impl Session {
         // Before the shell exists, so that whatever it leaves behind stays this worker's.
         crate::ownership::adopt_orphans();
         // A session a workflow started is held to what the daemon accepted it for at the last
-        // moment before the root shell's process exists. The terminal reads the directory first and asks the
-        // terms after, and on Unix reads nothing once they have admitted the start, so a delay in
-        // any of that cannot carry the session past its moment and a directory that goes after the
-        // terms have looked is not looked for again. On Windows the system reads the directory as
-        // it creates the process, so the terms are asked again once the process exists and before
-        // it runs, and a start whose moment passed in that read is ended unstarted.
+        // moment before the root shell's process exists. The terminal reads the directory first and
+        // asks the terms after, and on Unix reads nothing once they have admitted the start, so a
+        // delay in any of that cannot carry the session past its moment and a directory that goes
+        // after the terms have looked is not looked for again. On Windows the system reads the
+        // directory as it creates the process, so the terms are asked again once the process
+        // exists and before it runs, and a start whose moment passed in that read is ended
+        // unstarted.
         let terms = self.start_terms;
         let admit = |directory_is_there: bool| {
             terms.admits(

@@ -189,8 +189,8 @@ impl Pty {
     /// the command named was there, both times. A directory that does not open fails the start,
     /// with words that say why, whether or not `admit` allowed it, and the shell is not started
     /// in another directory instead. A start it refuses before the root shell's process exists
-    /// leaves the terminal unused, and the shell can be started in it later; one it refuses afterwards
-    /// has handed the terminal to the process it ended.
+    /// leaves the terminal unused, and the shell can be started in it later; one it refuses
+    /// afterwards has handed the terminal to the process it ended.
     ///
     /// The environment is replaced outright rather than inherited: the worker's own environment is
     /// not the session's, and section 7 decides what the session gets.
@@ -226,8 +226,8 @@ impl Pty {
         let named_is_there = reads.named_is_there();
         // The chain is held to what the host placed the session by before anything is admitted and
         // before the root shell or any process of the session exists. The worker's own questions to
-        // the platform, which a profile bound to a desktop asks earlier, are not given the start path
-        // and set no folder, so each starts in the worker's own.
+        // the platform, which a profile bound to a desktop asks earlier, are not given the start
+        // path and set no folder, so each starts in the worker's own.
         #[cfg(unix)]
         let start_chain = held_to_the_expected_chain(command, &reads)?;
         #[cfg(windows)]
@@ -1583,8 +1583,8 @@ mod tests {
     /// KR-REQ-14.32: a start whose climb cannot read a step above its folder is refused before the
     /// admission is asked and before the root shell or any process of the session exists. The real
     /// condition: a folder above the start's parent loses the right to be searched after the
-    /// start's folder was opened, in the moment a real race would change it. Run as the
-    /// superuser, a mode stops nothing, and the case then stands down and says so.
+    /// start's folder was opened, in the moment a real race would change it. Where the probe gets
+    /// through, a mode stops nothing, and the case then stands down and says so.
     #[cfg(unix)]
     #[test]
     fn a_start_whose_climb_cannot_read_a_step_because_a_folder_may_not_be_searched_is_refused() {
@@ -1769,8 +1769,8 @@ mod tests {
 
     /// KR-REQ-14.32: a directory that is there and cannot be entered is a start that fails, with
     /// the words of a directory that may not be entered, on Linux as on macOS, and the shell is not
-    /// started in the home directory instead. Run as the superuser, a mode stops nothing, and the
-    /// case then stands down and says so.
+    /// started in the home directory instead. Where the probe gets through, a mode stops nothing,
+    /// and the case then stands down and says so.
     #[cfg(unix)]
     #[test]
     fn a_directory_that_is_there_and_cannot_be_entered_is_a_start_that_fails() {
