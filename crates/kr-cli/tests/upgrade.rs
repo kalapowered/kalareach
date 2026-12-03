@@ -170,9 +170,8 @@ fn recorded(record: &str, name: &str) -> String {
 /// The variable that names the folder trees of the release before are built and kept in, in place
 /// of the one under the person's home. Only the build (cargo and the tools it starts), the copy of
 /// each program and this test process read that folder: every program a case starts is copied out
-/// of it first (see [`Previous::built`]). A macOS debug build's debug map names the object files in
-/// its target folder, and only a backtrace's symbols read them, so a build made under this
-/// variable carries no debug information and a copy never refers back to the folder.
+/// of it first (see [`Previous::built`]). The variable only names the folder: the release before is
+/// built without debug information whether or not it is set (see [`previous_build_environment`]).
 const CACHE_ROOT: &str = "KR_UPGRADE_CACHE";
 
 /// The folder the variable names, where it is set. It has to be an absolute path, since a relative
@@ -450,15 +449,18 @@ fn cache_lock() -> std::fs::File {
 
 /// The environment the build of the release before runs in: `inherited` without what a test run
 /// sets for this tree, so the older tree builds with its own settings and the toolchain it pins,
-/// and the folder `target` its programs are built into. The programs are copied away from that
-/// folder, and a copy that carried a debug map would still name the folder's object files.
+/// and the folder `target` its programs are built into.
+///
+/// The build always runs without debug information, whether or not the cache folder is named.
+/// Debug information makes each program many times larger, and every case copies the set of them
+/// more than once, so a build that carried it would write hundreds of gigabytes in a run. The
+/// programs are also copied away from `target`, and a copy that carried a macOS debug map would
+/// still name the folder's object files.
 fn previous_build_environment(
     inherited: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
     target: &Path,
 ) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     let carried = ["CARGO_HOME", "CARGO_NET", "CARGO_HTTP", "CARGO_REGISTR"];
-    let inherited: Vec<_> = inherited.into_iter().collect();
-    let cache_named = inherited.iter().any(|(name, _)| name == CACHE_ROOT);
     let mut environment: Vec<_> = inherited
         .into_iter()
         .filter(|(name, _)| {
@@ -468,9 +470,7 @@ fn previous_build_environment(
         })
         .collect();
     environment.push(("CARGO_TARGET_DIR".into(), target.into()));
-    if cache_named {
-        environment.push(("CARGO_PROFILE_DEV_DEBUG".into(), "0".into()));
-    }
+    environment.push(("CARGO_PROFILE_DEV_DEBUG".into(), "0".into()));
     environment
 }
 
@@ -545,7 +545,7 @@ fn build_previous(commit: &str) -> PathBuf {
     let programs = place.join("target/debug");
     // The trees the cases of a run select are kept between runs (the retained level's release and
     // the newest of this build's own level; see [`trees_a_run_builds`]); every other goes before
-    // anything is extracted, since a tree and its build are about 12 GB. A tree is read only while
+    // anything is extracted, since a tree and its build are large. A tree is read only while
     // the cache lock is held.
     let kept = trees_a_run_builds();
     for entry in std::fs::read_dir(&cache).expect("the cache") {
@@ -594,8 +594,8 @@ fn build_previous(commit: &str) -> PathBuf {
         .expect("the stamp is touched");
     {
         // The packages build every binary they have: the release before is these programs of it.
-        // The environment is this process's without what a test run sets for this tree, so the
-        // older tree builds with its own settings and the toolchain it pins.
+        // The environment is [`previous_build_environment`]'s: the older tree builds with its own
+        // settings and the toolchain it pins, and without debug information.
         let output = Command::new("cargo")
             .current_dir(&tree)
             .env_clear()
