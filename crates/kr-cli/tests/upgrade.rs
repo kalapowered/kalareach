@@ -6523,7 +6523,13 @@ async fn a_rollback_is_refused_for_a_journal_a_rearm_raised() {
     };
     use kr_protocol::scalars::U64;
 
-    let updated = Updated::on_the_network().await;
+    let updated = Updated::prepare(Setup {
+        network: true,
+        ..Setup::default()
+    })
+    .await
+    .update()
+    .await;
     let environment = updated.host.tree.environment();
     let endpoint = environment.controller_endpoint().expect("an endpoint");
     let environment_id = updated.host.tree.environment_id();
