@@ -1779,6 +1779,18 @@ fn finish_within(mut child: std::process::Child, limit: Duration) -> Output {
     }
 }
 
+/// What a program ended with: its status, what it printed and what it printed to standard error.
+/// A command run with `--json` gives its reason on standard output, so a failure that names only
+/// standard error can name nothing.
+fn what_it_said(output: &Output) -> String {
+    format!(
+        "{}, standard output: {:?}, standard error: {:?}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
 /// Describes the program `pid`, which has not ended: the program with its arguments and its state,
 /// the programs it started, and, where the host says, the kernel's name for what each thread
 /// waits for, the sockets the program holds, and the other programs of the same host (those with
@@ -2307,12 +2319,11 @@ impl Host {
     /// the product's own step, run once, which is the only way a daemon is created on Windows.
     #[cfg(windows)]
     fn register_the_standalone_start(&self) {
-        let (output, said) = self.kr_json(&["host", "startup", "--set", "standalone", "--json"]);
+        let (output, _) = self.kr_json(&["host", "startup", "--set", "standalone", "--json"]);
         assert!(
             output.status.success(),
-            "kr host startup said {}: {said}{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
+            "kr host startup ended with {}",
+            what_it_said(&output)
         );
     }
 
@@ -2581,8 +2592,8 @@ impl Host {
         );
         assert!(
             output.status.success(),
-            "kr new: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "kr new ended with {}",
+            what_it_said(&output)
         );
         let created: Value = serde_json::from_slice(&output.stdout).expect("kr printed JSON");
         let session_id = created["session_id"]
@@ -2669,8 +2680,8 @@ impl Host {
         );
         assert!(
             output.status.success(),
-            "kr new: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "kr new ended with {}",
+            what_it_said(&output)
         );
         let created: Value = serde_json::from_slice(&output.stdout).expect("kr printed JSON");
         let session_id = created["session_id"]
@@ -2796,8 +2807,8 @@ impl Host {
         let output = self.run(kr, &["close", display, "--json"]);
         assert!(
             output.status.success(),
-            "kr close: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "kr close {display} ended with {}",
+            what_it_said(&output)
         );
     }
 
