@@ -3649,9 +3649,8 @@ pub mod configuration {
         /// Returns whether the document lets one package start in ACP mode, and the cause when it
         /// does not.
         ///
-        /// A document the host cannot use answers off with its state, whatever its bytes hold: the
-        /// narrowest value and no new session, as every other selection reads it. A package is on
-        /// only when the list names it exactly.
+        /// A document in a state that `DocumentState::is_a_problem` names answers off with that
+        /// state, whatever its bytes hold. A package is on only when the list names it exactly.
         #[must_use]
         pub fn acp_answer(&self, package: &str) -> AcpAnswer {
             if self.fails_closed() {

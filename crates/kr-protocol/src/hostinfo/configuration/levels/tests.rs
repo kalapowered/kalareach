@@ -2078,7 +2078,8 @@ fn an_unset_section_and_an_empty_list_answer_that_nothing_is_listed() {
 
 /// A package is on when the list names it exactly, and every other is off and named as not listed
 /// when a list exists: another package, a name that starts with a listed one, a name a listed one
-/// starts, the empty name and a listed name in another case.
+/// starts, the empty name, a listed name in another case and a listed name with a space before or
+/// after it (the answer trims nothing).
 #[test]
 fn a_listed_package_is_on_and_an_unlisted_one_is_named_as_not_listed() {
     let written = contents_in(&with_acp_packages(), &THIS_RELEASE);
@@ -2096,6 +2097,14 @@ fn a_listed_package_is_on_and_an_unlisted_one_is_named_as_not_listed() {
         ("a name that a listed one starts", "kalareach/gemini"),
         ("no package", ""),
         ("a listed name in another case", "Kalareach/Gemini-Cli"),
+        (
+            "a listed name with a space before it",
+            " kalareach/gemini-cli",
+        ),
+        (
+            "a listed name with a space after it",
+            "kalareach/gemini-cli ",
+        ),
     ] {
         assert_eq!(loaded.acp_answer(package), not_listed, "{why}");
     }

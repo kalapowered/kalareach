@@ -41,8 +41,9 @@ impl Controller {
     /// The answer is read from the document on disk at each call and from nothing else: the copy
     /// the registry records of the document it accepted can lack the section after a release that
     /// does not read it has run, so it never decides. Nothing is written. A caller that also reads
-    /// another member of the document takes one reading through [`Self::configuration`] and asks
-    /// that reading, so both answers come from one reading of the file.
+    /// another member of the document, or the reading's status, takes one reading through
+    /// [`Self::configuration`] and asks that reading, so every answer comes from one reading of
+    /// the file.
     #[must_use]
     pub fn acp_answer(&self, package: &str) -> kr_protocol::hostinfo::configuration::AcpAnswer {
         self.configuration().loaded().acp_answer(package)
@@ -1105,17 +1106,18 @@ mod tests {
             vec![b'x'; usize::try_from(MAX_LEN).expect("a usize") + 1]
         }
 
-        /// The answer is read from the file at each call, and the registry's copy of
-        /// the document the daemon accepted never decides it. The copy and the file differ at the
-        /// call, as they do when a release that does not read the section has run and the host
-        /// has moved forward again; an edit of the file reaches the next answer without a restart.
+        /// The answer is read from the file at each call, and the registry's copy of the document
+        /// the daemon accepted never decides it. After a release that does not read the section has
+        /// run and the host has moved forward again, the copy can lack a section that the file
+        /// holds, until a start records it; an edit of the file reaches the next answer without a
+        /// restart, and each answer reads the document once.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn the_answer_follows_the_file_at_each_call_and_not_the_registrys_copy() {
             let temp = kr_ipc::testing::TempHost::create();
             let controller = daemon(&temp).await;
 
-            // After the start, which accepts a file that differs from the copy and records its
-            // section: the file lists two packages and the copy lists none.
+            // The two are made to differ after the start, because a start accepts a file that
+            // differs from the copy and records the section again.
             write_document(&controller, BOTH.as_bytes());
             record_a_copy_without_the_section(&controller).await;
             let (_, copy) = accepted_copy(&controller).await;
@@ -1136,26 +1138,41 @@ mod tests {
 
             // The owner edits the file and the daemon is not restarted.
             write_document(&controller, ONLY_THE_OTHER.as_bytes());
+            let before = crate::config::reads::of(&controller.paths);
             assert_eq!(
                 controller.acp_answer(LISTED),
                 AcpAnswer::Off(AcpCause::NotListed),
                 "the next answer is the file as it now is"
             );
+            assert_eq!(
+                crate::config::reads::of(&controller.paths) - before,
+                1,
+                "the next answer reads the document once again"
+            );
             assert_eq!(controller.acp_answer(OTHER), AcpAnswer::On);
         }
 
-        /// A file the daemon cannot read answers off with that state, and the first call after the
-        /// file is put right answers from it again.
+        /// A file the daemon cannot read answers off with that state, even after a call read a
+        /// usable list from it, and the first call after the file is put right answers from it
+        /// again.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn an_unreadable_file_answers_off_with_its_state() {
             let temp = kr_ipc::testing::TempHost::create();
             let controller = daemon(&temp).await;
+            let unreadable = AcpAnswer::Off(AcpCause::DocumentUnusable(DocumentState::Unreadable));
+
+            write_document(&controller, BOTH.as_bytes());
+            assert_eq!(
+                controller.acp_answer(LISTED),
+                AcpAnswer::On,
+                "the file lists it and the daemon reads it"
+            );
 
             write_document(&controller, &too_large());
             assert_eq!(
                 controller.acp_answer(LISTED),
-                AcpAnswer::Off(AcpCause::DocumentUnusable(DocumentState::Unreadable)),
-                "a file larger than the bound is not read"
+                unreadable,
+                "a file larger than the bound is not read, and the list read before is not kept"
             );
 
             write_document(&controller, BOTH.as_bytes());
@@ -1163,6 +1180,13 @@ mod tests {
                 controller.acp_answer(LISTED),
                 AcpAnswer::On,
                 "the control: the file as it now is"
+            );
+
+            write_document(&controller, &too_large());
+            assert_eq!(
+                controller.acp_answer(LISTED),
+                unreadable,
+                "a file larger than the bound once more"
             );
         }
 
@@ -1184,39 +1208,28 @@ mod tests {
                 READS_THROUGH + 1
             );
 
-            let states: [(&str, Vec<u8>, &str); 7] = [
-                (
-                    "a section that is unset",
-                    b"{ \"version\": 3 }\n".to_vec(),
-                    LISTED,
-                ),
+            let states: [(&str, Vec<u8>); 7] = [
+                ("a section that is unset", b"{ \"version\": 3 }\n".to_vec()),
                 (
                     "an empty list",
                     b"{ \"version\": 3, \"level\": 8,\n  \"acp\": { \"packages\": [ ] } }\n"
                         .to_vec(),
-                    LISTED,
                 ),
-                ("a listed package", BOTH.as_bytes().to_vec(), LISTED),
+                ("a listed package", BOTH.as_bytes().to_vec()),
                 (
                     "a package that is not listed",
                     ONLY_THE_OTHER.as_bytes().to_vec(),
-                    LISTED,
                 ),
                 (
                     "an invalid document",
                     b"{ \"version\": 3, \"level\": 7,\n  \"acp\": { \"packages\": [ \
                       \"kalareach/gemini-cli\" ] } }\n"
                         .to_vec(),
-                    LISTED,
                 ),
-                (
-                    "a version that is not read",
-                    newer_version.into_bytes(),
-                    LISTED,
-                ),
-                ("a file that cannot be read", too_large(), LISTED),
+                ("a version that is not read", newer_version.into_bytes()),
+                ("a file that cannot be read", too_large()),
             ];
-            for (state, bytes, package) in states {
+            for (state, bytes) in states {
                 write_document(&controller, &bytes);
                 record_a_copy_without_the_section(&controller).await;
                 let stored = |controller: &Controller| {
@@ -1239,7 +1252,7 @@ mod tests {
                 };
 
                 let before = (stored(&controller), accepted_copy(&controller).await);
-                let _ = controller.acp_answer(package);
+                let _ = controller.acp_answer(LISTED);
                 let after = (stored(&controller), accepted_copy(&controller).await);
                 assert!(
                     before == after,
