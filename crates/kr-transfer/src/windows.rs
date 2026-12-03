@@ -710,6 +710,33 @@ const LONGEST_PATH: usize = 32_768;
 ///
 /// Returns the operating system's error when the handle's path cannot be read.
 pub fn final_path(handle: BorrowedHandle<'_>) -> std::io::Result<std::path::PathBuf> {
+    final_path_named(
+        handle,
+        windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_DOS,
+    )
+}
+
+/// Returns the path by which the directory an open handle holds is reached now, with its volume
+/// named by the volume's own name (`\\?\Volume{...}\`) and not by a drive letter.
+///
+/// A drive letter belongs to a logon session and can be defined again by any process of the
+/// account; the volume's own name does not. This reports the form so that a program can be tried
+/// with it.
+///
+/// # Errors
+///
+/// Returns the operating system's error when the handle's path cannot be read.
+pub fn final_path_in_volume_form(
+    handle: BorrowedHandle<'_>,
+) -> std::io::Result<std::path::PathBuf> {
+    final_path_named(
+        handle,
+        windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_GUID,
+    )
+}
+
+/// Reads the path a handle reports, with the volume named in the given form.
+fn final_path_named(handle: BorrowedHandle<'_>, form: u32) -> std::io::Result<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt as _;
 
     use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
@@ -720,7 +747,7 @@ pub fn final_path(handle: BorrowedHandle<'_>) -> std::io::Result<std::path::Path
         // SAFETY: the handle is borrowed for the whole call, and the buffer is this function's own
         // with its length given, so the call writes inside it.
         let reported = unsafe {
-            GetFinalPathNameByHandleW(handle.as_raw_handle(), buffer.as_mut_ptr(), capacity, 0)
+            GetFinalPathNameByHandleW(handle.as_raw_handle(), buffer.as_mut_ptr(), capacity, form)
         };
         let reported = usize::try_from(reported).unwrap_or(usize::MAX);
         if reported == 0 {

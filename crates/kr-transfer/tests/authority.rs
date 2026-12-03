@@ -4618,3 +4618,44 @@ fn the_hosts_read_and_the_workers_read_of_a_folder_agree_with_what_the_volume_gi
         "the judgement over the facts is the one over the handles"
     );
 }
+
+/// The directory a start defaults to is the root of the volume that the system directory is on,
+/// and not the root of the drive this process happens to be in: the folder it names is the folder
+/// that the root of the system directory's own drive is, read as a start reads a folder. The
+/// system directory's drive is read from the environment's own variable and not from the
+/// function. When this process is on that drive the case cannot show that the default does not
+/// follow the current drive, and says so; the worker's own case runs a process in a folder on
+/// another volume when the machine has one.
+#[cfg(windows)]
+#[test]
+fn the_default_start_directory_is_the_root_of_the_volume_the_system_directory_is_on() {
+    let identity_of = |path: &std::path::Path| {
+        let held = kr_transfer::open_start_directory(path).expect("the folder opens as a start");
+        let copy = kr_transfer::dir_from_descriptor(&held).expect("a copy of the handle");
+        kr_transfer::identity_chain_from(copy)
+            .expect("the chain is read")
+            .into_parts()
+            .0[0]
+    };
+    let system =
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("a system directory"));
+    let mut root = std::path::PathBuf::new();
+    for component in system.components().take(2) {
+        root.push(component.as_os_str());
+    }
+    let default = kr_transfer::default_start_directory();
+    assert_eq!(
+        identity_of(&default),
+        identity_of(&root),
+        "the default start {default:?} is the root of the system volume {root:?}"
+    );
+    let here = std::env::current_dir().expect("a current directory");
+    eprintln!(
+        "this process is in {here:?}: {}",
+        if here.components().next() == system.components().next() {
+            "on the system directory's drive, so this case cannot show that the default does not follow the current drive"
+        } else {
+            "on another drive, so the default does not follow the current drive"
+        }
+    );
+}
