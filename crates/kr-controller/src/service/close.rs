@@ -1561,10 +1561,13 @@ impl Controller {
     /// directory answered, and only if it is still registered; one whose directory did not answer
     /// stays unplaced, which every hold waits for, until it ends.
     ///
+    /// Returns what the daemon is to say about the sessions it could not place, if anything
+    /// ([`unplaced_notice`]); the caller says it.
+    ///
     /// # Errors
     ///
     /// Returns an error when the registry cannot be read.
-    pub(super) async fn register_the_sessions_found_alive(&self) -> Result<()> {
+    pub(super) async fn register_the_sessions_found_alive(&self) -> Result<Option<String>> {
         use crate::registry::LaunchPhase;
         let project = Arc::clone(self.project().service());
         let (to_place, unreadable) = {
@@ -1597,19 +1600,19 @@ impl Controller {
                     unaccounted.push((reservation, identity));
                 }
             }
-            for reservation in open
+            // The sessions found alive, the open ones and then the unaccounted ones: one list for
+            // the registration and for the directories they ask for, so the two cannot differ.
+            let live: Vec<&crate::registry::Reservation> = open
                 .iter()
                 .chain(unaccounted.iter().map(|(reservation, _)| reservation))
-            {
+                .collect();
+            for reservation in &live {
                 project.holds().adopt_session(
                     reservation.session_id,
                     kr_project::holds::SessionPlace::Unknown,
                 );
             }
-            let asked = directories_asked_for(
-                open.iter()
-                    .chain(unaccounted.iter().map(|(reservation, _)| reservation)),
-            );
+            let asked = directories_asked_for(live.iter().copied());
             for (reservation, identity) in unaccounted {
                 self.end_session_when_ended(reservation.session_id, identity, false);
             }
@@ -1626,12 +1629,12 @@ impl Controller {
                 project.holds().place_session(session_id, place.clone());
             }
         }
-        if let Some(notice) =
-            unplaced_notice(&directories, &places, unreadable, SESSION_PLACE_BUDGET)
-        {
-            eprintln!("{notice}");
-        }
-        Ok(())
+        Ok(unplaced_notice(
+            &directories,
+            &places,
+            unreadable,
+            SESSION_PLACE_BUDGET,
+        ))
     }
 
     /// Takes a closed session out of what this daemon holds of its workers.

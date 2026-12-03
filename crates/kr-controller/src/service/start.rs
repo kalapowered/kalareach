@@ -1762,7 +1762,9 @@ impl Controller {
         // And what is left alive after recovery is registered as the writers it is, before
         // anything is served: a capture that holds a repository still has to count the sessions
         // an earlier daemon started in it.
-        controller.register_the_sessions_found_alive().await?;
+        if let Some(notice) = controller.register_the_sessions_found_alive().await? {
+            eprintln!("{notice}");
+        }
         // Recovery has settled every reservation it can, so what is left under the workers
         // directory that no session claims is nothing's.
         controller.sweep_worker_dirs().await?;
