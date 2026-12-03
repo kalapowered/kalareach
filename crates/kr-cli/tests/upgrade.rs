@@ -448,6 +448,68 @@ fn cache_lock() -> std::fs::File {
     lock
 }
 
+/// The environment the build of the release before runs in: `inherited` without what a test run
+/// sets for this tree, so the older tree builds with its own settings and the toolchain it pins,
+/// and the folder `target` its programs are built into. The programs are copied away from that
+/// folder, and a copy that carried a debug map would still name the folder's object files.
+fn previous_build_environment(
+    inherited: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    target: &Path,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let carried = ["CARGO_HOME", "CARGO_NET", "CARGO_HTTP", "CARGO_REGISTR"];
+    let inherited: Vec<_> = inherited.into_iter().collect();
+    let cache_named = inherited.iter().any(|(name, _)| name == CACHE_ROOT);
+    let mut environment: Vec<_> = inherited
+        .into_iter()
+        .filter(|(name, _)| {
+            let name = name.to_string_lossy();
+            (!name.starts_with("CARGO") || carried.iter().any(|kept| name.starts_with(kept)))
+                && !["RUSTFLAGS", "RUSTUP_TOOLCHAIN", "RUSTC_WRAPPER"].contains(&&*name)
+        })
+        .collect();
+    environment.push(("CARGO_TARGET_DIR".into(), target.into()));
+    if cache_named {
+        environment.push(("CARGO_PROFILE_DEV_DEBUG".into(), "0".into()));
+    }
+    environment
+}
+
+#[test]
+fn the_release_before_is_built_without_debug_information_whether_or_not_the_cache_is_named() {
+    use std::ffi::OsString;
+    let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+    let cases = [
+        (
+            "the cache folder is not named",
+            vec![pair("PATH", "/usr/bin")],
+        ),
+        (
+            "the cache folder is named",
+            vec![pair("PATH", "/usr/bin"), pair(CACHE_ROOT, "/srv/upgrade")],
+        ),
+        (
+            "the run sets a debug setting of its own",
+            vec![
+                pair("PATH", "/usr/bin"),
+                pair("CARGO_PROFILE_DEV_DEBUG", "2"),
+            ],
+        ),
+    ];
+    for (when, inherited) in cases {
+        let environment = previous_build_environment(inherited, Path::new("/cache/target"));
+        let debug: Vec<_> = environment
+            .iter()
+            .filter(|(name, _)| name == "CARGO_PROFILE_DEV_DEBUG")
+            .collect();
+        assert_eq!(
+            debug,
+            [&pair("CARGO_PROFILE_DEV_DEBUG", "0")],
+            "the release before's build has to set the debug setting to 0 once, where {when}: \
+             {environment:?}"
+        );
+    }
+}
+
 /// Builds the programs of `commit` in a tree and a target directory of their own under the cache,
 /// and returns the directory they are in. The caller holds [`cache_lock`].
 ///
@@ -534,23 +596,13 @@ fn build_previous(commit: &str) -> PathBuf {
         // The packages build every binary they have: the release before is these programs of it.
         // The environment is this process's without what a test run sets for this tree, so the
         // older tree builds with its own settings and the toolchain it pins.
-        let mut build = Command::new("cargo");
-        build
+        let output = Command::new("cargo")
             .current_dir(&tree)
             .env_clear()
-            .envs(std::env::vars_os().filter(|(name, _)| {
-                let name = name.to_string_lossy();
-                let carried = ["CARGO_HOME", "CARGO_NET", "CARGO_HTTP", "CARGO_REGISTR"];
-                (!name.starts_with("CARGO") || carried.iter().any(|kept| name.starts_with(kept)))
-                    && !["RUSTFLAGS", "RUSTUP_TOOLCHAIN", "RUSTC_WRAPPER"].contains(&&*name)
-            }))
-            .env("CARGO_TARGET_DIR", place.join("target"));
-        if std::env::var_os(CACHE_ROOT).is_some() {
-            // The programs are copied away from this folder, and a copy that carried a debug map
-            // would still name the folder's object files.
-            build.env("CARGO_PROFILE_DEV_DEBUG", "0");
-        }
-        let output = build
+            .envs(previous_build_environment(
+                std::env::vars_os(),
+                &place.join("target"),
+            ))
             .args(["build", "--locked", "-p", "kr-cli", "-p", "kr-controller"])
             .args(["-p", "kr-worker", "-p", "kr-hook", "-p", "kr-plugin-host"])
             .output()
