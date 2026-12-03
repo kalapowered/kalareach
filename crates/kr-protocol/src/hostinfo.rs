@@ -3653,8 +3653,20 @@ pub mod configuration {
         /// narrowest value and no new session, as every other selection reads it. A package is on
         /// only when the list names it exactly.
         #[must_use]
-        pub fn acp_answer(&self, _package: &str) -> AcpAnswer {
-            AcpAnswer::Off(AcpCause::NotListed)
+        pub fn acp_answer(&self, package: &str) -> AcpAnswer {
+            if self.fails_closed() {
+                return AcpAnswer::Off(AcpCause::DocumentUnusable(self.status.state));
+            }
+            let Some(document) = self.document.as_ref() else {
+                return AcpAnswer::Off(AcpCause::NothingListed);
+            };
+            if document.acp.packages().is_empty() {
+                AcpAnswer::Off(AcpCause::NothingListed)
+            } else if document.acp_enabled(package) {
+                AcpAnswer::On
+            } else {
+                AcpAnswer::Off(AcpCause::NotListed)
+            }
         }
 
         /// Returns the revision this host has applied, or zero when there is no document.

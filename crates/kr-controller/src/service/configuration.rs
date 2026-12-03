@@ -44,10 +44,8 @@ impl Controller {
     /// another member of the document takes one reading through [`Self::configuration`] and asks
     /// that reading, so both answers come from one reading of the file.
     #[must_use]
-    pub fn acp_answer(&self, _package: &str) -> kr_protocol::hostinfo::configuration::AcpAnswer {
-        kr_protocol::hostinfo::configuration::AcpAnswer::Off(
-            kr_protocol::hostinfo::configuration::AcpCause::NotListed,
-        )
+    pub fn acp_answer(&self, package: &str) -> kr_protocol::hostinfo::configuration::AcpAnswer {
+        self.configuration().loaded().acp_answer(package)
     }
 
     /// The ordinary preferences the last acceptance put in force.
