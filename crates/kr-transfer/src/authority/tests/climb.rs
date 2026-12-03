@@ -142,36 +142,33 @@ fn mount_number_of(path: &Path) -> u64 {
 fn a_folder_bound_onto_its_own_child_keeps_the_folders_above_it_in_the_chain() {
     in_a_namespace(
         "a_folder_bound_onto_its_own_child_keeps_the_folders_above_it_in_the_chain",
-        a_folder_bound_onto_its_own_child,
-    );
-}
+        || {
+            private_mounts();
+            let top = kr_ipc::testing::PrivateTempDir::create();
+            let folder = std::fs::canonicalize(top.path())
+                .expect("the temporary folder resolves")
+                .join("a");
+            let child = folder.join("m");
+            std::fs::create_dir_all(&child).expect("the folder and its child");
+            let _bound = Mounted::bind(&folder, &child);
 
-#[cfg(target_os = "linux")]
-fn a_folder_bound_onto_its_own_child() {
-    private_mounts();
-    let top = kr_ipc::testing::PrivateTempDir::create();
-    let folder = std::fs::canonicalize(top.path())
-        .expect("the temporary folder resolves")
-        .join("a");
-    let child = folder.join("m");
-    std::fs::create_dir_all(&child).expect("the folder and its child");
-    let _bound = Mounted::bind(&folder, &child);
+            let parent_mount = mount_number_of(&folder);
+            let child_mount = mount_number_of(&child);
+            assert_ne!(
+                child_mount, parent_mount,
+                "set-up: the child and its parent are on two mounts"
+            );
+            let mut expected = vec![ancestors_by_name(&folder)[0]];
+            expected.extend(ancestors_by_name(&folder));
+            assert_eq!(
+                expected[0], expected[1],
+                "set-up: the folder stands twice, as the child and as its parent"
+            );
 
-    let parent_mount = mount_number_of(&folder);
-    let child_mount = mount_number_of(&child);
-    assert_ne!(
-        child_mount, parent_mount,
-        "set-up: the child and its parent are on two mounts"
+            let held = open_start_directory(&child).expect("the child opens");
+            assert_eq!(chain_of_held(&held), Ok(expected));
+        },
     );
-    let mut expected = vec![ancestors_by_name(&folder)[0]];
-    expected.extend(ancestors_by_name(&folder));
-    assert_eq!(
-        expected[0], expected[1],
-        "set-up: the folder stands twice, as the child and as its parent"
-    );
-
-    let held = open_start_directory(&child).expect("the child opens");
-    assert_eq!(chain_of_held(&held), Ok(expected));
 }
 
 /// The root bound onto a folder and again onto that folder's `etc`: from there the chain holds the
@@ -182,36 +179,33 @@ fn a_folder_bound_onto_its_own_child() {
 fn nested_binds_of_the_root_keep_the_folders_above_the_first_bind_in_the_chain() {
     in_a_namespace(
         "nested_binds_of_the_root_keep_the_folders_above_the_first_bind_in_the_chain",
-        nested_binds_of_the_root,
-    );
-}
+        || {
+            private_mounts();
+            let top = kr_ipc::testing::PrivateTempDir::create();
+            let first = std::fs::canonicalize(top.path())
+                .expect("the temporary folder resolves")
+                .join("a");
+            std::fs::create_dir(&first).expect("the folder for the first bind");
+            let _outer = Mounted::bind_with_the_mounts_below(Path::new("/"), &first);
+            let second = first.join("etc");
+            let _inner = Mounted::bind_with_the_mounts_below(Path::new("/"), &second);
 
-#[cfg(target_os = "linux")]
-fn nested_binds_of_the_root() {
-    private_mounts();
-    let top = kr_ipc::testing::PrivateTempDir::create();
-    let first = std::fs::canonicalize(top.path())
-        .expect("the temporary folder resolves")
-        .join("a");
-    std::fs::create_dir(&first).expect("the folder for the first bind");
-    let _outer = Mounted::bind_with_the_mounts_below(Path::new("/"), &first);
-    let second = first.join("etc");
-    let _inner = Mounted::bind_with_the_mounts_below(Path::new("/"), &second);
+            assert_ne!(
+                mount_number_of(&second),
+                mount_number_of(&first),
+                "set-up: the second bind is a mount of its own"
+            );
+            let mut expected = vec![ancestors_by_name(Path::new("/"))[0]];
+            expected.extend(ancestors_by_name(&first));
+            assert_eq!(
+                expected[0], expected[1],
+                "set-up: the root stands twice, as the second bind and as the first"
+            );
 
-    assert_ne!(
-        mount_number_of(&second),
-        mount_number_of(&first),
-        "set-up: the second bind is a mount of its own"
+            let held = open_start_directory(&second).expect("the second bind opens");
+            assert_eq!(chain_of_held(&held), Ok(expected));
+        },
     );
-    let mut expected = vec![ancestors_by_name(Path::new("/"))[0]];
-    expected.extend(ancestors_by_name(&first));
-    assert_eq!(
-        expected[0], expected[1],
-        "set-up: the root stands twice, as the second bind and as the first"
-    );
-
-    let held = open_start_directory(&second).expect("the second bind opens");
-    assert_eq!(chain_of_held(&held), Ok(expected));
 }
 
 /// A bind that is taken off by a lazy unmount while a descriptor in it is held leaves a mount that
@@ -222,28 +216,26 @@ fn nested_binds_of_the_root() {
 fn a_bind_taken_off_while_a_folder_in_it_is_held_gives_no_chain() {
     in_a_namespace(
         "a_bind_taken_off_while_a_folder_in_it_is_held_gives_no_chain",
-        a_bind_taken_off_while_a_folder_in_it_is_held,
-    );
-}
+        || {
+            private_mounts();
+            let top = kr_ipc::testing::PrivateTempDir::create();
+            let base = std::fs::canonicalize(top.path()).expect("the temporary folder resolves");
+            let folder = base.join("a");
+            let bound = base.join("b");
+            std::fs::create_dir_all(folder.join("x")).expect("the folder and what is in it");
+            std::fs::create_dir(&bound).expect("the folder it is bound onto");
+            let mount = Mounted::bind(&folder, &bound);
+            let held =
+                open_start_directory(&bound.join("x")).expect("the folder opens through the bind");
+            assert!(
+                chain_of_held(&held).is_ok(),
+                "set-up: while the bind stands the chain is read"
+            );
 
-#[cfg(target_os = "linux")]
-fn a_bind_taken_off_while_a_folder_in_it_is_held() {
-    private_mounts();
-    let top = kr_ipc::testing::PrivateTempDir::create();
-    let base = std::fs::canonicalize(top.path()).expect("the temporary folder resolves");
-    let folder = base.join("a");
-    let bound = base.join("b");
-    std::fs::create_dir_all(folder.join("x")).expect("the folder and what is in it");
-    std::fs::create_dir(&bound).expect("the folder it is bound onto");
-    let mount = Mounted::bind(&folder, &bound);
-    let held = open_start_directory(&bound.join("x")).expect("the folder opens through the bind");
-    assert!(
-        chain_of_held(&held).is_ok(),
-        "set-up: while the bind stands the chain is read"
+            drop(mount);
+            assert_eq!(chain_of_held(&held), Err(ChainStop::ClimbStopped));
+        },
     );
-
-    drop(mount);
-    assert_eq!(chain_of_held(&held), Err(ChainStop::ClimbStopped));
 }
 
 /// A recursive bind of `/` onto `/`: the process's root stays the mount it was, and `..` from it
@@ -255,37 +247,35 @@ fn a_bind_taken_off_while_a_folder_in_it_is_held() {
 fn a_cover_over_the_root_stops_the_climb_that_reaches_it() {
     in_a_namespace(
         "a_cover_over_the_root_stops_the_climb_that_reaches_it",
-        a_cover_over_the_root,
-    );
-}
+        || {
+            private_mounts();
+            let top = kr_ipc::testing::PrivateTempDir::create();
+            let start = std::fs::canonicalize(top.path())
+                .expect("the temporary folder resolves")
+                .join("x")
+                .join("y");
+            std::fs::create_dir_all(&start).expect("the start below the root");
+            assert!(
+                chain_of_held(&open_start_directory(&start).expect("the start opens")).is_ok(),
+                "set-up: before the cover the chain is read"
+            );
 
-#[cfg(target_os = "linux")]
-fn a_cover_over_the_root() {
-    private_mounts();
-    let top = kr_ipc::testing::PrivateTempDir::create();
-    let start = std::fs::canonicalize(top.path())
-        .expect("the temporary folder resolves")
-        .join("x")
-        .join("y");
-    std::fs::create_dir_all(&start).expect("the start below the root");
-    assert!(
-        chain_of_held(&open_start_directory(&start).expect("the start opens")).is_ok(),
-        "set-up: before the cover the chain is read"
-    );
+            // The namespace ends with the process; a mount over `/` cannot be named to be taken
+            // off.
+            std::mem::forget(Mounted::bind_with_the_mounts_below(
+                Path::new("/"),
+                Path::new("/"),
+            ));
+            assert_ne!(
+                mount_number_of(Path::new("/")),
+                mount_number_of(Path::new("/..")),
+                "set-up: the mount that `/..` leads to is not the mount of `/`"
+            );
 
-    // The namespace ends with the process; a mount over `/` cannot be named to be taken off.
-    std::mem::forget(Mounted::bind_with_the_mounts_below(
-        Path::new("/"),
-        Path::new("/"),
-    ));
-    assert_ne!(
-        mount_number_of(Path::new("/")),
-        mount_number_of(Path::new("/..")),
-        "set-up: the mount that `/..` leads to is not the mount of `/`"
+            let held = open_start_directory(&start).expect("the start opens");
+            assert_eq!(chain_of_held(&held), Err(ChainStop::ClimbStopped));
+        },
     );
-
-    let held = open_start_directory(&start).expect("the start opens");
-    assert_eq!(chain_of_held(&held), Err(ChainStop::ClimbStopped));
 }
 
 /// A host that does not report which mount a directory was resolved through cannot tell the top of
@@ -357,35 +347,32 @@ fn the_root_of_the_file_system_is_a_top_and_stands_once() {
 fn a_folder_held_from_outside_the_root_of_the_process_gives_no_chain() {
     in_a_namespace(
         "a_folder_held_from_outside_the_root_of_the_process_gives_no_chain",
-        a_folder_held_from_outside_the_root_of_the_process,
+        || {
+            let top = kr_ipc::testing::PrivateTempDir::create();
+            let base = std::fs::canonicalize(top.path()).expect("the temporary folder resolves");
+            let start = base.join("outside").join("x");
+            let jail = base.join("jail");
+            std::fs::create_dir_all(&start).expect("the start");
+            std::fs::create_dir(&jail).expect("the folder that becomes the root");
+            let held = open_start_directory(&start).expect("the start opens");
+            let real_root = std::fs::File::open("/").expect("the root opens");
+            let real_root_identity = ancestors_by_name(Path::new("/"))[0];
+
+            if let Err(error) = rustix::process::chroot(&jail) {
+                kr_ipc::testing::volumes::mount_refused(&format!("changing the root: {error}"));
+            }
+            rustix::process::chdir("/").expect("the process enters its new root");
+            let root_now = ancestors_by_name(Path::new("/"))[0];
+            let chain = chain_of_held(&held);
+            // Back to the real root, so that the folders can be removed by their names.
+            rustix::process::fchdir(&real_root).expect("the process enters the real root");
+            rustix::process::chroot(".").expect("the real root is the root again");
+
+            assert_ne!(
+                root_now, real_root_identity,
+                "set-up: the root of the process is another folder"
+            );
+            assert_eq!(chain, Err(ChainStop::ClimbStopped));
+        },
     );
-}
-
-#[cfg(target_os = "linux")]
-fn a_folder_held_from_outside_the_root_of_the_process() {
-    let top = kr_ipc::testing::PrivateTempDir::create();
-    let base = std::fs::canonicalize(top.path()).expect("the temporary folder resolves");
-    let start = base.join("outside").join("x");
-    let jail = base.join("jail");
-    std::fs::create_dir_all(&start).expect("the start");
-    std::fs::create_dir(&jail).expect("the folder that becomes the root");
-    let held = open_start_directory(&start).expect("the start opens");
-    let real_root = std::fs::File::open("/").expect("the root opens");
-    let real_root_identity = ancestors_by_name(Path::new("/"))[0];
-
-    if let Err(error) = rustix::process::chroot(&jail) {
-        kr_ipc::testing::volumes::mount_refused(&format!("changing the root: {error}"));
-    }
-    rustix::process::chdir("/").expect("the process enters its new root");
-    let root_now = ancestors_by_name(Path::new("/"))[0];
-    let chain = chain_of_held(&held);
-    // Back to the real root, so that the folders can be removed by their names.
-    rustix::process::fchdir(&real_root).expect("the process enters the real root");
-    rustix::process::chroot(".").expect("the real root is the root again");
-
-    assert_ne!(
-        root_now, real_root_identity,
-        "set-up: the root of the process is another folder"
-    );
-    assert_eq!(chain, Err(ChainStop::ClimbStopped));
 }
