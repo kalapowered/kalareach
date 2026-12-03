@@ -93,14 +93,9 @@ fn select_standalone(host: &Host) {
     .expect("writes the configuration document");
 }
 
-/// What a command's failure says of a daemon that did not start, and nothing else: the command ends
-/// as one whose daemon did not answer does, with status 1 and the environment's own code, never
-/// with the status or the code of a command whose own library cannot start.
-fn assert_the_daemon_did_not_start(output: &Output, said: &Value, took: Duration) {
-    assert_eq!(output.status.code(), Some(1), "{said}");
-    assert_eq!(said["ok"], false, "{said}");
-    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
-    assert_eq!(said["exit_code"], 1, "{said}");
+/// What a command's failure says of a daemon that did not start, and how soon: the words of a
+/// command, the daemon's log, no bound of a wait. How the command ends is each case's own to assert.
+fn assert_the_daemon_did_not_start(said: &Value, took: Duration) {
     let message = said["message"].as_str().unwrap_or_default();
     assert!(message.starts_with(WORDS_BEGIN), "{message}");
     assert!(message.ends_with(WORDS_END), "{message}");
@@ -136,7 +131,14 @@ fn a_standalone_start_whose_daemon_cannot_start_its_library_says_so_in_seconds()
             .map(String::as_str)
             .collect::<Vec<_>>(),
     );
-    assert_the_daemon_did_not_start(&output, &said, began.elapsed());
+    // The command ends as one whose daemon did not answer does, with status 1 and the
+    // environment's own code, never with the status or the code of a command whose own library
+    // cannot start.
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said["ok"], false, "{said}");
+    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
+    assert_eq!(said["exit_code"], 1, "{said}");
+    assert_the_daemon_did_not_start(&said, began.elapsed());
 }
 
 /// Takes the variable that fails a daemon's start out of the case's own manager again.
@@ -211,7 +213,11 @@ fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
             .map(String::as_str)
             .collect::<Vec<_>>(),
     );
-    assert_the_daemon_did_not_start(&output, &said, began.elapsed());
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said["ok"], false, "{said}");
+    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
+    assert_eq!(said["exit_code"], 1, "{said}");
+    assert_the_daemon_did_not_start(&said, began.elapsed());
 }
 
 /// KR-REQ-07.12: a standalone wait does not stop at the library line while the process it started
