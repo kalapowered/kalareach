@@ -2177,6 +2177,12 @@ mod platform {
         /// it; a property that lists no command prints no line.
         pub(super) commands: Vec<(String, String)>,
         pub(super) pid: Option<u32>,
+        /// The process of the unit's last main execution, `ExecMainPID`, which the manager keeps
+        /// after that process has ended: none where it is 0 or not a number. It is never `pid`.
+        pub(super) retained_pid: Option<u32>,
+        /// When the manager started that execution, `ExecMainStartTimestampMonotonic`, on its own
+        /// monotonic clock: 0 for a unit it never ran, none where it printed no number.
+        pub(super) retained_start: Option<u64>,
         /// The `Restart` the manager holds for the unit, with every drop-in applied: none where it
         /// printed no such line.
         pub(super) restart: Option<String>,
@@ -2205,6 +2211,10 @@ mod platform {
                     "NeedDaemonReload" => unit.need_reload = value == "yes",
                     "Type" => value.clone_into(&mut unit.start_type),
                     "MainPID" => unit.pid = value.parse().ok().filter(|pid| *pid != 0),
+                    "ExecMainPID" => {
+                        unit.retained_pid = value.parse().ok().filter(|pid| *pid != 0);
+                    }
+                    "ExecMainStartTimestampMonotonic" => unit.retained_start = value.parse().ok(),
                     "Restart" => unit.restart = Some(value.to_owned()),
                     "RestartForceExitStatus" => unit.restart_forced = Some(value.to_owned()),
                     _ if key.starts_with("Exec") && key.ends_with("Ex") => {
@@ -2593,15 +2603,17 @@ mod platform {
         Ok(Unit::read(&String::from_utf8_lossy(&output.stdout)))
     }
 
-    /// What the user manager holds of the process of the unit `name` and of what restarts it, as
-    /// `systemctl show` prints those properties. They are asked for by name: `systemctl show`
-    /// leaves out a property that is empty unless it is named, and a `RestartForceExitStatus` that
-    /// lists no status is the empty one.
+    /// What the user manager holds of the process of the unit `name`, of its last execution and of
+    /// what restarts it, as `systemctl show` prints those properties. They are asked for by name:
+    /// `systemctl show` leaves out a property that is empty unless it is named, and a
+    /// `RestartForceExitStatus` that lists no status is the empty one.
     fn started(name: &str, said: &Shown) -> std::result::Result<Unit, Shown> {
         let output = succeeded(
             &[
                 "show",
                 "--property=MainPID",
+                "--property=ExecMainPID",
+                "--property=ExecMainStartTimestampMonotonic",
                 "--property=Restart",
                 "--property=RestartForceExitStatus",
                 name,
@@ -2683,6 +2695,11 @@ mod platform {
     ) -> std::result::Result<Asked, Refusal> {
         let name = record.target();
         let said = record.target_said();
+        // When the manager last started the unit's main process, by its own clock, before this
+        // command asks for a start: the start's process is the one it started after that.
+        let before = started(&name, &said)
+            .ok()
+            .and_then(|before| before.retained_start);
         let asked = shown!("systemctl --user start {}", said);
         let output = systemctl_telling(&["start", &name], &asked).map_err(Unanswered::refusal)?;
         if !output.status.success() {
@@ -2692,8 +2709,26 @@ mod platform {
         let found = started(&name, &said).ok();
         Ok(Asked {
             manager: Manager::Systemd,
-            pid: found.as_ref().and_then(|found| found.pid),
+            pid: found
+                .as_ref()
+                .and_then(|found| started_process(found, before)),
             no_restart: found.as_ref().is_some_and(Unit::restarts_no_more),
+        })
+    }
+
+    /// The process that a start request started, from what the manager holds right after it.
+    ///
+    /// A process that is still the unit's main process is it. A daemon that has already ended
+    /// leaves no main process, but the manager keeps its number as the last execution's
+    /// (`retained_pid`), and that number is this request's only where the manager started that
+    /// execution after `before`, the start it held before the request. A unit that was never run
+    /// holds a start time of 0, which grows past nothing. A number without a start time, with one
+    /// that did not grow, or with no earlier time to compare with, is not taken: it may name a
+    /// process of an earlier run.
+    pub(super) fn started_process(after: &Unit, before: Option<u64>) -> Option<u32> {
+        after.pid.or_else(|| {
+            let (pid, at, earlier) = (after.retained_pid?, after.retained_start?, before?);
+            (at > earlier).then_some(pid)
         })
     }
 }
@@ -3760,6 +3795,100 @@ mod tests {
         assert!(
             !printed("RestartUSec=100ms\n", "RestartForceExitStatus=\n").restarts_no_more(),
             "RestartUSec is not Restart"
+        );
+    }
+
+    /// What the manager prints right after a start request, as `started()` asks for it.
+    #[cfg(target_os = "linux")]
+    fn printed_after_start(main: &str, retained: &str, at: &str) -> platform::Unit {
+        platform::Unit::read(&format!(
+            "MainPID={main}\nExecMainPID={retained}\nExecMainStartTimestampMonotonic={at}\n"
+        ))
+    }
+
+    /// A daemon that ended before the read leaves no main process, and the manager keeps its number
+    /// as the last execution's: it is the start's where that execution began after the start time
+    /// the manager held before the request.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_retained_process_that_started_after_the_earlier_time_is_the_starts() {
+        assert_eq!(
+            platform::started_process(&printed_after_start("0", "4242", "900"), Some(100)),
+            Some(4242)
+        );
+        // A unit the manager never ran before holds 0.
+        assert_eq!(
+            platform::started_process(&printed_after_start("0", "4242", "900"), Some(0)),
+            Some(4242)
+        );
+    }
+
+    /// Where neither property names a process, there is none to take.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_unit_with_no_main_process_and_no_retained_one_has_no_start_process() {
+        assert_eq!(
+            platform::started_process(&printed_after_start("0", "0", "900"), Some(100)),
+            None
+        );
+    }
+
+    /// The main process is the start's whatever the retained one is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_main_process_is_the_start_process_before_the_retained_one() {
+        assert_eq!(
+            platform::started_process(&printed_after_start("4242", "4141", "900"), Some(100)),
+            Some(4242)
+        );
+    }
+
+    /// The retained process is read apart from the main one, so that a unit whose daemon ended is
+    /// never said to be serving.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_retained_process_is_not_the_units_main_process() {
+        assert_eq!(printed_after_start("0", "4242", "900").pid, None);
+        assert_eq!(
+            printed_after_start("0", "4242", "900").retained_pid,
+            Some(4242)
+        );
+    }
+
+    /// A retained process whose start did not come after the earlier time is an earlier run's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_retained_process_whose_start_time_did_not_grow_is_not_the_starts() {
+        assert_eq!(
+            platform::started_process(&printed_after_start("0", "4242", "100"), Some(100)),
+            None
+        );
+        assert_eq!(
+            platform::started_process(&printed_after_start("0", "4242", "50"), Some(100)),
+            None
+        );
+    }
+
+    /// A start time that is missing, that is not a number, or that is 0 gives no start process, each
+    /// on its own; so does an earlier time that could not be read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_retained_process_with_a_missing_a_malformed_or_a_zero_start_time_is_not_the_starts() {
+        let missing = platform::Unit::read("MainPID=0\nExecMainPID=4242\n");
+        assert_eq!(platform::started_process(&missing, Some(100)), None);
+        let malformed = printed_after_start("0", "4242", "soon");
+        assert_eq!(platform::started_process(&malformed, Some(100)), None);
+        let zero = printed_after_start("0", "4242", "0");
+        assert_eq!(platform::started_process(&zero, Some(0)), None);
+    }
+
+    /// With no earlier time to compare with, the retained process is not taken.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_retained_process_with_no_earlier_time_is_not_the_starts() {
+        assert_eq!(
+            platform::started_process(&printed_after_start("0", "4242", "900"), None),
+            None
         );
     }
 

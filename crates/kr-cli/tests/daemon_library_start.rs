@@ -234,6 +234,197 @@ fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
     );
 }
 
+/// A directory with a `systemctl` that runs the real one and changes only when the command reads the
+/// manager after its start request. The first `show` that follows a `start` is held, for at most ten
+/// seconds, until the real manager reports no main process for the unit: the daemon has ended when
+/// the command reads which process it started, whatever the load of the machine. With
+/// `start_time_never_grows` that `show`, and every other, prints the same start time of the unit's
+/// last execution, so that the one read after the request shows no execution that began after the
+/// one read before it. The script is written aside as text and placed by a process of its own, as
+/// the recording tools are.
+#[cfg(target_os = "linux")]
+fn a_systemctl_that_holds_the_read_after_a_start(
+    root: &Path,
+    start_time_never_grows: bool,
+) -> PathBuf {
+    let directory = root.join("holding-systemctl");
+    std::fs::create_dir(&directory).expect("a folder for the holding systemctl");
+    let quoted = |name: &str| kr_worker::testing::shell_quoted(&directory.join(name));
+    let print = if start_time_never_grows {
+        "awk '/^ExecMainStartTimestampMonotonic=/ { print \"ExecMainStartTimestampMonotonic=5000000\"; next } { print }' \"$out\"\n"
+    } else {
+        "cat \"$out\"\n"
+    };
+    let text = directory.join("systemctl.text");
+    std::fs::write(
+        &text,
+        format!(
+            "#!/bin/sh\n\
+             PATH=/usr/bin:/bin\n\
+             out={out}\n\
+             for argument in \"$@\"; do\n\
+             \x20 [ \"$argument\" = start ] && : > {asked}\n\
+             done\n\
+             shows=no\n\
+             for argument in \"$@\"; do\n\
+             \x20 [ \"$argument\" = show ] && shows=yes\n\
+             done\n\
+             if [ \"$shows\" = yes ] && [ -e {asked} ] && [ ! -e {held} ]; then\n\
+             \x20 : > {held}\n\
+             \x20 for last; do :; done\n\
+             \x20 turns=0\n\
+             \x20 while [ \"$turns\" -lt 100 ]; do\n\
+             \x20   [ \"$(systemctl --user show --property=MainPID --value \"$last\")\" = 0 ] && break\n\
+             \x20   turns=$((turns + 1))\n\
+             \x20   sleep 0.1\n\
+             \x20 done\n\
+             fi\n\
+             systemctl \"$@\" > \"$out\"\n\
+             status=$?\n\
+             {print}\
+             exit $status\n",
+            out = quoted("shown"),
+            asked = quoted("start-asked"),
+            held = quoted("read-held"),
+        ),
+    )
+    .expect("writes the holding systemctl");
+    kr_ipc::testing::place_program(&text, &directory.join("systemctl"));
+    directory
+}
+
+/// Starts the daemon of a release whose daemon cannot start its library through a user service
+/// manager of the case's own, with `systemctl` as the wrapper in the directory `wrapper` makes (it is
+/// given the case's folder) put first on the start command's `PATH`, and returns what the command
+/// said, with how long it took. A host with no user service manager says so, as the cases above do,
+/// and gets none.
+#[cfg(target_os = "linux")]
+fn a_service_start_through(
+    wrapper: impl FnOnce(&Path) -> PathBuf,
+) -> Option<(Output, Value, Duration)> {
+    let host = Host::bare();
+    let home = host.scratch("home");
+    let manager = match user_manager::UserManager::start(&home, host.tree.holder()) {
+        Ok(manager) => manager,
+        Err(why) => {
+            user_manager::not_tested_here(&why);
+            return None;
+        }
+    };
+    let one = with_keys_in_files(Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1));
+    host.install(&one);
+    let daemon = daemon_image(&host, &one);
+    let _taken_out_again = TakenOut(&manager);
+    let set = user_manager::bounded(
+        manager.systemctl(&["set-environment", &format!("{DOWN}={}", daemon.display())]),
+        user_manager::TEARDOWN_BOUND,
+    )
+    .expect("the manager answers");
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let manager_of_kr = [
+        ("HOME", home.as_os_str()),
+        ("XDG_RUNTIME_DIR", manager.runtime.as_os_str()),
+    ];
+    let (chosen, said) = host.kr_json_with(
+        &manager_of_kr,
+        &["host", "startup", "--set", "service", "--json"],
+    );
+    assert!(
+        chosen.status.success(),
+        "kr host startup: {said} {}",
+        String::from_utf8_lossy(&chosen.stderr)
+    );
+
+    let directory = wrapper(host.tree.root());
+    let path = format!("{}:/usr/bin:/bin", directory.display());
+    let began = Instant::now();
+    let (output, said) = host.kr_json_with(
+        &[
+            manager_of_kr[0],
+            manager_of_kr[1],
+            ("PATH", std::ffi::OsStr::new(&path)),
+        ],
+        &new_session_arguments(&host)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    );
+    Some((output, said, began.elapsed()))
+}
+
+/// KR-REQ-07.12: a service wait that is given the process the manager started names it even when
+/// the daemon has ended before the command reads the manager. The `systemctl` of the case holds the
+/// read that follows the start request until the manager reports no main process, which is the
+/// state the hosted runner's manager is found in, and the command then takes the process from the
+/// last execution the manager keeps, since that began after the one it held before the request. The
+/// daemon's own line, written by that process, ends the wait within seconds with the words of a
+/// library that did not start.
+///
+/// It needs a user service manager of its own, as the cases above do.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_was_read() {
+    let Some((output, said, took)) =
+        a_service_start_through(|root| a_systemctl_that_holds_the_read_after_a_start(root, false))
+    else {
+        return;
+    };
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
+    // The expected message is the words of a library that did not start, with the daemon's log.
+    let message = said["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with(WORDS_BEGIN), "{message}");
+    assert!(message.ends_with(WORDS_END), "{message}");
+    assert!(
+        took < SECONDS,
+        "it said so after {took:?}, which is the bound's order and not the daemon's end: {message}"
+    );
+}
+
+/// KR-REQ-07.12: a start time of the last execution that did not grow past the one held before the
+/// request is not a start of this request. The `systemctl` of the case prints the same start time
+/// for every `show`, with the daemon already ended, so the manager names no process that this
+/// request started: the wait takes no process, does not stop at the daemon's own line, and ends at
+/// its bound with the log's record said with the doubt that it may not be from this start.
+///
+/// It needs a user service manager of its own, as the cases above do.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_service_wait_takes_no_retained_process_whose_start_time_did_not_grow() {
+    let Some((output, said, took)) =
+        a_service_start_through(|root| a_systemctl_that_holds_the_read_after_a_start(root, true))
+    else {
+        return;
+    };
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
+    // The expected message is the deadline's, with the doubt form and no process number.
+    let message = said["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("did not answer within 30 seconds"),
+        "it waited out its bound: {message}"
+    );
+    assert!(
+        took >= Duration::from_secs(30),
+        "and the wait ran its 30 seconds, not less, before it said so: after {took:?}"
+    );
+    assert!(
+        message.contains(
+            "the log ends with a record that a security library did not start; it may not be \
+             from this start"
+        ),
+        "and said what the log ends with, with the doubt: {message}"
+    );
+    assert!(
+        !message.contains("(process "),
+        "and named no process, since the manager named none: {message}"
+    );
+}
+
 /// KR-REQ-07.12: a service wait does not stop at the library line of a process other than the one
 /// the manager named. The manager's daemon is a stand-in that writes that line with the number 1,
 /// which no daemon of a user manager has, and stays alive: the wait runs its bound and says what the
