@@ -42,19 +42,21 @@ cannot reach an encryption function that accepts a nonce, a `secretstream` witho
 final-record rule, or a private key as a bare array. Every public entry point is typed and carries
 its own rule.
 
-`start::start()` is the one call that starts the library. Only `kr` makes it; the other programs
-of a release do not. `kr` first takes its release hold, reads its arguments and, for a package
-manager's copy, hands the commands that recover from a release the current one refuses to the
-store's current release. It then makes the call, before it admits itself to a store and before it
-reads, writes or connects for any other command; `--help`, `--version` and a usage mistake are
-answered before the call. The call runs `sodium_init` once and then compares every length the
-wrapper relies on with the linked library's own accessors: the key, nonce, MAC, header and record
-sizes, and the `secretstream` message and final tag values. A build that links a different
-libsodium fails there, before a buffer is sized from a constant the library does not agree with. A
-failed start is kept for the life of the process, and `kr` stops with exit status 69 and a
-sentence that says what happened and what a person can do. Every public function also starts the
-library when it is called first, so a call that comes before the check does not run on an
-unstarted library.
+`start::start()` is the one call that makes the library's start check. Only `kr` makes it. The
+other programs of a release do not: each starts the library at its first call that needs it, if it
+makes one, and a failed start is the error of that call, with neither the check's exit status nor
+its sentence. `kr` first takes its release hold, reads its arguments and, for a package manager's
+copy, hands the commands that recover from a release the current one refuses to the store's
+current release. It then makes the call, before it admits itself to a store and before it reads,
+writes or connects for any other command; `--help`, `--version` and a usage mistake are answered
+before the call. The call runs `sodium_init` once and then compares every length the wrapper
+relies on with the linked library's own accessors: the key, nonce, MAC, header and record sizes,
+and the `secretstream` message and final tag values. A build whose libsodium reports a different
+length or tag value fails there, before a buffer is sized from a constant the library does not
+agree with. A failed start is kept for the life of the process, and `kr` stops with exit status 69
+and a sentence that says what happened and what a person can do. Every public function that needs
+the library starts it when it is called first, so a call that comes before the check does not run
+on an unstarted library. `zeroise` and `constant_time_eq` do not need it.
 
 ## Purpose-separated keys
 

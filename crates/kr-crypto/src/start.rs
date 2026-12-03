@@ -1,9 +1,9 @@
-//! The start of the security library, made once by a program that uses it.
+//! The start check of the security library, made once by a program that calls it.
 //!
-//! A library that cannot start must stop the program that links it before the program does any
-//! work of its own, and say so in plain words. [`start`] is the one place that starts the library
-//! for a program. A program calls it before its commands read, write or connect, with ahead of it
-//! no more than the steps named below for `kr`, and stops with the failure's
+//! A program that makes the check stops before it does any work of its own when the library cannot
+//! start, and says so in plain words. [`start`] is the one place that makes the check for a
+//! program. A program calls it before its commands read, write or connect, with ahead of it no
+//! more than the steps named below for `kr`, and stops with the failure's
 //! [`status`](StartFailure::status) and [`sentence`](StartFailure::sentence) when it returns an
 //! error. A failed start is cached for the life of the process, so asking again cannot succeed: the
 //! person's way on is to run the program again.
@@ -11,7 +11,8 @@
 //! Only `kr` calls it. It does so after it has taken its release hold, read its arguments and, for
 //! a package manager's copy, handed the commands that recover from a release the current one
 //! refuses to the store's current release, and before it admits itself to a store or runs any
-//! other command. The other programs of a release do not call it.
+//! other command. The other programs of a release do not call it: each starts the library at its
+//! first call that needs it, if it makes one, and a failed start is the error of that call.
 //!
 //! The sentences live here and nowhere else, so that each program that calls it says the same thing
 //! in the same words.
