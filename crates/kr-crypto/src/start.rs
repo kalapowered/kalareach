@@ -192,7 +192,10 @@ pub(crate) mod seam {
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    /// Counts one entry into the library's own start. Every operation of the library enters it.
+    /// Counts one entry into the library's own start. Every operation that needs the library
+    /// enters it, apart from `stream_push` and `stream_pull`, which run on a state that
+    /// `stream_init_push` or `stream_init_pull` made; `memzero` and `constant_time_eq` do not
+    /// enter it.
     pub fn count() {
         CALLS.fetch_add(1, Ordering::Relaxed);
     }

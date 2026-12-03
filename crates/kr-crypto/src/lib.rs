@@ -16,9 +16,11 @@
 //! * **One unsafe boundary.** The `sodium` module is the only one that calls the C library and the
 //!   only one allowed to use `unsafe`. It is private, so the raw primitives are not part of this
 //!   crate's interface: a caller cannot reach a nonce-accepting encryption function or a
-//!   `secretstream` without the final-record rule. It checks every length constant against the
-//!   linked library at initialisation, so a build that links a different libsodium fails before it
-//!   allocates a buffer.
+//!   `secretstream` without the final-record rule. At initialisation it compares the lengths of the
+//!   keys, seeds, nonces, MACs, signatures, `secretstream` headers and record overhead, the X25519
+//!   shared secret and scalar and the `crypto_kdf` context, and the two `secretstream` tag values,
+//!   with the linked library's own, so a build whose libsodium reports a different value for any of
+//!   them fails at the first call that needs the library.
 //! * **Purpose separation.** [`keys`] gives the four device key purposes four types that cannot be
 //!   converted into each other, and keeps their private material out of reach of code outside this
 //!   crate. [`relay`] does the same for the relay tier's two keys, which belong to a host and to

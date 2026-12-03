@@ -2,8 +2,8 @@
 //!
 //! Everything below is a thin translation: a Rust slice becomes a pointer and a length, a C return
 //! code becomes a [`CryptoError`]. No primitive is implemented here and no buffer is sized by
-//! arithmetic that libsodium does not confirm; [`initialise`] checks every length constant this
-//! module relies on against the library's own accessors before the first operation runs.
+//! arithmetic that libsodium does not confirm; [`initialise`] compares the lengths and tag values
+//! it lists with the library's own accessors before the first operation runs.
 //!
 //! The rest of the crate calls these functions and never `unsafe`. The workspace forbids unsafe
 //! code; this crate denies it and allows it here, in one file, so a reviewer reads one list of
@@ -71,7 +71,10 @@ pub const TAG_FINAL: u8 = 0x03;
 
 static INITIALISED: OnceLock<Result<()>> = OnceLock::new();
 
-/// Initialises libsodium once and verifies the length constants this module uses.
+/// Initialises libsodium once and compares this module's constants for the lengths of the keys,
+/// seeds, nonces, MACs, signatures, `secretstream` headers and record overhead, the X25519 shared
+/// secret and scalar and the `crypto_kdf` context, and for the two `secretstream` tag values, with
+/// the library's own accessors.
 ///
 /// `sodium_init` returns 0 on the first successful call, 1 when the library is already
 /// initialised, and -1 when it fails. Any negative return is treated as a failure.
@@ -79,7 +82,7 @@ static INITIALISED: OnceLock<Result<()>> = OnceLock::new();
 /// # Errors
 ///
 /// Returns [`CryptoError::LibraryUnavailable`] when libsodium cannot initialise, and
-/// [`CryptoError::LibraryMismatch`] when a length the wrapper relies on differs from the length
+/// [`CryptoError::LibraryMismatch`] when one of those lengths or tag values differs from the one
 /// the linked library reports.
 pub fn initialise() -> Result<()> {
     #[cfg(feature = "testing")]
@@ -634,7 +637,8 @@ pub fn hmac_sha256(key: &[u8], message: &[u8], tag: &mut [u8; HMAC_SHA256_LEN]) 
         )
     };
     check(code, "crypto_auth_hmacsha256_update")?;
-    // SAFETY: the tag buffer is the verified tag length, which is what `final` writes.
+    // SAFETY: the tag buffer is `HMAC_SHA256_LEN` bytes, the length of an HMAC-SHA256 tag, which is
+    // what `final` writes. The start check does not compare this constant with the library.
     let code = unsafe { sodium::crypto_auth_hmacsha256_final(&raw mut state.0, tag.as_mut_ptr()) };
     check(code, "crypto_auth_hmacsha256_final")
 }
