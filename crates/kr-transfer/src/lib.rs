@@ -18,6 +18,7 @@
 //! | --- | --- |
 //! | [`authority`] | Opened directory and object handles, the no-escape policy, identity checks |
 //! | [`filesystem`] | Which filesystem a recorded directory is on, and the one rule that settles a record against the directory found where it was recorded |
+//! | [`volume`] | Which volumes a session's start folder and the folders above it can be verified on |
 //! | [`staging`] | The environment's private staging area and the names payloads are stored under |
 //! | [`store`] | `transfers.sqlite`: uploads, the per-chunk journal, snapshots, drafts, grants |
 //! | [`prompt_markers`] | `prompt-markers.sqlite3`: which files a prompt carried to a session, under which privacy generation and when, and the restart fence over what a restart-bound start found |
@@ -72,6 +73,7 @@ pub mod revisions;
 pub mod service;
 pub mod staging;
 pub mod store;
+pub mod volume;
 
 /// Whether an open Apple file carries an access-control list, and which volume an open directory
 /// is on.
@@ -89,8 +91,8 @@ pub mod store;
 mod apple;
 
 /// What an open Windows file's access-control list says, how one is written back, removal of a
-/// file through its own handle, the path an open directory's handle reports, and the serial number
-/// of the volume a handle is on.
+/// file through its own handle, the path an open directory's handle reports, and what a handle
+/// says of the volume it is on: its serial number, its file system and whether it is remote.
 ///
 /// Every file on this platform carries a list, reachable only through the platform's own
 /// interface; removing a file through its handle is two calls into `kernel32`, and reading the
@@ -124,6 +126,10 @@ pub use crate::service::{
 pub use crate::staging::{StagingArea, StorageName};
 pub use crate::store::{Limits, Noting, Store};
 #[cfg(windows)]
+pub use crate::volume::start_can_be_verified;
+pub use crate::volume::{VolumeFacts, chain_can_be_verified};
+#[cfg(windows)]
 pub use crate::windows::{
-    AclEntry, Sid, WindowsAcl, account_named, read_access_control, set_access_control,
+    AclEntry, Sid, WindowsAcl, account_named, final_path, read_access_control, set_access_control,
+    volume_facts,
 };

@@ -4550,3 +4550,71 @@ fn a_folder_above_a_held_start_folder_cannot_be_replaced() {
         std::fs::rename(moved_away(folder), folder).expect("the folder moves back");
     }
 }
+
+/// The host's read of a folder and the worker's read of it agree, and each identity of the chain
+/// is the pair of numbers the platform itself gives the folder: the serial number of its volume
+/// and its index on it. The facts read from the runner's own temporary folder are those of a
+/// local volume, and its chain can be verified.
+///
+/// Not shown here: the drive letter an identity is reached by can be remapped by any process of
+/// the account, and no case can change that mapping.
+#[cfg(windows)]
+#[test]
+fn the_hosts_read_and_the_workers_read_of_a_folder_agree_with_what_the_volume_gives() {
+    use std::os::windows::io::AsHandle as _;
+
+    let root = kr_ipc::testing::PrivateTempDir::create();
+    let folder = root.path().join("here");
+    std::fs::create_dir(&folder).expect("a folder");
+
+    // The host's read: the folder opened as an authority over it.
+    let authority =
+        AuthorisedDirectory::open_root(environment(), &folder).expect("the authority opens");
+    // The worker's read: the folder opened as a start is, and the chain climbed from its handle.
+    let held = kr_transfer::open_start_directory(&folder).expect("the folder opens as a start");
+    let copy = kr_transfer::dir_from_descriptor(&held).expect("a copy of the handle");
+    let (identities, directories) = kr_transfer::identity_chain_from(copy)
+        .expect("the chain is read")
+        .into_parts();
+    assert_eq!(
+        identities.first().copied(),
+        Some(authority.identity()),
+        "the host and the worker read the folder as one identity"
+    );
+
+    // The platform's own numbers for every folder of the chain, read a second way.
+    let mut every_fact = Vec::new();
+    for (place, (identity, directory)) in identities.iter().zip(&directories).enumerate() {
+        let facts =
+            kr_transfer::volume_facts(directory.as_handle()).expect("the volume facts are read");
+        assert_eq!(
+            identity.device,
+            u64::from(facts.serial),
+            "the device number of the folder at place {place} is its volume's serial number"
+        );
+        assert_eq!(
+            identity.file_id, facts.file_index,
+            "the file number of the folder at place {place} is its index on the volume"
+        );
+        every_fact.push(facts);
+    }
+
+    let start = every_fact.first().expect("the chain has a start");
+    eprintln!("the facts of the runner's temporary folder: {start:?}");
+    assert_eq!(
+        start.file_system, "NTFS",
+        "this case reads a runner whose temporary folder is on NTFS"
+    );
+    assert!(!start.remote, "the temporary folder is on a local volume");
+    assert_ne!(start.serial, 0, "the volume has a serial number");
+    assert_ne!(start.file_index, 0, "the folder has an index");
+    assert!(
+        kr_transfer::start_can_be_verified(&directories),
+        "the chain of a folder on a local NTFS volume can be verified: {every_fact:?}"
+    );
+    assert_eq!(
+        kr_transfer::chain_can_be_verified(&every_fact),
+        kr_transfer::start_can_be_verified(&directories),
+        "the judgement over the facts is the one over the handles"
+    );
+}
