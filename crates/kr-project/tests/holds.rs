@@ -959,6 +959,48 @@ fn a_recorded_tree_that_cannot_be_looked_at_keeps_a_hold_from_being_granted() {
     );
 }
 
+/// KR-REQ-14.32: a hold on a tree whose directory the host may not search is refused as a tree
+/// that cannot be read, and not as one that is not the working tree this host recorded: the tree
+/// is where it was recorded and nothing moved it.
+#[test]
+fn a_tree_the_host_may_not_search_is_refused_as_unreadable_and_not_as_moved() {
+    let fixture = Fixture::create();
+    let project = adopt(&fixture, "source", 1);
+    let guarded = fixture.work().join("guarded");
+    std::fs::create_dir(&guarded).expect("a directory to hold the tree");
+    let tree = create(
+        &fixture,
+        project,
+        WorkspaceKind::Isolated,
+        Some(IsolationMechanism::GitWorktree),
+        &guarded,
+        "held",
+        2,
+    )
+    .expect("the worktree is made");
+    let service = fixture.service();
+    let identity = service
+        .open_workspace_repository(tree)
+        .expect("the workspace opens")
+        .identity();
+
+    let (_held, kept_out) = Unsearchable::make(&guarded, &guarded.join("held"));
+    if !kept_out {
+        kr_ipc::testing::stand_down(
+            "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+             assertions that a tree the host may not search is refused as unreadable did not run",
+        );
+        return;
+    }
+    let refused = service
+        .hold_workspace(tree, identity.work_tree, identity.git_dir)
+        .expect("the records can be read");
+    assert_eq!(
+        refused.expect_err("the tree cannot be opened"),
+        Refusal::TreeUnreadable
+    );
+}
+
 fn adopt_existing(fixture: &Fixture, name: &str, seed: u8) -> ProjectRepositoryId {
     fixture
         .service()
