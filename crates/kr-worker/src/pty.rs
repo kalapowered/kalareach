@@ -296,10 +296,13 @@ impl Pty {
             // The process is created in the drive form of the path the held handle reports, which
             // `hold` took only because the system reads it as the same folder, and a start that
             // holds nothing is created in the folder by the name it was given.
-            match &held {
-                Some(held) => builder.cwd(held.process_directory()),
-                None => builder.cwd(&command.cwd),
+            let directory = match &held {
+                Some(held) => held.process_directory().to_path_buf(),
+                None => std::path::PathBuf::from(&command.cwd),
             };
+            #[cfg(test)]
+            held_start::seam::note_the_directory_given(&directory);
+            builder.cwd(&directory);
             slave
                 .start(&builder, || {
                     // The second look at the folder: a lasting substitution of its name is

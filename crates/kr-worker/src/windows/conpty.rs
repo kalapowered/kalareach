@@ -33,6 +33,10 @@ thread_local! {
     // Set where this thread resumes a process it created, so that a case can say a start was
     // refused before the process ran.
     pub(crate) static RESUMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // Set where this thread ends a process it created and never started, so that a case can say a
+    // refused start ended its process by that call and not by the end of the console.
+    pub(crate) static TERMINATED_UNSTARTED: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 /// How much each pipe buffers before a write has to wait for the other end.
@@ -1025,6 +1029,8 @@ mod handle {
     /// that stopped the cleanup, because a reader needs the first to know what went wrong and the
     /// second to know what is still running.
     fn terminate_unstarted(process: &OwnedHandle, because: &str) -> std::io::Result<()> {
+        #[cfg(test)]
+        TERMINATED_UNSTARTED.with(|terminated| terminated.set(true));
         end_process(process).map_err(|failure| {
             std::io::Error::other(format!(
                 "a shell was created and never started, because {because}, and then could not be \
