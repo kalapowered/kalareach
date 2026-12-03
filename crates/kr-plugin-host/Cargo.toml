@@ -48,7 +48,9 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-th
 # This crate's own tests, with the held epoch reachable.
 kr-plugin-host = { path = ".", features = ["testing"] }
 kr-controller.workspace = true
-kr-crypto.workspace = true
+# With the seam of the security library's start, which lets a case fail one host's start by naming
+# the file it runs from.
+kr-crypto = { workspace = true, features = ["testing"] }
 kr-ipc = { workspace = true, features = ["testing"] }
 kr-worker.workspace = true
 tempfile.workspace = true

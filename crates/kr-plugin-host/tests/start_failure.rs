@@ -35,23 +35,53 @@ struct Running {
     ended: Arc<Mutex<Option<ExitStatus>>>,
     stop: Arc<AtomicBool>,
     collector: Option<std::thread::JoinHandle<()>>,
-    /// Where its home is, kept until the process is gone.
-    _home: PrivateTempDir,
+    /// Where its home is, kept until the process is gone, and where its standard error is written.
+    home: PrivateTempDir,
 }
 
 impl Running {
     fn start(arguments: &[String]) -> Self {
+        Self::spawn(arguments, false)
+    }
+
+    /// A host whose security library cannot start: the variable names the file it runs from.
+    fn start_down(arguments: &[String]) -> Self {
+        Self::spawn(arguments, true)
+    }
+
+    /// Where the host's standard error is written, in its home.
+    fn standard_error_file(home: &Path) -> PathBuf {
+        home.join("standard-error")
+    }
+
+    /// What the host wrote on its standard error.
+    fn said(&self) -> String {
+        std::fs::read_to_string(Self::standard_error_file(self.home.path()))
+            .expect("the host's standard error")
+    }
+
+    fn spawn(arguments: &[String], down: bool) -> Self {
         let home = PrivateTempDir::create();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_kr-plugin-host"))
+        let program = Path::new(env!("CARGO_BIN_EXE_kr-plugin-host"));
+        let mut command = Command::new(program);
+        command
             .args(arguments)
             .env_clear()
             .env("HOME", home.path())
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the plugin host starts");
+            .stderr(
+                std::fs::File::create(Self::standard_error_file(home.path()))
+                    .expect("a file for the host's standard error"),
+            );
+        if down {
+            command.env(
+                "KR_TEST_CRYPTO_DOWN",
+                std::fs::canonicalize(program).expect("the host's own file"),
+            );
+        }
+        let mut child = command.spawn().expect("the plugin host starts");
         let identity =
             kr_ipc::identity::process_start_identity(child.id()).expect("the host's identity");
         let ended = Arc::new(Mutex::new(None));
@@ -78,7 +108,7 @@ impl Running {
             ended,
             stop,
             collector: Some(collector),
-            _home: home,
+            home,
         }
     }
 
@@ -397,5 +427,72 @@ async fn a_host_that_cannot_connect_binds_nothing() {
         .await
         .expect("the host ends");
     assert!(!status.success(), "{status}");
+    assert!(!setup.path().exists(), "the host bound its endpoint");
+}
+
+/// What the person is told, for a part of the host that the host starts.
+const LIBRARY_SENTENCE: &str = "This copy of KalaReach cannot start its security library, so it did not run and changed nothing. You can start the host again; if this message comes back, get help at reach.kala.to/support.";
+
+/// The line under it.
+const LIBRARY_DETAIL: &str = "libsodium could not initialise (sodium_init returned -1)";
+
+/// What the launcher is told when the host's security library cannot start.
+const LIBRARY_REASON: &str = "the plugin host could not start: its security library did not start";
+
+/// A host whose library cannot start is heard at once by the launcher that started it, says why on
+/// its standard error, and ends with the library's status.
+#[tokio::test]
+async fn a_host_whose_library_cannot_start_is_heard_and_stops_with_status_69() {
+    let setup = Setup::new();
+    let reservation =
+        HostReservation::open(&setup.environment, HostProtocol::V3).expect("a reservation");
+    let arguments = setup.arguments(&reservation);
+    let host = Running::start_down(&arguments);
+    let heard = reservation
+        .accept(
+            &setup.environment,
+            &host.identity(),
+            Duration::from_secs(20),
+        )
+        .await
+        .map(|_| ());
+    let Err(LaunchError::HostFailed { reason }) = heard else {
+        panic!("the launcher hears the host's reason, not {heard:?}");
+    };
+    assert_eq!(reason, LIBRARY_REASON);
+    let status = host
+        .ends_within(Duration::from_secs(30))
+        .await
+        .expect("the host ends");
+    assert_eq!(status.code(), Some(69), "{status}");
+    assert_eq!(
+        host.said(),
+        format!("kr-plugin-host: {LIBRARY_SENTENCE}\nkr-plugin-host: detail: {LIBRARY_DETAIL}\n")
+    );
+}
+
+/// A host whose library cannot start makes no endpoint, though the launcher is told.
+#[tokio::test]
+async fn a_host_whose_library_cannot_start_makes_no_environment_folder_and_no_endpoint() {
+    let setup = Setup::new();
+    let reservation =
+        HostReservation::open(&setup.environment, HostProtocol::V3).expect("a reservation");
+    let arguments = setup.arguments(&reservation);
+    let host = Running::start_down(&arguments);
+    let heard = reservation
+        .accept(
+            &setup.environment,
+            &host.identity(),
+            Duration::from_secs(20),
+        )
+        .await
+        .map(|_| ());
+    assert!(
+        matches!(heard, Err(LaunchError::HostFailed { .. })),
+        "the launcher hears a failure, not {heard:?}"
+    );
+    host.ends_within(Duration::from_secs(30))
+        .await
+        .expect("the host ends");
     assert!(!setup.path().exists(), "the host bound its endpoint");
 }
