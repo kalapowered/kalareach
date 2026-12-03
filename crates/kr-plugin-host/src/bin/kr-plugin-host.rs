@@ -9,7 +9,8 @@
 use std::process::ExitCode;
 
 use clap::Parser as _;
-use kr_plugin_host::Options;
+use kr_crypto::start::Ask;
+use kr_plugin_host::{Options, Stopped};
 
 fn main() -> ExitCode {
     let options = Options::parse();
@@ -25,7 +26,14 @@ fn main() -> ExitCode {
     };
     match runtime.block_on(kr_plugin_host::run(options)) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
+        Err(Stopped::Library(failure)) => {
+            // The launcher was told on the connection it waits on; what a person can do is said
+            // here, in the diagnostics file the daemon keeps for the job.
+            eprintln!("kr-plugin-host: {}", failure.sentence(Ask::Host));
+            eprintln!("kr-plugin-host: detail: {}", failure.detail());
+            ExitCode::from(failure.status())
+        }
+        Err(Stopped::Launch(error)) => {
             // The one place a host that failed before it had a connection can say why. The daemon
             // routes this to the job's diagnostics file in the owner-only state directory.
             eprintln!("kr-plugin-host: {error}");

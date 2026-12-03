@@ -34,4 +34,4 @@ pub mod options;
 pub mod run;
 
 pub use crate::options::Options;
-pub use crate::run::run;
+pub use crate::run::{Stopped, run};
