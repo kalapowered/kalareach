@@ -315,7 +315,7 @@ namespace KalaReach.Tests
             Assert.Equal(Waiting, m.State);
             Assert.Equal(0, m.S._krWakes);                // nothing was stopped, so the thread made no hint and no reader woke
             m.C.Push(K('a'));
-            Assert.True(Task.WaitAny(outer, inner) >= 0);
+            Assert.True(Task.WaitAny(new Task[] { outer, inner }, 3000) != -1, "neither read took the key");
             Assert.Empty(m.Finish());
         }
 
@@ -524,7 +524,7 @@ namespace KalaReach.Tests
             Assert.True(Wait.Until(() => m.State == Reading), "the counted record did not send the thread into ReadKey: state " + m.State);
             Assert.Equal(1, PSConsoleReadLine.KalaReachInputPending());
             Assert.False(PSConsoleReadLine.KalaReachPark());
-            Assert.True(Wait.Holds(() => m.State == Reading && m.Q.Count == 0, 200), "the thread left Reading without a key");
+            Assert.True(Wait.Holds(() => m.State == Reading && m.Q.Count == 0, 350), "the thread left Reading without a key");   // longer than the reader's 300 ms idle tick
             m.C.Push(K('a'));                                          // the next key that ReadKey returns ends the hold
             Assert.True(Wait.Until(() => m.State == Done), "the key was lost: state " + m.State);
             Assert.Equal("a", m.Q.Dequeue().KeyChar.ToString());
@@ -543,7 +543,7 @@ namespace KalaReach.Tests
             m.C.Push(ModChar('x'));
             Assert.True(Wait.Until(() => m.State == Reading), "the counted record did not send the thread into ReadKey: state " + m.State);
             m.S.KalaReachWake();                                       // a request raised during the hold
-            Assert.True(Wait.Holds(() => Hook.Requests == 0 && m.State == Reading, 300), "the request was served during the hold: state " + m.State);
+            Assert.True(Wait.Holds(() => Hook.Requests == 0 && m.State == Reading, 350), "the request was served during the hold: state " + m.State);   // longer than the 300 ms tick
             m.C.Push(K('a'));                                          // the next key that ReadKey returns ends the hold
             Assert.True(read.Wait(3000));
             Assert.Equal('a', read.Result.KeyChar);
