@@ -30,7 +30,9 @@ sysinfo.workspace = true
 vtparse.workspace = true
 
 [dev-dependencies]
-kr-crypto.workspace = true
+# With the seam of the security library's start, which lets a case fail one process's start by
+# naming the file it runs from.
+kr-crypto = { workspace = true, features = ["testing"] }
 # The description service's test seams, which its own tests and these use.
 kr-describe = { workspace = true, features = ["testing"] }
 # Places the description process on the internal disk before a test starts it.
