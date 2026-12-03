@@ -234,6 +234,80 @@ fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
     );
 }
 
+/// KR-REQ-07.12: a service wait does not stop at the library line of a process other than the one
+/// the manager named. The manager's daemon is a stand-in that writes that line with the number 1,
+/// which no daemon of a user manager has, and stays alive: the wait runs its bound and says what the
+/// log ends with, with the doubt that the record may not be from this start.
+///
+/// It needs a user service manager of its own, as the case above does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_service_wait_does_not_stop_at_the_library_line_of_another_process() {
+    let host = Host::bare();
+    let home = host.scratch("home");
+    let manager = match user_manager::UserManager::start(&home, host.tree.holder()) {
+        Ok(manager) => manager,
+        Err(why) => {
+            user_manager::not_tested_here(&why);
+            return;
+        }
+    };
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in --version) echo kr-controller; exit 0;; esac\n\
+         printf 'kr-controller: its security library did not start (process 1)\\n' >&2\n\
+         n=0\nwhile [ -d '{}' ] && [ \"$n\" -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done\n",
+        host.tree.root().display()
+    );
+    let release = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1)
+        .with_program("kr-controller", script.as_bytes());
+    host.install(&release);
+    let manager_of_kr = [
+        ("HOME", home.as_os_str()),
+        ("XDG_RUNTIME_DIR", manager.runtime.as_os_str()),
+    ];
+    let (chosen, said) = host.kr_json_with(
+        &manager_of_kr,
+        &["host", "startup", "--set", "service", "--json"],
+    );
+    assert!(
+        chosen.status.success(),
+        "kr host startup: {said} {}",
+        String::from_utf8_lossy(&chosen.stderr)
+    );
+
+    let began = Instant::now();
+    let (output, said) = host.kr_json_with(
+        &manager_of_kr,
+        &new_session_arguments(&host)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
+    let message = said["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("did not answer within 30 seconds"),
+        "it waited out its bound: {message}"
+    );
+    assert!(
+        began.elapsed() >= Duration::from_secs(30),
+        "and the wait ran its 30 seconds, not less, before it said so: after {:?}",
+        began.elapsed()
+    );
+    assert!(
+        message.contains(
+            "the log ends with a record that a security library did not start; it may not be \
+             from this start"
+        ),
+        "and said what the log ends with, with the doubt: {message}"
+    );
+    assert!(
+        !message.contains("did not start:"),
+        "and did not take the line for the daemon's end: {message}"
+    );
+}
+
 /// KR-REQ-07.12: a standalone wait does not stop at the library line while the process it started
 /// is still running. The stand-in daemon writes that line with its own process number and stays
 /// alive, so only a wait that skipped the check that the child ended would stop on it; this one
