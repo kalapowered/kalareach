@@ -1,0 +1,101 @@
+# Runs three cases of kr-transfer's `authority` test program on hosted Windows runners, and
+# nothing else: what a Windows volume does to a folder that a handle holds open, and to the
+# folders above it. Three jobs, each on a runner of its own, and each runs the cases twice. A push
+# to a `proof/**` branch starts only the jobs below. Their set-up steps are the steps of the same
+# names in the Windows job of core-ci.yml, on the same image, with the same toolchain, the same
+# libsodium archives and the same cargo cache. Every run prints the cases' own lines, and each job
+# counts the runs that failed or that did not run all three cases.
+name: proof-windows-held-folder
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-windows-held-folder-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # As core-ci.yml has them, but for the colour, which a log that is read as text does not want.
+  CARGO_TERM_COLOR: never
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  held-folder:
+    name: the held folder cases on Windows, runner ${{ matrix.runner }}
+    runs-on: windows-2025
+    # The build of the test program takes the most of a job; a run of the three cases takes seconds.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3]
+    steps:
+      - name: Choose where the tests keep their artefacts
+        timeout-minutes: 2
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV
+
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Place libsodium's archives
+        id: libsodium
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        uses: ./.github/actions/libsodium-archive
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        timeout-minutes: 15
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows
+
+      - name: What this runner is
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          "image $env:ImageOS $env:ImageVersion, $env:NUMBER_OF_PROCESSORS processors"
+          "the temporary folder is $((Get-Item $env:TEMP).FullName)"
+          Get-Volume | ForEach-Object { 'volume {0}: {1}, {2}' -f $_.DriveLetter, $_.FileSystemType, $_.DriveType }
+
+      # Built once; each run below only starts it.
+      - name: Build the test program
+        timeout-minutes: 90
+        run: cargo test --locked -p kr-transfer --test authority --no-run
+
+      - name: The three cases on this runner, first and second run
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $reds = 0
+          foreach ($run in 'first', 'second') {
+            "=== the $run run begins"
+            cargo test --locked -p kr-transfer --test authority -- --test-threads=1 --nocapture a_held_start_folder_cannot_be_renamed_or_removed a_folder_above_a_held_start_folder_cannot_be_renamed a_folder_above_a_held_start_folder_cannot_be_replaced | Tee-Object -FilePath "$env:RUNNER_TEMP\held-folder-$run.log"
+            $code = $LASTEXITCODE
+            $all = Select-String -Path "$env:RUNNER_TEMP\held-folder-$run.log" -SimpleMatch 'test result: ok. 3 passed' -Quiet
+            "=== the $run run ended with exit code $code; all three cases ran and passed: $all"
+            if (($code -ne 0) -or (-not $all)) { $reds++ }
+          }
+          "=== this runner: $reds reds in 2 runs"
+          if ($reds -gt 0) { exit 1 }
+          exit 0
