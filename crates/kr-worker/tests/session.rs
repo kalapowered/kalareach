@@ -2581,6 +2581,10 @@ async fn a_shell_does_not_start_where_the_host_did_not_place_it() {
             .reason,
         ClosureReason::RootLaunchFailed
     );
+    assert!(
+        !session.terminal_was_used(),
+        "the start was refused before the terminal was given to it"
+    );
     let created = kr_ipc::testing::created::read(host.root()).expect("the record is read");
     assert!(
         created.is_empty(),
