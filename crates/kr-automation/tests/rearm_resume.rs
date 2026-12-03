@@ -1217,14 +1217,32 @@ async fn a_cancelled_run_is_not_resumed_by_a_rearm() {
 
 /// KR-REQ-25.17: a pending run waiting for a slot is moved to the chain's new generation.
 ///
-/// The first rearm resumes the paused run to pending, and the chain runs out again before the run
-/// starts. The second rearm moves the pending run to the generation it leaves, so the run that
-/// starts after it reserves in the new budget and completes.
+/// The chain has a run waiting for a slot when it is first rearmed, and the rearm moves it to the
+/// new generation. The same rearm resumes the paused run to pending, and the chain runs out again
+/// before either starts. The second rearm moves both pending runs to the generation it leaves, so
+/// the paused run that starts after it reserves in the new budget and completes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pending_run_waiting_for_a_slot_is_moved_to_the_new_generation() {
     let chain = paused_chain(&two_notices()).await;
     let run = chain.run_id;
+    let waiting = chain.plant_run(
+        1,
+        chain.target.workflow_id,
+        chain.target.revision.get(),
+        WorkflowRunStatus::Pending,
+        0,
+        &[
+            ("a", NodeStatus::Pending, None),
+            ("b", NodeStatus::Pending, None),
+        ],
+    );
+    assert_eq!(chain.generation(waiting), 0);
     chain.rearm(1_300);
+    assert_eq!(
+        chain.generation(waiting),
+        1,
+        "the waiting run moved with the chain"
+    );
     assert_eq!(
         chain.status(run),
         WorkflowRunStatus::Pending,
@@ -1235,16 +1253,22 @@ async fn a_pending_run_waiting_for_a_slot_is_moved_to_the_new_generation() {
 
     chain.rearm_leaving(1, 1_400);
     assert_eq!(chain.status(run), WorkflowRunStatus::Pending);
+    assert_eq!(chain.status(waiting), WorkflowRunStatus::Pending);
     assert_eq!(
         chain.generation(run),
         2,
         "the pending run moved with the chain"
     );
+    assert_eq!(chain.generation(waiting), 2);
     let mut started = chain.start_all(1_500);
-    assert_eq!(started.len(), 1);
+    assert_eq!(started.len(), 2, "both pending runs start");
+    let handle = started
+        .iter()
+        .position(|started| started.run_id() == run)
+        .expect("the resumed run starts");
     let ran = chain
         .service
-        .execute(started.remove(0))
+        .execute(started.remove(handle))
         .await
         .expect("the run goes on");
     assert_eq!(ran.status, WorkflowRunStatus::Completed, "{ran:?}");
