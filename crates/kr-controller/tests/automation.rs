@@ -11360,6 +11360,58 @@ fn a_create_under(
     })
 }
 
+/// A create under `token` in `directory` that can be repeated: composed on a connection of its own
+/// and sent from another task, with the composed request, which a repeat from another connection
+/// sends as it is (the host answers an exact duplicate, window and all, and refuses the same token
+/// under another window as a reused identifier).
+async fn a_create_to_repeat(
+    host: &Host,
+    token: Uuid,
+    directory: &Path,
+) -> (
+    tokio::task::JoinHandle<CreateAnswer>,
+    kr_protocol::envelope::MutationRequest,
+) {
+    let mut control = LocalClient::connect(&host.endpoint, LocalClientKind::Cli, build())
+        .await
+        .expect("connects to the control endpoint");
+    let composed = control
+        .compose(
+            Method::SessionCreate,
+            ActionId::new(token),
+            ActionTarget::environment(host.environment_id),
+            &the_create_in(host.environment_id, directory),
+        )
+        .await
+        .expect("the create is composed");
+    let sent = composed.clone();
+    let task = tokio::spawn(async move {
+        control.repeat(&sent).await.unwrap_or_else(|error| {
+            Err(ProtocolError::new(
+                ErrorCode::OutcomeUnknown,
+                format!("the daemon did not answer: {error}"),
+            ))
+        })
+    });
+    (task, composed)
+}
+
+/// The exact request of an earlier create, sent again on a connection of its own.
+async fn the_create_again(
+    host: &Host,
+    composed: &kr_protocol::envelope::MutationRequest,
+) -> CreateAnswer {
+    let mut control = LocalClient::connect(&host.endpoint, LocalClientKind::Cli, build())
+        .await
+        .expect("connects to the control endpoint");
+    control.repeat(composed).await.unwrap_or_else(|error| {
+        Err(ProtocolError::new(
+            ErrorCode::OutcomeUnknown,
+            format!("the daemon did not answer: {error}"),
+        ))
+    })
+}
+
 /// A host whose creates wait `wait` for their worker, with a repository a hold can be asked for.
 struct Refusing {
     host: Host,
@@ -11506,7 +11558,7 @@ async fn a_specification_that_does_not_fit_is_refused_and_leaves_nothing_behind(
     let (arrived, release) = controller.pause_the_refusal_before_it_tells();
     controller.pad_the_next_specification(2 << 20);
     let token = kr_ipc::new_uuid();
-    let mut create = a_create_under(&refusing.host, token, &refusing.source);
+    let (mut create, composed) = a_create_to_repeat(&refusing.host, token, &refusing.source).await;
     until_the_refusal_pauses(arrived, &mut create).await;
 
     assert_eq!(
@@ -11553,9 +11605,8 @@ async fn a_specification_that_does_not_fit_is_refused_and_leaves_nothing_behind(
         .until_the_hold_is_granted("the registration to end with the worker's process")
         .await;
 
-    let repeat = a_create_under(&refusing.host, token, &refusing.source)
+    let repeat = the_create_again(&refusing.host, &composed)
         .await
-        .expect("the repeat's task ends")
         .expect_err("a repeat of a refused create is told it failed");
     assert_eq!(repeat.code, ErrorCode::ResourceUnavailable, "{repeat:?}");
 }
@@ -11646,13 +11697,12 @@ async fn a_refusal_whose_registry_write_fails_leaves_the_base_result() {
     let (arrived, release) = controller.pause_the_refusal_before_it_tells();
     controller.pad_the_next_specification(2 << 20);
     let token = kr_ipc::new_uuid();
-    let mut create = a_create_under(&refusing.host, token, &refusing.source);
+    let (mut create, composed) = a_create_to_repeat(&refusing.host, token, &refusing.source).await;
     until_the_refusal_pauses(arrived, &mut create).await;
     assert_eq!(refusing.phase(), "claimed", "the write was refused");
     let identity = refusing.the_workers_identity();
-    let repeat = a_create_under(&refusing.host, token, &refusing.source)
+    let repeat = the_create_again(&refusing.host, &composed)
         .await
-        .expect("the repeat's task ends")
         .expect_err("a repeat while the worker lives has no answer yet");
     assert_eq!(repeat.code, ErrorCode::OutcomeUnknown, "{repeat:?}");
     release.send(()).expect("the refusal goes on");
