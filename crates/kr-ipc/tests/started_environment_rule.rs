@@ -149,6 +149,15 @@ const KEPT: &[Row] = &[
         removal: NO_START_REMOVAL,
     },
     Row {
+        file: "crates/kr-cli/tests/daemon_library_start.rs",
+        reason: "its commands run through the update harness, which gives each program the tree's own \
+                 home, working folder and environment (`StartedEnvironment::within`); the source \
+                 itself only names the programs it places in a release and the stand-in daemon it \
+                 writes",
+        removal: "none while the harness gives the environment; the row goes when the source starts \
+                  a program with a command of its own",
+    },
+    Row {
         file: "crates/kr-cli/tests/probe.rs",
         reason: NO_START,
         removal: NO_START_REMOVAL,
