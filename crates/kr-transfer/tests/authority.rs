@@ -4374,3 +4374,179 @@ fn a_directory_put_over_a_new_one_before_it_is_opened_is_never_adopted_with_anyt
     }
     println!("{outcomes:?}");
 }
+
+// What a Windows volume does to a folder that a handle holds open, and to the folders above it.
+//
+// A session's worker opens its start folder with `open_start_directory` and keeps the handle until
+// the root shell ends. The host relies on two facts about the volume: while that handle is held
+// the start folder can be neither renamed nor removed, and neither can any folder above it, so
+// no other folder can take the place of one of them under its name. Each case attempts the
+// operation against a real handle on the volume of the machine it runs on, and has a control: once
+// the handle is released the same operation succeeds, so a refusal is the handle's and not a
+// property of the tree. Every error code is printed, for a run with `--nocapture`.
+
+/// The names of the nested folders of one held-folder case, outermost first. The last is the start
+/// folder.
+#[cfg(windows)]
+const HELD_TREE_NAMES: [&str; 4] = ["top", "outer", "inner", "start"];
+
+/// A tree of nested folders in a temporary folder.
+#[cfg(windows)]
+struct HeldTree {
+    /// Keeps the temporary folder until the case ends.
+    _root: kr_ipc::testing::PrivateTempDir,
+    /// The folders, in the order of [`HELD_TREE_NAMES`].
+    levels: Vec<std::path::PathBuf>,
+}
+
+#[cfg(windows)]
+impl HeldTree {
+    fn make() -> Self {
+        let root = kr_ipc::testing::PrivateTempDir::create();
+        let mut levels: Vec<std::path::PathBuf> = Vec::new();
+        let mut here = root.path().to_path_buf();
+        for name in HELD_TREE_NAMES {
+            here = here.join(name);
+            std::fs::create_dir(&here).expect("a folder of the tree");
+            levels.push(here.clone());
+        }
+        Self {
+            _root: root,
+            levels,
+        }
+    }
+
+    /// The folder the handle holds.
+    fn start(&self) -> &Path {
+        self.levels.last().expect("the tree has a start folder")
+    }
+
+    /// The folders above the start, nearest first, each with how far above it stands.
+    fn ancestors(&self) -> Vec<(&'static str, &Path)> {
+        let above = &self.levels[..self.levels.len() - 1];
+        ["one level above", "two levels above", "three levels above"]
+            .into_iter()
+            .zip(above.iter().rev().map(std::path::PathBuf::as_path))
+            .collect()
+    }
+}
+
+/// The name a folder is moved to in the held-folder cases: its own, with a suffix, in the same
+/// folder.
+#[cfg(windows)]
+fn moved_away(path: &Path) -> std::path::PathBuf {
+    let name = path.file_name().expect("a folder has a name");
+    path.with_file_name(format!("{}-moved", name.to_string_lossy()))
+}
+
+/// Prints what one operation answered, with the code the volume gave.
+#[cfg(windows)]
+fn say_what_happened(what: &str, answer: &std::io::Result<()>) {
+    match answer {
+        Ok(()) => eprintln!("{what}: succeeded"),
+        Err(error) => eprintln!("{what}: refused, code {:?}, {error}", error.raw_os_error()),
+    }
+}
+
+/// Renames a folder away, and then makes a new folder at its name.
+#[cfg(windows)]
+fn replaced_by_another(path: &Path) -> std::io::Result<()> {
+    std::fs::rename(path, moved_away(path))?;
+    std::fs::create_dir(path)
+}
+
+/// While a handle holds the start folder it cannot be renamed or removed, and once the handle is
+/// released the same rename and removal succeed.
+#[cfg(windows)]
+#[test]
+fn a_held_start_folder_cannot_be_renamed_or_removed() {
+    let tree = HeldTree::make();
+    let start = tree.start();
+    let away = moved_away(start);
+    let held = kr_transfer::open_start_directory(start).expect("the start folder opens");
+
+    let renamed = std::fs::rename(start, &away);
+    say_what_happened("rename of the held start folder", &renamed);
+    assert!(renamed.is_err(), "the held start folder was renamed");
+    let removed = std::fs::remove_dir(start);
+    say_what_happened("removal of the held start folder", &removed);
+    assert!(removed.is_err(), "the held start folder was removed");
+    assert!(
+        start.is_dir() && !away.exists(),
+        "the start folder is not where it was, though both attempts were refused"
+    );
+
+    drop(held);
+    let renamed = std::fs::rename(start, &away);
+    say_what_happened("control: rename once released", &renamed);
+    renamed.expect("the same rename succeeds once the handle is released");
+    std::fs::rename(&away, start).expect("the folder moves back");
+    let removed = std::fs::remove_dir(start);
+    say_what_happened("control: removal once released", &removed);
+    removed.expect("the same removal succeeds once the handle is released");
+}
+
+/// While a handle holds the start folder none of the folders above it can be renamed, at one, two
+/// and three levels, and once the handle is released each rename succeeds.
+#[cfg(windows)]
+#[test]
+fn a_folder_above_a_held_start_folder_cannot_be_renamed() {
+    let tree = HeldTree::make();
+    let held = kr_transfer::open_start_directory(tree.start()).expect("the start folder opens");
+
+    for (how_far, folder) in tree.ancestors() {
+        let renamed = std::fs::rename(folder, moved_away(folder));
+        say_what_happened(&format!("rename of the folder {how_far}"), &renamed);
+        assert!(renamed.is_err(), "the folder {how_far} was renamed");
+        assert!(
+            folder.is_dir() && !moved_away(folder).exists() && tree.start().is_dir(),
+            "the tree changed, though the rename of the folder {how_far} was refused"
+        );
+    }
+
+    drop(held);
+    for (how_far, folder) in tree.ancestors() {
+        let renamed = std::fs::rename(folder, moved_away(folder));
+        say_what_happened(
+            &format!("control: rename of the folder {how_far}"),
+            &renamed,
+        );
+        renamed.expect("the same rename succeeds once the handle is released");
+        std::fs::rename(moved_away(folder), folder).expect("the folder moves back");
+    }
+}
+
+/// While a handle holds the start folder no folder above it can be renamed away and replaced by
+/// another at its name, and once the handle is released each can.
+#[cfg(windows)]
+#[test]
+fn a_folder_above_a_held_start_folder_cannot_be_replaced() {
+    let tree = HeldTree::make();
+    let held = kr_transfer::open_start_directory(tree.start()).expect("the start folder opens");
+
+    for (how_far, folder) in tree.ancestors() {
+        let replaced = replaced_by_another(folder);
+        say_what_happened(&format!("replacement of the folder {how_far}"), &replaced);
+        assert!(replaced.is_err(), "the folder {how_far} was replaced");
+        assert!(
+            !moved_away(folder).exists() && tree.start().is_dir(),
+            "the folder {how_far} was moved away, though its replacement was refused"
+        );
+    }
+
+    drop(held);
+    for (how_far, folder) in tree.ancestors() {
+        let replaced = replaced_by_another(folder);
+        say_what_happened(
+            &format!("control: replacement of the folder {how_far}"),
+            &replaced,
+        );
+        replaced.expect("the same replacement succeeds once the handle is released");
+        assert!(
+            !tree.start().exists(),
+            "the replacement of the folder {how_far} did not take the start folder's name away"
+        );
+        std::fs::remove_dir(folder).expect("the new folder is empty");
+        std::fs::rename(moved_away(folder), folder).expect("the folder moves back");
+    }
+}
