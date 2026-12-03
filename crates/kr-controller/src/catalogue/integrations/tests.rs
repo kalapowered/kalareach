@@ -1017,6 +1017,37 @@ fn a_launch_specification_leaves_out_the_integrations_a_frame_cannot_carry() {
     assert_eq!(small.create.launch_profile.command_integrations.len(), 1);
 }
 
+/// A specification that does not encode with every integration left out is not fit: the fit says
+/// so after it has left out every one, and it is true again where leaving them out is enough.
+#[test]
+fn a_specification_that_does_not_encode_without_integrations_is_not_fit() {
+    let entry = |command: &str| CommandIntegration {
+        plugin_id: plugin(command),
+        command: command.to_owned(),
+        flags: vec!["--small".to_owned()],
+        enabled: true,
+    };
+    let mut specification = specification(vec![entry("one"), entry("two")]);
+    specification.create.cwd = kr_protocol::scalars::Nullable::some("x".repeat(2 << 20));
+    assert!(
+        !fits(&specification),
+        "the working directory alone is too large"
+    );
+    let fit = fit_launch_specification(&mut specification);
+    assert!(
+        !fit.fits,
+        "nothing is left to leave out and it still does not encode"
+    );
+    assert_eq!(fit.omitted.len(), 2, "every integration was left out first");
+    assert!(
+        specification
+            .create
+            .launch_profile
+            .command_integrations
+            .is_empty()
+    );
+}
+
 /// `text` for the life of the test process, as a package shape names it.
 fn lasting(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())

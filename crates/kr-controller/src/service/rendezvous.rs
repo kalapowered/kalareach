@@ -446,7 +446,7 @@ impl Controller {
     ///
     /// Returns `error`, which ends the worker's connection: the worker reads end of stream before
     /// it makes a journal, an endpoint or a shell.
-    async fn refuse_unstarted_claim(
+    pub(super) async fn refuse_unstarted_claim(
         &self,
         claim: &WorkerRendezvous,
         launcher: kr_protocol::identity::ProcessStartIdentity,
