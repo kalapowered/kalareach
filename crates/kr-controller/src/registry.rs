@@ -2949,13 +2949,30 @@ impl Registry {
         Ok(changed > 0)
     }
 
-    /// Fences a reservation, whatever phase it is in.
+    /// Fences a reservation whose launch is still open, and says whether it changed a row.
+    ///
+    /// A launch that has failed or closed is settled: a connection that is not the launcher's does
+    /// not turn it into a question again, so a `failed` or `closed` row stays as it is. The phase
+    /// test and the write are one statement.
     ///
     /// # Errors
     ///
     /// Returns [`ControllerError::RegistryUnavailable`] when the write fails.
-    pub fn fence(&mut self, reservation_id: ReservationId) -> Result<()> {
-        self.set_phase(reservation_id, LaunchPhase::Fenced)
+    pub fn fence(&mut self, reservation_id: ReservationId) -> Result<bool> {
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE reservations SET phase = ?2
+                 WHERE reservation_id = ?1 AND phase NOT IN (?3, ?4)",
+                params![
+                    reservation_id.get().as_bytes().as_slice(),
+                    LaunchPhase::Fenced.as_str(),
+                    LaunchPhase::Failed.as_str(),
+                    LaunchPhase::Closed.as_str()
+                ],
+            )
+            .map_err(ControllerError::registry)?;
+        Ok(changed > 0)
     }
 
     /// Moves a reservation to a new phase.

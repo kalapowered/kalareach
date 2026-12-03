@@ -538,7 +538,9 @@ async fn claimed(controller: &Controller, token: u8, then: Option<LaunchPhase>) 
         )
         .expect("the claim is consumed");
     match then {
-        Some(LaunchPhase::Fenced) => registry.fence(reservation_id).expect("fenced"),
+        Some(LaunchPhase::Fenced) => registry
+            .set_phase(reservation_id, LaunchPhase::Fenced)
+            .expect("fenced"),
         Some(phase) => {
             let _ = registry
                 .resolve_claim(reservation_id, phase)

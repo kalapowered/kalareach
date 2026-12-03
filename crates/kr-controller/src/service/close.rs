@@ -1887,8 +1887,10 @@ impl Controller {
     /// registration ends on a worker's end alone, whether the create did not come to a session or
     /// the daemon closed a session over a death it could not confirm.
     ///
-    /// A worker that no claim took started no session, so its registration ends with its process.
-    /// One that was claimed closes whatever it started before it ends and keeps its own record of
+    /// A worker that was sent no specification (`sent_no_specification`: no claim took its launch,
+    /// or its claim was refused before the specification) started no session, so its registration
+    /// ends with its process. One that was sent one closes whatever it started before it ends and
+    /// keeps its own record of
     /// how it ended, so when it ended the record is read, and the registration ends only if the
     /// journal shows a closure with nothing left running. A worker still running after the bound
     /// keeps the registration until its closure or until the daemon restarts, and so does one that
@@ -1898,10 +1900,10 @@ impl Controller {
         &self,
         session_id: SessionId,
         identity: kr_protocol::identity::ProcessStartIdentity,
-        never_claimed: bool,
+        sent_no_specification: bool,
         end: WatchEnd,
     ) {
-        drop(self.watch_for_a_worker_to_end(session_id, identity, never_claimed, end));
+        drop(self.watch_for_a_worker_to_end(session_id, identity, sent_no_specification, end));
     }
 
     /// The watch [`Self::end_session_when_ended`] starts, which finishes when it has ended the
@@ -1917,7 +1919,7 @@ impl Controller {
         &self,
         session_id: SessionId,
         identity: kr_protocol::identity::ProcessStartIdentity,
-        never_claimed: bool,
+        sent_no_specification: bool,
         end: WatchEnd,
     ) -> tokio::task::JoinHandle<()> {
         let holds = Arc::clone(self.project().service().holds());
@@ -1947,7 +1949,7 @@ impl Controller {
                     kr_ipc::identity::ProcessState::Ended
                 ) {
                     let left_nothing = tokio::task::spawn_blocking(move || {
-                        worker_left_nothing(&archive, session_id, never_claimed)
+                        worker_left_nothing(&archive, session_id, sent_no_specification)
                     })
                     .await
                     .unwrap_or(false);
@@ -1991,7 +1993,6 @@ pub(super) enum WatchEnd {
     AtTheBound,
     /// Not before the worker's process has ended: past the first bound the watch looks at the slow
     /// look, for a worker that was sent no specification and so leaves no closure behind.
-    #[allow(dead_code)]
     WhenTheWorkerEnds,
 }
 
@@ -2197,11 +2198,11 @@ impl HoldAfter {
     }
 }
 
-/// Whether a worker that has ended shows that its session left nothing running: no claim took its
-/// launch, so it started no session, or its journal holds a closure that lists and counts no
-/// survivor. A worker that was claimed and kept no journal (it starts its shell even when it
-/// cannot open one), a journal with no closure in it, and one that cannot be looked for or read
-/// show nothing. A program the session's worker started outside the session's job is not what the
+/// Whether a worker that has ended shows that its session left nothing running: it was sent no
+/// specification (`sent_no_specification`), so it started no session, or its journal holds a
+/// closure that lists and counts no survivor. A worker that was sent one and kept no journal (it
+/// starts its shell even when it cannot open one), a journal with no closure in it, and one that
+/// cannot be looked for or read show nothing. A program the session's worker started outside the session's job is not what the
 /// session left.
 ///
 /// A journal an earlier release wrote is brought forward first, which the archive does only once
@@ -2209,9 +2210,9 @@ impl HoldAfter {
 pub(super) fn worker_left_nothing(
     archive: &crate::archive::ArchiveService,
     session_id: SessionId,
-    never_claimed: bool,
+    sent_no_specification: bool,
 ) -> bool {
-    if never_claimed {
+    if sent_no_specification {
         return true;
     }
     archive.bring_forward(session_id);

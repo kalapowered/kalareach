@@ -421,8 +421,70 @@ impl Controller {
         };
         #[cfg(feature = "testing")]
         self.after_the_claim.wait().await;
-        self.specify_launch(&reservation, environment, start_not_after)
+        // Nothing after the commit can bypass the undo: every error of the specification is
+        // refused here, whether it exists today or is added later.
+        match self
+            .specify_launch(&reservation, environment, start_not_after)
             .await
+        {
+            Ok(specified) => Ok(specified),
+            Err(error) => Err(self.refuse_unstarted_claim(claim, launcher, error).await),
+        }
+    }
+
+    /// Undoes a claim that was admitted and was then given no specification, and tells the create
+    /// that waits. The worker was sent no specification and no admissions and starts no process
+    /// before it has read both, so nothing of the launch is left running that the undo could hide.
+    ///
+    /// The row is written by [`Self::settle_refused_claim`], one attempt. Only where it wrote the
+    /// row, the worker's directory is given back, the bridge member ends, the job is retired once
+    /// the worker has ended and the registration ends when the worker's process has, whenever that
+    /// is. A row that is no longer `claimed` was fenced by a second claim or closed by a crash
+    /// closure first, and a registry that refuses the write leaves the row as it was: the undo
+    /// goes no further than the row it wrote. The create is told in every case, after the attempt
+    /// has returned: a create that has stopped waiting finds no entry and nothing happens.
+    ///
+    /// Returns `error`, which ends the worker's connection: the worker reads end of stream before
+    /// it makes a journal, an endpoint or a shell.
+    async fn refuse_unstarted_claim(
+        &self,
+        claim: &WorkerRendezvous,
+        launcher: kr_protocol::identity::ProcessStartIdentity,
+        error: ControllerError,
+    ) -> ControllerError {
+        let reservation_id = claim.reservation_id;
+        let session_id = claim.session_id;
+        if matches!(self.settle_refused_claim(reservation_id).await, Ok(true)) {
+            self.discard_worker_dir(session_id);
+            self.plugin_bridge.ended(session_id);
+            // The create starts the same two when it stops waiting; a future dropped before it
+            // gets there starts neither, and both are safe to start twice.
+            self.retire_job_when_ended(reservation_id, Some(launcher.clone()));
+            self.end_session_when_ended(
+                session_id,
+                launcher,
+                true,
+                super::close::WatchEnd::WhenTheWorkerEnds,
+            );
+        }
+        #[cfg(feature = "testing")]
+        self.before_the_refusal_tells.wait().await;
+        self.resolve(reservation_id, Err(told(&error))).await;
+        error
+    }
+
+    /// The refusal's one attempt to write its row: `failed`, where the row is still `claimed`.
+    ///
+    /// It takes the reservation's own hold first, as recovery does, and then the registry's lock.
+    /// Recovery looks in two steps under that hold, the row and then the create's pending entry,
+    /// and without the hold a look could read `claimed` between the refusal's write and the
+    /// create's answer, find no entry and start a crash closure for a session that never started.
+    /// `Ok(true)` says the row was written, `Ok(false)` that it was not `claimed` any more, and an
+    /// error that the registry refused the write.
+    async fn settle_refused_claim(&self, reservation_id: ReservationId) -> Result<bool> {
+        let _held = self.hold_reservation(reservation_id).await;
+        let mut registry = self.registry.lock().await;
+        registry.resolve_claim(reservation_id, LaunchPhase::Failed)
     }
 
     /// Everything after the claim commits, up to the specification: the recorded request and its
@@ -570,6 +632,12 @@ impl Controller {
             }
         }
         let fit = crate::catalogue::integrations::fit_launch_specification(&mut specification);
+        if !fit.fits {
+            return Err(ControllerError::supervision(
+                "the launch specification does not fit one control frame, even with every command \
+                 integration left out",
+            ));
+        }
         omitted.extend(
             fit.omitted
                 .into_iter()
@@ -779,6 +847,19 @@ impl Controller {
         if let Some(pending) = self.pending.lock().await.remove(&reservation_id) {
             let _ = pending.ready.send(outcome);
         }
+    }
+}
+
+/// What a create that waits is told of the `error` that stopped its launch: the error itself where
+/// its code says the resource is unavailable or the shell cannot be managed, which the create
+/// reads as "mend the shell". Any other becomes a failure of the launch with its text: a refused
+/// rendezvous has a code that the create reads as a withdrawn authority and pauses on.
+fn told(error: &ControllerError) -> ProtocolError {
+    match error.code() {
+        ErrorCode::ResourceUnavailable | ErrorCode::ShellIntegrationUnsupported => {
+            error.to_protocol_error()
+        }
+        _ => ControllerError::supervision(error).to_protocol_error(),
     }
 }
 
