@@ -1467,8 +1467,8 @@ impl Expect<'_> {
     /// whose line it is.
     #[cfg(unix)]
     fn library_line(self, line: &str) -> Option<kr_ipc::listen::LibraryLine> {
-        let _ = (self.daemon, line);
-        None
+        let library = kr_ipc::listen::LibraryLine::parse(line)?;
+        (self.daemon == Some(library.daemon)).then_some(library)
     }
 }
 
@@ -1829,13 +1829,22 @@ pub(crate) fn start_as_before(
 /// The daemon's refusal of an endpoint it could not bind is said from its fields, in this command's
 /// words, when the line is exactly the grammar and names an endpoint of this environment
 /// ([`Expect`]). Its refusal of an environment another daemon already holds is said, because it is
-/// the daemon's own sentence and names the environment by its identifier. Any other line is
-/// whatever the daemon, or a library it uses, wrote, so the failure says that the log holds one and
-/// names the log, rather than repeating it.
+/// the daemon's own sentence and names the environment by its identifier. A line that is exactly
+/// the one a daemon writes when its security library did not start is said to be the log's last
+/// record and no more: a wait that stops on it has its own words (`library_unstarted`), so one that
+/// reaches here could not tell whose it is. Any other line is whatever the daemon, or a library it
+/// uses, wrote, so the failure says that the log holds one and names the log, rather than
+/// repeating it.
 fn last_line_said(line: &str, expect: Expect<'_>) -> Shown {
     const HELD: &str = "kr-controller: another control daemon already owns environment ";
     if let Some(listen) = expect.listen_line(line) {
         return listen_report(&listen, expect.environment);
+    }
+    if kr_ipc::listen::LibraryLine::parse(line).is_some() {
+        return Shown::said(
+            "the log ends with a record that a security library did not start; it may not be \
+             from this start",
+        );
     }
     match line
         .strip_prefix(HELD)
