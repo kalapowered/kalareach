@@ -1033,11 +1033,19 @@ is refused, and the session counts only until its worker has ended. A climb that
 the host cannot open, or that goes past 256 parents, places nothing and counts against every
 reservation; a folder that the host may search and not read does not stop it. On Windows a session
 with no directory starts at the root of the system drive, or at the root of the current drive where
-the system cannot name its Windows directory. A daemon that starts opens the directories of the
-sessions it finds alive together and waits five seconds at most for all of them before it goes on
-to serve. A session whose directory is still silent after that, such as one on a network mount
-that does not answer, counts against every reservation as well, until it closes or a later start
-places it.
+the system cannot name its Windows directory. The worker holds a session's start folder open from
+before its shell exists until the shell's status is collected, so the folder and the folders above
+it cannot be renamed or removed in between. It refuses the start when the system could read the
+folder's name as another folder, for example a name that ends in a period or a space. Two limits
+remain. The check compares the volume's 32-bit serial number, so two volumes with the same serial,
+such as a copy of a disk mounted in a folder (which takes an administrator), read as one volume.
+And the worker opens the folders above the start by name, and the system reads the start's name
+again when the shell starts, so a drive letter that another process of the account defines again
+between the check and the shell's start is not covered. A daemon that starts opens the directories
+of the sessions it finds alive together and waits five seconds at most for all of them before it
+goes on to serve. A session whose directory is still silent after that, such as one on a network
+mount that does not answer, counts against every reservation as well, until it closes or a later
+start places it.
 
 A session counts until its closure is recorded. Three cases end differently. In the first two the
 host waits for the kernel to say that the worker's process has ended; it asks for sixty seconds,
