@@ -5,21 +5,25 @@
 #              the message ("System.X : text") and shows the frames of the code that threw above the test code, but hides
 #              the frames of the assertion itself; so an assertion is a message with no such prefix whose first frame is test code.
 #   SET-UP     the named case failed by an assertion that stands in a fixture helper or in a helper method of the cases
-#   ERROR      the named case failed by another exception
+#   ERROR      the named case failed by another exception; a case with several results (a theory) reads ERROR when any
+#              of its results is an error, else KILLED when any is a kill
 #   SURVIVED   the named case passed
 #   NOT-RUN    no result of the named case ran
 #   NOT-BUILT  the mutated program does not build, or the row's text did not match exactly once
 # The unmutated baseline must be green, with a Passed result for every named case, else the run stops before any row.
-# The exit code is 0 only when every row is KILLED. The rows named in DEFENSIVE are counted apart from the kills.
+# The exit code is 0 only when every row is KILLED, and 2 when the baseline is not green or a row id on the command line is
+# unknown (nothing runs then). The rows named in DEFENSIVE are counted apart from the kills.
 # Nothing here signals a process or removes a file: the mutants only change the reader's logic in the test process,
 # and the driver never removes anything (it overwrites the five mutable files in one mutant copy).
 #   usage (after . env.sh <work folder>): python3 -I mutants.py <patched build tree> <mutant tree> <log> [row ids...]
-#   the driver's own checks (one made-up result for each verdict and for the baseline test): python3 -I mutants.py --self-check
+#   the driver's own checks (made-up results for each verdict, the case-name and frame edge cases and the baseline test):
+#   python3 -I mutants.py --self-check
 # The patched build tree is the one that make-green.sh made (<work folder>/green). The mutant tree is a copy of it that this
 # driver makes in a folder that does not exist yet and then overwrites in place; the cases are the files beside this script.
-# The log ends with the three counts (killed, limit, not built) and the name of every row that is not killed.
+# The log begins with the SHA-256 of each patched source file of the tree that it runs, of the cases and of the project file,
+# and ends with the three counts (killed, limit, not built) and the name of every row that is not killed.
 # A row counts as a limit only where this file's ROWS name it so; no row does.
-import os, re, shutil, subprocess, sys, difflib
+import difflib, hashlib, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORK = os.path.abspath(sys.argv[1]) if len(sys.argv) > 3 else ""
@@ -363,12 +367,14 @@ ROWS = [
 # Rows that change a check which the owner test of the same function makes unreachable: no state of the product reaches them,
 # so a case that kills them does so by a state the product never has. They are counted apart from the kills.
 DEFENSIVE = {
- "MP1": "the park's own test of a second active read is unreachable: the thread that owns a serve always has one read and one serve",
+ "MP1": "the park's own test that a read is active is unreachable: the mutant differs from the product only when no read is active, and a serve runs inside a read's frame, so the thread that owns a serve always has a read",
  "MP2": "the park's own test of a serve in progress is unreachable: the thread that owns a serve always has the serve counted",
 }
 
-# The adapter prints the type of every exception that is not an xUnit assertion before the message.
-NOT_ASSERT = re.compile(r"^[A-Za-z_][\w.+`\[\]]*(Exception|Error) : ")
+# The adapter prints the type of every exception that is not an xUnit assertion before the message. The type's name may be
+# generic: its brackets (angle or square) hold type names with commas, spaces and equals signs; outside them a name has no space.
+GENERIC = r"[<\[][\w.+`,= <>\[\]-]*[>\]]"
+NOT_ASSERT = re.compile(r"^[A-Za-z_](?:[\w.+`]|" + GENERIC + r")*(?:Exception|Error)(?:`\d+)?(?:" + GENERIC + r")? : ")
 TEST_FILES = ("ReaderTests.cs", "Fixture.cs")
 FRAME = re.compile(r"^\s+at (.+?)(?: in (.+?):line (\d+))?\s*$")
 RESULT_LINE = re.compile(r"^  (Passed|Failed|Skipped) (\S+)")
@@ -380,6 +386,10 @@ def read(p):
 def write(p, s, bom):
     with open(p, "w", encoding="utf-8-sig" if bom else "utf-8", newline="") as f:
         f.write(s)
+
+def sha256(p):
+    with open(p, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
 
 def has_bom(p):
     with open(p, "rb") as f:
@@ -421,7 +431,7 @@ def parse(out):
 
 def one_verdict(r):
     """The verdict of one failed result and a detail text."""
-    method = re.split(r"[(\[ ]", r["fqn"].split(".")[-1])[0]
+    method = r["fqn"].split("(")[0].split(".")[-1]
     msg, frames = r["msg"], r["frames"]
     first = "%s | %s" % (msg[:140], method[:60])
     if NOT_ASSERT.match(msg):
@@ -449,7 +459,8 @@ def classify(case, out):
     if not failed:
         return "SURVIVED", "%d result(s) Passed" % len(mine)
     kinds = [one_verdict(r) for r in failed]
-    for want in ("KILLED", "SET-UP", "ERROR"):
+    # A case with several results (a theory) reads ERROR when any result is an error, else KILLED when any is a kill.
+    for want in ("ERROR", "KILLED", "SET-UP"):
         for k in kinds:
             if k[0] == want:
                 return k
@@ -461,21 +472,28 @@ def baseline_ok(cases, res):
     missing = [c for c in cases if not any(("." + c + "_") in r["fqn"] and r["status"] == "Passed" for r in res)]
     return not bad and not missing, bad, missing
 
-def made_up(status, name, msg="", frames=()):
-    """A result block in the shape of the console logger's normal output."""
+def made_up(status, name, msg="", frames=(), reflection=True):
+    """A result block in the shape of the console logger's normal output; reflection False leaves out the runtime's own last frame."""
     s = "  %s KalaReach.Tests.Guard.%s [3 s]\n" % (status, name)
     if status == "Failed":
         s += "  Error Message:\n   %s\n  Stack Trace:\n" % msg
         for f in frames:
             s += "     at %s\n" % f
-        s += "   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)\n"
+        if reflection:
+            s += "   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)\n"
     return s
 
 def self_check():
     """One made-up result for each verdict and for the baseline test; exit 0 only when every check holds."""
     case_frame = "KalaReach.Tests.Guard.G1_a_case() in /m/kr-test/ReaderTests.cs:line 10"
     lam_frame = "KalaReach.Tests.Guard.<>c__DisplayClass0_0.<G1_a_case>b__0() in /m/kr-test/ReaderTests.cs:line 11"
-    checks = [
+    case13_frame = "KalaReach.Tests.Guard.G13_other_case() in /m/kr-test/ReaderTests.cs:line 40"
+    other_lam_frame = "KalaReach.Tests.Guard.<>c__DisplayClass1_0.<G2_other>b__0() in /m/kr-test/ReaderTests.cs:line 31"
+    longer_lam_frame = "KalaReach.Tests.Guard.<>c__DisplayClass2_0.<G1_a_case_more>b__0() in /m/kr-test/ReaderTests.cs:line 32"
+    theory_frame = "KalaReach.Tests.Guard.G1_a_case(Double x, String y) in /m/kr-test/ReaderTests.cs:line 12"
+    theory_a = 'G1_a_case(x: 1.5, y: "a.b")'
+    theory_b = 'G1_a_case(x: 2.5, y: "c.d")'
+    checks = [   # (name, wanted verdict, console output, the named case when it is not G1)
       ("KILLED", "KILLED", made_up("Failed", "G1_a_case", "state 3, wanted 1", [case_frame])),
       ("KILLED in a lambda of the case", "KILLED", made_up("Failed", "G1_a_case", "Assert.True() Failure", [lam_frame, case_frame])),
       ("SET-UP, a fixture helper", "SET-UP", made_up("Failed", "G1_a_case", "state 0, wanted 1", ["KalaReach.Tests.Machine.WaitState(Int32 state, Int32 ms) in /m/kr-test/Fixture.cs:line 328", case_frame])),
@@ -487,10 +505,25 @@ def self_check():
       ("NOT-RUN, no result of the case", "NOT-RUN", made_up("Passed", "G2_other")),
       ("NOT-RUN, the case skipped", "NOT-RUN", made_up("Skipped", "G1_a_case")),
       ("NOT-BUILT", "NOT-BUILT", "/m/kr-test/ReaderTests.cs(5,1): error CS1002: ; expected\nBuild FAILED.\n"),
+      ("NOT-RUN, the first case against the thirteenth", "NOT-RUN", made_up("Passed", "G13_other_case")),
+      ("SURVIVED, the thirteenth case failed", "SURVIVED", made_up("Passed", "G1_a_case") + made_up("Failed", "G13_other_case", "x", [case13_frame])),
+      ("NOT-RUN, the thirteenth case against the first", "NOT-RUN", made_up("Failed", "G1_a_case", "x", [case_frame]), "G13"),
+      ("SET-UP, a frame inside a lambda of another method", "SET-UP", made_up("Failed", "G1_a_case", "Assert.True() Failure", [other_lam_frame, case_frame])),
+      ("SET-UP, a lambda of a method whose name starts with the case's", "SET-UP", made_up("Failed", "G1_a_case", "Assert.True() Failure", [longer_lam_frame, case_frame])),
+      ("KILLED, a theory with parameters", "KILLED", made_up("Failed", theory_a, "state 3, wanted 1", [theory_frame])),
+      ("KILLED, a theory with a parameter that holds no space", "KILLED", made_up("Failed", "G1_a_case(1.5)", "state 3, wanted 1", [theory_frame])),
+      ("KILLED, a theory whose results all kill", "KILLED", made_up("Failed", theory_a, "x", [theory_frame]) + made_up("Failed", theory_b, "x", [theory_frame])),
+      ("ERROR, a theory with a kill and then an error", "ERROR", made_up("Failed", theory_a, "x", [theory_frame]) + made_up("Failed", theory_b, "System.NullReferenceException : x", [theory_frame])),
+      ("ERROR, a theory with an error and then a kill", "ERROR", made_up("Failed", theory_a, "System.NullReferenceException : x", [theory_frame]) + made_up("Failed", theory_b, "x", [theory_frame])),
+      ("ERROR, a failure with no stack frame", "ERROR", made_up("Failed", "G1_a_case", "x", (), reflection=False)),
+      ("ERROR, a generic type with a comma and a space", "ERROR", made_up("Failed", "G1_a_case", "Foo.BarException<Int32, String> : x", [case_frame])),
+      ("ERROR, a generic type with equals signs", "ERROR", made_up("Failed", "G1_a_case", "Foo.BarError<T=Int32, U=List<String>> : x", [case_frame])),
+      ("ERROR, a generic type in the runtime's own form", "ERROR", made_up("Failed", "G1_a_case", "System.Collections.Generic.KeyNotFoundException`1[[System.Int32, System.Private.CoreLib, Version=8.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]] : x", [case_frame])),
+      ("KILLED, an assertion message that holds a space before the word Error", "KILLED", made_up("Failed", "G1_a_case", "the reader said Error : x", [case_frame])),
     ]
     bad = 0
-    for name, want, out in checks:
-        got = classify("G1", out)[0]
+    for name, want, out, *rest in checks:
+        got = classify(rest[0] if rest else "G1", out)[0]
         ok = got == want
         bad += 0 if ok else 1
         print("== self-check %s: %s%s" % (name, "ok" if ok else "FAIL, got ", "" if ok else got))
@@ -500,6 +533,7 @@ def self_check():
       ("baseline with a failed result", ["G1"], parse(made_up("Failed", "G1_a_case", "x", [case_frame])), False),
       ("baseline with a case that did not run", ["G1", "G3"], green, False),
       ("baseline with a skipped result", ["G1"], parse(made_up("Passed", "G1_a_case") + made_up("Skipped", "G2_other")), False),
+      ("baseline with the thirteenth case only", ["G1"], parse(made_up("Passed", "G13_other_case")), False),
     ]:
         got = baseline_ok(cases, res)[0]
         bad += 0 if got == want else 1
@@ -514,6 +548,10 @@ def main():
         sys.exit("usage: python3 -I mutants.py <patched build tree> <mutant tree> <log> [row ids...]")
     logp = sys.argv[3]
     want = sys.argv[4:]
+    unknown = [w for w in want if w not in {r[0] for r in ROWS}]
+    if unknown:
+        print("unknown row name(s): %s; nothing ran" % ", ".join(unknown), file=sys.stderr)
+        sys.exit(2)
     if not os.path.isdir(WORK + "/PSReadLine"):
         sys.exit("no patched build tree at " + WORK)
     log = open(logp, "a", encoding="utf-8")
@@ -522,6 +560,11 @@ def main():
     if not os.path.isdir(MUT):
         subprocess.run(["rsync", "-a", "--exclude", "bin/", "--exclude", "obj/", WORK + "/", MUT + "/"], check=True)
         subprocess.run(["dotnet", "restore", MUT + "/kr-test"], check=True, stdout=subprocess.DEVNULL)
+    say("== which tree this log ran: the SHA-256 of each patched source file of %s, then of the cases and the project file beside this driver" % WORK)
+    for rel in FILES:
+        say("   %s  %s" % (sha256(WORK + "/" + rel), rel))
+    for rel in ("ReaderTests.cs", "Fixture.cs", "KalaReach.Tests.csproj"):
+        say("   %s  %s" % (sha256(HERE + "/" + rel), rel))
     ver = subprocess.run(["dotnet", "--version"], stdout=subprocess.PIPE, text=True).stdout.strip()
     say("== dotnet %s mutant rows; the mutant copy is built from the patched tree and the cases that stand beside the driver" % ver)
     # baseline: the unmutated tree, every named case
