@@ -1031,8 +1031,17 @@ away while any reservation stands, and a session started there counts against ev
 until it closes or a later start places it. The start of a session whose directory does not open
 is refused, and the session counts only until its worker has ended. A climb that stops at a parent
 the host cannot open, or that goes past 256 parents, places nothing and counts against every
-reservation; a folder that the host may search and not read does not stop it. On Windows a session
-with no directory starts at the root of the system drive, or at the root of the current drive where
+reservation; a folder that the host may search and not read does not stop it. The chain is the
+ancestry that `..` shows from the held folder, on file systems whose folder identities are stable
+and unique. A parent that has the folder's own identity ends the climb only where `/` is that same
+folder; on Linux the host first compares the mounts of the folder and of its parent, so a folder
+that a mount shows twice (a bind of a folder onto its own child) is read as the folder and then as
+its parent, the chain holds its identity twice, and the climb goes on to the root. Where it cannot
+tell the top from such a folder, the climb stops and places nothing, which counts against every
+reservation: a host that does not say which mount a folder is on, a root that a later mount covers
+(after a bind of `/` onto `/` every climb of that process stops), a mount that was taken off while
+a folder in it is held, a folder held from outside the process's root, and a failed open of `/`,
+for example at the limit of open files. On Windows a session with no directory starts at the root of the system drive, or at the root of the current drive where
 the system cannot name its Windows directory. A daemon that starts opens the directories of the
 sessions it finds alive together and waits five seconds at most for all of them before it goes on
 to serve. A session whose directory is still silent after that, such as one on a network mount
@@ -1076,9 +1085,12 @@ restarts, and a hold on a tree of its repository is refused until then.
 
 What a reservation does not see: a session in a tree this host does not record (a linked worktree
 the user added by hand), a shell that changes into a tree after it started elsewhere, a parent
-directory the daemon cannot open, which ends the climb above it, and the writers of other programs,
-among them a program that `kr external start` started outside a session's job: a quiesced capture
-does not cover what such a program writes.
+directory the daemon cannot open, which ends the climb above it, the folders above the source of a
+bind (the chain follows `..` from the held folder, so a tree that a bind shows at another place
+leaves out what stands above it on the disk), a folder whose parent and `/` all show one identity
+inside the mount of `/` (a file system whose object numbers are not unique), which the climb takes
+for the top, and the writers of other programs, among them a program that `kr external start`
+started outside a session's job: a quiesced capture does not cover what such a program writes.
 
 A refused `workspace.create`, `workspace.remove`, `project.init`, `project.clone` or
 `session.create` is recorded under its action identifier, like any other outcome of those methods,
