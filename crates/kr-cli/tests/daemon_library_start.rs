@@ -210,14 +210,20 @@ fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
             .map(String::as_str)
             .collect::<Vec<_>>(),
     );
+    let held = what_the_manager_holds(&manager, &host);
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert_eq!(said["ok"], false, "{said}");
     assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
     assert_eq!(said["exit_code"], 1, "{said}");
     // It says what a command says of a daemon that did not start, with the daemon's log, and says it
-    // as soon as the manager's daemon has ended, not at the bound of its wait.
+    // as soon as the manager's daemon has ended, not at the bound of its wait. The expected message
+    // is the words of a library that did not start; a wait that ran its bound says "did not answer
+    // within 30 seconds" instead, with the process it holds or the doubt that it holds none.
     let message = said["message"].as_str().unwrap_or_default();
-    assert!(message.starts_with(WORDS_BEGIN), "{message}");
+    assert!(
+        message.starts_with(WORDS_BEGIN),
+        "{message}\nthe manager held: {held}"
+    );
     assert!(message.ends_with(WORDS_END), "{message}");
     assert!(
         message.contains("controller.log"),
@@ -229,9 +235,33 @@ fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
     );
     assert!(
         began.elapsed() < SECONDS,
-        "it said so after {:?}, which is the bound's order and not the daemon's end",
+        "it said so after {:?}, which is the bound's order and not the daemon's end\nthe manager \
+         held: {held}",
         began.elapsed()
     );
+}
+
+/// What the case's own manager holds of the daemon's unit once a start has ended, for a case that
+/// fails: the process it runs, the last execution's process and start time, and how that ended.
+#[cfg(target_os = "linux")]
+fn what_the_manager_holds(manager: &user_manager::UserManager, host: &Host) -> String {
+    let unit = format!("kr-controller-{}.service", host.tree.environment_id());
+    let shown = user_manager::bounded(
+        manager.systemctl(&[
+            "show",
+            "--property=MainPID",
+            "--property=ExecMainPID",
+            "--property=ExecMainCode",
+            "--property=ExecMainStatus",
+            "--property=ExecMainStartTimestampMonotonic",
+            &unit,
+        ]),
+        user_manager::TEARDOWN_BOUND,
+    );
+    match shown {
+        Ok(shown) => String::from_utf8_lossy(&shown.stdout).replace('\n', " "),
+        Err(why) => format!("not read: {why}"),
+    }
 }
 
 /// What the `systemctl` of a case does besides running the real one.
@@ -558,6 +588,9 @@ fn a_service_wait_does_not_stop_at_the_library_line_of_another_process() {
     );
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
+    // The expected message is the deadline's, with the process the manager named, "(process ", and
+    // the doubt clause, since the line's number is not that process's. A wait that took the line
+    // for the daemon's says the words of a library that did not start instead.
     let message = said["message"].as_str().unwrap_or_default();
     assert!(
         message.contains("did not answer within 30 seconds"),
