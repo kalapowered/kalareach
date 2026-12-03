@@ -1835,14 +1835,14 @@ fn put_the_changesets_back(path: &Path, listed: i64) {
     transaction.commit().expect("the version is kept");
 }
 
-/// Writes `listed` as the version of the workflow journal at `path`, over a journal that this
-/// build wrote at its own version, which the release before lists at an earlier one. The two
-/// versions differ in their number alone at this build, and the cases that use this are about the
-/// rollback and not about the journal. A journal that is not at this build's version, or that
-/// keeps an action record whose error code is the code this release added, which the release
-/// before cannot read, fails here and is not written back. A journal at the version the hold on
-/// stored apply nodes raises it to differs from the release before's by more than its number: it
-/// is left as it is, and the rollback is refused for it.
+/// Writes `listed` as the version of the workflow journal at `path`, over a journal that a daemon
+/// of this build left at its base version, which the release before lists at an earlier one. The
+/// two versions differ in their number alone at the base version, and the cases that use this are
+/// about the rollback and not about the journal. A journal at the version the hold on stored
+/// apply nodes raises it to, or above, differs from the release before's by more than its number:
+/// it is left as it is, and the rollback is refused for it. A journal below the base version, or
+/// one that keeps an action record whose error code is the code this release added, which the
+/// release before cannot read, fails here and is not written back.
 ///
 /// Remove it when the release before lists the store at the version this release writes.
 fn put_the_workflows_back(path: &Path, listed: i64) {
@@ -6513,8 +6513,8 @@ async fn a_stored_apply_node_is_held_across_an_update_and_the_rollback_is_refuse
 ///
 /// A chain runs out and the owner rearms it. The rearm writes the record that ends the chain's
 /// item, which raises the journal to version 10, and the release before reads neither 8 nor 9 nor
-/// 10. The rollback is refused before it stops anything, the refusal names the workflows store and
-/// its version, and the daemon of this release still serves.
+/// 10. The rollback is refused, the refusal names the workflows store and its version, and the
+/// daemon that serves afterwards is the one of this release.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rollback_is_refused_for_a_journal_a_rearm_raised() {
     use kr_protocol::automation::{
