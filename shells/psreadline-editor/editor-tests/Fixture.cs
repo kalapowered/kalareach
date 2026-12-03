@@ -45,11 +45,13 @@ namespace KalaReach.Tests
         private static bool Modifier(ushort vk) { return (vk >= 0x10 && vk <= 0x12) || vk == 0x14 || vk == 0x90 || vk == 0x91; }
         public bool Key { get { return Type == 1 && Down != 0 && !Modifier(Vk); } }
         public bool AltUpChar { get { return Type == 1 && Down == 0 && Vk == 0x12 && Ch != 0; } }
+        public bool ModDownChar { get { return Type == 1 && Down != 0 && Modifier(Vk) && Ch != 0; } }       // a modifier key-down that carries a character
         public static Rec K(char c) { return new Rec { Ch = c }; }
         public static Rec NoKey() { return new Rec { Type = 0x10, Down = 0, Vk = 0 }; }               // a focus record
         public static Rec KeyUp() { return new Rec { Down = 0 }; }                                      // a key-up alone
         public static Rec Mod() { return new Rec { Vk = 0x10 }; }                                       // Shift down
         public static Rec AltUp(char c) { return new Rec { Ch = c, Down = 0, Vk = 0x12 }; }             // the end of an Alt+numpad entry
+        public static Rec ModChar(char c) { return new Rec { Ch = c, Vk = 0x11 }; }                     // a Control key-down that carries a character
     }
 
     // A map that holds an escape for 700 ms and then gives it alone, or with the next key at once: the escape-sequence branch of the key thread.
@@ -85,10 +87,11 @@ namespace KalaReach.Tests
         public volatile ManualResetEventSlim ReadGate;   // ReadKey blocks here after it took its record
         public volatile ManualResetEventSlim AvailGate;  // KeyAvailable blocks here when called
         public Func<char, int> ReadDelayMs;
-        // .NET 8 (PowerShell 7.4): KeyAvailable drops an Alt key-up that carries a character, ReadKey returns it.
+        // .NET 8 (PowerShell 7.4): KeyAvailable drops an Alt key-up that carries a character, ReadKey returns it; ReadKey also returns a
+        // modifier key-down that carries a character, which KeyAvailable drops.
         // .NET 9 and later use one predicate for both.
         public bool Runtime8;
-        private bool ReadOk(Rec r) { return r.Key || r.AltUpChar; }
+        private bool ReadOk(Rec r) { return r.Key || r.AltUpChar || (Runtime8 && r.ModDownChar); }
         private bool AvailOk(Rec r) { return r.Key || (r.AltUpChar && !Runtime8); }
         private volatile bool _dead;
         // End a ReadKey that waits for a record (the case is over): it returns a dummy key.

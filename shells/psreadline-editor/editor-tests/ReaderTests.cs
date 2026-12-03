@@ -497,6 +497,22 @@ namespace KalaReach.Tests
         }
 
         [Fact]
+        public void G12_a_modifier_key_down_that_carries_a_character_is_counted_and_reaches_the_reader_when_the_runtime_returns_it()
+        {
+            using var m = new Machine();
+            m.C.Runtime8 = true;                                       // .NET 8: KeyAvailable drops the record, ReadKey returns it
+            Assert.True(m.S.KalaReachAsk());
+            m.WaitState(Waiting);
+            m.C.Push(ModChar('x'));
+            Assert.True(Wait.Until(() => m.State == Done), "the key was lost: state " + m.State);
+            Assert.Equal("x", m.Q.Dequeue().KeyChar.ToString());
+            Assert.Equal(1, m.C.ReadKeyCalls);
+            Assert.True(PSConsoleReadLine.KalaReachIsReadKeyRecord(1, 1, 0x11, 'x'));   // the .NET 8 ReadKey returns it, so the filter counts it
+            Assert.False(PSConsoleReadLine.KalaReachIsReadKeyRecord(1, 1, 0x11, 0));    // with no character it is a modifier alone
+            Assert.Empty(m.Finish());
+        }
+
+        [Fact]
         public void G8_a_repeat_count_leaves_the_guard_pending_and_the_next_read_brings_the_rest_in_order()
         {
             using var m = new Machine();
