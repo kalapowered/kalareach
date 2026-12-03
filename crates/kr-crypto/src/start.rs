@@ -1,16 +1,18 @@
-//! The start of the security library, made once by a program that uses it.
+//! The start check of the security library, made once by a program that calls it.
 //!
-//! A library that cannot start must stop the program that links it before the program does any
-//! work of its own, and say so in plain words. [`start`] is the one place that starts the library
-//! for a program. A program calls it before its commands read, write or connect, with ahead of it
-//! no more than the steps named below for `kr`, and stops with the failure's
+//! A program whose library cannot start must stop before it does any work of its own, and say so
+//! in plain words. [`start`] is the one place that checks, for a program, that the library can
+//! start. A program calls it before its commands read, write or connect, with ahead of it no more
+//! than the steps named below for that program, and stops with the failure's
 //! [`status`](StartFailure::status) and [`sentence`](StartFailure::sentence) when it returns an
 //! error. A failed start is cached for the life of the process, so asking again cannot succeed: the
 //! person's way on is to run the program again.
 //!
-//! `kr`, the session worker, the plugin host and the description process call it; the control
-//! daemon does not. Each calls it as early as it can without a library call or a change of state
-//! ahead of it:
+//! `kr`, the session worker, the plugin host and the description process call it. The other
+//! programs of a release, the control daemon, `kr-hook` and `kr-attach-guard`, do not: each starts
+//! the library at the first call that needs it, if it makes one, and a failed start there is the
+//! error of that call. Each of the four that call it does so after the steps named here, none of
+//! which needs the library, and before its own work:
 //!
 //! - `kr` after it has taken its release hold, read its arguments and, for a package manager's
 //!   copy, handed the commands that recover from a release the current one refuses to the store's
@@ -148,10 +150,11 @@ impl std::error::Error for StartFailure {}
 
 /// Starts the security library, or says why it cannot start.
 ///
-/// A program calls this once, before its commands read, write or connect, and stops when it fails.
-/// `kr`, the session worker, the plugin host and the description process call it, each after the
-/// steps that the module's notes name. A second call in one process only asks an already started
-/// library, and in a test build it is reported as a library call that came before the check.
+/// A program calls this once, after the steps that the module's notes name for it and before its
+/// own work reads, writes or connects, and stops when it fails. `kr`, the session worker, the
+/// plugin host and the description process call it. A second call in one process only asks an
+/// already started library, and in a test build it is reported as a library call that came before
+/// the check.
 ///
 /// # Errors
 ///
@@ -199,7 +202,8 @@ pub(crate) mod seam {
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    /// Counts one entry into the library's own start. Every operation of the library enters it.
+    /// Counts one entry into the library's own start. Every operation that needs the library enters
+    /// it; `memzero` and `constant_time_eq` do not.
     pub fn count() {
         CALLS.fetch_add(1, Ordering::Relaxed);
     }

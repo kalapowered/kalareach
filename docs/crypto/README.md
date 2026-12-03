@@ -42,23 +42,31 @@ cannot reach an encryption function that accepts a nonce, a `secretstream` witho
 final-record rule, or a private key as a bare array. Every public entry point is typed and carries
 its own rule.
 
-`start::start()` is the one call that starts the library. `kr`, the session worker, the plugin
-host and the description process make it; the control daemon does not. `kr` first takes its
-release hold, reads its arguments and, for a package manager's copy, hands the commands that
-recover from a release the current one refuses to the store's current release. It then makes the
-call, before it admits itself to a store and before it reads, writes or connects for any other
+`start::start()` is the one explicit start check of the library. `kr`, the session worker, the
+plugin host and the description process make it. The other programs of a release, the control
+daemon, `kr-hook` and `kr-attach-guard`, make no start check: each starts the library at the first
+call that needs it, if it makes one, and a failed start there is the error of that call. `kr` first
+takes its release hold, reads its arguments and, for a package manager's copy, hands the commands
+that recover from a release the current one refuses to the store's current release. It then makes
+the call, before it admits itself to a store and before it reads, writes or connects for any other
 command; `--help`, `--version` and a usage mistake are answered before the call. The worker makes
 the call after it has become a session leader, taken its release hold and read its arguments, and
 before it connects to anything. The plugin host makes it after it has connected to the launcher
 that started it, so that the launcher is told why the host stops, and before it makes a key, a
 folder or an endpoint. The description process makes it after it has read its arguments and
-before it verifies a profile. The call runs `sodium_init` once and then compares every length the
-wrapper relies on with the linked library's own accessors: the key, nonce, MAC, header and record
-sizes, and the `secretstream` message and final tag values. A build that links a different
-libsodium fails there, before a buffer is sized from a constant the library does not agree with. A
-failed start is kept for the life of the process, and each of these programs stops with exit status
-69 and a sentence that says what happened and what a person can do. Every public function also starts the library when it is called first, so a call
-that comes before the check does not run on an unstarted library.
+before it verifies a profile.
+
+The call runs `sodium_init` once and then compares with the linked library's own accessors the
+lengths of the X25519 agreement output and scalar, the `crypto_box` public key, secret key, seed,
+nonce and MAC, the Ed25519 public key, secret key, seed and signature, the XChaCha20-Poly1305 key,
+nonce and tag, the `secretstream` key, header and record overhead, and the `crypto_kdf` key and
+context, and the `secretstream` message and final tag values. It does not compare the HMAC-SHA256
+tag length. A build whose libsodium reports another value for one of these fails there, before a
+buffer is sized from a constant the library does not agree with. A failed start is kept for the
+life of the process, and each of the four programs that make the call stops with exit status 69 and
+a sentence that says what happened and what a person can do. Every function that needs the library
+starts it when it is called first, so a call that comes before the check does not run on an
+unstarted library; `zeroise` and `constant_time_eq` need no start.
 
 ## Purpose-separated keys
 
