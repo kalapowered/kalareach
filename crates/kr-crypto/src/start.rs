@@ -19,9 +19,9 @@
 //!   current release, and before it admits itself to a store or runs any other command;
 //! - the worker after it has become a session leader, taken its release hold and read its
 //!   arguments, and before it connects to anything;
-//! - the plugin host after it has connected to the launcher that started it, which is waiting on
-//!   that connection and is told why the host stops, and before it makes a key, a folder or an
-//!   endpoint;
+//! - the plugin host after it has read its arguments, built its runtime and connected to the
+//!   launcher that started it, which is waiting on that connection and is told why the host stops,
+//!   and before it makes a key, a folder or an endpoint;
 //! - the description process after it has read its arguments, and before it verifies a profile.
 //!
 //! The sentences live here and nowhere else, so that each program that calls it says the same thing

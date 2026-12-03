@@ -18,11 +18,12 @@
 //!
 //! The security library starts between steps 1 and 2: before the host makes a key, a folder or an
 //! endpoint, and with the connection of step 1 open so that a host whose library cannot start can
-//! say so there. It is the only step that comes before the host's own work and after the connection.
+//! say so there. It is the only step that comes before the host's own work and after the
+//! connection.
 //!
 //! A host that cannot do step 2 or 3, or whose security library cannot start, says why on the
-//! connection of step 1, waits for the launcher to take it and close, and exits without serving; one
-//! that cannot do step 1 or 4 exits without serving. A host that has done all of them is the
+//! connection of step 1, waits for the launcher to take it and close, and exits without serving;
+//! one that cannot do step 1 or 4 exits without serving. A host that has done all of them is the
 //! process the descriptor names, and a worker can prove it with a challenge.
 
 use std::sync::Arc;
