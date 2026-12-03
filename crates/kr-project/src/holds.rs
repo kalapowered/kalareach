@@ -1419,8 +1419,8 @@ mod tests {
             );
         } else {
             kr_ipc::testing::stand_down(
-                "NOT RUN: runs as root: the assertions that a climb stops at a folder that may not \
-                 be searched did not run: this account is not kept out of a folder by its mode",
+                "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+                 assertions that a climb stops at a folder that may not be searched did not run",
             );
         }
         std::fs::set_permissions(&above_the_parent, std::fs::Permissions::from_mode(0o700))

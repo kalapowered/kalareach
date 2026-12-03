@@ -701,8 +701,8 @@ fn a_start_below_a_search_only_ancestor_is_placed() {
     let (_held, kept_out) = Unreadable::make(&locked);
     if !kept_out {
         kr_ipc::testing::stand_down(
-            "NOT RUN: runs as root: the assertions that a start below a search-only directory is \
-             placed did not run: this account is not kept out of a directory by its mode",
+            "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+             assertions that a start below a search-only directory is placed did not run",
         );
         return;
     }
@@ -755,9 +755,9 @@ fn a_start_the_account_may_read_and_not_search_reads_unknown() {
     let (_held, kept_out) = Unsearchable::make(&start, &start.join("probe"));
     if !kept_out {
         kr_ipc::testing::stand_down(
-            "NOT RUN: runs as root: the assertions that a start the account may read and not \
-             search reads unknown did not run: this account is not kept out of a directory by \
-             its mode",
+            "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+             assertions that a start the account may read and not search reads unknown did not \
+             run",
         );
         return;
     }
@@ -805,8 +805,8 @@ fn a_start_the_account_may_search_and_not_read_is_placed() {
     let (_held, kept_out) = Unreadable::make(&start);
     if !kept_out {
         kr_ipc::testing::stand_down(
-            "NOT RUN: runs as root: the assertions that a start the account may search and not \
-             read is placed did not run: this account is not kept out of a directory by its mode",
+            "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+             assertions that a start the account may search and not read is placed did not run",
         );
         return;
     }

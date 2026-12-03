@@ -4324,9 +4324,9 @@ mod tests {
         let _locked = Locked::make(&moved.under, 0o300);
         if std::fs::read_dir(&moved.under).is_ok() {
             kr_ipc::testing::stand_down(
-                "NOT RUN: runs as root: the assertions that a climb goes through a folder that \
-                 may be searched and not read did not run: this account is not kept out of a \
-                 folder by its mode",
+                "NOT RUN: the probe got through, so the account's rights do not bind here: a \
+                 folder with mode 0o300 was read, so the assertions that a climb goes through a \
+                 folder that may be searched and not read did not run",
             );
             return;
         }
@@ -4350,10 +4350,11 @@ mod tests {
         let by_name = identities_by_name(&start);
 
         let _locked = Locked::make(&top.path().join("y").join("x"), 0o000);
-        if std::fs::read_dir(top.path().join("y").join("x")).is_ok() {
+        if std::fs::metadata(start.as_path()).is_ok() {
             kr_ipc::testing::stand_down(
-                "NOT RUN: runs as root: the assertions that a climb stops at a folder that may not \
-                 be searched did not run: this account is not kept out of a folder by its mode",
+                "NOT RUN: the probe got through, so the account's rights do not bind here: a look \
+                 below a folder with mode 0o000 succeeded, so the assertions that a climb stops at \
+                 a folder that may not be searched did not run",
             );
             return;
         }
