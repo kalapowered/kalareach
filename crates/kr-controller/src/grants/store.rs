@@ -1025,7 +1025,7 @@ impl GrantDirectory {
     ///
     /// `reached` is the set of sessions whose workers the host holds at this moment, taken by the
     /// caller before the transaction. A grant that names sessions is given a point only when every
-    /// one of them is in it ([`points_for`]); it stays active and is withheld until a later start
+    /// one of them is in it (`points_for`); it stays active and is withheld until a later start
     /// finds its worker.
     ///
     /// # Errors
@@ -2236,7 +2236,7 @@ impl GrantDirectory {
     ///
     /// `reached` is the set of sessions whose workers the host holds, taken by the caller before
     /// the store's lock. A grant that has no point yet is given one only when it names no session
-    /// outside that set ([`points_for`]); the grant is active either way.
+    /// outside that set (`points_for`); the grant is active either way.
     ///
     /// # Errors
     ///
