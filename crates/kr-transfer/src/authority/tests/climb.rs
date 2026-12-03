@@ -92,6 +92,19 @@ impl Mounted {
         }
         Self(onto.to_path_buf())
     }
+
+    /// Binds `from` and every mount below it onto `onto`, and ends the case as one that could not
+    /// run if the host will not.
+    fn bind_with_the_mounts_below(from: &Path, onto: &Path) -> Self {
+        if let Err(error) = rustix::mount::mount_bind_recursive(from, onto) {
+            kr_ipc::testing::volumes::mount_refused(&format!(
+                "binding {} and what is mounted below it onto {}: {error}",
+                from.display(),
+                onto.display()
+            ));
+        }
+        Self(onto.to_path_buf())
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -159,4 +172,220 @@ fn a_folder_bound_onto_its_own_child() {
 
     let held = open_start_directory(&child).expect("the child opens");
     assert_eq!(chain_of_held(&held), Ok(expected));
+}
+
+/// The root bound onto a folder and again onto that folder's `etc`: from there the chain holds the
+/// identity of `/` twice and then the folders above the first bind. A compare with `/` alone takes
+/// the second `/` for the top and gives one entry.
+#[cfg(target_os = "linux")]
+#[test]
+fn nested_binds_of_the_root_keep_the_folders_above_the_first_bind_in_the_chain() {
+    in_a_namespace(
+        "nested_binds_of_the_root_keep_the_folders_above_the_first_bind_in_the_chain",
+        nested_binds_of_the_root,
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn nested_binds_of_the_root() {
+    private_mounts();
+    let top = kr_ipc::testing::PrivateTempDir::create();
+    let first = std::fs::canonicalize(top.path())
+        .expect("the temporary folder resolves")
+        .join("a");
+    std::fs::create_dir(&first).expect("the folder for the first bind");
+    let _outer = Mounted::bind_with_the_mounts_below(Path::new("/"), &first);
+    let second = first.join("etc");
+    let _inner = Mounted::bind_with_the_mounts_below(Path::new("/"), &second);
+
+    assert_ne!(
+        mount_number_of(&second),
+        mount_number_of(&first),
+        "set-up: the second bind is a mount of its own"
+    );
+    let mut expected = vec![ancestors_by_name(Path::new("/"))[0]];
+    expected.extend(ancestors_by_name(&first));
+    assert_eq!(
+        expected[0], expected[1],
+        "set-up: the root stands twice, as the second bind and as the first"
+    );
+
+    let held = open_start_directory(&second).expect("the second bind opens");
+    assert_eq!(chain_of_held(&held), Ok(expected));
+}
+
+/// A bind that is taken off by a lazy unmount while a descriptor in it is held leaves a mount that
+/// has no parent: its folders do not climb to the root, and the chain is a stop and not a short
+/// chain.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bind_taken_off_while_a_folder_in_it_is_held_gives_no_chain() {
+    in_a_namespace(
+        "a_bind_taken_off_while_a_folder_in_it_is_held_gives_no_chain",
+        a_bind_taken_off_while_a_folder_in_it_is_held,
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn a_bind_taken_off_while_a_folder_in_it_is_held() {
+    private_mounts();
+    let top = kr_ipc::testing::PrivateTempDir::create();
+    let base = std::fs::canonicalize(top.path()).expect("the temporary folder resolves");
+    let folder = base.join("a");
+    let bound = base.join("b");
+    std::fs::create_dir_all(folder.join("x")).expect("the folder and what is in it");
+    std::fs::create_dir(&bound).expect("the folder it is bound onto");
+    let mount = Mounted::bind(&folder, &bound);
+    let held = open_start_directory(&bound.join("x")).expect("the folder opens through the bind");
+    assert!(
+        chain_of_held(&held).is_ok(),
+        "set-up: while the bind stands the chain is read"
+    );
+
+    drop(mount);
+    assert_eq!(chain_of_held(&held), Err(ChainStop::ClimbStopped));
+}
+
+/// A recursive bind of `/` onto `/`: the process's root stays the mount it was, and `..` from it
+/// leads into the cover, which is another mount. The climb enters the cover and stops there,
+/// because the root that `/` opens is not the cover's. The bind is recursive because a user
+/// namespace refuses a plain bind of a mount that has mounts below it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cover_over_the_root_stops_the_climb_that_reaches_it() {
+    in_a_namespace(
+        "a_cover_over_the_root_stops_the_climb_that_reaches_it",
+        a_cover_over_the_root,
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn a_cover_over_the_root() {
+    private_mounts();
+    let top = kr_ipc::testing::PrivateTempDir::create();
+    let start = std::fs::canonicalize(top.path())
+        .expect("the temporary folder resolves")
+        .join("x")
+        .join("y");
+    std::fs::create_dir_all(&start).expect("the start below the root");
+    assert!(
+        chain_of_held(&open_start_directory(&start).expect("the start opens")).is_ok(),
+        "set-up: before the cover the chain is read"
+    );
+
+    // The namespace ends with the process; a mount over `/` cannot be named to be taken off.
+    std::mem::forget(Mounted::bind_with_the_mounts_below(
+        Path::new("/"),
+        Path::new("/"),
+    ));
+    assert_ne!(
+        mount_number_of(Path::new("/")),
+        mount_number_of(Path::new("/..")),
+        "set-up: the mount that `/..` leads to is not the mount of `/`"
+    );
+
+    let held = open_start_directory(&start).expect("the start opens");
+    assert_eq!(chain_of_held(&held), Err(ChainStop::ClimbStopped));
+}
+
+/// A host that does not report which mount a directory was resolved through cannot tell the top of
+/// the file system from a folder a mount shows twice, so the climb that reaches the apparent top
+/// stops there. The refusal is the mount reader's own, put in place of its answer at the root.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_host_that_reports_no_mount_gives_no_chain_at_the_top() {
+    let top = kr_ipc::testing::PrivateTempDir::create();
+    let start = top.path().join("one");
+    std::fs::create_dir_all(&start).expect("the start");
+    let held = open_start_directory(&start).expect("the start opens");
+    let by_name = identities_by_name(&start);
+    let root = by_name[by_name.len() - 1];
+
+    let refusing = testing::refuse_the_mount_read_at(root);
+    assert_eq!(
+        chain_of_held(&held),
+        Err(ChainStop::ClimbStopped),
+        "no mount is read in its place"
+    );
+    drop(refusing);
+    assert_eq!(
+        chain_of_held(&held),
+        Ok(by_name),
+        "without the refusal the same folder gives its whole chain"
+    );
+}
+
+/// A failed open of `/` at the apparent top, for example at the limit of open files, is a stop
+/// and not a top.
+#[cfg(unix)]
+#[test]
+fn a_failed_open_of_the_root_at_the_top_gives_no_chain() {
+    let top = kr_ipc::testing::PrivateTempDir::create();
+    let start = top.path().join("one");
+    std::fs::create_dir_all(&start).expect("the start");
+    let held = open_start_directory(&start).expect("the start opens");
+    let by_name = identities_by_name(&start);
+    let root = by_name[by_name.len() - 1];
+
+    let failing = testing::fail_the_open_of_the_root_at(root);
+    assert_eq!(chain_of_held(&held), Err(ChainStop::ClimbStopped));
+    drop(failing);
+    assert_eq!(
+        chain_of_held(&held),
+        Ok(by_name),
+        "without the failure the same folder gives its whole chain"
+    );
+}
+
+/// The root of the file system ends a climb as a top, and its identity stands once.
+#[cfg(unix)]
+#[test]
+fn the_root_of_the_file_system_is_a_top_and_stands_once() {
+    let held = open_start_directory(Path::new("/")).expect("the root opens");
+    assert_eq!(
+        chain_of_held(&held),
+        Ok(ancestors_by_name(Path::new("/"))),
+        "the chain of `/` is `/`"
+    );
+    assert_eq!(ancestors_by_name(Path::new("/")).len(), 1);
+}
+
+/// A folder held while the process's root was another folder: its climb ends at the root of the
+/// file system and not at the folder `/` opens now, so it is a stop.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_held_from_outside_the_root_of_the_process_gives_no_chain() {
+    in_a_namespace(
+        "a_folder_held_from_outside_the_root_of_the_process_gives_no_chain",
+        a_folder_held_from_outside_the_root_of_the_process,
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn a_folder_held_from_outside_the_root_of_the_process() {
+    let top = kr_ipc::testing::PrivateTempDir::create();
+    let base = std::fs::canonicalize(top.path()).expect("the temporary folder resolves");
+    let start = base.join("outside").join("x");
+    let jail = base.join("jail");
+    std::fs::create_dir_all(&start).expect("the start");
+    std::fs::create_dir(&jail).expect("the folder that becomes the root");
+    let held = open_start_directory(&start).expect("the start opens");
+    let real_root = std::fs::File::open("/").expect("the root opens");
+    let real_root_identity = ancestors_by_name(Path::new("/"))[0];
+
+    if let Err(error) = rustix::process::chroot(&jail) {
+        kr_ipc::testing::volumes::mount_refused(&format!("changing the root: {error}"));
+    }
+    rustix::process::chdir("/").expect("the process enters its new root");
+    let root_now = ancestors_by_name(Path::new("/"))[0];
+    let chain = chain_of_held(&held);
+    // Back to the real root, so that the folders can be removed by their names.
+    rustix::process::fchdir(&real_root).expect("the process enters the real root");
+    rustix::process::chroot(".").expect("the real root is the root again");
+
+    assert_ne!(
+        root_now, real_root_identity,
+        "set-up: the root of the process is another folder"
+    );
+    assert_eq!(chain, Err(ChainStop::ClimbStopped));
 }
