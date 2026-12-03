@@ -1452,4 +1452,42 @@ mod tests {
             "the step fails once"
         );
     }
+
+    /// KR-REQ-14.32: a start the host may read and not enter is not opened, so the look is
+    /// unknown and the moment between the open and the climb is never reached. An open that only
+    /// asked to see the folder would open it, and the search right that comes back at that moment
+    /// would then give a chain. Run as the superuser, a mode stops nothing, and the case stands
+    /// down and says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_that_may_be_read_and_not_entered_is_not_opened() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::TempDir::new().expect("a directory");
+        let start = std::fs::canonicalize(temp.path())
+            .expect("it resolves")
+            .join("start");
+        std::fs::create_dir(&start).expect("a directory");
+        let _restored = Searchable(start.clone());
+        std::fs::set_permissions(&start, std::fs::Permissions::from_mode(0o600))
+            .expect("takes the search right away");
+        let kept_out = std::fs::metadata(start.join("probe"))
+            .is_err_and(|error| error.kind() == ErrorKind::PermissionDenied);
+        if !kept_out {
+            kr_ipc::testing::stand_down(
+                "NOT RUN: the probe got through, so the account's rights do not bind here: the \
+                 assertion that a start the host may not enter is not opened did not run",
+            );
+            return;
+        }
+        let reached = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (seen, locked) = (reached.clone(), start.clone());
+        between_the_open_and_the_climb(move |_| {
+            seen.set(true);
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
+                .expect("gives the search right back at the hook");
+        });
+        assert_eq!(identity_chain(&start), Err(ChainStop::NothingOpens));
+        assert!(!reached.get(), "the start was opened, and the climb began");
+    }
 }
