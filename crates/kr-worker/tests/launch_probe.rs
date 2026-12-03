@@ -78,71 +78,163 @@ fn interpreter_arguments(script: &str) -> Vec<String> {
     .collect()
 }
 
-/// The longest that the machine's first start of the stand-in's interpreter is waited for, all its
-/// runs together. A machine that has no warm run within it cannot run the stand-ins, and the cases
-/// say so instead of waiting on.
+/// The longest that the runs of the machine's first start of the stand-in's interpreter are waited
+/// for, all together: no run starts after it has passed, and a run that ends after it is the
+/// bound's error and not a success, so the first start ends within it plus `END_WAIT`. The standard
+/// library gives the `spawn` call itself no bound, and none is built here. When no run is warm
+/// within it, each Windows case fails with the first start's error.
 #[cfg(windows)]
 const FIRST_START_BOUND: Duration = Duration::from_secs(300);
 
-/// A run of the first start that takes less than this is a run on a warm machine, where the
-/// interpreter finds its commands at once. The first start is run until one run is that fast.
+/// How long a run's process is waited for after it has been asked to end, before the first start
+/// gives up on it and says that it may still run.
 #[cfg(windows)]
-const WARM_RUN: Duration = Duration::from_secs(5);
+const END_WAIT: Duration = Duration::from_secs(10);
 
-/// The script of the machine's first start of the stand-in's interpreter. It uses at least one
-/// command of each module that the stand-in scripts use, `Out-File` and `Start-Sleep`, `Split-Path`,
-/// and a lookup of `Start-Process` that does not run it, so that it starts no process. It writes
-/// what each command gave to a file in its own directory, which the first start reads, and stops at
-/// an error.
-///
-/// The first lookup of a module's command in a process is slow until the interpreter has stored its
-/// analysis of the machine's modules for the user, which it does some seconds after an analysis, in
-/// a process that still lives: the open-source interpreter waits 10 s, and then until 3 s pass
-/// without a change. So when the commands took more than 3000 ms, the script holds for 20000 ms
-/// before it ends, 7 s past that wait, by a .NET wait that needs no lookup; else it ends at once.
+/// The age that the interpreter's process has when the first start's script has run its commands,
+/// read in the script from the process's own start time. A run is warm below it, and the script
+/// holds its process from it. "Warm" means that the interpreter was up and had run the four commands
+/// in under this time of its life, which is fast enough for every case's deadline whatever the
+/// reason.
 #[cfg(windows)]
-const FIRST_START_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'; $watch = [Diagnostics.Stopwatch]::StartNew(); [IO.File]::WriteAllText('main.pid', [string]$PID); 'ran' | Out-File -Encoding ascii ran.txt; Start-Sleep -Milliseconds 1; [IO.File]::WriteAllText('leaf.txt', (Split-Path -Leaf $PWD)); [IO.File]::WriteAllText('found.txt', (Get-Command Start-Process).Name); if ($watch.ElapsedMilliseconds -gt 3000) { [Threading.Thread]::Sleep(20000) }; exit 0"#;
+const AGE_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long the first start's script holds its process when its age is at or above `AGE_LIMIT`.
+#[cfg(windows)]
+const HOLD: Duration = Duration::from_secs(20);
 
 /// The creation flag that gives a process no console window.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Ends `child`, and says what the kill and the wait answered where either failed.
+/// The script of the machine's first start of the stand-in's interpreter. It runs `Out-File` and
+/// `Start-Sleep` (the utility module), `Split-Path` (the management module) and a lookup of
+/// `Start-Process` that does not run it, so it starts no process. It writes the files that the
+/// first start checks, `main.pid`, `ran.txt`, `leaf.txt` and `found.txt`, and the process's age at
+/// the check to `age.txt`, and it stops at an error. From `AGE_LIMIT` of age it holds its process
+/// for `HOLD` by a .NET wait, which needs no command lookup.
+///
+/// What is shown is that one finished run does not leave the next process fast, and that a run
+/// which lives 20 s longer does. The reading is that the interpreter stores its analysis of the
+/// modules for the user some seconds after an analysis, in a process that still lives: Windows
+/// PowerShell documents that its cache is written on a background thread sometime after a module is
+/// imported, and the open-source interpreter queues that write for 10 s after the first queued
+/// change and then until 3 s pass without a further one, so the store comes at the later of 13 s
+/// after the first queued change and 3 to 6 s after the last. Machine-wide work after the machine's
+/// start would fit the same lines. No case depends on the reading: the state of the store file is
+/// printed after each run. Nothing checks that this script names every command of the stand-in
+/// scripts, so a later stand-in command from a module that they do not use now would start cold.
 #[cfg(windows)]
-fn ended(child: &mut std::process::Child) -> String {
-    let answers = [("kill", child.kill()), ("wait", child.wait().map(|_| ()))];
-    answers
-        .into_iter()
-        .filter_map(|(what, answer)| {
-            answer
-                .err()
-                .map(|error| format!("; the {what} failed: {error}"))
-        })
-        .collect()
+fn first_start_script() -> String {
+    format!(
+        "$ErrorActionPreference = 'Stop'; \
+         [IO.File]::WriteAllText('main.pid', [string]$PID); \
+         'ran' | Out-File -Encoding ascii ran.txt; \
+         Start-Sleep -Milliseconds 1; \
+         [IO.File]::WriteAllText('leaf.txt', (Split-Path -Leaf $PWD)); \
+         [IO.File]::WriteAllText('found.txt', (Get-Command Start-Process).Name); \
+         $span = [DateTime]::Now - [Diagnostics.Process]::GetCurrentProcess().StartTime; \
+         $age = [int]$span.TotalMilliseconds; \
+         [IO.File]::WriteAllText('age.txt', [string]$age); \
+         if ($age -ge {limit}) {{ [Threading.Thread]::Sleep({hold}) }}; \
+         exit 0",
+        limit = AGE_LIMIT.as_millis(),
+        hold = HOLD.as_millis()
+    )
 }
 
-/// One run of the first start: the stand-in's interpreter, started with the same arguments and the
-/// same environment as in a case, with no input and no window, runs `FIRST_START_SCRIPT` in a
-/// directory of its own. Gives how long the run took once it ended with a success and wrote what
-/// each command gave, or why it did not. A run that is still going `FIRST_START_BOUND` after `begun`
-/// is ended.
+/// Asks the system to end `child`, which the caller keeps, waits up to `END_WAIT` for it to have
+/// ended, and says what did not go as asked: the kill's error, the wait's error, or that the
+/// process had not ended and may still run.
 #[cfg(windows)]
-fn one_run(begun: Instant) -> Result<Duration, String> {
+fn asked_to_end(child: &mut std::process::Child) -> String {
+    let mut said = Vec::new();
+    if let Err(error) = child.kill() {
+        said.push(format!("the kill failed: {error}"));
+    }
+    let until = Instant::now() + END_WAIT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                said.push(format!(
+                    "process {} had not ended {} ms after it was asked to end, and may still run",
+                    child.id(),
+                    END_WAIT.as_millis()
+                ));
+                break;
+            }
+            Err(error) => {
+                said.push(format!("the wait failed: {error}"));
+                break;
+            }
+        }
+    }
+    said.iter().map(|what| format!("; {what}")).collect()
+}
+
+/// What the interpreter wrote to its standard error in `here`, the first 2,000 characters of it.
+#[cfg(windows)]
+fn standard_error(here: &Path) -> String {
+    match std::fs::read_to_string(here.join("stderr.txt")) {
+        Ok(text) if text.trim().is_empty() => "; nothing on its standard error".to_owned(),
+        Ok(text) => format!(
+            "; its standard error: {:?}",
+            text.chars().take(2000).collect::<String>()
+        ),
+        Err(error) => format!("; its standard error could not be read: {error}"),
+    }
+}
+
+/// What one run of the first start gave.
+#[cfg(windows)]
+struct Run {
+    /// From just before the spawn to the exit.
+    took: Duration,
+    /// The process's age at the check in the script, which it wrote to `age.txt`.
+    age: Duration,
+}
+
+/// One run of the first start: the stand-in's interpreter, started with the same program, argument
+/// form and variables as in a case, with no input and no window, runs `first_start_script()` in a
+/// directory of its own, with its standard error in a file there. The start is not the product's
+/// start of a probe. Gives the run once the interpreter has ended with a success and the files that
+/// are checked hold what they should, or why not; each error names this run's own time and the
+/// interpreter's standard error. A run still going when `FIRST_START_BOUND` has passed from `begun`
+/// is asked to end and waited for up to `END_WAIT`.
+#[cfg(windows)]
+fn one_run(begun: Instant) -> Result<Run, String> {
     use std::os::windows::process::CommandExt;
 
+    if begun.elapsed() >= FIRST_START_BOUND {
+        return Err(format!(
+            "the bound of {} ms had passed before this run started",
+            FIRST_START_BOUND.as_millis()
+        ));
+    }
     let here = directory();
+    let standard_error_file = std::fs::File::create(here.path().join("stderr.txt"))
+        .map_err(|error| format!("stderr.txt could not be made: {error}"))?;
     let started = Instant::now();
+    let fail = |why: String, lasted: Duration| {
+        format!(
+            "{why}; this run lasted {} ms{}",
+            lasted.as_millis(),
+            standard_error(here.path())
+        )
+    };
     let mut child = std::process::Command::new(interpreter())
-        .args(interpreter_arguments(FIRST_START_SCRIPT))
+        .args(interpreter_arguments(&first_start_script()))
         .current_dir(here.path())
         .env_clear()
         .envs(given(&[]))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(standard_error_file))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|error| format!("could not be started: {error}"))?;
+        .map_err(|error| fail(format!("could not be started: {error}"), started.elapsed()))?;
     let id = child.id();
     let status = loop {
         match child.try_wait() {
@@ -151,77 +243,147 @@ fn one_run(begun: Instant) -> Result<Duration, String> {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Ok(None) => {
-                return Err(format!(
-                    "did not end within {} ms{}",
-                    FIRST_START_BOUND.as_millis(),
-                    ended(&mut child)
+                let lasted = started.elapsed();
+                let ended = asked_to_end(&mut child);
+                return Err(fail(
+                    format!(
+                        "was still running when the bound of {} ms passed{ended}",
+                        FIRST_START_BOUND.as_millis()
+                    ),
+                    lasted,
                 ));
             }
             Err(error) => {
-                return Err(format!(
-                    "could not be waited for: {error}{}",
-                    ended(&mut child)
+                let lasted = started.elapsed();
+                let ended = asked_to_end(&mut child);
+                return Err(fail(
+                    format!("could not be waited for: {error}{ended}"),
+                    lasted,
                 ));
             }
         }
     };
-    let took = started.elapsed();
+    let lasted = started.elapsed();
     if !status.success() {
-        return Err(format!("ended with {status}"));
+        return Err(fail(format!("ended with {status}"), lasted));
+    }
+    if begun.elapsed() >= FIRST_START_BOUND {
+        return Err(fail(
+            format!(
+                "ended after the bound of {} ms",
+                FIRST_START_BOUND.as_millis()
+            ),
+            lasted,
+        ));
     }
     let name = here
         .path()
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
-        .ok_or("the directory has no name")?;
+        .ok_or_else(|| fail("the directory has no name".to_owned(), lasted))?;
+    let read = |file: &str| {
+        std::fs::read_to_string(here.path().join(file))
+            .map(|text| text.trim().to_owned())
+            .map_err(|error| fail(format!("{file} was not written: {error}"), lasted))
+    };
     for (file, wanted) in [
         ("main.pid", id.to_string()),
         ("ran.txt", "ran".to_owned()),
         ("leaf.txt", name.to_owned()),
         ("found.txt", "Start-Process".to_owned()),
     ] {
-        let held = std::fs::read_to_string(here.path().join(file))
-            .map_err(|error| format!("{file} was not written: {error}"))?;
-        if held.trim() != wanted {
-            return Err(format!("{file} holds {:?} and not {wanted:?}", held.trim()));
+        let held = read(file)?;
+        if held != wanted {
+            return Err(fail(
+                format!("{file} holds {held:?} and not {wanted:?}"),
+                lasted,
+            ));
         }
     }
-    Ok(took)
+    let age = read("age.txt")?
+        .parse::<u64>()
+        .map_err(|error| fail(format!("age.txt does not hold a number: {error}"), lasted))?;
+    Ok(Run {
+        took: lasted,
+        age: Duration::from_millis(age),
+    })
+}
+
+/// The state of the file in which Windows PowerShell 5.1 keeps its analysis of modules for the user,
+/// `%LOCALAPPDATA%\Microsoft\Windows\PowerShell\ModuleAnalysisCache` by the documentation of its
+/// environment variables, as a phrase: its size and how long ago it was modified, or that no file
+/// stands there. It is read from this program's own `LOCALAPPDATA`. The phrase is printed after each
+/// run as a diagnostic of a reading: no case depends on it.
+#[cfg(windows)]
+fn store_state() -> String {
+    const STORE: &str = r"Microsoft\Windows\PowerShell\ModuleAnalysisCache";
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return "LOCALAPPDATA is not set in this program, so no file was looked for".to_owned();
+    };
+    match std::fs::metadata(Path::new(&local).join(STORE)) {
+        Ok(found) => {
+            let modified = found
+                .modified()
+                .ok()
+                .and_then(|at| SystemTime::now().duration_since(at).ok())
+                .map_or_else(
+                    || "at a time that could not be read".to_owned(),
+                    |ago| format!("{} s ago", ago.as_secs()),
+                );
+            format!(
+                "a file of {} bytes stands at %LOCALAPPDATA%\\{STORE}, modified {modified}",
+                found.len()
+            )
+        }
+        Err(error) => format!("no file stands at %LOCALAPPDATA%\\{STORE}: {error}"),
+    }
 }
 
 /// The machine's first start of the stand-in's interpreter, made once in this test program: it runs
-/// `FIRST_START_SCRIPT` until one whole run is a warm one, within `FIRST_START_BOUND`, and gives the
-/// time of the start, or why it did not end with a warm run, which names every run's time.
+/// `first_start_script()` until one run is warm, which is one whose `age` is below `AGE_LIMIT`,
+/// within `FIRST_START_BOUND`. Gives the time of the start, or why it did not end with a warm run:
+/// each error names the failed run's own time, and every earlier run's.
 ///
-/// The first lookup of a module's command in a process is slow until the interpreter has stored its
-/// analysis of the machine's modules for the user, which it does some seconds after an analysis, in
-/// a process that still lives. A case that ends the interpreter at its deadline never lets that
-/// happen, so every stand-in waits for this start, which no case's deadline holds, and then finds
-/// an interpreter that has stored it.
+/// What is shown is that one finished run does not leave the next process fast, and that a run
+/// which lives 20 s longer does (`first_start_script` says what is read from that). So every
+/// stand-in waits for this start, which no case's deadline holds, and then starts after a warm run
+/// of the same interpreter. Each run prints its times and the state of the analysis store file.
 #[cfg(windows)]
 fn first_start() -> &'static Result<Duration, String> {
     static FIRST: OnceLock<Result<Duration, String>> = OnceLock::new();
     FIRST.get_or_init(|| {
         let begun = Instant::now();
-        let mut runs: Vec<u128> = Vec::new();
+        let mut runs: Vec<String> = Vec::new();
         loop {
             let number = runs.len() + 1;
-            let took = one_run(begun).map_err(|why| {
-                format!("run {number} failed: {why}; the runs before it took {runs:?} ms")
+            let run = one_run(begun).map_err(|why| {
+                format!(
+                    "run {number} failed: {why}; the runs before it: [{}]",
+                    runs.join(", ")
+                )
             })?;
             println!(
-                "launch probe timing: the first start of the stand-in's interpreter and its commands, run {number}, took {} ms",
-                took.as_millis()
+                "launch probe timing: the first start of the stand-in's interpreter and its commands, run {number}, took {} ms from the spawn to the exit, and the process was {} ms old at its check",
+                run.took.as_millis(),
+                run.age.as_millis()
             );
-            runs.push(took.as_millis());
-            if took < WARM_RUN {
+            println!(
+                "launch probe timing: the first start of the stand-in's interpreter and its commands, run {number}, analysis store: {}",
+                store_state()
+            );
+            runs.push(format!(
+                "run {number} took {} ms, age {} ms",
+                run.took.as_millis(),
+                run.age.as_millis()
+            ));
+            if run.age < AGE_LIMIT {
                 return Ok(begun.elapsed());
             }
             if begun.elapsed() >= FIRST_START_BOUND {
                 return Err(format!(
-                    "no run took less than {} ms within {} ms; the runs took {runs:?} ms",
-                    WARM_RUN.as_millis(),
-                    FIRST_START_BOUND.as_millis()
+                    "no run was warm within the bound of {} ms: [{}]",
+                    FIRST_START_BOUND.as_millis(),
+                    runs.join(", ")
                 ));
             }
         }
