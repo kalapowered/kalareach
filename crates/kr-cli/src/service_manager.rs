@@ -1036,7 +1036,12 @@ pub enum Refusal {
     /// The manager's start command ended with a failure, and the manager holds a daemon that it
     /// started for this request, `pid`: a start job can fail where the daemon ran and ended at
     /// once. Only the systemd manager says so.
-    Ran { why: Shown, pid: u32 },
+    Ran {
+        /// How the start command ended.
+        why: Shown,
+        /// The process the manager started for this request.
+        pid: u32,
+    },
 }
 
 impl Refusal {
