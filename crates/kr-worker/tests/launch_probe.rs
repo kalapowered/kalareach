@@ -81,14 +81,25 @@ fn interpreter_arguments(script: &str) -> Vec<String> {
 }
 
 /// The longest that the runs of the machine's first start of the stand-in's interpreter are waited
-/// for, all together. A run starts only when the bound has not passed at the check just before its
-/// start, and a run that ends after the bound is the bound's error whatever its status. The `spawn`
-/// call runs on a thread of its own, as the product's probe does, and the caller's wait for it ends
-/// at the bound: a thread whose spawn never returns stays until the program ends, and a process
-/// that its spawn gives after the bound is ended by that thread. So the first start ends within the
-/// bound plus `END_WAIT` and one poll's sleep, except for the reads and writes of files, which have
-/// no bound. When no run is warm within the bound, each Windows case fails with the first start's
-/// error.
+/// for, all together. It limits this program's own waits and checks, which `one_run` and
+/// `first_start` make at the points they name: it is not a limit on the time that the first start
+/// takes, which also holds the scheduling of threads, a poll's last sleep, the writes of the
+/// diagnostic lines, up to `END_WAIT` for a run that is asked to end, and the calls to which the
+/// standard library gives no bound, such as the reads and writes of files. A run starts only when
+/// the bound has not passed at the check just before its start, and a run that ends after the bound
+/// is the bound's error whatever its status. The `spawn` call runs on a thread of its own, as the
+/// product's probe does, and the caller's wait for it ends at the bound: a timeout proves only that
+/// nothing was handed over within it. A thread whose spawn never returns stays until the program
+/// ends, and the interpreter's own start has no bound.
+///
+/// A process that a spawn gives after the bound is a member of the program's job from its creation
+/// (`placed_in_a_job`): the thread asks it to end while the program lives, and the system ends it
+/// when the program's handle to the job closes at the program's exit. The job does not bound a
+/// process creation that stands in the system, which holds the standard library's lock for
+/// creating processes, so that no other spawn of this program starts until it returns; each Windows
+/// case asserts the first start's result before its stand-in is made, and the time limit of the
+/// workflow's step bounds that wait in CI. When no run is warm within the bound, each Windows case
+/// fails with the first start's error.
 #[cfg(windows)]
 const FIRST_START_BOUND: Duration = Duration::from_secs(300);
 
@@ -98,16 +109,18 @@ const FIRST_START_BOUND: Duration = Duration::from_secs(300);
 const END_WAIT: Duration = Duration::from_secs(10);
 
 /// The age that the interpreter's process has when the first start's script has run its commands,
-/// read in the script from the process's own start time. A run is warm below it, and the script
-/// holds its process from it. "Warm" is one process's time measured alone: the interpreter was up
-/// and had run the four commands in under this time of its life. That is a reading, which the
-/// writes at 1.1 to 1.2 s that the proofs showed support, and it promises nothing for a loaded
-/// runner. The age is a difference of two readings of the wall clock in universal time: a step
-/// forward holds the run only when it makes the age 5,000 ms or more, which costs one more run,
-/// and a step backward makes the age smaller, and negative only when the step is larger than the
-/// age; a negative age is no error and is not warm. A backward step smaller than the age can make
-/// a cold run look warm, and nothing guards that. The two times that the first start prints show a
-/// gap that a slow creation of the process also gives, so they do not identify a clock step.
+/// read in the script from the process's own start time. A run is warm when its age is from 0 up to
+/// but not including it, so that a negative age is not warm; the script holds its process from it.
+/// "Warm" is one process's time measured alone: the interpreter was up and had run the four
+/// commands in under this time of its life. That is a reading, which the writes at 1.1 to 1.2 s that
+/// the proofs showed support, and it promises nothing for a loaded runner. The age is a difference
+/// of two readings of the wall clock in universal time. A step forward holds the run only when it
+/// makes the age 5,000 ms or more, and the run is then not warm, which costs one run or more, as
+/// many as the step and the runs after it make. A step backward makes the age smaller, and negative
+/// only when the step is larger than the age; a negative age is no error and is not warm. A
+/// backward step smaller than the age can make a cold run look warm, and nothing guards that. The
+/// two times that the first start prints for a run show a gap that a slow creation of the process
+/// also gives, so they do not identify a clock step.
 #[cfg(windows)]
 const AGE_LIMIT: Duration = Duration::from_secs(5);
 
@@ -134,8 +147,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// after the first queued change and then until 3 s pass without a further one. A timer interval
 /// does not say when the write completes. Machine-wide work after the machine's start would fit the
 /// same lines. No case depends on the reading: the state of the store file is printed after each
-/// run that ends. Nothing checks that this script names every command of the stand-in scripts, so
-/// a later stand-in command from a module that they do not use now would start cold.
+/// run that `one_run` gave as `Ok`, and after no other. Nothing checks that this script names every
+/// command of the stand-in scripts, so a later stand-in command from a module that they do not use
+/// now may start cold, if the store does not already hold that module.
 #[cfg(windows)]
 fn first_start_script() -> String {
     format!(
@@ -155,9 +169,10 @@ fn first_start_script() -> String {
     )
 }
 
-/// Asks the system to end `child`, which the caller keeps, waits up to `END_WAIT` for it to have
-/// ended, and says what did not go as asked: the kill's error, the wait's error with the note that
-/// the process may still run, or that the process had not ended and may still run.
+/// Asks the system to end `child`, which the caller keeps, and polls for up to `END_WAIT`, with a
+/// last sleep of 20 ms after it, for the process to have ended. The clean-up is an attempt: it says
+/// what did not go as asked, the kill's error, the wait's error with the note that the process may
+/// still run, or that the process had not ended and may still run.
 #[cfg(windows)]
 fn asked_to_end(child: &mut std::process::Child) -> String {
     let mut said = Vec::new();
@@ -211,35 +226,41 @@ fn standard_error(here: &Path) -> String {
 /// What one run of the first start gave.
 #[cfg(windows)]
 struct Run {
-    /// From just before the spawn to the exit as this program saw it.
+    /// From just before the command is built and its thread made to the exit as this program saw
+    /// it, so that it holds that preparation and the thread's scheduling.
     took: Duration,
     /// The process's age at the check in the script, in milliseconds as it wrote them to
-    /// `age.txt`, which are negative when the machine's clock stepped back.
+    /// `age.txt`, which are negative only when the machine's clock stepped back by more than the
+    /// age.
     age_ms: i64,
 }
 
 #[cfg(windows)]
 impl Run {
-    /// Whether the age is below `AGE_LIMIT`; a negative age is not warm.
+    /// Whether the age is from 0 up to but not including `AGE_LIMIT`: a negative age is not warm.
     fn is_warm(&self) -> bool {
         u128::try_from(self.age_ms).is_ok_and(|age| age < AGE_LIMIT.as_millis())
     }
 }
 
-/// Starts `command` on a thread of its own, as the product's probe is started, and waits for the
-/// process until `FIRST_START_BOUND` has passed from `begun`. The thread hands the result of the
-/// `spawn` over a channel with no room, so that it is either taken by this wait or comes back to the
-/// thread in the error of its send when this wait has ended: a started process has exactly one
-/// owner. In that second case the thread ends the process with `asked_to_end` and prints what that
-/// said, if it said anything; a spawn that gave an error is let go. The thread is not joined. Gives
-/// the started process, or why there is none: the spawn's own error, that the spawn had not
-/// returned when the bound passed, that the thread could not be made, or that it ended without an
+/// Starts `command` on a thread of its own, as the product's probe is started, and waits until
+/// `FIRST_START_BOUND` has passed from `begun` for the thread to hand over the result of the
+/// `spawn`. The thread hands it over a channel with no room, so that it is either taken by this wait
+/// or comes back to the thread in the error of its send when this wait has ended: a started process
+/// has exactly one owner. In that second case the thread asks the process to end with
+/// `asked_to_end`, an attempt, and writes what that said, if it said anything, with a failed write
+/// ignored; a spawn that gave an error is let go. The process of that case is a member of the
+/// program's job from its creation, which the system ends when the program ends. The thread is not
+/// joined. Gives the started process, or why there is none: the spawn's own error, that nothing was
+/// handed over within the bound (which does not say that the spawn had not returned: it may have
+/// returned before its thread sent), that the thread could not be made, or that it ended without an
 /// answer.
 #[cfg(windows)]
 fn spawned_on_a_thread(
     mut command: std::process::Command,
     begun: Instant,
 ) -> Result<std::process::Child, String> {
+    use std::io::Write;
     use std::sync::mpsc::{RecvTimeoutError, SendError, sync_channel};
 
     let (sender, receiver) = sync_channel::<std::io::Result<std::process::Child>>(0);
@@ -251,7 +272,8 @@ fn spawned_on_a_thread(
             };
             let said = asked_to_end(&mut child);
             if !said.is_empty() {
-                println!(
+                let _ = writeln!(
+                    std::io::stdout().lock(),
                     "launch probe timing: the first start's process, which its spawn gave after the bound: {}",
                     said.trim_start_matches("; ")
                 );
@@ -262,7 +284,7 @@ fn spawned_on_a_thread(
         Ok(Ok(child)) => Ok(child),
         Ok(Err(error)) => Err(format!("could not be started: {error}")),
         Err(RecvTimeoutError::Timeout) => Err(format!(
-            "the spawn had not returned when the bound of {} ms passed; its thread ends the process if the spawn gives one later",
+            "nothing was handed over within the bound of {} ms; if the spawn gives a process later, the program's job holds it and its thread asks it to end",
             FIRST_START_BOUND.as_millis()
         )),
         Err(RecvTimeoutError::Disconnected) => {
@@ -277,10 +299,11 @@ fn spawned_on_a_thread(
 /// start of a probe. Gives the run once the interpreter has ended with a success before the bound
 /// and the files that are checked hold what they should, or why not. Each error from the making of
 /// the start's thread on names this run's own time and the interpreter's standard error; the errors
-/// before it carry neither. The bound `FIRST_START_BOUND` from `begun` is checked after the run's
-/// directory and error file are made and directly before the start, waited for in
+/// of the preparation before it, of the interpreter's path, the directory, `stderr.txt` and the
+/// bound at the start, carry neither. The bound `FIRST_START_BOUND` from `begun` is checked after
+/// the run's directory and error file are made and directly before the start, waited for in
 /// `spawned_on_a_thread`, at each poll, and after the exit before the status. A run still going at
-/// the bound is asked to end and waited for up to `END_WAIT`. Each failure of its own is an error
+/// the bound is asked to end, an attempt that waits up to `END_WAIT`. Each failure of its own is an error
 /// and not a panic: `encoded` takes chunks that are never empty and indexes its alphabet with six
 /// bits, so it cannot fail.
 #[cfg(windows)]
@@ -397,8 +420,8 @@ fn one_run(begun: Instant) -> Result<Run, String> {
 /// environment variables, as a phrase: its size and how long ago it was modified, that no file
 /// stands there, or that it could not be read. The path is under THIS program's own `LOCALAPPDATA`,
 /// which may not be where the interpreter keeps its store: the stand-in is given no such variable.
-/// The phrase is printed after each run that ends, as a diagnostic of a reading: no case depends on
-/// it.
+/// The phrase is printed after each run that `one_run` gave as `Ok`, as a diagnostic of a reading:
+/// no case depends on it.
 #[cfg(windows)]
 fn store_state() -> String {
     const STORE: &str = r"Microsoft\Windows\PowerShell\ModuleAnalysisCache";
@@ -427,21 +450,52 @@ fn store_state() -> String {
     }
 }
 
-/// The machine's first start of the stand-in's interpreter, made once in this test program: it runs
-/// `first_start_script()` until one run is warm, which is one whose `age` is below `AGE_LIMIT`,
-/// within `FIRST_START_BOUND`. Gives the time of the start, or why it did not end with a warm run:
-/// each error names the failed run's own time, and every earlier run's.
+/// Places this test program in a job of its own, before the first start starts anything. The job has
+/// kill-on-close and no other limit, so a process that the first start's spawn gives late is a
+/// member of it from its creation, and the system ends it when the program's handle to the job
+/// closes at the program's exit, whether or not the thread that was to ask it to end has run. The
+/// product's probe makes a job of its own, which nests in this one, and no case reads the job that
+/// the program stands in. The job does not bound a process creation that stands in the system: the
+/// time limit of the workflow's step bounds that wait in CI.
 ///
-/// What is shown is that one finished run does not leave the next process fast, and that a run
-/// which lives 20 s longer does (`first_start_script` says what is read from that). So every
-/// stand-in waits for this start, which no case's deadline holds, and then starts after a warm run
-/// of the same interpreter. Each run that ends prints its times and the state of the analysis store
-/// file; a failed run prints neither. The bound is checked once more before the start gives its
-/// success.
+/// The job is put in its static before the program is assigned to it and is never closed by this
+/// code, whatever the result of the assignment: closing its handle while the program is a member
+/// would end the program itself. Gives the first error, which names the call and the system's.
+#[cfg(windows)]
+fn placed_in_a_job() -> Result<(), String> {
+    use kr_worker::windows::job::AgentJob;
+
+    static PROGRAM_JOB: OnceLock<AgentJob> = OnceLock::new();
+    let created = AgentJob::create_owning()
+        .map_err(|error| format!("AgentJob::create_owning failed: {error}"))?;
+    let job = PROGRAM_JOB.get_or_init(|| created);
+    let process = std::process::id();
+    job.assign(process).map_err(|error| {
+        format!("AgentJob::assign of this program (process {process}) failed: {error}")
+    })
+}
+
+/// The machine's first start of the stand-in's interpreter, made once in this test program: it
+/// first places the program in a job (`placed_in_a_job`), then runs `first_start_script()` until one
+/// run is warm, which is one whose age is from 0 up to but not including `AGE_LIMIT`, within
+/// `FIRST_START_BOUND`. Gives the time of the start, or why it did not end with a warm run: the
+/// error of a run names its number and every earlier run's time and age, and an error of a run's
+/// preparation, before its start, carries no duration of that run.
+///
+/// What is shown, in the runs that were measured, is that one finished run does not leave the next
+/// process fast, and that a run which lives 20 s longer does (`first_start_script` says what is
+/// read from that). So every stand-in waits for this start, which no case's deadline holds, and in
+/// the measured runs it then starts after a warm run of the same interpreter. Each run that
+/// `one_run` gave as `Ok` writes its times and the state of the analysis store file, with a failed
+/// write ignored; no other run writes them. The bound is checked once more before the start gives
+/// its success.
 #[cfg(windows)]
 fn first_start() -> &'static Result<Duration, String> {
+    use std::io::Write;
+
     static FIRST: OnceLock<Result<Duration, String>> = OnceLock::new();
     FIRST.get_or_init(|| {
+        placed_in_a_job()?;
         let begun = Instant::now();
         let mut runs: Vec<String> = Vec::new();
         loop {
@@ -452,14 +506,16 @@ fn first_start() -> &'static Result<Duration, String> {
                     runs.join(", ")
                 )
             })?;
-            println!(
+            let store = store_state();
+            let _ = writeln!(
+                std::io::stdout().lock(),
                 "launch probe timing: the first start of the stand-in's interpreter and its commands, run {number}, took {} ms from the spawn to the exit, and the process was {} ms old at its check",
                 run.took.as_millis(),
                 run.age_ms
             );
-            println!(
-                "launch probe timing: the first start of the stand-in's interpreter and its commands, run {number}, analysis store: {}",
-                store_state()
+            let _ = writeln!(
+                std::io::stdout().lock(),
+                "launch probe timing: the first start of the stand-in's interpreter and its commands, run {number}, analysis store: {store}"
             );
             runs.push(format!(
                 "run {number} took {} ms, age {} ms",
