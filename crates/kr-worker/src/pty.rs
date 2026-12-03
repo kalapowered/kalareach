@@ -1415,11 +1415,16 @@ mod tests {
 
     /// Waits for the shell to end for ten seconds at most and says whether it did, so that a shell
     /// that does not end is a failed assertion of the case that waits and not a case that stands
-    /// for as long as the row driver allows.
+    /// for as long as the row driver allows. The terminal is read as the wait goes on: on macOS a
+    /// shell that cannot name its folder says so on the terminal, and does not end while that line
+    /// is unread.
     #[cfg(unix)]
-    fn ended_within_ten_seconds(shell: &mut RootShell) -> bool {
+    fn ended_within_ten_seconds(shell: &mut RootShell, pty: &Pty) -> bool {
+        let mut reader = pty.reader().expect("the terminal is read");
+        let mut unread = [0_u8; 256];
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
+            let _ = reader.read(&mut unread);
             if shell
                 .try_wait()
                 .expect("the shell's status is read")
@@ -1510,7 +1515,7 @@ mod tests {
         command.cwd = work.display().to_string();
         command.expected_start = Some(chain_of(&work));
         let expected = chain_of(&work);
-        let (outcome, asked, _pty) = launch_counting(&command);
+        let (outcome, asked, pty) = launch_counting(&command);
         let Ok(mut shell) = outcome else {
             panic!("a start in the place that was expected starts: {outcome:?}");
         };
@@ -1521,7 +1526,7 @@ mod tests {
             "the shell reports the chain it started in"
         );
         assert!(
-            ended_within_ten_seconds(&mut shell),
+            ended_within_ten_seconds(&mut shell, &pty),
             "the shell did not end within ten seconds"
         );
         assert!(
@@ -1549,7 +1554,7 @@ mod tests {
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = work.display().to_string();
         command.expected_start = Some(expected.clone());
-        let (outcome, asked, _pty) = launch_counting(&command);
+        let (outcome, asked, pty) = launch_counting(&command);
         let Ok(mut shell) = outcome else {
             panic!("the start goes ahead in the folder that was opened: {outcome:?}");
         };
@@ -1560,7 +1565,7 @@ mod tests {
             "the chain read is the one of the folder that was opened"
         );
         assert!(
-            ended_within_ten_seconds(&mut shell),
+            ended_within_ten_seconds(&mut shell, &pty),
             "the shell did not end within ten seconds"
         );
         assert!(
@@ -1733,7 +1738,7 @@ mod tests {
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = work.display().to_string();
         assert_eq!(command.expected_start, None);
-        let (outcome, asked, _pty) = launch_counting(&command);
+        let (outcome, asked, pty) = launch_counting(&command);
         let mut shell = outcome.expect("a start with nothing to compare starts");
         assert_eq!(asked, 1);
         assert_eq!(
@@ -1743,7 +1748,7 @@ mod tests {
         );
         assert_eq!(shell.start_chain(), None, "and no chain was read");
         assert!(
-            ended_within_ten_seconds(&mut shell),
+            ended_within_ten_seconds(&mut shell, &pty),
             "the shell did not end within ten seconds"
         );
     }
