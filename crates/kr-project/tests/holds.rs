@@ -781,6 +781,54 @@ fn a_start_the_account_may_read_and_not_search_reads_unknown() {
     );
 }
 
+/// KR-REQ-14.32: a start this account may search and not read is placed. A shell starts in it, the
+/// start is entered and never listed, and the climb above it needs only the right to search it; the
+/// host opens the start with the rights the worker opens it with, so it reads the same chain as
+/// before the mode changed. Run as the superuser, a mode stops nothing, and the case then stands
+/// down and says so.
+#[test]
+fn a_start_the_account_may_search_and_not_read_is_placed() {
+    let fixture = Fixture::create();
+    let project = adopt(&fixture, "source", 1);
+    let linked = worktree(&fixture, project, "linked", 2);
+    let service = fixture.service();
+    let start = fixture.work().join("linked/start");
+    std::fs::create_dir_all(&start).expect("a directory in the tree");
+    let named = |path: &std::path::Path| path.display().to_string();
+
+    let control = service.session_place(Some(&named(&start)));
+    assert!(
+        matches!(control, SessionPlace::Chain(_)),
+        "a directory that can be searched is placed"
+    );
+
+    let (_held, kept_out) = Unreadable::make(&start);
+    if !kept_out {
+        kr_ipc::testing::stand_down(
+            "NOT RUN: runs as root: the assertions that a start the account may search and not \
+             read is placed did not run: this account is not kept out of a directory by its mode",
+        );
+        return;
+    }
+    let place = service.session_place(Some(&named(&start)));
+    assert_eq!(
+        place, control,
+        "a start that can be entered and not listed is placed where it is"
+    );
+    assert!(
+        !service.footprint_inside(&start).anywhere,
+        "and a writer there does not write anywhere"
+    );
+    let _registration = service
+        .holds()
+        .begin_session(session(1), place)
+        .expect("nothing is held");
+    assert_eq!(
+        hold(service, linked).expect_err("the session started in the tree"),
+        Refusal::SessionsBound(1)
+    );
+}
+
 /// KR-REQ-14.32: a climb that reaches its limit before the top of the file system places nothing,
 /// as one that stops at a parent it cannot open does: the identities it made say nothing of what
 /// is above them. A session that started that deep counts against every hold, and a hold on a

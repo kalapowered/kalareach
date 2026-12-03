@@ -1349,4 +1349,107 @@ mod tests {
         assert!(!placed.anywhere);
         assert_eq!(placed.touch, identities(&[1, 2]));
     }
+
+    /// Gives a directory its usual mode back when dropped, so that the folder it is in can be
+    /// removed.
+    #[cfg(unix)]
+    struct Searchable(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for Searchable {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    /// Makes the unit case on this thread do `act` between the daemon's open of a start and its
+    /// climb, once.
+    #[cfg(unix)]
+    fn between_the_open_and_the_climb(act: impl FnMut(&Path) + 'static) {
+        AFTER_THE_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(act)));
+    }
+
+    /// KR-REQ-14.32: a daemon's climb that cannot read a step above the start places nothing, and
+    /// no chain is made from the names instead: a folder above the start's parent loses the right
+    /// to be searched after the start was opened, and a step made to fail with every permission as
+    /// it was; the names would give a chain both times, and the look reads none. Run as the
+    /// superuser, a mode stops nothing, and the first half then stands down and says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_climb_that_cannot_read_a_step_reads_unknown_and_not_a_name() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        let temp = tempfile::TempDir::new().expect("a directory");
+        let real = std::fs::canonicalize(temp.path()).expect("it resolves");
+        let start = real.join("a").join("b").join("c");
+        std::fs::create_dir_all(&start).expect("three directories");
+        let environment = kr_protocol::ids::EnvironmentId::new(Uuid::from_bytes([9; 16]));
+        let above_the_parent = real.join("a");
+        let by_name: Vec<ObjectIdentity> = start
+            .ancestors()
+            .map(|path| {
+                let found = std::fs::metadata(path).expect("a directory on the way up");
+                ObjectIdentity {
+                    device: found.dev(),
+                    file_id: found.ino(),
+                }
+            })
+            .collect();
+        assert!(by_name.len() > 3, "the names give a chain");
+        // The start, its parent and the folder above that, which no mount of a system's own
+        // layout stands between.
+        let nearest = |read: std::result::Result<Vec<ObjectIdentity>, ChainStop>| {
+            read.map(|chain| chain[..3].to_vec())
+        };
+        assert_eq!(
+            nearest(identity_chain(environment, &start)),
+            Ok(by_name[..3].to_vec()),
+            "with nothing in the way the look reads the chain the names give"
+        );
+
+        // The real condition: at the hook, a folder above the start's parent may no longer be
+        // searched.
+        let _restored = Searchable(above_the_parent.clone());
+        std::fs::set_permissions(&above_the_parent, std::fs::Permissions::from_mode(0o000))
+            .expect("takes the right away");
+        let kept_out = std::fs::metadata(above_the_parent.join("b")).is_err();
+        std::fs::set_permissions(&above_the_parent, std::fs::Permissions::from_mode(0o700))
+            .expect("gives it back");
+        if kept_out {
+            let locked = above_the_parent.clone();
+            between_the_open_and_the_climb(move |_| {
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+                    .expect("takes the right away at the hook");
+            });
+            assert_eq!(
+                identity_chain(environment, &start),
+                Err(ChainStop::ClimbStopped),
+                "a step that cannot be made places nothing"
+            );
+        } else {
+            kr_ipc::testing::stand_down(
+                "NOT RUN: runs as root: the assertions that a climb stops at a folder that may not \
+                 be searched did not run: this account is not kept out of a folder by its mode",
+            );
+        }
+        std::fs::set_permissions(&above_the_parent, std::fs::Permissions::from_mode(0o700))
+            .expect("gives it back");
+
+        // The fallback test: the step above the start's parent fails and every permission stays.
+        let opened = AuthorisedDirectory::open_root(environment, &start).expect("opens");
+        let failing = kr_transfer::authority::testing::fail_a_climb_step(opened.identity(), 1);
+        assert_eq!(
+            identity_chain(environment, &start),
+            Err(ChainStop::ClimbStopped),
+            "the look reads no chain, though the names still give {by_name:?}"
+        );
+        drop(failing);
+        assert_eq!(
+            nearest(identity_chain(environment, &start)),
+            Ok(by_name[..3].to_vec()),
+            "the step fails once"
+        );
+    }
 }

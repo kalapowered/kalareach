@@ -4114,4 +4114,316 @@ mod tests {
             );
         }
     }
+
+    /// The identities of a directory and of every directory above it, nearest first, read the way
+    /// a path reads them: `stat` of the name with one more `..` at each step, until a step gives
+    /// the directory it began at. Nothing this crate reads a chain with is used.
+    #[cfg(unix)]
+    fn identities_by_name(start: &Path) -> Vec<ObjectIdentity> {
+        use std::os::unix::fs::MetadataExt;
+
+        let mut found: Vec<ObjectIdentity> = Vec::new();
+        let mut name = start.to_path_buf();
+        loop {
+            let metadata = std::fs::metadata(&name).expect("a directory on the way up is read");
+            let identity = ObjectIdentity {
+                device: MetadataExt::dev(&metadata),
+                file_id: MetadataExt::ino(&metadata),
+            };
+            if found.last() == Some(&identity) {
+                return found;
+            }
+            found.push(identity);
+            assert!(found.len() < 4096, "the climb by name reaches a top");
+            name.push("..");
+        }
+    }
+
+    /// The chain a start gives when it is held the way the worker holds it.
+    #[cfg(unix)]
+    fn chain_of_held(held: &StartDirectory) -> Result<Vec<ObjectIdentity>, ChainStop> {
+        let directory = dir_from_descriptor(held).expect("a copy of the descriptor");
+        identity_chain_from(directory).map(|chain| chain.identities().to_vec())
+    }
+
+    /// Takes the mode of a directory away and gives the usual one back when it is dropped, so that
+    /// the folder it is in can be removed.
+    #[cfg(unix)]
+    struct Locked(PathBuf);
+
+    #[cfg(unix)]
+    impl Locked {
+        fn make(directory: &Path, mode: u32) -> Self {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode))
+                .expect("takes a right away");
+            Self(directory.to_path_buf())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    /// Where a held start is moved to by [`moved_under_another_folder`].
+    #[cfg(unix)]
+    struct Moved {
+        held: StartDirectory,
+        /// The folder the start was moved under.
+        under: PathBuf,
+        /// The start's name where it is now.
+        now: PathBuf,
+        /// The name the start had, which a new folder has taken.
+        before: PathBuf,
+    }
+
+    /// Holds a start the way the worker holds it, moves it under another folder and makes a new
+    /// folder at the name it had: what a name says about it is then not what the descriptor says.
+    #[cfg(unix)]
+    fn moved_under_another_folder(tree: &Path) -> Moved {
+        let before = tree.join("first").join("start");
+        let under = tree.join("second");
+        std::fs::create_dir_all(&before).expect("the start");
+        std::fs::create_dir(&under).expect("the folder it is moved under");
+        let held = open_start_directory(&before).expect("the start opens");
+        let now = under.join("start");
+        std::fs::rename(&before, &now).expect("the start is moved");
+        std::fs::create_dir(&before).expect("a new folder takes its old name");
+        Moved {
+            held,
+            under,
+            now,
+            before,
+        }
+    }
+
+    /// KR-REQ-14.32: a directory held open the way a start is held gives the identity of the
+    /// directory and of every directory above it, nearest first; they are the numbers the file
+    /// system gives each of them by name, and the directory the daemon opens for the same path
+    /// gives the same chain.
+    #[cfg(unix)]
+    #[test]
+    fn an_open_descriptor_reads_the_chain_the_daemon_reads() {
+        let top = kr_ipc::testing::PrivateTempDir::create();
+        let start = top.path().join("one").join("two");
+        std::fs::create_dir_all(&start).expect("two directories");
+        let held = open_start_directory(&start).expect("the start opens");
+        let from_descriptor = chain_of_held(&held).expect("the chain is read");
+
+        let opened = AuthorisedDirectory::open_root(environment(), &start).expect("opens");
+        let from_open_root = identity_chain_from(opened.handle().try_clone().expect("a copy"))
+            .expect("the daemon's chain is read")
+            .identities()
+            .to_vec();
+
+        let expected = identities_by_name(&start);
+        assert!(
+            expected.len() >= 3,
+            "the start, a folder above it and the top"
+        );
+        assert_eq!(from_descriptor, expected);
+        assert_eq!(from_open_root, expected);
+    }
+
+    /// KR-REQ-14.32: a descriptor that is not a directory is not entered and gives no chain.
+    #[cfg(unix)]
+    #[test]
+    fn a_descriptor_that_is_not_a_directory_gives_no_chain() {
+        let top = kr_ipc::testing::PrivateTempDir::create();
+        let file = top.path().join("a-file");
+        std::fs::write(&file, b"a file\n").expect("a file");
+        let refused = open_start_directory(&file).expect_err("a file is not entered");
+        assert_eq!(refused.kind(), std::io::ErrorKind::NotADirectory);
+
+        let held = std::os::fd::OwnedFd::from(std::fs::File::open(&file).expect("the file opens"));
+        assert_eq!(
+            chain_of_held(&held),
+            Err(ChainStop::NothingOpens),
+            "a descriptor of a file is not read as a directory"
+        );
+    }
+
+    /// KR-REQ-14.32: a chain of the start and as many parents as the climb makes at most is read,
+    /// and one parent more is a stop and not a chain that ends short of the top.
+    #[cfg(unix)]
+    #[test]
+    fn a_chain_of_the_longest_climb_is_read_and_one_parent_more_is_not() {
+        let top = kr_ipc::testing::PrivateTempDir::create();
+        let own = chain_of_held(&open_start_directory(top.path()).expect("the top opens"))
+            .expect("the chain is read")
+            .len();
+        let levels = MAX_CLIMB + 1 - own;
+        let nested = |depth: usize| {
+            let mut path = top.path().to_path_buf();
+            for _ in 0..depth {
+                path.push("d");
+            }
+            std::fs::create_dir_all(&path).expect("the nested folders");
+            path
+        };
+
+        let longest = chain_of_held(&open_start_directory(&nested(levels)).expect("opens"))
+            .expect("a chain of the start and the most parents is read");
+        assert_eq!(longest.len(), MAX_CLIMB + 1);
+        assert_eq!(
+            chain_of_held(&open_start_directory(&nested(levels + 1)).expect("opens")),
+            Err(ChainStop::ClimbStopped),
+            "one parent more is not the top"
+        );
+    }
+
+    /// KR-REQ-14.32: the chain of a held start is the chain of the directory the descriptor holds,
+    /// and not the chain of the name it was opened by: the start is moved under another folder and
+    /// a new folder takes its old name, and the chain is the moved start's.
+    #[cfg(unix)]
+    #[test]
+    fn a_chain_read_from_a_descriptor_is_the_descriptors_and_not_the_names() {
+        let top = kr_ipc::testing::PrivateTempDir::create();
+        let moved = moved_under_another_folder(top.path());
+
+        let chain = chain_of_held(&moved.held).expect("the chain is read");
+        assert_eq!(chain, identities_by_name(&moved.now));
+        let by_the_old_name = identities_by_name(&moved.before);
+        assert_ne!(
+            chain[0], by_the_old_name[0],
+            "not the folder at the old name"
+        );
+        assert_ne!(
+            chain[1], by_the_old_name[1],
+            "not the parent of the old name"
+        );
+    }
+
+    /// KR-REQ-14.32: the same race, with the folder the start was moved under one this account may
+    /// search and not read: the climb goes through it. Run as the superuser, a mode stops nothing,
+    /// and the case then stands down and says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_chain_read_from_a_descriptor_goes_through_a_folder_that_may_be_searched_and_not_read() {
+        let top = kr_ipc::testing::PrivateTempDir::create();
+        let moved = moved_under_another_folder(top.path());
+        let expected = identities_by_name(&moved.now);
+
+        let _locked = Locked::make(&moved.under, 0o300);
+        if std::fs::read_dir(&moved.under).is_ok() {
+            kr_ipc::testing::stand_down(
+                "NOT RUN: runs as root: the assertions that a climb goes through a folder that \
+                 may be searched and not read did not run: this account is not kept out of a \
+                 folder by its mode",
+            );
+            return;
+        }
+        assert_eq!(
+            chain_of_held(&moved.held),
+            Ok(expected),
+            "the climb opens the parent from the start's own descriptor with the right to search"
+        );
+    }
+
+    /// KR-REQ-14.32: a step of the climb that fails stops it, and no chain is made from the names:
+    /// a folder above the start loses the right to be searched after the start was held, and the
+    /// climb gives a stop where the names would still give a chain.
+    #[cfg(unix)]
+    #[test]
+    fn a_climb_step_that_fails_stops_the_climb_and_reads_no_name() {
+        let top = kr_ipc::testing::PrivateTempDir::create();
+        let start = top.path().join("y").join("x").join("a");
+        std::fs::create_dir_all(&start).expect("the start under two folders");
+        let held = open_start_directory(&start).expect("the start opens");
+        let by_name = identities_by_name(&start);
+
+        let _locked = Locked::make(&top.path().join("y").join("x"), 0o000);
+        if std::fs::read_dir(top.path().join("y").join("x")).is_ok() {
+            kr_ipc::testing::stand_down(
+                "NOT RUN: runs as root: the assertions that a climb stops at a folder that may not \
+                 be searched did not run: this account is not kept out of a folder by its mode",
+            );
+            return;
+        }
+        assert!(by_name.len() >= 4, "the names would still give a chain");
+        assert_eq!(chain_of_held(&held), Err(ChainStop::ClimbStopped));
+
+        // The same after the name has changed: another start is moved under a folder that loses
+        // the right to be searched, a new folder takes its old name, and the new folder's parents
+        // are not made into the chain.
+        let moved = moved_under_another_folder(&top.path().join("z"));
+        let new_folders_chain = identities_by_name(&moved.before);
+        let _locked_again = Locked::make(&moved.under, 0o000);
+        assert_eq!(chain_of_held(&moved.held), Err(ChainStop::ClimbStopped));
+        assert!(
+            new_folders_chain.len() >= 3,
+            "the new folder's names would give a chain a fallback could complete"
+        );
+    }
+
+    /// KR-REQ-14.32: a step armed to fail fails once, for the start it was armed for and no other,
+    /// with every permission as it was: the climb then stops where the names would give a chain.
+    #[cfg(unix)]
+    #[test]
+    fn a_climb_step_made_to_fail_fails_once_and_only_for_the_start_it_was_armed_for() {
+        let top = kr_ipc::testing::PrivateTempDir::create();
+        let start = top.path().join("one").join("two");
+        let other = top.path().join("one").join("three");
+        std::fs::create_dir_all(&start).expect("the start");
+        std::fs::create_dir_all(&other).expect("another start");
+        let held = open_start_directory(&start).expect("the start opens");
+        let other_held = open_start_directory(&other).expect("another start opens");
+        let by_name = identities_by_name(&start);
+        let first = by_name[0];
+
+        let armed = testing::fail_a_climb_step(first, 1);
+        assert_eq!(
+            chain_of_held(&other_held).map(|chain| chain.len()),
+            Ok(by_name.len()),
+            "another start sees nothing of it"
+        );
+        let made = testing::climb_steps_made(first);
+        assert_eq!(chain_of_held(&held), Err(ChainStop::ClimbStopped));
+        assert_eq!(
+            testing::climb_steps_made(first) - made,
+            2,
+            "the step from the start and the one that failed"
+        );
+        assert_eq!(
+            chain_of_held(&held),
+            Ok(by_name.clone()),
+            "it fails once and every permission was as it was"
+        );
+        drop(armed);
+        assert_eq!(chain_of_held(&held), Ok(by_name));
+    }
+
+    /// KR-REQ-14.32: the wire form of an identity carries both numbers unchanged, those with the
+    /// high bit set included, and its inverse gives the identity back.
+    #[test]
+    fn wire_identity_and_its_inverse_round_trip() {
+        for (device, file_id) in [
+            (0_u64, 0_u64),
+            (1, 2),
+            (2, 1),
+            (u64::MAX, u64::MAX),
+            (1 << 63, 1),
+            (0xFFFF_FFFF_8000_0001, (1 << 63) | 5),
+        ] {
+            let identity = ObjectIdentity { device, file_id };
+            let wire = wire_identity(identity);
+            assert_eq!(wire.device.get(), device);
+            assert_eq!(wire.file_id.get(), file_id);
+            assert_eq!(identity_from_wire(wire), identity);
+        }
+        let golden = wire_identity(ObjectIdentity {
+            device: 0x0123_4567_89AB_CDEF,
+            file_id: 0xFEDC_BA98_7654_3210,
+        });
+        assert_eq!(
+            serde_json::to_string(&golden).expect("encodes"),
+            r#"{"device":"81985529216486895","file_id":"18364758544493064720"}"#
+        );
+    }
 }

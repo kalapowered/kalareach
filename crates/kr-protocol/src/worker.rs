@@ -1004,6 +1004,141 @@ mod tests {
         assert_eq!(read.gateway_peer_check, None);
     }
 
+    /// A start chain of `len` identities, nearest first, each of the widest numbers.
+    fn a_start_chain(len: u64) -> Vec<FilesystemIdentity> {
+        (0..len)
+            .map(|index| FilesystemIdentity {
+                device: U64::new(u64::MAX - index),
+                file_id: U64::new(u64::MAX - 2 * index),
+            })
+            .collect()
+    }
+
+    /// The report as a worker of the release before the start chain reads it: every member of
+    /// today's report but that one, and no member it does not know.
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct EarlierWorkerReady {
+        session_id: SessionId,
+        endpoint: String,
+        root_process: ProcessStartIdentity,
+        shell_path: String,
+        dimensions: crate::session::Dimensions,
+        session: Box<crate::session::SessionSummary>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gateway_peer_check: Option<GatewayPeerCheck>,
+    }
+
+    /// KR-REQ-14.32: a ready report and a launch specification state the start chain only when
+    /// there is one, as a list of identities nearest first with each number a decimal string, and
+    /// read it back as it was written; without one the member is left out, the report is the one a
+    /// worker of the release before reads, and a reader of that release refuses a report that
+    /// states it.
+    #[test]
+    fn a_start_chain_is_on_the_wire_only_when_there_is_one() {
+        let mut report = a_ready_report(None);
+        let without = ParamsValue::from_typed(&report).expect("the report encodes");
+        let CanonicalValue::Map(members) = without.clone().into_value() else {
+            panic!("a report is a map of its members");
+        };
+        assert!(
+            members.get("start_chain").is_none(),
+            "an unset member is left out"
+        );
+        without
+            .to_typed::<EarlierWorkerReady>()
+            .expect("a report without the chain is the earlier release's");
+        assert_eq!(
+            serde_json::to_value(&report)
+                .expect("encodes")
+                .get("start_chain"),
+            None
+        );
+
+        report.start_chain = Some(a_start_chain(2));
+        let with = ParamsValue::from_typed(&report).expect("the report encodes");
+        assert_eq!(
+            serde_json::to_value(&report).expect("encodes")["start_chain"],
+            serde_json::json!([
+                { "device": "18446744073709551615", "file_id": "18446744073709551615" },
+                { "device": "18446744073709551614", "file_id": "18446744073709551613" },
+            ])
+        );
+        let read: WorkerReady = with.to_typed().expect("a report with the chain reads");
+        assert_eq!(read, report, "and it comes back as it was written");
+        assert!(
+            with.to_typed::<EarlierWorkerReady>().is_err(),
+            "a reader of the release before refuses the member"
+        );
+
+        let ordinary = specification(PrivacyLaunch {
+            generation: U64::new(0),
+            enabled: false,
+        });
+        assert!(
+            serde_json::to_value(&ordinary)
+                .expect("encodes")
+                .get("start_chain")
+                .is_none(),
+            "a specification without the chain leaves the member out"
+        );
+        let chained = WorkerLaunchSpec {
+            start_chain: Some(a_start_chain(3)),
+            ..ordinary
+        };
+        let json = serde_json::to_value(&chained).expect("encodes");
+        assert_eq!(json["start_chain"].as_array().map(Vec::len), Some(3));
+        let back: WorkerLaunchSpec = serde_json::from_value(json).expect("decodes");
+        assert_eq!(back, chained);
+    }
+
+    /// KR-REQ-14.32: a ready report with the longest chain a climb makes and each string chosen at
+    /// a stated size encodes as one control frame, and so does a launch specification with such a
+    /// chain and no integration. The sizes are inputs of this case: 257 identities of the widest
+    /// numbers (the start and the most parents a climb makes), `endpoint` and `shell_path` at the
+    /// longest path a system gives (4,096 bytes), and a session summary whose `cwd` has that
+    /// length too.
+    #[test]
+    fn a_ready_report_with_the_longest_chain_and_selected_inputs_encodes() {
+        use crate::frame::{FrameCodec, StreamKind};
+        use crate::limits::MAX_CONTROL_FRAME_LEN;
+
+        let long_path = format!("/{}", "p".repeat(4_095));
+        let mut report = a_ready_report(None);
+        report.endpoint.clone_from(&long_path);
+        report.shell_path.clone_from(&long_path);
+        report.session.shell_path.clone_from(&long_path);
+        report.session.cwd.clone_from(&long_path);
+        report.start_chain = Some(a_start_chain(257));
+        let codec = FrameCodec::new(StreamKind::Control);
+        let frame = codec
+            .encode_message(&crate::envelope::ControlFrame::WorkerReady(report.clone()))
+            .expect("the report encodes as one control frame");
+        assert!(
+            frame.len() <= MAX_CONTROL_FRAME_LEN,
+            "{} bytes against {MAX_CONTROL_FRAME_LEN}",
+            frame.len()
+        );
+
+        let chained = WorkerLaunchSpec {
+            start_chain: report.start_chain.clone(),
+            ..specification(PrivacyLaunch {
+                generation: U64::new(0),
+                enabled: false,
+            })
+        };
+        let launch = codec
+            .encode_message(&crate::envelope::ControlFrame::LaunchSpec(Box::new(
+                chained,
+            )))
+            .expect("the specification encodes as one control frame");
+        assert!(
+            launch.len() <= MAX_CONTROL_FRAME_LEN,
+            "{} bytes",
+            launch.len()
+        );
+    }
+
     /// A member stated as null is refused for what it is, a member the decoder would write
     /// differently, and not as an unknown member: the member is known and is left out when unset.
     #[test]
