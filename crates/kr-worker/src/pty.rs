@@ -1417,7 +1417,9 @@ mod tests {
     /// that does not end is a failed assertion of the case that waits and not a case that stands
     /// for as long as the row driver allows. The terminal is read as the wait goes on: on macOS a
     /// shell that cannot name its folder says so on the terminal, and does not end while that line
-    /// is unread.
+    /// is unread. The read does not hold the loop: the terminal answers a read with nothing to read
+    /// rather than waiting (`answer_rather_than_wait`), and the case below holds that, since it
+    /// asks the helper to wait for a silent shell that does not end.
     #[cfg(unix)]
     fn ended_within_ten_seconds(shell: &mut RootShell, pty: &Pty) -> bool {
         let mut reader = pty.reader().expect("the terminal is read");
@@ -1435,6 +1437,33 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         false
+    }
+
+    /// The bound of the wait stands: a shell that sleeps past it and writes nothing is answered
+    /// with `false` at the bound, and not waited for. The shell is then ended by force, and the
+    /// helper says it ended, so that nothing of it stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_wait_for_a_silent_shell_that_does_not_end_gives_up_at_its_bound() {
+        let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
+        let mut shell = pty
+            .launch(&crate::testing::posix_script("sleep 30"), |_| Ok(()))
+            .expect("launches");
+        let started = std::time::Instant::now();
+        let ended = ended_within_ten_seconds(&mut shell, &pty);
+        let waited = started.elapsed();
+        shell.force_stop().expect("forces");
+        let gone = ended_within_ten_seconds(&mut shell, &pty);
+        assert!(
+            !ended,
+            "a shell that sleeps for thirty seconds has not ended"
+        );
+        assert!(
+            waited >= std::time::Duration::from_secs(9)
+                && waited < std::time::Duration::from_secs(15),
+            "the wait ended at its bound: {waited:?}"
+        );
+        assert!(gone, "the shell that was ended by force is gone");
     }
 
     /// KR-REQ-14.32: a start whose folder and the folders above it are not the ones the start was
