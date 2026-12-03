@@ -1,0 +1,483 @@
+# Proves the Windows start on hosted runners and nothing else. A push to a `proof/**` branch starts only the jobs below.
+#
+# `cases` runs the new and the changed cases of the start by their exact names, four times each, on each of two runners; a run in which
+# a case does not report exactly one test passed is red. `rows` is one leg per mutation row: it first runs the row's case on the
+# UNMUTATED source as its own control (a control that does not pass is a red leg and the row is not read), then applies the row's edit
+# from the here-document of its first step (the rows stand inside the workflow, and the step checks their SHA-256), rebuilds, runs the same case alone, and uploads the raw output of that run as
+# `row-<id>.log` in the artifact `row-<id>`, with the control's output as `control-<id>.log`. A row whose case passes on the mutant
+# prints `SURVIVED` and the leg is red; the verdict of every row is read from its uploaded log by the rows' classifier.
+name: proof-windows-start-round-1
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-windows-start-round-1-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  cases:
+    name: cases (runner ${{ matrix.runner }})
+    runs-on: windows-2025
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [one, two]
+    steps:
+      - name: Choose where the tests keep their artefacts
+        shell: pwsh
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV
+
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Place libsodium's archives
+        id: libsodium
+        uses: ./.github/actions/libsodium-archive
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows
+
+      - name: Run each case four times
+        run: |
+          failed=0
+          for run in 1 2 3 4; do
+            for entry in \
+              "kr-transfer|--lib|volume::tests::only_a_verbatim_path_with_a_drive_letter_has_a_drive_form" \
+              "kr-transfer|--lib|volume::tests::the_drive_form_of_a_name_is_given_only_when_the_system_reads_it_as_the_same_folder" \
+              "kr-worker|--lib|pty::held_start::tests::a_start_in_the_expected_place_starts_when_nothing_is_replaced" \
+              "kr-worker|--lib|pty::held_start::tests::a_recheck_that_reads_another_place_ends_the_process_before_it_runs" \
+              "kr-worker|--lib|pty::held_start::tests::a_start_whose_place_has_no_identity_is_refused_before_a_process_exists" \
+              "kr-worker|--lib|pty::held_start::tests::a_start_that_cannot_be_verified_keeps_the_requests_name_and_is_refused_when_a_place_was_expected" \
+              "kr-worker|--lib|pty::held_start::tests::a_chain_that_differs_from_the_expected_one_is_refused_before_a_process_exists" \
+              "kr-worker|--lib|pty::held_start::tests::the_start_folder_is_held_until_try_wait_collects_the_root_shell" \
+              "kr-worker|--lib|pty::held_start::tests::the_start_folder_is_held_until_wait_collects_the_root_shell" \
+              "kr-worker|--test windows|a_start_folder_whose_name_ends_in_a_period_is_refused_before_any_process_exists" \
+              "kr-worker|--test windows|a_start_folder_whose_name_ends_in_a_space_is_refused_before_any_process_exists" \
+              "kr-worker|--test windows|a_start_folder_whose_drive_form_is_longer_than_the_path_limit_never_starts_another_folder" \
+              "kr-worker|--test windows|cmd_and_powershell_run_in_the_folder_that_was_held_when_the_start_was_checked" \
+              "kr-worker|--test windows|a_create_that_names_no_directory_starts_the_shell_in_the_root_of_the_system_volume" \
+              "kr-worker|--bin kr-worker|tests::a_create_that_names_no_folder_starts_the_shell_in_the_workers_default"
+            do
+              package=${entry%%|*}
+              rest=${entry#*|}
+              target=${rest%%|*}
+              name=${rest#*|}
+              log="case-$run-${name##*::}.log"
+              echo "=== run $run: $package $target $name"
+              # shellcheck disable=SC2086
+              if cargo test --locked -p "$package" $target -- --exact "$name" --test-threads=1 --nocapture > "$log" 2>&1 \
+                && grep -q '^test result: ok. 1 passed' "$log"; then
+                echo "=== run $run: $name: passed"
+              else
+                echo "=== run $run: $name: RED"
+                tail -n 60 "$log"
+                failed=1
+              fi
+              grep -h 'kr-finding:' "$log" || true
+            done
+          done
+          exit $failed
+
+      - name: Keep the logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cases-${{ matrix.runner }}
+          path: case-*.log
+          if-no-files-found: ignore
+
+  rows:
+    name: row ${{ matrix.row }}
+    runs-on: windows-2025
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { row: R36, package: kr-transfer, target: "--test authority", name: a_held_start_folder_cannot_be_renamed_or_removed }
+          - { row: R37a, package: kr-worker, target: "--lib", name: pty::held_start::tests::the_start_folder_is_held_until_try_wait_collects_the_root_shell }
+          - { row: R37b, package: kr-worker, target: "--lib", name: pty::held_start::tests::the_start_folder_is_held_until_wait_collects_the_root_shell }
+          - { row: R37c, package: kr-worker, target: "--lib", name: pty::held_start::tests::the_start_folder_is_held_until_try_wait_collects_the_root_shell }
+          - { row: R38, package: kr-worker, target: "--lib", name: pty::held_start::tests::a_recheck_that_reads_another_place_ends_the_process_before_it_runs }
+          - { row: R39a, package: kr-worker, target: "--lib", name: pty::held_start::tests::a_recheck_that_reads_another_place_ends_the_process_before_it_runs }
+          - { row: R39b, package: kr-worker, target: "--lib", name: pty::held_start::tests::a_recheck_that_reads_another_place_ends_the_process_before_it_runs }
+          - { row: R41a, package: kr-transfer, target: "--test authority", name: the_hosts_read_and_the_workers_read_of_a_folder_agree_with_what_the_volume_gives }
+          - { row: R41b, package: kr-transfer, target: "--test authority", name: the_hosts_read_and_the_workers_read_of_a_folder_agree_with_what_the_volume_gives }
+          - { row: R41c, package: kr-transfer, target: "--test authority", name: the_hosts_read_and_the_workers_read_of_a_folder_agree_with_what_the_volume_gives }
+          - { row: R41d, package: kr-transfer, target: "--test authority", name: the_hosts_read_and_the_workers_read_of_a_folder_agree_with_what_the_volume_gives }
+          - { row: R52, package: kr-worker, target: "--lib", name: pty::held_start::tests::a_chain_that_differs_from_the_expected_one_is_refused_before_a_process_exists }
+          - { row: R53, package: kr-worker, target: "--lib", name: pty::held_start::tests::a_start_in_the_expected_place_starts_when_nothing_is_replaced }
+          - { row: R61a, package: kr-transfer, target: "--lib", name: volume::tests::the_drive_form_of_a_name_is_given_only_when_the_system_reads_it_as_the_same_folder }
+          - { row: R61b, package: kr-transfer, target: "--lib", name: volume::tests::the_drive_form_of_a_name_is_given_only_when_the_system_reads_it_as_the_same_folder }
+          - { row: R62, package: kr-worker, target: "--test windows", name: a_start_folder_whose_name_ends_in_a_period_is_refused_before_any_process_exists }
+          - { row: R63, package: kr-worker, target: "--lib", name: pty::held_start::tests::a_start_whose_place_has_no_identity_is_refused_before_a_process_exists }
+          - { row: R64a, package: kr-worker, target: "--lib", name: pty::held_start::tests::a_start_that_cannot_be_verified_keeps_the_requests_name_and_is_refused_when_a_place_was_expected }
+          - { row: R64b, package: kr-worker, target: "--lib", name: pty::held_start::tests::a_start_that_cannot_be_verified_keeps_the_requests_name_and_is_refused_when_a_place_was_expected }
+          - { row: R65a, package: kr-worker, target: "--lib", name: pty::held_start::tests::a_chain_that_differs_from_the_expected_one_is_refused_before_a_process_exists }
+          - { row: R65b, package: kr-worker, target: "--lib", name: pty::held_start::tests::a_chain_that_differs_from_the_expected_one_is_refused_before_a_process_exists }
+          - { row: R65c, package: kr-worker, target: "--lib", name: pty::held_start::tests::a_recheck_that_reads_another_place_ends_the_process_before_it_runs }
+          - { row: R65d, package: kr-worker, target: "--lib", name: pty::held_start::tests::a_recheck_that_reads_another_place_ends_the_process_before_it_runs }
+    env:
+      ROW: ${{ matrix.row }}
+    steps:
+      - name: Choose where the tests keep their artefacts
+        shell: pwsh
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV
+
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Place libsodium's archives
+        id: libsodium
+        uses: ./.github/actions/libsodium-archive
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows
+
+      - name: Write the rows file
+        run: |
+          cat > "$RUNNER_TEMP/windows-start-rows.json" <<'ROWS_END'
+          [
+           {
+            "id": "R36",
+            "case": "a_held_start_folder_cannot_be_renamed_or_removed",
+            "edits": [
+             [
+              "crates/kr-transfer/src/authority.rs",
+              "pub fn open_start_directory(path: &Path) -> std::io::Result<StartDirectory> {\n    Dir::open_ambient_dir(path, cap_std::ambient_authority())\n}",
+              "pub fn open_start_directory(path: &Path) -> std::io::Result<StartDirectory> {\n    use std::os::windows::fs::OpenOptionsExt as _;\n\n    let file = std::fs::OpenOptions::new()\n        .read(true)\n        .share_mode(7)\n        .custom_flags(0x0200_0000)\n        .open(path)?;\n    if !file.metadata()?.is_dir() {\n        return Err(std::io::Error::from_raw_os_error(267));\n    }\n    Ok(Dir::from_std_file(file))\n}"
+             ]
+            ]
+           },
+           {
+            "id": "R37a",
+            "case": "the_start_folder_is_held_until_try_wait_collects_the_root_shell",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty.rs",
+              "        #[cfg(windows)]\n        if status.is_some() {\n            self.start_directory = None;\n        }\n",
+              "        #[cfg(windows)]\n        if status.is_some() {\n            let _ = &self.start_directory;\n        }\n"
+             ]
+            ]
+           },
+           {
+            "id": "R37b",
+            "case": "the_start_folder_is_held_until_wait_collects_the_root_shell",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty.rs",
+              "        #[cfg(windows)]\n        {\n            self.start_directory = None;\n        }\n",
+              "        #[cfg(windows)]\n        {\n            let _ = &self.start_directory;\n        }\n"
+             ]
+            ]
+           },
+           {
+            "id": "R37c",
+            "case": "the_start_folder_is_held_until_try_wait_collects_the_root_shell",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty.rs",
+              "            start_directory: held,\n",
+              "            start_directory: None,\n"
+             ]
+            ]
+           },
+           {
+            "id": "R38",
+            "case": "a_recheck_that_reads_another_place_ends_the_process_before_it_runs",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty.rs",
+              "                    if let Some(held) = &held {\n                        held.is_still_there()?;\n                    }\n",
+              "                    let _ = &held;\n"
+             ]
+            ]
+           },
+           {
+            "id": "R39a",
+            "case": "a_recheck_that_reads_another_place_ends_the_process_before_it_runs",
+            "edits": [
+             [
+              "crates/kr-worker/src/windows/conpty.rs",
+              "            terminate_unstarted(&created.process, &refusal.to_string())?;\n            return Err(super::StartFailure::Refused(refusal));\n",
+              "            let _ = &created.process;\n            return Err(super::StartFailure::Refused(refusal));\n"
+             ]
+            ]
+           },
+           {
+            "id": "R39b",
+            "case": "a_recheck_that_reads_another_place_ends_the_process_before_it_runs",
+            "edits": [
+             [
+              "crates/kr-worker/src/windows/conpty.rs",
+              "            terminate_unstarted(&created.process, &refusal.to_string())?;\n            return Err(super::StartFailure::Refused(refusal));\n",
+              "            #[cfg(test)]\n            super::RESUMED.with(|resumed| resumed.set(true));\n            // SAFETY: the mutant resumes the thread the creation made.\n            unsafe { ResumeThread(created.thread.as_raw_handle().cast()) };\n            return Err(super::StartFailure::Refused(refusal));\n"
+             ]
+            ]
+           },
+           {
+            "id": "R41a",
+            "case": "the_hosts_read_and_the_workers_read_of_a_folder_agree_with_what_the_volume_gives",
+            "edits": [
+             [
+              "crates/kr-transfer/src/authority.rs",
+              "            detail: format!(\"{} is not a directory\", what.display()),\n        });\n    }\n    Ok(ObjectIdentity {\n        device: metadata.dev(),\n        file_id: metadata.ino(),\n    })\n",
+              "            detail: format!(\"{} is not a directory\", what.display()),\n        });\n    }\n    Ok(ObjectIdentity {\n        device: metadata.dev() ^ 1,\n        file_id: metadata.ino(),\n    })\n"
+             ]
+            ]
+           },
+           {
+            "id": "R41b",
+            "case": "the_hosts_read_and_the_workers_read_of_a_folder_agree_with_what_the_volume_gives",
+            "edits": [
+             [
+              "crates/kr-transfer/src/authority.rs",
+              "            detail: format!(\"{} is not a directory\", what.display()),\n        });\n    }\n    Ok(ObjectIdentity {\n        device: metadata.dev(),\n        file_id: metadata.ino(),\n    })\n",
+              "            detail: format!(\"{} is not a directory\", what.display()),\n        });\n    }\n    Ok(ObjectIdentity {\n        device: metadata.dev(),\n        file_id: metadata.ino() & 0xFFFF_FFFF,\n    })\n"
+             ]
+            ]
+           },
+           {
+            "id": "R41c",
+            "case": "the_hosts_read_and_the_workers_read_of_a_folder_agree_with_what_the_volume_gives",
+            "edits": [
+             [
+              "crates/kr-transfer/src/windows.rs",
+              "        serial: object.dwVolumeSerialNumber,\n",
+              "        serial: object.dwVolumeSerialNumber ^ 1,\n"
+             ]
+            ]
+           },
+           {
+            "id": "R41d",
+            "case": "the_hosts_read_and_the_workers_read_of_a_folder_agree_with_what_the_volume_gives",
+            "edits": [
+             [
+              "crates/kr-transfer/src/windows.rs",
+              "        file_index: (u64::from(object.nFileIndexHigh) << 32) | u64::from(object.nFileIndexLow),\n",
+              "        file_index: u64::from(object.nFileIndexLow),\n"
+             ]
+            ]
+           },
+           {
+            "id": "R52",
+            "case": "a_chain_that_differs_from_the_expected_one_is_refused_before_a_process_exists",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty/held_start.rs",
+              "        if chain != expected {\n            return Err(changed());\n        }\n",
+              "        if chain != expected && false {\n            return Err(changed());\n        }\n"
+             ]
+            ]
+           },
+           {
+            "id": "R53",
+            "case": "a_start_in_the_expected_place_starts_when_nothing_is_replaced",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty/held_start.rs",
+              "        if chain != expected {\n",
+              "        if chain == expected {\n"
+             ]
+            ]
+           },
+           {
+            "id": "R61a",
+            "case": "the_drive_form_of_a_name_is_given_only_when_the_system_reads_it_as_the_same_folder",
+            "edits": [
+             [
+              "crates/kr-transfer/src/volume.rs",
+              "    (full.as_os_str() == candidate.as_os_str()).then_some(candidate)\n",
+              "    let _ = full;\n    Some(candidate)\n"
+             ]
+            ]
+           },
+           {
+            "id": "R61b",
+            "case": "the_drive_form_of_a_name_is_given_only_when_the_system_reads_it_as_the_same_folder",
+            "edits": [
+             [
+              "crates/kr-transfer/src/volume.rs",
+              "    (full.as_os_str() == candidate.as_os_str()).then_some(candidate)\n",
+              "    (full == candidate).then_some(candidate)\n"
+             ]
+            ]
+           },
+           {
+            "id": "R62",
+            "case": "a_start_folder_whose_name_ends_in_a_period_is_refused_before_any_process_exists",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty/held_start.rs",
+              "        let path =\n            kr_transfer::process_directory_in_drive_form(&final_path).ok_or_else(unreadable)?;\n",
+              "        let path = PathBuf::from(final_path.to_string_lossy().trim_start_matches(r\"\\\\?\\\"));\n"
+             ]
+            ]
+           },
+           {
+            "id": "R63",
+            "case": "a_start_whose_place_has_no_identity_is_refused_before_a_process_exists",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty/held_start.rs",
+              "        let chain = read_chain(&folder).ok_or_else(unreadable)?;\n",
+              "        let chain = read_chain(&folder).unwrap_or_default();\n"
+             ]
+            ]
+           },
+           {
+            "id": "R64a",
+            "case": "a_start_that_cannot_be_verified_keeps_the_requests_name_and_is_refused_when_a_place_was_expected",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty/held_start.rs",
+              "    verifiable.then_some(identities)\n",
+              "    let _ = verifiable;\n    Some(identities)\n"
+             ]
+            ]
+           },
+           {
+            "id": "R64b",
+            "case": "a_start_that_cannot_be_verified_keeps_the_requests_name_and_is_refused_when_a_place_was_expected",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty.rs",
+              "                None => std::path::PathBuf::from(&command.cwd),\n",
+              "                None => std::path::PathBuf::from(&command.cwd).components().collect(),\n"
+             ]
+            ]
+           },
+           {
+            "id": "R65a",
+            "case": "a_chain_that_differs_from_the_expected_one_is_refused_before_a_process_exists",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty/held_start.rs",
+              "        if chain != expected {\n",
+              "        if chain.first() != expected.first() {\n"
+             ]
+            ]
+           },
+           {
+            "id": "R65b",
+            "case": "a_chain_that_differs_from_the_expected_one_is_refused_before_a_process_exists",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty/held_start.rs",
+              "        if chain != expected {\n",
+              "        if chain.iter().zip(expected.iter()).any(|(a, b)| a != b) {\n"
+             ]
+            ]
+           },
+           {
+            "id": "R65c",
+            "case": "a_recheck_that_reads_another_place_ends_the_process_before_it_runs",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty/held_start.rs",
+              "        if now == self.chain {\n",
+              "        if now.first() == self.chain.first() {\n"
+             ]
+            ]
+           },
+           {
+            "id": "R65d",
+            "case": "a_recheck_that_reads_another_place_ends_the_process_before_it_runs",
+            "edits": [
+             [
+              "crates/kr-worker/src/pty/held_start.rs",
+              "        if now == self.chain {\n",
+              "        if now.iter().zip(self.chain.iter()).all(|(a, b)| a == b) {\n"
+             ]
+            ]
+           }
+          ]
+          ROWS_END
+          sha256sum "$RUNNER_TEMP/windows-start-rows.json"
+          echo "b9f96c2779ebcdfac8388c23fbb20033f81515eab19e56bc40cdc13e38f11151  $RUNNER_TEMP/windows-start-rows.json" | sha256sum -c -
+
+      - name: Control, on the unmutated source
+        run: |
+          # shellcheck disable=SC2086
+          if cargo test --locked -p "${{ matrix.package }}" ${{ matrix.target }} -- --exact "${{ matrix.name }}" --test-threads=1 --nocapture \
+            > "control-$ROW.log" 2>&1 && grep -q '^test result: ok. 1 passed' "control-$ROW.log"; then
+            echo "=== row $ROW: control passed"
+          else
+            echo "=== row $ROW: CONTROL RED"
+            tail -n 80 "control-$ROW.log"
+            exit 1
+          fi
+
+      - name: Apply the row's edit
+        run: |
+          python3 -I - "$ROW" <<'PY'
+          import json, os, sys
+          row = sys.argv[1]
+          rows = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "windows-start-rows.json"), encoding="utf-8"))
+          edits = next(r["edits"] for r in rows if r["id"] == row)
+          for path, old, new in edits:
+              with open(path, encoding="utf-8", newline="") as handle:
+                  text = handle.read().replace("\r\n", "\n")
+              if text.count(old) != 1:
+                  sys.exit("row %s: the old text occurs %d times in %s" % (row, text.count(old), path))
+              with open(path, "w", encoding="utf-8", newline="") as handle:
+                  handle.write(text.replace(old, new))
+              print("row %s: edited %s" % (row, path))
+          PY
+
+      - name: Run the row's case alone on the mutant
+        run: |
+          # shellcheck disable=SC2086
+          if cargo test --locked -p "${{ matrix.package }}" ${{ matrix.target }} -- --exact "${{ matrix.name }}" --test-threads=1 --nocapture \
+            > "row-$ROW.log" 2>&1; then
+            echo "=== row $ROW: SURVIVED (the case passed on the mutant)"
+            exit 1
+          fi
+          echo "=== row $ROW: the case failed on the mutant; the log is uploaded for the classifier"
+          tail -n 25 "row-$ROW.log"
+
+      - name: Keep the logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: row-${{ matrix.row }}
+          path: |
+            row-${{ matrix.row }}.log
+            control-${{ matrix.row }}.log
+          if-no-files-found: ignore
