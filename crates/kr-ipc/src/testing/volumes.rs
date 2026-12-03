@@ -230,14 +230,25 @@ fn run_in_namespace(test: &str) -> Result<(), String> {
                 launcher.name()
             ));
         }
-        assert!(
-            output.status.success(),
-            "the case inside the mount namespace failed: {}\n{said}",
-            output.status
-        );
-        assert!(
-            said.contains("test result: ok. 1 passed;"),
-            "the case did not run inside the mount namespace: {said}"
+        if !output.status.success() {
+            // What the inside half printed already names the failed check and its line. It is
+            // shown as written, and this half ends the case without a second panic message that
+            // would stand beside it.
+            eprintln!(
+                "{said}\nthe case inside the mount namespace failed: {}",
+                output.status
+            );
+            std::panic::resume_unwind(Box::new("the case inside the mount namespace failed"));
+        }
+        let Some(result) = said
+            .lines()
+            .find(|line| line.starts_with("test result: ok. 1 passed;"))
+        else {
+            panic!("the case did not run inside the mount namespace: {said}");
+        };
+        println!(
+            "the case ran inside a namespace made by `{}`: {result}",
+            launcher.name()
         );
         return Ok(());
     }
