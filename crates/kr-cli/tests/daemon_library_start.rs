@@ -1,0 +1,250 @@
+//! A command that starts the control daemon says why it did not start, within seconds and not at
+//! the bound of its wait, when the daemon's security library cannot start.
+//!
+//! The test build of the daemon fails its start when `KR_TEST_CRYPTO_DOWN` names the file it runs
+//! from, so a case fails the daemon and no other program: the `kr` that starts it is healthy. The
+//! daemon is the real one, behind the script that gives it its keys in files, and the `kr` is the
+//! real one on a host of the case's own. The standalone start and the service start are each run
+//! through the real wait; a stand-in daemon that writes the library line of its own process and stays
+//! alive shows that the standalone wait does not stop before its child has ended.
+
+#![cfg(unix)]
+#![allow(dead_code, unused_imports)]
+
+mod stored_formats;
+mod support;
+#[path = "../../kr-controller/tests/teardown/mod.rs"]
+mod teardown;
+#[cfg(target_os = "linux")]
+#[path = "support/user_manager.rs"]
+mod user_manager;
+
+include!("support/update_harness.rs");
+
+/// The variable that names the program image whose start fails.
+const DOWN: &str = "KR_TEST_CRYPTO_DOWN";
+
+/// How a command says that the daemon it started did not start, up to the daemon's log.
+const WORDS_BEGIN: &str = "the control daemon did not start: This copy of KalaReach cannot start its security library, so it did not run and changed nothing; what it writes is in ";
+
+/// And what follows the log: the ask, for a command.
+const WORDS_END: &str = ". You can run the command again; if this message comes back, get help at reach.kala.to/support.";
+
+/// How long a command is given to say it, where it is told as soon as the daemon has ended. A wait
+/// that runs its bound takes 30 seconds.
+const SECONDS: Duration = Duration::from_secs(15);
+
+/// A release whose control daemon keeps its keys in the environment's own files and not in the
+/// person's credential store. The script is the program a start runs, and hands over to the daemon
+/// with `exec`, so the process a start makes is the daemon itself, and its image is
+/// `kr-controller-real`.
+fn with_keys_in_files(release: Assembled) -> Assembled {
+    release
+        .with_program(
+            "kr-controller-real",
+            &Assembled::program_bytes("kr-controller"),
+        )
+        .with_program(
+            "kr-controller",
+            "#!/bin/sh\ncase \"$1\" in --version) echo kr-controller; exit 0;; esac\n\
+             real=\"$(dirname \"$0\")/kr-controller-real\"\n\
+             case \" $* \" in *\" --secret-store \"*) exec \"$real\" \"$@\";; esac\n\
+             exec \"$real\" --secret-store file \"$@\"\n"
+                .as_bytes(),
+        )
+}
+
+/// The daemon's own image in `host`'s store, which the variable names.
+fn daemon_image(host: &Host, release: &Assembled) -> PathBuf {
+    let real = host
+        .store
+        .release_directory(release.name())
+        .join("bin")
+        .join("kr-controller-real");
+    std::fs::canonicalize(real).expect("the daemon's own file")
+}
+
+/// The command that creates a session, and so starts a daemon where none runs.
+fn new_session_arguments(host: &Host) -> Vec<String> {
+    [
+        "--json",
+        "new",
+        "--shell-mode",
+        "native_compat",
+        "--invisible",
+        "--headless",
+        "--cwd",
+        &host.tree.root().display().to_string(),
+        "--shell",
+        &default_shell(),
+        "--startup",
+        "interactive",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// Selects the standalone start as `kr host startup --set standalone` records it.
+fn select_standalone(host: &Host) {
+    kr_ipc::paths::write_owner_only_file(
+        &host.tree.environment().state_dir().join("config.json"),
+        br#"{"version": 1, "revision": 1, "startup": {"controller": "standalone"}}"#,
+    )
+    .expect("writes the configuration document");
+}
+
+/// What a command's failure says of a daemon that did not start, and nothing else: the command ends
+/// as one whose daemon did not answer does, with status 1 and the environment's own code, never
+/// with the status or the code of a command whose own library cannot start.
+fn assert_the_daemon_did_not_start(output: &Output, said: &Value, took: Duration) {
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said["ok"], false, "{said}");
+    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
+    assert_eq!(said["exit_code"], 1, "{said}");
+    let message = said["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with(WORDS_BEGIN), "{message}");
+    assert!(message.ends_with(WORDS_END), "{message}");
+    assert!(
+        message.contains("controller.log"),
+        "it names the daemon's log: {message}"
+    );
+    assert!(
+        !message.contains("seconds"),
+        "it did not wait out a bound: {message}"
+    );
+    assert!(
+        took < SECONDS,
+        "it said so after {took:?}, which is the bound's order and not the daemon's end"
+    );
+}
+
+/// KR-REQ-07.12: a standalone start whose daemon cannot start its library says so as soon as the
+/// daemon has ended, in the words of a command, and ends as a daemon that did not answer does.
+#[test]
+fn a_standalone_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
+    let host = Host::bare();
+    let one = with_keys_in_files(Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1));
+    host.install(&one);
+    select_standalone(&host);
+    let daemon = daemon_image(&host, &one);
+
+    let began = Instant::now();
+    let (output, said) = host.kr_json_with(
+        &[(DOWN, daemon.as_os_str())],
+        &new_session_arguments(&host)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    );
+    assert_the_daemon_did_not_start(&output, &said, began.elapsed());
+}
+
+/// KR-REQ-07.12: the same through the user's service manager: the manager's daemon wrote its three
+/// lines and ended, and the command says so as soon as it has read them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
+    let host = Host::bare();
+    let home = host.scratch("home");
+    let manager = match user_manager::UserManager::start(&home, host.tree.holder()) {
+        Ok(manager) => manager,
+        Err(why) => {
+            user_manager::not_tested_here(&why);
+            return;
+        }
+    };
+    let one = with_keys_in_files(Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1));
+    host.install(&one);
+    let daemon = daemon_image(&host, &one);
+    // The units the manager starts take their environment from the manager, not from `kr`.
+    let set = user_manager::bounded(
+        manager.systemctl(&["set-environment", &format!("{DOWN}={}", daemon.display())]),
+        user_manager::TEARDOWN_BOUND,
+    )
+    .expect("the manager answers");
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let manager_of_kr = [
+        ("HOME", home.as_os_str()),
+        ("XDG_RUNTIME_DIR", manager.runtime.as_os_str()),
+    ];
+    let (chosen, said) = host.kr_json_with(
+        &manager_of_kr,
+        &["host", "startup", "--set", "service", "--json"],
+    );
+    assert!(
+        chosen.status.success(),
+        "kr host startup: {said} {}",
+        String::from_utf8_lossy(&chosen.stderr)
+    );
+
+    let began = Instant::now();
+    let (output, said) = host.kr_json_with(
+        &manager_of_kr,
+        &new_session_arguments(&host)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    );
+    assert_the_daemon_did_not_start(&output, &said, began.elapsed());
+}
+
+/// KR-REQ-07.12: a standalone wait does not stop at the library line while the process it started
+/// is still running. The stand-in daemon writes that line with its own process number and stays
+/// alive, so only a wait that skipped the check that the child ended would stop on it; this one
+/// waits out its bound and says what it found, which is a daemon that is still running.
+#[test]
+fn a_standalone_wait_does_not_stop_at_a_library_line_while_its_daemon_is_still_running() {
+    let host = Host::bare();
+    select_standalone(&host);
+    let installation = host.tree.root().join("stand-in-installation");
+    std::fs::create_dir(&installation).expect("a folder for the installation");
+    for name in ["kr", "kr-attach-guard"] {
+        kr_ipc::testing::place_program(
+            &support::command_binaries().join(name),
+            &installation.join(name),
+        );
+    }
+    let script = host.tree.root().join("stand-in-daemon.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf 'kr-controller: its security library did not start (process %s)\\n' \
+             \"$$\"\nwhile [ -d '{}' ]; do sleep 0.1; done\n",
+            host.tree.root().display()
+        ),
+    )
+    .expect("writes the stand-in daemon");
+    kr_ipc::testing::place_program(&script, &installation.join("kr-controller"));
+
+    let output = {
+        let mut command = host.command(&installation.join("kr"), &[]);
+        command.args(new_session_arguments(&host));
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("kr runs");
+        finish_within(child, Duration::from_secs(300))
+    };
+    let said: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
+    let message = said["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("did not answer within 30 seconds"),
+        "it waited out its bound: {message}"
+    );
+    assert!(
+        message.contains("it is still running"),
+        "and found the daemon still running: {message}"
+    );
+    assert!(
+        !message.contains("did not start:"),
+        "and did not take the line for the daemon's end: {message}"
+    );
+}

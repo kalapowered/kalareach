@@ -140,6 +140,31 @@ impl StartFailure {
     }
 }
 
+/// The words of a failed start, in the two parts a program that did not make the start itself
+/// needs to say them: the command line that started a control daemon whose start failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Words {
+    /// What happened, without the full stop that ends it in a sentence, so that a line can carry
+    /// it and go on.
+    pub cause: &'static str,
+    /// What a person can do, for the way the program that failed is started.
+    pub ask: &'static str,
+}
+
+/// The words of a failed start of the library, for a reader that has no failure of its own. A
+/// [`StartFailure`] says `cause`, a full stop and `ask` as its [`sentence`](StartFailure::sentence).
+#[must_use]
+pub const fn words(ask: Ask) -> Words {
+    Words {
+        cause: "",
+        ask: match ask {
+            Ask::Command => ask_command!(),
+            Ask::Host => ask_host!(),
+            Ask::Session => ask_session!(),
+        },
+    }
+}
+
 impl fmt::Display for StartFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.detail())
@@ -313,6 +338,34 @@ mod tests {
             "crypto_box_publickeybytes is 31 bytes in the linked libsodium, not 32"
         );
         assert_eq!(mismatch.sentence(Ask::Command), COMMAND_SENTENCE);
+    }
+
+    /// A reader that has no failure of its own gets the sentence's two parts: the cause without its
+    /// full stop and the ask for the way the program is started, which a failure joins as its
+    /// sentence.
+    #[test]
+    fn the_words_for_a_reader_without_a_failure_are_the_parts_of_the_sentence() {
+        let failure = library_down();
+        for ask in [Ask::Command, Ask::Host, Ask::Session] {
+            let parts = words(ask);
+            assert_eq!(
+                parts.cause,
+                "This copy of KalaReach cannot start its security library, so it did not run and \
+                 changed nothing",
+                "{ask:?}"
+            );
+            assert!(!parts.cause.ends_with('.'), "{ask:?}");
+            assert_eq!(
+                failure.sentence(ask),
+                format!("{}. {}", parts.cause, parts.ask),
+                "{ask:?}"
+            );
+        }
+        assert_eq!(
+            words(Ask::Command).ask,
+            "You can run the command again; if this message comes back, get help at \
+             reach.kala.to/support."
+        );
     }
 
     /// A sentence a person reads promises no cure, names no library and no number, and gives the

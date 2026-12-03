@@ -1458,6 +1458,18 @@ impl Expect<'_> {
             && self.daemon.is_none_or(|daemon| daemon == listen.daemon))
         .then_some(listen)
     }
+
+    /// The record `line` holds when it is the line a daemon writes last when its security library
+    /// did not start, written by the process this command started.
+    ///
+    /// Taken only where `daemon` is `Some(pid)` and the line's number is that pid: the log is
+    /// shared by every start of the environment, and a start that holds no process cannot tell
+    /// whose line it is.
+    #[cfg(unix)]
+    fn library_line(self, line: &str) -> Option<kr_ipc::listen::LibraryLine> {
+        let _ = (self.daemon, line);
+        None
+    }
 }
 
 /// The endpoint this command computes for one of the daemon's three.
@@ -1472,8 +1484,44 @@ fn endpoint_of(environment: &EnvironmentPaths, role: ListenRole) -> Option<Endpo
 
 /// Stops a wait when the log's last line since the start began is a listen line `expect` takes:
 /// a daemon that gets that far has ended, and another start's daemon would end the same way.
+///
+/// The task's wait holds no process, so no line of its log can be vouched for as a library start's.
+#[cfg(windows)]
 fn stop_on_listen_line(log: &Log, expect: Expect<'_>) -> Step<ListenLine> {
     log.listen_line(expect).map_or(Step::Continue, Step::Stop)
+}
+
+/// Why a wait stopped on the log's last line.
+#[cfg(unix)]
+enum Stopped {
+    /// The daemon could not bind one of its endpoints.
+    Listen(ListenLine),
+    /// The daemon's security library did not start.
+    Library,
+}
+
+/// Stops a wait when the log's last line since the start began is one `expect` takes: a refused
+/// bind or a library that did not start. A daemon that gets that far has ended, and another
+/// start's daemon would end the same way.
+#[cfg(unix)]
+fn stop_on_last_line(log: &Log, expect: Expect<'_>) -> Step<Stopped> {
+    if log.library_line(expect).is_some() {
+        return Step::Stop(Stopped::Library);
+    }
+    log.listen_line(expect)
+        .map_or(Step::Continue, |line| Step::Stop(Stopped::Listen(line)))
+}
+
+/// What a start says when its daemon wrote that its security library did not start.
+#[cfg(unix)]
+fn library_unstarted(log: &Log) -> Shown {
+    let words = kr_crypto::start::words(kr_crypto::start::Ask::Command);
+    shown!(
+        "the control daemon did not start: {}; what it writes is in {}. {}",
+        words.cause,
+        Shown::root(&log.path),
+        words.ask
+    )
 }
 
 /// What a refused bind says, in this command's words, from the evidence the daemon's line gave.
@@ -1680,27 +1728,30 @@ async fn standalone(
         if child.try_wait().ok().flatten().is_none() {
             return Step::Continue;
         }
-        stop_on_listen_line(&log, expect)
+        stop_on_last_line(&log, expect)
     })
     .await
     {
         Ok(client) => return Ok((ours(client)?, Some(started))),
         Err(Waited::Deadline(last)) => last,
-        Err(Waited::Stopped(line)) => {
+        Err(Waited::Stopped(stopped)) => {
             // The wait stops only for a daemon that was seen to end, which starts nothing, so no
             // requested daemon may still come up.
             launched.process_ended();
             if let Some(listed) = last_look(endpoint, &[], seen).await {
                 return Ok((ours(listed)?, Some(started)));
             }
-            return Err(unanswered(shown!(
-                "the control daemon this command started for environment {} (process {}) ended; \
-                 {}; what it writes is in {}",
-                environment.environment_id(),
-                child.id(),
-                listen_report(&line, environment),
-                Shown::root(&log.path)
-            )));
+            return Err(unanswered(match stopped {
+                Stopped::Listen(line) => shown!(
+                    "the control daemon this command started for environment {} (process {}) \
+                     ended; {}; what it writes is in {}",
+                    environment.environment_id(),
+                    child.id(),
+                    listen_report(&line, environment),
+                    Shown::root(&log.path)
+                ),
+                Stopped::Library => library_unstarted(&log),
+            }));
         }
     };
     let ended = child.try_wait().ok().flatten();
@@ -1908,13 +1959,13 @@ async fn managed(
     // The manager gives no handle on the daemon it started, so the wait stops on the log's last
     // line alone: a daemon that wrote a refused bind has no endpoint to answer on.
     let last = match answered_by(endpoint, deadline, majors, seen, || {
-        stop_on_listen_line(&log, expect)
+        stop_on_last_line(&log, expect)
     })
     .await
     {
         Ok(client) => return Ok((client, Some(started))),
         Err(Waited::Deadline(last)) => last,
-        Err(Waited::Stopped(line)) => {
+        Err(Waited::Stopped(stopped)) => {
             // The manager named the process, and that process wrote the line and ended with it. The
             // manager's own policy for the job, as it reported it when it was asked, holds no
             // restart, so no requested daemon may still come up. Where no process was named, the
@@ -1931,15 +1982,18 @@ async fn managed(
             if let Some(listed) = last_look(endpoint, majors, seen).await {
                 return Ok((listed, Some(started)));
             }
-            return Err(unanswered(shown!(
-                "the control daemon {} started for environment {}{} did not answer; {}; what it \
-                 writes is in {}",
-                asked.manager.as_str(),
-                environment.environment_id(),
-                process,
-                listen_report(&line, environment),
-                Shown::root(&log.path)
-            )));
+            return Err(unanswered(match stopped {
+                Stopped::Listen(line) => shown!(
+                    "the control daemon {} started for environment {}{} did not answer; {}; what \
+                     it writes is in {}",
+                    asked.manager.as_str(),
+                    environment.environment_id(),
+                    process,
+                    listen_report(&line, environment),
+                    Shown::root(&log.path)
+                ),
+                Stopped::Library => library_unstarted(&log),
+            }));
         }
     };
     let said = log.said("its log holds nothing since it started", expect);
@@ -2192,6 +2246,15 @@ impl Log {
             .ok()
             .flatten()
             .and_then(|line| expect.listen_line(&line))
+    }
+
+    /// The library line this start's part of the log ends with, when `expect` takes it.
+    #[cfg(unix)]
+    fn library_line(&self, expect: Expect<'_>) -> Option<kr_ipc::listen::LibraryLine> {
+        self.last_line()
+            .ok()
+            .flatten()
+            .and_then(|line| expect.library_line(&line))
     }
 
     /// The last line written since this start began, read through the handle that was checked.
@@ -4088,29 +4151,229 @@ mod tests {
             daemon: None,
         };
 
-        assert!(matches!(stop_on_listen_line(&log, mine), Step::Continue));
+        assert!(matches!(stop_on_last_line(&log, mine), Step::Continue));
         append("kr-controller: another control daemon already owns environment somewhere");
-        assert!(matches!(stop_on_listen_line(&log, mine), Step::Continue));
+        assert!(matches!(stop_on_last_line(&log, mine), Step::Continue));
         append("a line a library wrote");
-        assert!(matches!(stop_on_listen_line(&log, anyones), Step::Continue));
+        assert!(matches!(stop_on_last_line(&log, anyones), Step::Continue));
         append(&listen(4243));
         assert!(
-            matches!(stop_on_listen_line(&log, mine), Step::Continue),
+            matches!(stop_on_last_line(&log, mine), Step::Continue),
             "another process's line does not end this start's wait"
         );
         assert!(
-            matches!(stop_on_listen_line(&log, anyones), Step::Stop(line) if line.daemon == 4243),
+            matches!(
+                stop_on_last_line(&log, anyones),
+                Step::Stop(Stopped::Listen(line)) if line.daemon == 4243
+            ),
             "where there is no process to compare, the line does"
         );
         append(&listen(4242));
         assert!(matches!(
-            stop_on_listen_line(&log, mine),
-            Step::Stop(line) if line.daemon == 4242
+            stop_on_last_line(&log, mine),
+            Step::Stop(Stopped::Listen(line)) if line.daemon == 4242
         ));
         append("a line a library wrote after it");
         assert!(
-            matches!(stop_on_listen_line(&log, mine), Step::Continue),
+            matches!(stop_on_last_line(&log, mine), Step::Continue),
             "the last line decides"
+        );
+    }
+
+    /// The first line a daemon writes when its security library did not start, as it words it for
+    /// the host.
+    #[cfg(unix)]
+    const LIBRARY_SENTENCE: &str = "kr-controller: This copy of KalaReach cannot start its security library, so it did not run and changed nothing. You can start the host again; if this message comes back, get help at reach.kala.to/support.";
+
+    /// The second.
+    #[cfg(unix)]
+    const LIBRARY_DETAIL: &str =
+        "kr-controller: detail: libsodium could not initialise (sodium_init returned -1)";
+
+    /// What process `daemon` writes when its security library did not start: three lines, the last
+    /// of which is the one this command reads back.
+    #[cfg(unix)]
+    fn library_lines(daemon: u32) -> String {
+        format!(
+            "{LIBRARY_SENTENCE}\n{LIBRARY_DETAIL}\n{}\n",
+            kr_ipc::listen::LibraryLine::written(daemon)
+        )
+    }
+
+    /// Appends `text` to the log at `path`, as a daemon that holds it open for appending does.
+    #[cfg(unix)]
+    fn append_to(path: &std::path::Path, text: &str) {
+        use std::io::Write as _;
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("opens the log to append");
+        file.write_all(text.as_bytes()).expect("appends");
+    }
+
+    /// The three lines a daemon writes for a library that did not start leave the line this command
+    /// reads back last, and a wait stops on it only for the process it started: another process's
+    /// line, a start that holds no process and a line that something wrote after it keep it
+    /// waiting.
+    #[cfg(unix)]
+    #[test]
+    fn the_wait_stops_at_the_library_line_of_the_process_it_started_and_at_no_other() {
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let path = environment.state_dir().join(LOG_FILE);
+        let log = Log::open(&path).expect("opens the log");
+        let mine = Expect {
+            environment: &environment,
+            daemon: Some(4242),
+        };
+        let anyones = Expect {
+            environment: &environment,
+            daemon: None,
+        };
+
+        append_to(&path, &library_lines(4243));
+        assert_eq!(
+            log.last_line().expect("reads").as_deref(),
+            Some("kr-controller: its security library did not start (process 4243)"),
+            "the daemon's three lines end with the line this command reads back"
+        );
+        assert!(
+            matches!(stop_on_last_line(&log, mine), Step::Continue),
+            "another process's line does not end this start's wait"
+        );
+        assert!(
+            matches!(stop_on_last_line(&log, anyones), Step::Continue),
+            "a start that holds no process cannot say whose line it is"
+        );
+        append_to(&path, &library_lines(4242));
+        assert!(
+            matches!(stop_on_last_line(&log, mine), Step::Stop(Stopped::Library)),
+            "the line of the process this start made ends its wait"
+        );
+        assert!(
+            matches!(stop_on_last_line(&log, anyones), Step::Continue),
+            "and still not a wait that holds no process"
+        );
+        append_to(&path, "a line a library wrote after it\n");
+        assert!(
+            matches!(stop_on_last_line(&log, mine), Step::Continue),
+            "the last line decides"
+        );
+    }
+
+    /// A library line that an earlier start left in the log stops nothing: a start reads only what
+    /// was written since it began.
+    #[cfg(unix)]
+    #[test]
+    fn a_library_line_from_before_this_start_stops_nothing() {
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let path = environment.state_dir().join(LOG_FILE);
+        // The log is made by the first open, so the earlier start's lines go into a log that this
+        // user alone can read, as they would have.
+        drop(Log::open(&path).expect("makes the log"));
+        std::fs::write(&path, library_lines(4242)).expect("an earlier start's lines");
+        let log = Log::open(&path).expect("opens the log");
+        let mine = Expect {
+            environment: &environment,
+            daemon: Some(4242),
+        };
+
+        assert!(
+            matches!(stop_on_last_line(&log, mine), Step::Continue),
+            "a line written before this start began is not this start's"
+        );
+        append_to(&path, &library_lines(4242));
+        assert!(
+            matches!(stop_on_last_line(&log, mine), Step::Stop(Stopped::Library)),
+            "the same line written since the start began is"
+        );
+    }
+
+    /// What is not the daemon's library line, in the daemon's own words or another program's, keeps
+    /// a wait going, and is not repeated after the bound.
+    #[cfg(unix)]
+    #[test]
+    fn a_last_line_that_is_not_the_library_line_leaves_the_wait_as_it_is() {
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let path = environment.state_dir().join(LOG_FILE);
+        let log = Log::open(&path).expect("opens the log");
+        let mine = Expect {
+            environment: &environment,
+            daemon: Some(4242),
+        };
+        let anyones = Expect {
+            environment: &environment,
+            daemon: None,
+        };
+        let marker = kr_ipc::listen::LibraryLine::written(4242);
+        for line in [
+            LIBRARY_SENTENCE.to_owned(),
+            LIBRARY_DETAIL.to_owned(),
+            "kr-worker: its security library did not start (process 4242)".to_owned(),
+            format!("{marker} and then some"),
+            format!("{marker} -- a tail"),
+            "its security library did not start (process 4242)".to_owned(),
+            "a line a library wrote".to_owned(),
+        ] {
+            append_to(&path, &format!("{line}\n"));
+            for expect in [mine, anyones] {
+                assert!(
+                    matches!(stop_on_last_line(&log, expect), Step::Continue),
+                    "{line}"
+                );
+                assert_eq!(
+                    last_line_said(&line, expect).as_str(),
+                    "its log holds a line since it started, which is not repeated here",
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    /// After the bound, a library line that is not this start's, or that this start cannot vouch
+    /// for, is said to be the log's last record, with no more than that: not whose it is and not
+    /// what the daemon wrote with it.
+    #[cfg(unix)]
+    #[test]
+    fn after_the_bound_a_library_line_that_may_not_be_this_starts_is_said_and_no_more() {
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let marker = kr_ipc::listen::LibraryLine::written(4243);
+        for daemon in [Some(4242), None] {
+            let expect = Expect {
+                environment: &environment,
+                daemon,
+            };
+            assert_eq!(
+                last_line_said(&marker, expect).as_str(),
+                "the log ends with a record that a security library did not start; it may not be \
+                 from this start",
+                "{daemon:?}"
+            );
+        }
+    }
+
+    /// What a start says when its daemon wrote that its security library did not start: that the
+    /// daemon did not start and why, in the library's own words for a command, where the daemon's log
+    /// is and what a person can do.
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_whose_library_did_not_start_is_said_with_its_cause_its_log_and_what_to_do() {
+        let host = kr_ipc::testing::TempHost::create();
+        let path = host.environment().state_dir().join(LOG_FILE);
+        let log = Log::open(&path).expect("opens the log");
+        assert_eq!(
+            library_unstarted(&log).as_str(),
+            format!(
+                "the control daemon did not start: This copy of KalaReach cannot start its \
+                 security library, so it did not run and changed nothing; what it writes is in \
+                 {}. You can run the command again; if this message comes back, get help at \
+                 reach.kala.to/support.",
+                Shown::root(&log.path)
+            )
         );
     }
 

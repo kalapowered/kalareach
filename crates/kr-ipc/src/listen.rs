@@ -471,6 +471,37 @@ impl ListenLine {
     ];
 }
 
+/// What the line a daemon writes when its security library did not start begins with.
+pub const LIBRARY_LINE_PREFIX: &str = "kr-controller: its security library did not start (process ";
+
+/// The one line a control daemon writes last to its log when its security library did not start,
+/// and that the command line that started it reads back.
+///
+/// `kr-controller: its security library did not start (process <decimal>)`: the number is the
+/// process that wrote it, in plain digits. The two lines before it are for a person reading the
+/// log and are never read back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LibraryLine {
+    /// The process that wrote the line.
+    pub daemon: u32,
+}
+
+impl LibraryLine {
+    /// The line for the process `daemon`, without its line end.
+    #[must_use]
+    pub fn written(_daemon: u32) -> String {
+        String::new()
+    }
+
+    /// The record a line holds, or `None` for a line that is not exactly the grammar: another
+    /// prefix, a number that is not plain digits or does not fit, a space or a character more or
+    /// less, or text after the closing bracket.
+    #[must_use]
+    pub fn parse(_line: &str) -> Option<Self> {
+        None
+    }
+}
+
 const fn object_word(object: ObjectKind) -> &'static str {
     match object {
         ObjectKind::File => "file",
@@ -816,5 +847,86 @@ mod tests {
             tail.starts_with("first  second") && !tail.contains(['\r', '\n']),
             "{tail:?}"
         );
+    }
+
+    /// The line a daemon writes for a library that did not start is these words and its own process
+    /// number, in one line, and reads back as that number for every number the type holds.
+    #[test]
+    fn the_library_line_reads_back_what_the_daemon_writes() {
+        for daemon in [0, 1, 7, 4242, 4_194_304, u32::MAX] {
+            let written = LibraryLine::written(daemon);
+            assert_eq!(
+                written,
+                format!("kr-controller: its security library did not start (process {daemon})")
+            );
+            assert!(!written.contains(['\n', '\r']), "{written:?}");
+            assert!(written.starts_with(LIBRARY_LINE_PREFIX), "{written}");
+            assert_eq!(
+                LibraryLine::parse(&written),
+                Some(LibraryLine { daemon }),
+                "{written}"
+            );
+        }
+    }
+
+    /// A line outside the grammar is not a record: another prefix or program, a number that is not
+    /// plain digits or does not fit, a space, a line end or a character more or less, and text
+    /// after the closing bracket. The listen line's own grammar is not this one.
+    #[test]
+    fn the_library_line_refuses_anything_but_its_grammar() {
+        let good = LibraryLine::written(4242);
+        assert_eq!(
+            LibraryLine::parse(&good),
+            Some(LibraryLine { daemon: 4242 }),
+            "the grammar's own line is read: {good:?}"
+        );
+        let changed = |from: &str, to: &str| good.replacen(from, to, 1);
+        let listen = ListenLine {
+            role: ListenRole::Control,
+            refusal: ListenRefusal::Unanswered,
+            path: "/c.sock".to_owned(),
+            daemon: 4242,
+        }
+        .written("tail")
+        .expect("a line");
+        for bad in [
+            String::new(),
+            changed("4242", ""),
+            changed("4242", "+4242"),
+            changed("4242", "-4242"),
+            changed("4242", "4242 "),
+            changed("4242", " 4242"),
+            changed("4242", "42 42"),
+            changed("4242", "4,242"),
+            changed("4242", "4242.0"),
+            changed("4242", "0x10a2"),
+            changed("4242", "\u{664}\u{662}\u{664}\u{662}"),
+            changed("4242", "4294967296"),
+            changed("4242", "99999999999999999999"),
+            changed("(process", "(pid"),
+            changed("(process 4242)", "(process 4242"),
+            changed("(process 4242)", "process 4242)"),
+            changed("(process 4242)", "((process 4242))"),
+            changed("start (", "start("),
+            changed("kr-controller: ", "kr-controller:  "),
+            changed("kr-controller: ", "kr-controller:"),
+            changed("kr-controller: ", "kr-worker: "),
+            changed("kr-controller: ", ""),
+            changed("its security", "Its security"),
+            changed("did not start", "did not run"),
+            format!("{good} "),
+            format!(" {good}"),
+            format!("{good}."),
+            format!("{good}\n"),
+            format!("{good}\r"),
+            format!("{good} -- 4242"),
+            format!("{good}{good}"),
+            format!("{good}\n{good}"),
+            listen,
+            "kr-controller: detail: libsodium could not initialise (sodium_init returned -1)"
+                .to_owned(),
+        ] {
+            assert_eq!(LibraryLine::parse(&bad), None, "{bad:?}");
+        }
     }
 }
