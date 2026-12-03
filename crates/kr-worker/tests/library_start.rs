@@ -60,10 +60,11 @@ impl Rendezvous {
 
 /// One worker's folders: a home, the rendezvous socket, and the two directories a worker is told.
 struct Folders {
-    home: PrivateTempDir,
     rendezvous: PathBuf,
     runtime_dir: PathBuf,
     state_dir: PathBuf,
+    /// Declared last: the folders go after everything that works in them.
+    home: PrivateTempDir,
 }
 
 impl Folders {
@@ -79,10 +80,10 @@ impl Folders {
         }
         let rendezvous = home.path().join("rv");
         Self {
-            home,
             rendezvous,
             runtime_dir,
             state_dir,
+            home,
         }
     }
 
