@@ -6361,6 +6361,7 @@ mod tests {
             arguments: Vec::new(),
             cwd: "/".to_owned(),
             environment: Vec::new(),
+            expected_start: None,
         };
         let terms = StartTerms {
             root_is_command: true,

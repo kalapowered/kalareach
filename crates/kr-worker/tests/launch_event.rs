@@ -128,6 +128,7 @@ async fn managed() -> Hosted {
                 "stty raw -echo; printf '\\033[?2004hkr-ready.'; exec cat".to_owned(),
             ],
             cwd: "/".to_owned(),
+            expected_start: None,
             environment: vec![
                 ("TERM".to_owned(), "xterm-256color".to_owned()),
                 ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),

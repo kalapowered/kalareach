@@ -155,12 +155,25 @@ const SAME: &[Same] = &[
     },
     Same {
         root: "WorkerReady",
-        digest: "5bec3a4b125a87ab5bbfc013594aae0c621b6f513ecfb1ff3d093bb94eb5dcab",
-        reason: "A member that is absent from the wire unless a Windows worker's check of its host \
-                 finished within its bound. A worker of the retained level never writes it, and \
-                 this build reads a report without it as a host whose check is not known, so what \
-                 that level writes is read as before. A report that carries it reaches only the \
-                 daemon of the release that started the worker.",
+        digest: "d5c85bfeed4e1c14d4a5065c2fd4dd740d01d2eb618f224f2d5b677a1771b825",
+        reason: "Two members that are absent from the wire unless they are stated. The first is \
+                 absent unless a Windows worker's check of its host finished within its bound: a \
+                 worker of the retained level never writes it, and this build reads a report \
+                 without it as a host whose check is not known. The second is the chain of the \
+                 directory the root shell started in, absent unless the worker climbed: a worker \
+                 of the retained level never writes it, and this build reads a report without it \
+                 as a start that was not verified. So what that level writes is read as before. \
+                 A report that carries either reaches only the daemon of the release that \
+                 started the worker.",
+    },
+    Same {
+        root: "WorkerLaunchSpec",
+        digest: "9bfaf0a3010996c41e9c97421b8bf9a9862a3d9daff3f4aceed7ff9bfb9a9bd9",
+        reason: "A member that is absent from the wire unless the daemon read the chain of the \
+                 directory a session is to start in and sent it. A daemon of the retained level \
+                 never writes it, and this build reads a specification without it as a start \
+                 with nothing to compare, so what that level writes is read as before. A \
+                 specification that carries it reaches only the worker of the same install.",
     },
     Same {
         root: "InsertionBegin",

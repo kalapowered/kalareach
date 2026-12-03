@@ -27,6 +27,7 @@ use crate::ids::{
     AuthorityRevision, ControllerGeneration, DeviceId, EnvironmentId, GrantId, SessionEpoch,
     SessionId,
 };
+use crate::project::FilesystemIdentity;
 use crate::scalars::{
     AuthorisationKey, CanonicalSet, Nonce256, Nullable, Signature64, TimestampMs, U64, Uuid,
 };
@@ -374,6 +375,16 @@ pub struct WorkerLaunchSpec {
     /// everything else it prepares. It bounds a command and a shell a workflow node named alike.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_not_after_boot_ms: Option<U64>,
+    /// The identities of the directory the session is to start in and of every directory above
+    /// it, nearest first, as the daemon read them before it launched this worker.
+    ///
+    /// Absent from the wire when absent. A worker that is given a chain reads the same chain from
+    /// the directory it opens and starts no process when the two differ or when it cannot read
+    /// its own; a worker that is given none starts in the directory the create named and reads
+    /// nothing above it. The whole list travels and never a digest of it, so the worker compares
+    /// each identity in its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_chain: Option<Vec<FilesystemIdentity>>,
 }
 
 /// The command a session's root runs in place of an interactive shell.
@@ -486,6 +497,14 @@ pub struct WorkerReady {
     /// that starts again reads every worker it adopts as not known until that worker starts again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_peer_check: Option<GatewayPeerCheck>,
+    /// The identities of the directory the root shell started in and of every directory above it,
+    /// nearest first, as the worker read them from the directory it opened before any process
+    /// existed.
+    ///
+    /// Absent from the wire when absent: a worker that was given no chain to compare reads none,
+    /// so the daemon reads a report without it as a start that was not verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_chain: Option<Vec<FilesystemIdentity>>,
 }
 
 /// A worker's challenge to a controller that wants to speak for a generation.
@@ -921,6 +940,7 @@ mod tests {
             dimensions: crate::session::Dimensions::new(80, 24),
             session: Box::new(a_session_summary(session_id)),
             gateway_peer_check: check,
+            start_chain: None,
         }
     }
 
@@ -1067,6 +1087,7 @@ mod tests {
             root_command: None,
             workflow: None,
             start_not_after_boot_ms: None,
+            start_chain: None,
         }
     }
 

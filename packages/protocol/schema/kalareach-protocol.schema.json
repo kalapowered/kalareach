@@ -45736,6 +45736,16 @@
           ],
           "description": "The qualified shell package the controller resolved, as an absolute directory.\n\nNull for a create that launches no managed package. Where it is present the worker launches\nthat package and no other: the daemon and the worker can be configured with different\npackage roots, and a session must run the package its create was admitted against rather\nthan whichever one the worker's own environment would have found."
         },
+        "start_chain": {
+          "description": "The identities of the directory the session is to start in and of every directory above\nit, nearest first, as the daemon read them before it launched this worker.\n\nAbsent from the wire when absent. A worker that is given a chain reads the same chain from\nthe directory it opens and starts no process when the two differ or when it cannot read\nits own; a worker that is given none starts in the directory the create named and reads\nnothing above it. The whole list travels and never a digest of it, so the worker compares\neach identity in its place.",
+          "items": {
+            "$ref": "#/$defs/FilesystemIdentity"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "start_not_after_boot_ms": {
           "anyOf": [
             {
@@ -45852,6 +45862,16 @@
         "shell_path": {
           "description": "The executable actually launched.",
           "type": "string"
+        },
+        "start_chain": {
+          "description": "The identities of the directory the root shell started in and of every directory above it,\nnearest first, as the worker read them from the directory it opened before any process\nexisted.\n\nAbsent from the wire when absent: a worker that was given no chain to compare reads none,\nso the daemon reads a report without it as a start that was not verified.",
+          "items": {
+            "$ref": "#/$defs/FilesystemIdentity"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [

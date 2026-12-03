@@ -276,6 +276,7 @@ impl Host {
                 arguments: vec!["-c".to_owned(), script.to_owned()],
                 cwd: "/".to_owned(),
                 environment: variables,
+                expected_start: None,
             },
             shell_mode: ShellMode::NativeCompat,
             worker_profile: WorkerProfile::HeadlessUser,

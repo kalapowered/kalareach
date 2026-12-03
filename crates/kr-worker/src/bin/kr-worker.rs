@@ -623,6 +623,7 @@ fn ready_report(
         dimensions: session.geometry().dimensions,
         session: Box::new(session.summary()),
         gateway_peer_check,
+        start_chain: None,
     })
 }
 
@@ -903,6 +904,7 @@ fn session_config(
             program: shell_path,
             cwd,
             environment: environment_pairs,
+            expected_start: None,
         },
         shell_mode: create.shell_mode,
         launch_profile: create.launch_profile.clone(),

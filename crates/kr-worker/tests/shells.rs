@@ -79,6 +79,7 @@ async fn drive(name: &str, arguments: &[&str], probe: &str) {
                 .map(|argument| (*argument).to_owned())
                 .collect(),
             cwd: home.display().to_string(),
+            expected_start: None,
             environment: vec![
                 ("TERM".to_owned(), "xterm-256color".to_owned()),
                 ("HOME".to_owned(), home.display().to_string()),

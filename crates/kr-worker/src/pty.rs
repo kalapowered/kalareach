@@ -36,6 +36,12 @@ pub struct ShellCommand {
     pub cwd: String,
     /// The complete environment, already filtered by [`crate::environment`].
     pub environment: Vec<(String, String)>,
+    /// The identities of the directory the shell is to start in and of every directory above it,
+    /// nearest first, as the host read them when it placed the session, when it did.
+    ///
+    /// A start that carries them is refused, before any process exists, unless the directory it
+    /// opens has the same chain.
+    pub expected_start: Option<Vec<kr_transfer::ObjectIdentity>>,
 }
 
 /// How a root shell ended.

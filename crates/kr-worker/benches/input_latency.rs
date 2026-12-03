@@ -218,6 +218,7 @@ async fn hosted_as(script: &str, shell_mode: ShellMode, fenced: bool) -> Hosted 
             program: "/bin/sh".to_owned(),
             arguments: vec!["-c".to_owned(), script.to_owned()],
             cwd: "/".to_owned(),
+            expected_start: None,
             environment: vec![
                 ("TERM".to_owned(), "xterm-256color".to_owned()),
                 ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),

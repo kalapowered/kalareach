@@ -570,6 +570,7 @@ impl WorkerSession {
                 arguments: vec!["-c".to_owned(), script.to_owned()],
                 cwd: "/".to_owned(),
                 environment: vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())],
+                expected_start: None,
             },
             shell_mode: ShellMode::NativeCompat,
             worker_profile: WorkerProfile::HeadlessUser,

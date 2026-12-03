@@ -81,6 +81,7 @@ async fn hosted(script: &str) -> Hosted {
             program: "/bin/sh".to_owned(),
             arguments: vec!["-c".to_owned(), script.to_owned()],
             cwd: "/".to_owned(),
+            expected_start: None,
             environment: vec![
                 ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
                 ("PS1".to_owned(), String::new()),
