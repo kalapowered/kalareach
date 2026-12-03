@@ -4866,16 +4866,112 @@ fn the_android_job_runs_the_applications_unit_tests_and_keeps_their_results() {
     );
 }
 
-/// The steps of a job that use `action` on Gradle's dependency cache.
-fn gradle_cache_steps(job: &str, action: &str) -> Vec<String> {
+/// The action a step uses, without quotes and the comment after it.
+fn action_of(step: &str) -> String {
+    value_at(step, 8, "uses")
+        .unwrap_or_default()
+        .trim_matches(['\'', '"'])
+        .to_owned()
+}
+
+/// A step's lines that are not comments: the comments between two steps belong to the step above
+/// in `steps_of`, and a comment is no part of what a step does.
+fn code_of(step: &str) -> String {
+    step.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The steps of a job that use an `actions/cache` action on Gradle's home, in whatever form the
+/// action is named (`actions/cache@`, `/restore@`, `/save@`) and the path is written.
+fn gradle_cache_steps(job: &str) -> Vec<String> {
     steps_of(job)
         .into_iter()
         .filter(|step| {
-            value_at(step, 8, "uses").is_some_and(|uses| uses.starts_with(action))
-                && value_at(step, 10, "path").as_deref() == Some("~/.gradle/caches/modules-2")
+            action_of(step).starts_with("actions/cache") && code_of(step).contains(".gradle")
         })
         .collect()
 }
+
+/// A script's lines without their indentation and without the blank lines between them.
+fn squeezed(script: &str) -> String {
+    script
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The script of a step's `run: |` block, squeezed.
+fn script_of(step: &str) -> Option<String> {
+    let mut lines = step.lines().skip_while(|line| {
+        !key_value(line)
+            .is_some_and(|(indent, key, value)| indent == 8 && key == "run" && value.trim() == "|")
+    });
+    lines.next()?;
+    let block: Vec<&str> = lines
+        .take_while(|line| line.trim().is_empty() || line.starts_with("          "))
+        .collect();
+    Some(squeezed(&block.join("\n")))
+}
+
+/// Where in the job's steps the step with this exact name stands, if one does.
+fn position_of_name(steps: &[String], name: &str) -> Option<usize> {
+    steps
+        .iter()
+        .position(|step| value_at(step, 8, "name").as_deref() == Some(name))
+}
+
+/// The folder of Gradle's dependency cache, as the restore and the save name it: both steps name it
+/// the same, since the paths are part of an entry's version.
+const GRADLE_CACHE_PATH: &str = "~/.gradle/caches/modules-2";
+
+/// The save's whole condition: no step that failed stops it, a pull request never gets it, and the
+/// files that were fetched and all three builds that ended well are what it needs.
+const GRADLE_SAVE_CONDITION: &str = "${{ !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.gradle-fetched.outputs.save == 'true' && steps.debug-build.outcome == 'success' && steps.minified-build.outcome == 'success' && steps.unit-tests.outcome == 'success' }}";
+
+/// The script of the step that names the files the builds fetched, which sets what the save reads:
+/// the lock files out of the folder, the files the builds added, the folder's size against the
+/// ceiling, the entry before the flag.
+const GRADLE_NAMING_SCRIPT: &str = r#"set -euo pipefail
+ceiling_mb=1000
+sh gradlew --stop
+find "$HOME/.gradle/caches/modules-2" -type f \( -name '*.lock' -o -name 'gc.properties' \) -delete
+held="$HOME/.gradle/caches/modules-2/files-2.1"
+before="$RUNNER_TEMP/gradle-files-before.txt"
+after="$RUNNER_TEMP/gradle-files-after.txt"
+added="$RUNNER_TEMP/gradle-files-added.txt"
+if [ ! -f "$before" ]; then
+  echo "::error::the list of the dependency files held before the builds was not made"
+  exit 1
+fi
+(cd "$held" && find . -type f | LC_ALL=C sort) > "$after"
+LC_ALL=C comm -13 "$before" "$after" > "$added"
+count="$(wc -l < "$added")"
+echo "the builds fetched $count dependency files that the cache did not hold"
+head -n 60 "$added"
+size_mb="$(du -sm "$HOME/.gradle/caches/modules-2" | cut -f1)"
+if ! printf '%s' "$size_mb" | grep -qE '^[0-9]+$'; then
+  echo "::error::the size of the Gradle dependency cache could not be measured"
+  exit 1
+fi
+echo "the Gradle dependency cache holds $size_mb MB, and a saved entry may hold $ceiling_mb MB"
+if [ "$size_mb" -gt "$ceiling_mb" ]; then
+  echo "::warning::the Gradle dependency cache holds $size_mb MB, over the ceiling of $ceiling_mb MB, so it is not saved: each run fetches again what the last saved entry lacks until v1 is raised in the key of the restore step and of the save step"
+  echo "save=false" >> "$GITHUB_OUTPUT"
+elif [ "$count" -gt 0 ]; then
+  digest="$(sha256sum "$after" | cut -c1-32)"
+  if ! printf '%s' "$digest" | grep -qE '^[0-9a-f]{32}$'; then
+    echo "::error::the digest of the list of dependency files is not 32 hexadecimal digits"
+    exit 1
+  fi
+  echo "entry=$digest" >> "$GITHUB_OUTPUT"
+  echo "save=true" >> "$GITHUB_OUTPUT"
+else
+  echo "save=false" >> "$GITHUB_OUTPUT"
+fi"#;
 
 /// The android job keeps Gradle's dependencies in the Actions cache, because the package servers
 /// refuse a runner that asks too often. Only a run on the default branch or a manual run saves,
@@ -4883,50 +4979,119 @@ fn gradle_cache_steps(job: &str, action: &str) -> Vec<String> {
 /// an entry that every job reads; only after both builds and the unit tests succeeded, since a cache
 /// that a failed build half filled would get a name that later runs trust; and under a name made
 /// from the digest of the list of the files the cache holds, so that an entry is never overwritten.
-/// The restore never has an exact hit: it takes the newest entry of the prefix.
+/// The restore never has an exact hit: it takes the newest entry of the prefix. The steps are held
+/// whole, not as pieces that a disjunction or a second save could pass: exactly one restore and one
+/// save act on Gradle's home, in their places, with the save's whole condition and the naming step's
+/// whole script, which holds the ceiling that bounds the entry.
 #[test]
 fn the_android_job_saves_gradles_dependencies_only_after_good_builds_on_main_or_by_hand() {
     let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
         .expect("the landing workflow");
     let android = job(&workflow, "android-app");
     let steps = steps_of(&android);
-    let saves = gradle_cache_steps(&android, "actions/cache/save@");
-    let restores = gradle_cache_steps(&android, "actions/cache/restore@");
-    assert_eq!(
+    let cache_steps = gradle_cache_steps(&android);
+    let saves: Vec<&String> = cache_steps
+        .iter()
+        .filter(|step| action_of(step).starts_with("actions/cache/save@"))
+        .collect();
+    let restores: Vec<&String> = cache_steps
+        .iter()
+        .filter(|step| action_of(step).starts_with("actions/cache/restore@"))
+        .collect();
+    assert!(
+        cache_steps.len() == 2 && saves.len() == 1 && restores.len() == 1,
+        "the android job has {} steps that use an actions/cache action on Gradle's home ({} saves, {} restores), not one save and one restore: {:?}",
+        cache_steps.len(),
         saves.len(),
-        1,
-        "the android job saves Gradle's dependencies in {} steps, not one",
-        saves.len()
-    );
-    assert_eq!(
         restores.len(),
-        1,
-        "the android job restores Gradle's dependencies in {} steps, not one",
-        restores.len()
+        cache_steps
+            .iter()
+            .map(|step| action_of(step))
+            .collect::<Vec<_>>()
     );
-    let save = &saves[0];
-    let saved_at = position_of_step(&android, save).expect("the save step stands in the job");
-    let condition = step_condition(save).unwrap_or_default();
+    let (save, restore) = (saves[0], restores[0]);
+    let before = |earlier: Option<usize>, later: Option<usize>| matches!((earlier, later), (Some(first), Some(second)) if first < second);
     let mut lost = Vec::new();
-    if !condition.starts_with("${{!cancelled()&&") {
-        lost.push("the save after a step that failed, the emulator's among them".to_owned());
+
+    // The restore and the list of what it brought come before the first Gradle call, which is the
+    // fetch of the distribution; the files the builds fetched are named after the unit tests and
+    // before the save, in a step that runs after a step that failed.
+    let restore_at = position_of_step(&android, restore);
+    let save_at = position_of_step(&android, save);
+    let list_at = position_of_name(&steps, "List the dependency files Gradle holds");
+    let fetch_at = position_of_name(&steps, "Fetch the Gradle distribution");
+    let naming_at = position_of_id(&android, "gradle-fetched");
+    if !before(restore_at, list_at) {
+        lost.push("the restore before the list of the files it brought".to_owned());
     }
-    let branch = "(github.ref=='refs/heads/main'||github.event_name=='workflow_dispatch')";
-    if !condition.contains(branch) {
-        lost.push("the restriction to the default branch and a manual run".to_owned());
+    if !before(list_at, fetch_at) {
+        lost.push("the list of the files held before the first Gradle call".to_owned());
     }
-    if !condition.contains("steps.gradle-fetched.outputs.save=='true'") {
-        lost.push("the test that the builds fetched something".to_owned());
+    if !before(position_of_id(&android, "unit-tests"), naming_at) || !before(naming_at, save_at) {
+        lost.push("the step that names the files between the unit tests and the save".to_owned());
     }
-    for id in ["debug-build", "minified-build", "unit-tests"] {
-        let stands_before = position_of_id(&android, id).is_some_and(|at| at < saved_at);
-        if !stands_before {
+    let list = list_at.map(|at| &steps[at]);
+    if list
+        .and_then(|step| value_at(step, 8, "continue-on-error"))
+        .as_deref()
+        != Some("true")
+    {
+        lost.push("the list step that does not fail the job when it cannot be made".to_owned());
+    }
+    let naming = naming_at.map(|at| &steps[at]);
+    if naming.and_then(|step| step_condition(step)) != Some(compact("${{ !cancelled() }}")) {
+        lost.push("the naming step that runs after a step that failed".to_owned());
+    }
+    let project = "apps/companion/src-tauri/gen/android";
+    if naming
+        .and_then(|step| value_at(step, 8, "working-directory"))
+        .as_deref()
+        != Some(project)
+    {
+        lost.push("the naming step in the Gradle project, where it stops the daemons".to_owned());
+    }
+    let script = naming.and_then(|step| script_of(step)).unwrap_or_default();
+    if script != squeezed(GRADLE_NAMING_SCRIPT) {
+        lost.push(format!(
+            "the naming step's script as it was, not:\n{script}"
+        ));
+    }
+
+    // The save reads the outcome of each build and of the unit tests, so each id stands on the step
+    // that runs its command, ahead of the step that names the files.
+    for (id, command) in [
+        (
+            "debug-build",
+            "pnpm -C apps/companion android --debug --apk --target aarch64 x86_64",
+        ),
+        (
+            "minified-build",
+            "pnpm -C apps/companion android --apk --aab --target aarch64 x86_64",
+        ),
+        ("unit-tests", "bash scripts/android-unit-tests.sh"),
+    ] {
+        let at = position_of_id(&android, id);
+        if !at.is_some_and(|at| code_of(&steps[at]).contains(command)) {
+            lost.push(format!("the id {id} on the step that runs {command}"));
+        }
+        if !before(at, naming_at) {
             lost.push(format!(
-                "the step {id}, which the save reads, before the save"
+                "the step {id}, which the save reads, before the naming step"
             ));
         }
-        if !condition.contains(&format!("steps.{id}.outcome=='success'")) {
-            lost.push(format!("the outcome of the step {id}"));
+    }
+    let condition = step_condition(save);
+    if condition.as_deref() != Some(compact(GRADLE_SAVE_CONDITION).as_str()) {
+        lost.push(format!(
+            "the save's whole condition, not {}",
+            condition.unwrap_or_default()
+        ));
+    }
+    for (what, step) in [("restore", restore), ("save", save)] {
+        if value_at(step, 10, "path").as_deref() != Some(GRADLE_CACHE_PATH) {
+            lost.push(format!(
+                "the {what}'s path {GRADLE_CACHE_PATH}, the same in both steps"
+            ));
         }
     }
     let prefix = "gradle-v1-${{ runner.os }}-${{ runner.arch }}-";
@@ -4936,16 +5101,11 @@ fn the_android_job_saves_gradles_dependencies_only_after_good_builds_on_main_or_
             "the key made from the entry that the naming step writes, not {key}"
         ));
     }
-    let digest = "echo \"entry=$(sha256sum \"$after\" | cut -c1-32)\" >> \"$GITHUB_OUTPUT\"";
-    let naming = position_of_id(&android, "gradle-fetched").map(|at| &steps[at]);
-    if !naming.is_some_and(|step| step.contains(digest)) {
-        lost.push("the entry named by the digest of the list of files".to_owned());
-    }
     let unique = format!("{prefix}${{{{ github.run_id }}}}");
-    if value_at(&restores[0], 10, "key").as_deref() != Some(unique.as_str()) {
+    if value_at(restore, 10, "key").as_deref() != Some(unique.as_str()) {
         lost.push("the restore key that no entry has".to_owned());
     }
-    if value_at(&restores[0], 10, "restore-keys").as_deref() != Some(prefix) {
+    if value_at(restore, 10, "restore-keys").as_deref() != Some(prefix) {
         lost.push("the restore of the newest entry of the prefix".to_owned());
     }
     assert!(
