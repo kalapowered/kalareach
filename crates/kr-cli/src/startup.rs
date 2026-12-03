@@ -63,6 +63,9 @@ use crate::host_stop::{Gave, Sight, gave_by_the_greeting};
 use crate::resolve::{self, KnownEnvironment};
 use crate::service_manager;
 
+#[cfg(unix)]
+mod watch;
+
 /// How long `kr new` waits for a daemon it started to answer on its endpoint.
 pub const START_BOUND: Duration = Duration::from_secs(30);
 
@@ -1699,7 +1702,7 @@ async fn standalone(
     // the same idempotent creation.
     environment.create()?;
     let log = Log::open(&environment.state_dir().join(LOG_FILE))?;
-    let mut child = std::process::Command::new(&program)
+    let child = std::process::Command::new(&program)
         .arg("--runtime-dir")
         .arg(paths.runtime_root())
         .arg("--state-dir")
@@ -1717,6 +1720,7 @@ async fn standalone(
                 Shown::io(&error)
             ))
         })?;
+    let mut child = watch::Uncollected::new(child);
     let started = Started {
         pid: Some(child.id()),
         start: ControllerStartup::Standalone,
@@ -1736,10 +1740,13 @@ async fn standalone(
     // other end waits out the bound, so commands that start a daemon at once converge on the one
     // that holds the environment.
     let last = match answered_by(endpoint, deadline, &[], seen, || {
-        if child.try_wait().ok().flatten().is_none() {
+        if child.probe() != watch::Probe::Ended {
             return Step::Continue;
         }
-        stop_on_refusal(&log, expect)
+        // The log is read while the daemon is uncollected and the daemon is collected after it.
+        let stop = stop_on_refusal(&log, expect);
+        child.collect();
+        stop
     })
     .await
     {
@@ -1762,7 +1769,7 @@ async fn standalone(
             )));
         }
     };
-    let ended = child.try_wait().ok().flatten();
+    let ended = child.collect();
     if ended.is_some() {
         // A process that was seen to end starts nothing, so no requested daemon may still come up.
         launched.process_ended();
