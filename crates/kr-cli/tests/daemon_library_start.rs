@@ -234,26 +234,45 @@ fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
     );
 }
 
-/// A directory with a `systemctl` that runs the real one and changes only when the command reads the
-/// manager after its start request. The first `show` that follows a `start` is held, for at most ten
-/// seconds, until the real manager reports no main process for the unit: the daemon has ended when
-/// the command reads which process it started, whatever the load of the machine. With
-/// `start_time_never_grows` that `show`, and every other, prints the same start time of the unit's
-/// last execution, so that the one read after the request shows no execution that began after the
-/// one read before it. The script is written aside as text and placed by a process of its own, as
-/// the recording tools are.
+/// What the `systemctl` of a case does besides running the real one.
 #[cfg(target_os = "linux")]
-fn a_systemctl_that_holds_the_read_after_a_start(
-    root: &Path,
-    start_time_never_grows: bool,
-) -> PathBuf {
-    let directory = root.join("holding-systemctl");
-    std::fs::create_dir(&directory).expect("a folder for the holding systemctl");
+#[derive(Clone, Copy)]
+enum Wrapped {
+    /// Nothing but the hold of the read after the start request, below.
+    HoldsTheRead,
+    /// The hold, and one start time of the unit's last execution printed for every `show`, so that
+    /// the one read after the request shows no execution that began after the one before it.
+    HoldsTheReadAndTheStartTime,
+    /// The hold, and the `start` command run for real and then answered with a failure.
+    FailsTheStartAfterRunningIt,
+    /// The hold, and the `start` command answered with a failure and not run.
+    FailsTheStartWithoutRunningIt,
+}
+
+/// A directory with a `systemctl` that runs the real one and changes only what `how` says. In every
+/// form the first `show` that follows a `start` is held, for at most ten seconds, until the real
+/// manager reports no main process for the unit: the daemon has ended when the command reads which
+/// process it started, whatever the load of the machine. The script is written aside as text and
+/// placed by a process of its own, as the recording tools are.
+#[cfg(target_os = "linux")]
+fn a_systemctl_wrapped(root: &Path, how: Wrapped) -> PathBuf {
+    let directory = root.join("wrapped-systemctl");
+    std::fs::create_dir(&directory).expect("a folder for the wrapped systemctl");
     let quoted = |name: &str| kr_worker::testing::shell_quoted(&directory.join(name));
-    let print = if start_time_never_grows {
-        "awk '/^ExecMainStartTimestampMonotonic=/ { print \"ExecMainStartTimestampMonotonic=5000000\"; next } { print }' \"$out\"\n"
-    } else {
-        "cat \"$out\"\n"
+    let print = match how {
+        Wrapped::HoldsTheReadAndTheStartTime => {
+            "awk '/^ExecMainStartTimestampMonotonic=/ { print \"ExecMainStartTimestampMonotonic=5000000\"; next } { print }' \"$out\"\n"
+        }
+        _ => "cat \"$out\"\n",
+    };
+    let fails = "if [ \"$starting\" = yes ]; then echo 'start failed' >&2; ";
+    let before_the_run = match how {
+        Wrapped::FailsTheStartWithoutRunningIt => format!("{fails}exit 1; fi\n"),
+        _ => String::new(),
+    };
+    let after_the_run = match how {
+        Wrapped::FailsTheStartAfterRunningIt => format!("{fails}status=1; fi\n"),
+        _ => String::new(),
     };
     let text = directory.join("systemctl.text");
     std::fs::write(
@@ -262,8 +281,9 @@ fn a_systemctl_that_holds_the_read_after_a_start(
             "#!/bin/sh\n\
              PATH=/usr/bin:/bin\n\
              out={out}\n\
+             starting=no\n\
              for argument in \"$@\"; do\n\
-             \x20 [ \"$argument\" = start ] && : > {asked}\n\
+             \x20 [ \"$argument\" = start ] && : > {asked} && starting=yes\n\
              done\n\
              shows=no\n\
              for argument in \"$@\"; do\n\
@@ -279,8 +299,10 @@ fn a_systemctl_that_holds_the_read_after_a_start(
              \x20   sleep 0.1\n\
              \x20 done\n\
              fi\n\
+             {before_the_run}\
              systemctl \"$@\" > \"$out\"\n\
              status=$?\n\
+             {after_the_run}\
              {print}\
              exit $status\n",
             out = quoted("shown"),
@@ -369,7 +391,7 @@ fn a_service_start_through(
 #[test]
 fn a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_was_read() {
     let Some((output, said, took)) =
-        a_service_start_through(|root| a_systemctl_that_holds_the_read_after_a_start(root, false))
+        a_service_start_through(|root| a_systemctl_wrapped(root, Wrapped::HoldsTheRead))
     else {
         return;
     };
@@ -395,9 +417,9 @@ fn a_service_wait_takes_the_process_of_a_daemon_that_ended_before_the_manager_wa
 #[cfg(target_os = "linux")]
 #[test]
 fn a_service_wait_takes_no_retained_process_whose_start_time_did_not_grow() {
-    let Some((output, said, took)) =
-        a_service_start_through(|root| a_systemctl_that_holds_the_read_after_a_start(root, true))
-    else {
+    let Some((output, said, took)) = a_service_start_through(|root| {
+        a_systemctl_wrapped(root, Wrapped::HoldsTheReadAndTheStartTime)
+    }) else {
         return;
     };
     assert_eq!(output.status.code(), Some(1), "{said}");
@@ -422,6 +444,66 @@ fn a_service_wait_takes_no_retained_process_whose_start_time_did_not_grow() {
     assert!(
         !message.contains("(process "),
         "and named no process, since the manager named none: {message}"
+    );
+}
+
+/// KR-REQ-07.12: a start command that the manager answers with a failure, after it ran the daemon
+/// and the daemon ended, says what a stopped wait says. The `systemctl` of the case runs the real
+/// `start` and then ends with a failure, as a manager can fail the start job of a daemon that ran and
+/// ended at once; the manager holds the daemon it started, whose library line stands in the log, and
+/// the command says so after one look at the log, within seconds.
+///
+/// It needs a user service manager of its own, as the cases above do.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_start_command_after_a_daemon_that_could_not_start_its_library_says_so() {
+    let Some((output, said, took)) = a_service_start_through(|root| {
+        a_systemctl_wrapped(root, Wrapped::FailsTheStartAfterRunningIt)
+    }) else {
+        return;
+    };
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
+    // The expected message is the words of a library that did not start, with the daemon's log.
+    let message = said["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with(WORDS_BEGIN), "{message}");
+    assert!(message.ends_with(WORDS_END), "{message}");
+    assert!(
+        took < SECONDS,
+        "it said so after {took:?}, which is the bound's order and not the daemon's end: {message}"
+    );
+}
+
+/// KR-REQ-07.12: a start command that the manager answers with a failure, with no daemon started,
+/// says that the manager did not start the daemon and how its command ended. The `systemctl` of the
+/// case answers the `start` with a failure and does not run it, so the manager holds no execution of
+/// the unit and no library line stands in the log.
+///
+/// It needs a user service manager of its own, as the cases above do.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_start_command_with_no_daemon_started_says_the_command_failed() {
+    let Some((output, said, took)) = a_service_start_through(|root| {
+        a_systemctl_wrapped(root, Wrapped::FailsTheStartWithoutRunningIt)
+    }) else {
+        return;
+    };
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
+    // The expected message is the command's failure, which says that no daemon was started.
+    let message = said["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("the service manager did not start the control daemon for environment"),
+        "{message}"
+    );
+    assert!(message.contains("ended with exit status: 1"), "{message}");
+    assert!(
+        !message.contains("(process "),
+        "it named no process, since none was started: {message}"
+    );
+    assert!(
+        took < SECONDS,
+        "it said so after {took:?}, with no wait: {message}"
     );
 }
 

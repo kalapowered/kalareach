@@ -863,7 +863,9 @@ async fn service_is_set_up(environment: &EnvironmentPaths) -> std::result::Resul
             not_set_up: true,
         }),
         Ok(Err(
-            service_manager::Refusal::Failed(why) | service_manager::Refusal::NoAnswer(why),
+            service_manager::Refusal::Failed(why)
+            | service_manager::Refusal::NoAnswer(why)
+            | service_manager::Refusal::Ran { why, .. },
         )) => Err(Unstartable {
             why: shown!("the service manager could not be asked: {}", why),
             remedy: None,
@@ -1934,6 +1936,13 @@ async fn managed(
             &why,
             true,
         )),
+        service_manager::Refusal::Ran { why, pid } => unanswered(shown!(
+            "the service manager started the control daemon for environment {} (process {}) and \
+             then reported the start as failed: {}",
+            environment.environment_id(),
+            pid,
+            why
+        )),
     };
     let blocked = |error: tokio::task::JoinError| {
         CliError::Other(shown!(
@@ -1957,7 +1966,21 @@ async fn managed(
     let asked = tokio::task::spawn_blocking(move || verified.start())
         .await
         .map_err(blocked)?
-        .map_err(|refusal| refused(asked_and_unanswered(refusal, manager, launched)))?;
+        .map_err(|refusal| match refusal {
+            // A failed start command whose daemon ran and wrote the library line since the log
+            // was opened: said as the stopped wait says it, after one look at the log.
+            service_manager::Refusal::Ran { pid, .. }
+                if log
+                    .library_line(Expect {
+                        environment,
+                        daemon: Some(pid),
+                    })
+                    .is_some() =>
+            {
+                unanswered(library_unstarted(&log))
+            }
+            refusal => refused(asked_and_unanswered(refusal, manager, launched)),
+        })?;
     let started = Started {
         pid: asked.pid,
         start: ControllerStartup::Service,

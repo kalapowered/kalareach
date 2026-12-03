@@ -1033,6 +1033,10 @@ pub enum Refusal {
     /// The manager was asked to start the daemon and did not answer within its bound: the request
     /// may still be carried out.
     NoAnswer(Shown),
+    /// The manager's start command ended with a failure, and the manager holds a daemon that it
+    /// started for this request, `pid`: a start job can fail where the daemon ran and ended at
+    /// once. Only the systemd manager says so.
+    Ran { why: Shown, pid: u32 },
 }
 
 impl Refusal {
@@ -2702,16 +2706,23 @@ mod platform {
             .and_then(|before| before.retained_start);
         let asked = shown!("systemctl --user start {}", said);
         let output = systemctl_telling(&["start", &name], &asked).map_err(Unanswered::refusal)?;
+        let found = started(&name, &said).ok();
+        let pid = found
+            .as_ref()
+            .and_then(|found| started_process(found, before));
         if !output.status.success() {
-            return Err(Refusal::Failed(refused(&asked, &output)));
+            // The manager can fail the start job of a daemon that ran and ended at once: the same
+            // read says whether it started one.
+            let why = refused(&asked, &output);
+            return Err(match pid {
+                Some(pid) => Refusal::Ran { why, pid },
+                None => Refusal::Failed(why),
+            });
         }
         // One read gives the process and the policy. A read that failed gives neither.
-        let found = started(&name, &said).ok();
         Ok(Asked {
             manager: Manager::Systemd,
-            pid: found
-                .as_ref()
-                .and_then(|found| started_process(found, before)),
+            pid,
             no_restart: found.as_ref().is_some_and(Unit::restarts_no_more),
         })
     }
