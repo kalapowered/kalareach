@@ -784,3 +784,183 @@ async fn kr_req_12_07_the_owner_confirms_an_integration_with_its_servers_argumen
     );
     assert_ne!(bare.digest, launch.digest);
 }
+
+/// A start folder with folders above it, made under the daemon's own folder, and the create that
+/// asks for a session in it.
+fn a_create_in_a_deep_folder(daemon: &Daemon) -> (std::path::PathBuf, SessionCreateParams) {
+    let start = daemon._temp.root().join("one").join("two").join("start");
+    std::fs::create_dir_all(&start).expect("the folders are made");
+    let mut request = create(daemon.environment_id, LaunchProfile::default());
+    request.cwd = Nullable::some(start.display().to_string());
+    (start, request)
+}
+
+/// KR-REQ-14.32: the specification carries the chain of the folder the session starts in, nearest
+/// first, as the daemon read it before it asked for a worker. The folder is made so that a folder
+/// above it has the smaller identity, which a set would have put first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_specification_carries_the_chain_nearest_first() {
+    let daemon = daemon(None).await;
+    let (start, request) = a_create_in_a_deep_folder(&daemon);
+    let specification = launched_from(&daemon, request).await;
+
+    let expected = daemon
+        .controller
+        .project()
+        .service()
+        .directory_chain(&start)
+        .expect("the folder can be looked at");
+    assert!(
+        expected.first() != expected.iter().min(),
+        "the fixture puts a folder above the start before it in a sorted chain"
+    );
+    assert_eq!(
+        specification.start_chain,
+        Some(
+            expected
+                .iter()
+                .copied()
+                .map(kr_transfer::wire_identity)
+                .collect()
+        ),
+        "the chain is sent in the order the climb gave it"
+    );
+}
+
+/// KR-REQ-14.32: a session registered by a chain that holds one folder twice in a row is sent that
+/// list, repeat included: nothing sorts it and nothing removes the repeat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_specification_carries_a_repeat_in_the_chain_as_registered() {
+    let daemon = daemon(None).await;
+    let (start, request) = a_create_in_a_deep_folder(&daemon);
+    let holds = Arc::clone(daemon.controller.project().service().holds());
+    let (claimed, release) = daemon.controller.pause_rendezvous_after_claim();
+    let (creating, session, mut reader, _writer) = claimed_from(&daemon, request).await;
+    claimed.await.expect("the rendezvous reached its pause");
+
+    let mut registered = daemon
+        .controller
+        .project()
+        .service()
+        .directory_chain(&start)
+        .expect("the folder can be looked at");
+    registered.insert(1, registered[0]);
+    holds.unplace_session(session);
+    holds.place_session(
+        session,
+        kr_project::holds::SessionPlace::Chain(registered.clone()),
+    );
+    release.send(()).expect("the rendezvous goes on");
+    let specification: ControlFrame = tokio::time::timeout(PATIENCE, reader.read_message())
+        .await
+        .expect("the daemon answers in time")
+        .expect("the daemon answers");
+    let ControlFrame::LaunchSpec(specification) = specification else {
+        panic!("the daemon sends a launch specification: {specification:?}");
+    };
+    creating.abort();
+    assert_eq!(
+        specification.start_chain,
+        Some(
+            registered
+                .into_iter()
+                .map(kr_transfer::wire_identity)
+                .collect()
+        ),
+        "the list is sent as registered, repeat included"
+    );
+}
+
+/// KR-REQ-14.32: an integration is left out to make room for the chain, and the chain itself is
+/// whole: every entry, never cut and never digested. The create is sized with the codec that
+/// writes the frame so that the specification fits with the integration and without the chain,
+/// does not fit with both, and fits with the chain once the integration is left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn integrations_are_left_out_to_make_room_for_the_chain() {
+    let length = kr_controller::catalogue::integrations::launch_frame_length;
+    let flags = largest_flags();
+    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+    let daemon = daemon_declaring(Some(&["kalareach/gemini-cli"]), &flags).await;
+    let (_start, mut request) = a_create_in_a_deep_folder(&daemon);
+    // A session whose creator sends its environment is one its creator is shown.
+    request.presentation = Presentation::Attach;
+    let filler = |bytes: usize| {
+        vec![kr_protocol::session::EnvironmentVariable {
+            name: "FILLER".to_owned(),
+            value: "x".repeat(bytes),
+        }]
+    };
+    request.environment_snapshot = filler(0);
+
+    // The probe: the specification as the daemon builds it, with the integration and the chain.
+    daemon.controller.record_the_next_specification();
+    launched_from(&daemon, request.clone()).await;
+    let with_both = daemon
+        .controller
+        .the_recorded_specification()
+        .expect("a specification was made");
+    let mut without_chain = with_both.clone();
+    without_chain.start_chain = None;
+    let mut without_integration = with_both.clone();
+    without_integration
+        .create
+        .launch_profile
+        .command_integrations
+        .clear();
+    let both = length(&with_both).expect("the probe fits");
+    let chain_bytes = both - length(&without_chain).expect("it fits without the chain");
+    let integration_bytes =
+        both - length(&without_integration).expect("it fits without the integration");
+    assert!(chain_bytes > 0, "the specification carries the chain");
+    assert!(
+        integration_bytes > chain_bytes,
+        "the integration is larger than the chain, so leaving it out makes room"
+    );
+
+    // The largest filler that still fits with the integration and without the chain, less half the
+    // chain: it then does not fit with both, and does with the chain alone.
+    let fits = |spec: &WorkerLaunchSpec, bytes: usize| {
+        let mut sized = spec.clone();
+        sized.create.environment_snapshot = filler(bytes);
+        length(&sized).is_some()
+    };
+    let (mut low, mut high) = (0, 2 << 20);
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if fits(&without_chain, middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let bytes = low - chain_bytes / 2;
+    assert!(fits(&without_chain, bytes), "it fits without the chain");
+    assert!(!fits(&with_both, bytes), "it does not fit with both");
+    assert!(
+        fits(&without_integration, bytes),
+        "it fits with the chain once the integration is left out"
+    );
+
+    request.environment_snapshot = filler(bytes);
+    let specification = launched_from(&daemon, request).await;
+    assert!(
+        specification
+            .create
+            .launch_profile
+            .command_integrations
+            .is_empty(),
+        "the integration was left out"
+    );
+    assert_eq!(
+        specification.start_chain, with_both.start_chain,
+        "the chain is whole: every entry, as it was without the integration's company"
+    );
+    let warnings = daemon.controller.catalogue_warnings().await;
+    assert!(
+        warnings.iter().any(|warning| {
+            warning.contains(&specification.session_id.to_string())
+                && warning.contains("kalareach/gemini-cli")
+        }),
+        "the omission note names the integration: {warnings:?}"
+    );
+}

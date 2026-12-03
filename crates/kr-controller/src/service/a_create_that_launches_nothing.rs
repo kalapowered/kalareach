@@ -1351,6 +1351,187 @@ async fn record_a_report_stating(
     reservation.session_id
 }
 
+fn identity_of(number: u64) -> kr_transfer::ObjectIdentity {
+    kr_transfer::ObjectIdentity {
+        device: 1,
+        file_id: number,
+    }
+}
+
+fn chain_of(numbers: &[u64]) -> Vec<kr_transfer::ObjectIdentity> {
+    numbers.iter().copied().map(identity_of).collect()
+}
+
+/// Records a worker's report that it started in `reported`, for a session the daemon registered as
+/// `registered`, and gives the session.
+async fn record_a_report_of(
+    controller: &Controller,
+    environment: &kr_ipc::paths::EnvironmentPaths,
+    registered: kr_project::holds::SessionPlace,
+    reported: Option<Vec<kr_transfer::ObjectIdentity>>,
+) -> kr_protocol::ids::SessionId {
+    let actor_id = kr_protocol::ids::ActorId::new("local:test").expect("a principal");
+    let reservation = seed_claim(controller, &actor_id).await;
+    controller
+        .project()
+        .service()
+        .holds()
+        .begin_session(reservation.session_id, registered, None)
+        .expect("no hold stands")
+        .keep();
+    let keys = kr_crypto::keys::AuthorisationKeyPair::generate().expect("a key");
+    let process = kr_ipc::identity::current_process_start_identity().expect("this process");
+    let claim = kr_protocol::worker::WorkerRendezvous {
+        reservation_id: kr_protocol::worker::ReservationId::new(reservation.reservation_id.get()),
+        session_id: reservation.session_id,
+        worker_public_key: *keys.public(),
+        boot_identity: kr_ipc::identity::boot_identity().expect("a boot identity"),
+        process_start_identity: process.clone(),
+        signature: kr_crypto::sign::sign_elements(&keys, "kr-test/record-ready", Vec::new())
+            .expect("a signature"),
+    };
+    let report = kr_protocol::worker::WorkerReady {
+        session_id: reservation.session_id,
+        endpoint: environment
+            .worker_endpoint(reservation.display_number)
+            .expect("an endpoint")
+            .as_text(),
+        root_process: process,
+        shell_path: "/bin/cat".to_owned(),
+        dimensions: kr_protocol::session::Dimensions::new(80, 24),
+        session: Box::new(
+            super::a_close_a_worker_never_answers::read_result(reservation.session_id).session,
+        ),
+        gateway_peer_check: None,
+        start_chain: reported
+            .map(|chain| chain.into_iter().map(kr_transfer::wire_identity).collect()),
+    };
+    controller
+        .record_ready(reservation.reservation_id, &claim, &report)
+        .await
+        .expect("records the worker");
+    reservation.session_id
+}
+
+/// KR-REQ-14.32: a worker that reports a chain other than the one the daemon registered leaves the
+/// session unknown, which counts against every hold; a worker that reports the registered chain,
+/// repeats included, leaves it where it was placed; and a session that was unknown stays unknown
+/// whatever a report carries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_that_reports_another_chain_leaves_the_session_unknown() {
+    use kr_project::holds::{Reach, Refusal, SessionPlace};
+
+    let (temp, controller, _asked) = daemon().await;
+    let environment = temp.environment();
+    let holds = Arc::clone(controller.project().service().holds());
+    let over = |number: u64| Reach {
+        covers: std::collections::BTreeSet::from([identity_of(number)]),
+        ancestors: std::collections::BTreeSet::new(),
+    };
+    let other_device = {
+        let mut chain = chain_of(&[1, 2, 3, 4]);
+        chain[0].device = 2;
+        chain
+    };
+    // What each report says, against a registration of `[1, 2, 3, 4]` or of `[1, 2, 2, 3]`, and
+    // whether the session is left unknown by it.
+    let cases = [
+        (
+            "another device",
+            chain_of(&[1, 2, 3, 4]),
+            Some(other_device),
+            true,
+        ),
+        (
+            "another file id",
+            chain_of(&[1, 2, 3, 4]),
+            Some(chain_of(&[1, 2, 3, 5])),
+            true,
+        ),
+        (
+            "another order",
+            chain_of(&[1, 2, 3, 4]),
+            Some(chain_of(&[2, 1, 3, 4])),
+            true,
+        ),
+        (
+            "another length",
+            chain_of(&[1, 2, 3, 4]),
+            Some(chain_of(&[1, 2, 3])),
+            true,
+        ),
+        (
+            "no chain where one was sent",
+            chain_of(&[1, 2, 3, 4]),
+            None,
+            true,
+        ),
+        (
+            "one repeat fewer",
+            chain_of(&[1, 2, 2, 3]),
+            Some(chain_of(&[1, 2, 3])),
+            true,
+        ),
+        (
+            "one repeat more",
+            chain_of(&[1, 2, 3]),
+            Some(chain_of(&[1, 1, 2, 3])),
+            true,
+        ),
+        (
+            "the honest report",
+            chain_of(&[1, 2, 2, 3]),
+            Some(chain_of(&[1, 2, 2, 3])),
+            false,
+        ),
+    ];
+    for (what, registered, reported, unknown) in cases {
+        let session = record_a_report_of(
+            &controller,
+            &environment,
+            SessionPlace::Chain(registered),
+            reported,
+        )
+        .await;
+        let refusal = holds.try_hold(over(900)).err();
+        if unknown {
+            assert_eq!(
+                refusal,
+                Some(Refusal::SessionsUnplaced(1)),
+                "{what}: the session counts against every hold"
+            );
+        } else {
+            assert_eq!(
+                refusal, None,
+                "{what}: the session stays where it was placed"
+            );
+            assert_eq!(
+                holds.try_hold(over(2)).err(),
+                Some(Refusal::SessionsBound(1)),
+                "{what}: and a hold over a folder of its chain is turned away"
+            );
+        }
+        holds.end_session(session);
+    }
+
+    // A session that was unknown stays unknown when the daemon asked for no chain and the report
+    // carries one.
+    let session = record_a_report_of(
+        &controller,
+        &environment,
+        SessionPlace::Unknown,
+        Some(chain_of(&[1, 2, 3, 4])),
+    )
+    .await;
+    assert_eq!(
+        holds.try_hold(over(900)).err(),
+        Some(Refusal::SessionsUnplaced(1)),
+        "a report does not place a session that was not placed"
+    );
+    assert_eq!(holds.placed(session), Some(SessionPlace::Unknown));
+    holds.end_session(session);
+}
+
 /// Records a reservation in the phase a worker's claim leaves it in.
 async fn seed_claim(
     controller: &Controller,

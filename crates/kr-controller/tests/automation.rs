@@ -11337,8 +11337,16 @@ fn a_create_under(
     token: Uuid,
     directory: &Path,
 ) -> tokio::task::JoinHandle<CreateAnswer> {
+    a_create_of(host, token, the_create_in(host.environment_id, directory))
+}
+
+/// A create under `token` of `params`, made on a connection of its own in another task.
+fn a_create_of(
+    host: &Host,
+    token: Uuid,
+    params: kr_protocol::session::SessionCreateParams,
+) -> tokio::task::JoinHandle<CreateAnswer> {
     let (environment_id, endpoint) = (host.environment_id, host.endpoint.clone());
-    let params = the_create_in(environment_id, directory);
     tokio::spawn(async move {
         let mut control = LocalClient::connect(&endpoint, LocalClientKind::Cli, build())
             .await
@@ -11813,4 +11821,537 @@ async fn every_failure_after_the_claim_is_undone() {
             .await;
         refusing.host.clients.abort();
     }
+}
+
+// The daemon's look at where a session starts, which it keeps open until the worker has reported.
+
+/// The parameters of an invisible session that names no directory.
+fn the_create_naming_no_directory(
+    environment_id: EnvironmentId,
+) -> kr_protocol::session::SessionCreateParams {
+    kr_protocol::session::SessionCreateParams {
+        cwd: Nullable::null(),
+        ..the_create_in(environment_id, Path::new("/"))
+    }
+}
+
+/// Waits for the rendezvous to reach its pause after the claim. The create is answered instead
+/// where it does not, and the case fails there.
+async fn until_the_claim_pauses(
+    claimed: tokio::sync::oneshot::Receiver<()>,
+    create: &mut tokio::task::JoinHandle<CreateAnswer>,
+) {
+    tokio::select! {
+        reached = claimed => reached.expect("the rendezvous reached its pause"),
+        answered = &mut *create => {
+            panic!("the create was answered before the rendezvous reached its pause: {answered:?}")
+        }
+    }
+}
+
+impl Refusing {
+    /// The session the daemon made its one reservation for.
+    fn the_session(&self) -> kr_protocol::ids::SessionId {
+        let bytes: Vec<u8> =
+            rusqlite::Connection::open(self.host._temp.environment().registry_database())
+                .expect("opens the registry")
+                .query_row("SELECT session_id FROM reservations", [], |row| row.get(0))
+                .expect("the one reservation");
+        kr_protocol::ids::SessionId::new(Uuid::from_bytes(bytes.try_into().expect("sixteen bytes")))
+    }
+
+    /// The identity of each directory the daemon still holds open for the look that placed the
+    /// session, nearest first.
+    fn held_directories(&self) -> Vec<kr_transfer::ObjectIdentity> {
+        self.host
+            .controller
+            .project()
+            .service()
+            .holds()
+            .directories_held(self.the_session())
+    }
+
+    /// The chain of `directory` as the daemon reads it now.
+    fn chain_of(&self, directory: &Path) -> Vec<kr_transfer::ObjectIdentity> {
+        self.host
+            .controller
+            .project()
+            .service()
+            .directory_chain(directory)
+            .expect("the folder can be looked at")
+    }
+
+    /// Why a capture of the repository is turned away now, if it is.
+    fn why_a_hold_is_refused(&self) -> Option<kr_project::holds::Refusal> {
+        let service = Arc::clone(self.host.controller.project().service());
+        let opened = service
+            .open_workspace_repository(self.tree)
+            .expect("the worktree opens")
+            .identity();
+        service
+            .hold_workspace(self.tree, opened.work_tree, opened.git_dir)
+            .expect("the records read")
+            .err()
+    }
+
+    /// A folder outside every repository, made under the host's work folder.
+    fn a_folder_outside_every_repository(&self, name: &str) -> PathBuf {
+        let folder = self.host.work().join("outside").join(name);
+        std::fs::create_dir_all(&folder).expect("the folder is made");
+        folder
+    }
+
+    /// A link that leads into the user's own checkout, which the repository's captures hold, and
+    /// the folder it leads to.
+    fn a_link_into_the_checkout(&self) -> (PathBuf, PathBuf) {
+        let inside = self.source.join("inside");
+        std::fs::create_dir_all(&inside).expect("the folder is made");
+        let link = self.host.work().join("link");
+        std::os::unix::fs::symlink(&inside, &link).expect("the link is made");
+        (inside, link)
+    }
+}
+
+/// KR-REQ-14.32: a name that leads somewhere else after the host's look is refused, and the
+/// session it would have started binds no hold: the worker finds a folder other than the one the
+/// host placed the session by, and starts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_name_that_changed_after_the_hosts_look_is_refused_and_binds_no_hold() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(20)).await;
+    let (_inside, link) = refusing.a_link_into_the_checkout();
+    let elsewhere = refusing.host.work().join("tree");
+    let (claimed, resume) = refusing.host.controller.pause_rendezvous_after_claim();
+    let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &link);
+    until_the_claim_pauses(claimed, &mut create).await;
+
+    std::fs::remove_file(&link).expect("the link is taken away");
+    std::os::unix::fs::symlink(&elsewhere, &link).expect("the link leads elsewhere");
+    resume.send(()).expect("the rendezvous goes on");
+    let told = create
+        .await
+        .expect("the create's task ends")
+        .expect_err("a start that moved after the host's look is refused");
+    assert_eq!(told.code, ErrorCode::ResourceUnavailable, "{told:?}");
+    refusing
+        .until_the_hold_is_granted("the registration of the refused start to end")
+        .await;
+    assert_eq!(
+        refusing.why_a_hold_is_refused(),
+        None,
+        "no session is bound where the name now leads"
+    );
+    refusing.host.clients.abort();
+}
+
+/// KR-REQ-14.32: control for the case above. With no change after the look, the create succeeds
+/// and the session counts where the link led.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_through_a_link_that_stays_puts_the_session_where_it_leads() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(20)).await;
+    let (_inside, link) = refusing.a_link_into_the_checkout();
+    let (claimed, resume) = refusing.host.controller.pause_rendezvous_after_claim();
+    let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &link);
+    until_the_claim_pauses(claimed, &mut create).await;
+    resume.send(()).expect("the rendezvous goes on");
+    create
+        .await
+        .expect("the create's task ends")
+        .expect("a start that did not move succeeds");
+    assert_eq!(
+        refusing.why_a_hold_is_refused(),
+        Some(kr_project::holds::Refusal::SessionsBound(1)),
+        "the session is bound where the link led"
+    );
+    refusing.host.clients.abort();
+}
+
+/// KR-REQ-14.32: a start folder that is moved into a repository, with a link left at its old
+/// name, is refused: its own identity is unchanged and the folder above it is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_folder_moved_into_a_repository_before_the_workers_open_is_refused() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(20)).await;
+    let outside = refusing.a_folder_outside_every_repository("moving");
+    let moved_to = refusing.source.join("moved");
+    let (claimed, resume) = refusing.host.controller.pause_rendezvous_after_claim();
+    let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &outside);
+    until_the_claim_pauses(claimed, &mut create).await;
+
+    std::fs::rename(&outside, &moved_to).expect("the folder is moved into the repository");
+    std::os::unix::fs::symlink(&moved_to, &outside).expect("a link is left at its old name");
+    resume.send(()).expect("the rendezvous goes on");
+    let told = create
+        .await
+        .expect("the create's task ends")
+        .expect_err("a start folder that moved is refused");
+    assert_eq!(told.code, ErrorCode::ResourceUnavailable, "{told:?}");
+    refusing
+        .until_the_hold_is_granted("the registration of the refused start to end")
+        .await;
+    assert_eq!(
+        refusing.why_a_hold_is_refused(),
+        None,
+        "no session is bound in the repository"
+    );
+    refusing.host.clients.abort();
+}
+
+/// KR-REQ-14.32: control. A start folder that is removed after the host's look fails the create
+/// with the open's own failure, and nothing is bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_folder_removed_after_the_look_fails_the_create_and_binds_nothing() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(20)).await;
+    let outside = refusing.a_folder_outside_every_repository("vanishing");
+    let (claimed, resume) = refusing.host.controller.pause_rendezvous_after_claim();
+    let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &outside);
+    until_the_claim_pauses(claimed, &mut create).await;
+
+    std::fs::remove_dir(&outside).expect("the folder is removed");
+    resume.send(()).expect("the rendezvous goes on");
+    let told = create
+        .await
+        .expect("the create's task ends")
+        .expect_err("a start folder that is gone fails the create");
+    assert_eq!(told.code, ErrorCode::ResourceUnavailable, "{told:?}");
+    refusing
+        .until_the_hold_is_granted("the registration of the failed start to end")
+        .await;
+    assert_eq!(refusing.why_a_hold_is_refused(), None, "nothing is bound");
+    refusing.host.clients.abort();
+}
+
+/// KR-REQ-14.32: a start the daemon cannot verify counts against every hold before anything runs,
+/// and the worker is sent no chain to compare.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_that_cannot_be_verified_is_unknown_before_anything_runs() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(20)).await;
+    let outside = refusing.a_folder_outside_every_repository("unverifiable");
+    let controller = &refusing.host.controller;
+    controller.treat_starts_as_unverifiable();
+    controller.record_the_next_specification();
+    let (claimed, resume) = controller.pause_rendezvous_after_claim();
+    let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &outside);
+    until_the_claim_pauses(claimed, &mut create).await;
+
+    assert_eq!(
+        refusing.why_a_hold_is_refused(),
+        Some(kr_project::holds::Refusal::SessionsUnplaced(1)),
+        "a start that cannot be verified counts against every hold"
+    );
+    assert!(
+        refusing.held_directories().is_empty(),
+        "no directory is kept for a start that is not placed"
+    );
+    resume.send(()).expect("the rendezvous goes on");
+    create
+        .await
+        .expect("the create's task ends")
+        .expect("the worker starts as it always did, by the request's own name");
+    let specification = controller
+        .the_recorded_specification()
+        .expect("a specification was made");
+    assert!(
+        specification.start_chain.is_none(),
+        "the worker is sent no chain for a start that is not placed"
+    );
+    refusing.host.clients.abort();
+}
+
+/// KR-REQ-14.32: a start whose look fails on a step of the climb is unknown in the same way, no
+/// directory is kept, no chain is sent, and the create goes on and starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_whose_look_fails_is_unknown_and_the_create_goes_on() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(20)).await;
+    let outside = refusing.a_folder_outside_every_repository("unreadable");
+    let start = refusing.chain_of(&outside)[0];
+    let _failing = kr_transfer::authority::testing::fail_a_climb_step(start, 0);
+    let controller = &refusing.host.controller;
+    controller.record_the_next_specification();
+    let (claimed, resume) = controller.pause_rendezvous_after_claim();
+    let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &outside);
+    until_the_claim_pauses(claimed, &mut create).await;
+
+    assert_eq!(
+        refusing.why_a_hold_is_refused(),
+        Some(kr_project::holds::Refusal::SessionsUnplaced(1)),
+        "a start whose look failed counts against every hold"
+    );
+    assert!(refusing.held_directories().is_empty(), "nothing is kept");
+    resume.send(()).expect("the rendezvous goes on");
+    create
+        .await
+        .expect("the create's task ends")
+        .expect("the create goes on and starts as it always did");
+    let specification = controller
+        .the_recorded_specification()
+        .expect("a specification was made");
+    assert!(
+        specification.start_chain.is_none(),
+        "no chain is sent for a start whose look failed"
+    );
+    refusing.host.clients.abort();
+}
+
+/// KR-REQ-14.32: a session that names no directory is expected in the default that both sides
+/// read: the specification carries no `cwd` and the chain of that default, and a hold on a
+/// repository is granted as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_with_no_directory_is_expected_to_start_in_the_shared_default() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(20)).await;
+    let controller = &refusing.host.controller;
+    controller.record_the_next_specification();
+    a_create_of(
+        &refusing.host,
+        kr_ipc::new_uuid(),
+        the_create_naming_no_directory(refusing.host.environment_id),
+    )
+    .await
+    .expect("the create's task ends")
+    .expect("the create succeeds");
+    let specification = controller
+        .the_recorded_specification()
+        .expect("a specification was made");
+    assert!(
+        specification.create.cwd.0.is_none(),
+        "no cwd is sent for a start that named none"
+    );
+    let default = kr_transfer::default_start_directory();
+    let expected: Vec<_> = refusing
+        .chain_of(&default)
+        .into_iter()
+        .map(kr_transfer::wire_identity)
+        .collect();
+    assert_eq!(
+        specification.start_chain,
+        Some(expected),
+        "the chain sent is the chain of the shared default"
+    );
+    assert_eq!(
+        refusing.why_a_hold_is_refused(),
+        None,
+        "a session at the root counts nowhere"
+    );
+    refusing.host.clients.abort();
+}
+
+/// KR-REQ-14.32: the daemon keeps one directory open for each element of the chain it placed a
+/// session by, each with that element's identity, from the look until the worker has reported or
+/// the create has ended, however it ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_daemons_look_is_held_until_the_worker_has_reported_or_the_create_stops_waiting() {
+    let wait = std::time::Duration::from_secs(20);
+
+    // Until the worker has reported.
+    {
+        let refusing = a_host_that_refuses(wait).await;
+        let (claimed, resume) = refusing.host.controller.pause_rendezvous_after_claim();
+        let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source);
+        until_the_claim_pauses(claimed, &mut create).await;
+        let chain = refusing.chain_of(&refusing.source);
+        assert!(chain.len() > 1, "the start has folders above it");
+        assert_eq!(
+            refusing.held_directories(),
+            chain,
+            "at the pause the daemon holds one directory for each element of the chain, each with \
+             that element's identity"
+        );
+        resume.send(()).expect("the rendezvous goes on");
+        create
+            .await
+            .expect("the create's task ends")
+            .expect("the create succeeds");
+        assert!(
+            refusing.held_directories().is_empty(),
+            "the worker's report released the look"
+        );
+        refusing.host.clients.abort();
+    }
+
+    // A create that is dropped at the pause.
+    {
+        let refusing = a_host_that_refuses(wait).await;
+        let (claimed, resume) = refusing.host.controller.pause_rendezvous_after_claim();
+        let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source);
+        until_the_claim_pauses(claimed, &mut create).await;
+        assert_eq!(
+            refusing.held_directories(),
+            refusing.chain_of(&refusing.source),
+            "the look is held at the pause"
+        );
+        create.abort();
+        until("the look to close with the create that was dropped", || {
+            refusing.held_directories().is_empty()
+        })
+        .await;
+        drop(resume);
+        refusing.host.clients.abort();
+    }
+
+    // An error of the record of the launch, which comes after the registration is kept.
+    {
+        let refusing = a_host_that_refuses(wait).await;
+        refusing.host.controller.fail_the_next_record_launch();
+        a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source)
+            .await
+            .expect("the create's task ends")
+            .expect_err("a launch that cannot be recorded fails the create");
+        assert!(
+            refusing.held_directories().is_empty(),
+            "the error of the record released the look"
+        );
+        refusing.host.clients.abort();
+    }
+
+    // A rendezvous that fails.
+    {
+        let refusing = a_host_that_refuses(wait).await;
+        refusing.host.controller.fail_the_next_step_after_the_claim(
+            kr_controller::service::StepAfterTheClaim::Environment,
+        );
+        a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source)
+            .await
+            .expect("the create's task ends")
+            .expect_err("a rendezvous that fails fails the create");
+        assert!(
+            refusing.held_directories().is_empty(),
+            "the failed rendezvous released the look"
+        );
+        refusing.host.clients.abort();
+    }
+
+    // A specification that does not fit.
+    {
+        let refusing = a_host_that_refuses(wait).await;
+        refusing.host.controller.pad_the_next_specification(2 << 20);
+        a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source)
+            .await
+            .expect("the create's task ends")
+            .expect_err("a specification that does not fit fails the create");
+        assert!(
+            refusing.held_directories().is_empty(),
+            "the refusal released the look"
+        );
+        refusing.host.clients.abort();
+    }
+}
+
+/// KR-REQ-14.32: a create that stops waiting after the launch releases the look and keeps the
+/// registration: the worker may still run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timeout_after_the_launch_releases_the_look_and_keeps_the_registration() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(3)).await;
+    let (claimed, resume) = refusing.host.controller.pause_rendezvous_after_claim();
+    let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source);
+    until_the_claim_pauses(claimed, &mut create).await;
+    assert_eq!(
+        refusing.held_directories(),
+        refusing.chain_of(&refusing.source),
+        "the look is held while the create waits"
+    );
+    create
+        .await
+        .expect("the create's task ends")
+        .expect_err("a create that waits past its bound is told the launch is not known");
+    assert!(
+        refusing.held_directories().is_empty(),
+        "the create stopped waiting and released the look"
+    );
+    assert_eq!(
+        refusing.why_a_hold_is_refused(),
+        Some(kr_project::holds::Refusal::SessionsBound(1)),
+        "the worker may still run, so the registration stands"
+    );
+    drop(resume);
+    refusing.host.clients.abort();
+}
+
+/// KR-REQ-14.32: the daemon compares the worker's chain while it still holds the directories of its
+/// own look, element by element.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_daemons_compare_runs_while_the_hold_exists() {
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(20)).await;
+    let controller = &refusing.host.controller;
+    controller.read_the_held_directories_at_the_next_compare();
+    a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source)
+        .await
+        .expect("the create's task ends")
+        .expect("the create succeeds");
+    assert_eq!(
+        controller.the_directories_read_at_the_compare(),
+        Some(refusing.chain_of(&refusing.source)),
+        "at the compare the daemon held the directory of each element of the chain"
+    );
+    refusing.host.clients.abort();
+}
+
+/// KR-REQ-14.32: a specification that only the chain makes too large is refused like any other,
+/// and the daemon's look is held until the create ends. The request is sized with the codec that
+/// writes the frame: it fits without the chain and does not fit with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_specification_that_the_chain_makes_too_large_is_refused_like_any_other() {
+    let length = kr_controller::catalogue::integrations::launch_frame_length;
+    // The probe: what a specification of this daemon is, with the chain and without it.
+    let probe = a_host_that_refuses(std::time::Duration::from_secs(20)).await;
+    probe.host.controller.record_the_next_specification();
+    a_create_under(&probe.host, kr_ipc::new_uuid(), &probe.source)
+        .await
+        .expect("the probe's task ends")
+        .expect("the probe create succeeds");
+    let with_chain = probe
+        .host
+        .controller
+        .the_recorded_specification()
+        .expect("a specification was made");
+    probe.host.clients.abort();
+    let mut without_chain = with_chain.clone();
+    without_chain.start_chain = None;
+    let bare = length(&without_chain).expect("the specification fits without the chain");
+    let chain_bytes = length(&with_chain).expect("the probe fits") - bare;
+    assert!(chain_bytes > 0, "the specification carries the chain");
+
+    // The largest working directory that still fits without the chain, less half the chain.
+    let fits = |chain: bool, bytes: usize| {
+        let mut specification = if chain {
+            with_chain.clone()
+        } else {
+            without_chain.clone()
+        };
+        specification.create.cwd = Nullable::some("x".repeat(bytes));
+        length(&specification).is_some()
+    };
+    let (mut low, mut high) = (0, 2 << 20);
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if fits(false, middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let padding = low - chain_bytes / 2;
+    assert!(fits(false, padding), "it fits without the chain");
+    assert!(!fits(true, padding), "it does not fit with the chain");
+
+    let refusing = a_host_that_refuses(std::time::Duration::from_secs(20)).await;
+    let controller = &refusing.host.controller;
+    let (arrived, release) = controller.pause_the_refusal_before_it_tells();
+    controller.pad_the_next_specification(padding);
+    let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source);
+    until_the_refusal_pauses(arrived, &mut create).await;
+    assert_eq!(refusing.phase(), "failed", "the refusal wrote its row");
+    assert_eq!(
+        refusing.held_directories(),
+        refusing.chain_of(&refusing.source),
+        "the look is held until the create ends"
+    );
+    release.send(()).expect("the refusal goes on");
+    let told = create
+        .await
+        .expect("the create's task ends")
+        .expect_err("the create is told its launch was refused");
+    assert_eq!(told.code, ErrorCode::ResourceUnavailable, "{told:?}");
+    assert!(refusing.held_directories().is_empty(), "nothing is held");
+    refusing
+        .until_the_hold_is_granted("the registration to end with the worker's process")
+        .await;
+    refusing.host.clients.abort();
 }
