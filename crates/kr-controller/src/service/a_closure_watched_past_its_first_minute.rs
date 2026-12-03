@@ -61,7 +61,7 @@ struct Held {
 impl Held {
     async fn made(temp: &TempHost) -> Self {
         let controller = daemon(temp).await;
-        controller.set_closure_watch_bounds_for_tests(FIRST_PHASE, SLOW_LOOK);
+        controller.set_closure_watch_bounds(FIRST_PHASE, SLOW_LOOK);
         let session_id = recorded_ended_worker(&controller, temp).await;
         let display = controller
             .registry

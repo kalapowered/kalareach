@@ -1359,7 +1359,7 @@ impl Controller {
             slow_closure_watches: Arc::new(
                 std::sync::Mutex::new(std::collections::BTreeSet::new()),
             ),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             closure_watch_bounds: std::sync::Mutex::new(None),
             openings: std::sync::Mutex::new(BTreeMap::new()),
             task_holds: Arc::new(super::barrier::TaskHolds::default()),
@@ -1426,6 +1426,16 @@ impl Controller {
             after_an_organisation_restriction_commits: crate::attention::Pause::default(),
             #[cfg(feature = "testing")]
             after_the_claim: ReadPause::default(),
+            #[cfg(feature = "testing")]
+            before_the_refusal_tells: ReadPause::default(),
+            #[cfg(feature = "testing")]
+            step_to_fail: std::sync::Mutex::new(None),
+            #[cfg(feature = "testing")]
+            package_read_times_out: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            create_wait: std::sync::Mutex::new(None),
+            #[cfg(feature = "testing")]
+            watches_over_a_worker_end: Arc::new(super::close::WatchCounts::default()),
             #[cfg(feature = "testing")]
             after_a_feed_request_was_carried_out: ReadPause::default(),
             #[cfg(feature = "testing")]

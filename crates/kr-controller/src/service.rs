@@ -102,6 +102,8 @@ pub use barrier::DEBT_PASS_INTERVAL;
 pub(crate) use barrier::HostWithdrawal;
 pub(crate) use barrier::{Asked, Told};
 pub use capabilities::{CAPABILITY_REVISION_FILE, DESKTOP_REREAD_INTERVAL};
+#[cfg(feature = "testing")]
+pub use close::WatchPhases;
 pub use close::{CLOSE_EXCHANGE, CLOSURE_WATCH_TIMEOUT};
 pub use create::{CREATE_WAIT, RENDEZVOUS_TIMEOUT};
 pub use footing::LeaseAsked;
@@ -115,6 +117,8 @@ pub use local::{
 pub(crate) use local_access::LeaseNotLive;
 pub(crate) use reads::withheld_page;
 pub use rendezvous::LAUNCH_IDENTITY_TIMEOUT;
+#[cfg(feature = "testing")]
+pub use rendezvous::StepAfterTheClaim;
 pub use revocation::Audience;
 pub use routes::local_actor;
 pub use start::{BOOT_FILE, ControllerSetup, JOB_SWEEP_BOUND};
@@ -494,7 +498,7 @@ pub struct Controller {
     slow_closure_watches: Arc<std::sync::Mutex<BTreeSet<SessionId>>>,
     /// How long a closure is watched closely and how often it is looked at after that, where a
     /// case has set them shorter than the daemon's own, for this crate's own tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     closure_watch_bounds: std::sync::Mutex<Option<(std::time::Duration, std::time::Duration)>>,
     /// The opening of a link to each worker that is under way or has ended with a link that nobody
     /// has taken yet ([`workers::Opening`]): the one presentation of this daemon that a worker may
@@ -792,6 +796,26 @@ pub struct Controller {
     /// its specification is made. Compiled away in every shipped build.
     #[cfg(feature = "testing")]
     after_the_claim: ReadPause,
+    /// Where this host's own tests stop a refused claim after the refusal has written its row and
+    /// before it tells the create. Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    before_the_refusal_tells: ReadPause,
+    /// The step after a claim's commit that a case has made fail once. Compiled away in every
+    /// shipped build.
+    #[cfg(feature = "testing")]
+    step_to_fail: std::sync::Mutex<Option<rendezvous::StepAfterTheClaim>>,
+    /// Whether a case has made the next read of a session's integration packages time out.
+    /// Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    package_read_times_out: std::sync::atomic::AtomicBool,
+    /// How long a create waits for its worker where a case has set it shorter than the daemon's
+    /// own. Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    create_wait: std::sync::Mutex<Option<std::time::Duration>>,
+    /// How many watches over a worker's end have started, passed their first bound and finished.
+    /// Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    watches_over_a_worker_end: Arc<close::WatchCounts>,
     #[cfg(feature = "testing")]
     after_a_feed_request_was_carried_out: ReadPause,
     /// How the loop that serves one local connection paces what it writes unasked. A shipped build

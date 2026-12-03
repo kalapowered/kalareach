@@ -863,9 +863,9 @@ impl Controller {
     }
 
     /// How long a closure is watched closely, and how often it is looked at after that. A case
-    /// of this crate's own can set both shorter, so that it need not wait out a minute.
+    /// can set both shorter, so that it need not wait out a minute.
     fn closure_watch_bounds(&self) -> (std::time::Duration, std::time::Duration) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         if let Some(bounds) = *self
             .closure_watch_bounds
             .lock()
@@ -877,9 +877,9 @@ impl Controller {
     }
 
     /// Sets how long a closure is watched closely and how often it is looked at after that, for
-    /// this crate's own tests.
-    #[cfg(test)]
-    pub(super) fn set_closure_watch_bounds_for_tests(
+    /// tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_closure_watch_bounds(
         &self,
         timeout: std::time::Duration,
         slow_look: std::time::Duration,
@@ -1537,7 +1537,7 @@ impl Controller {
                 let Some(identity) = launched else {
                     return;
                 };
-                self.end_session_when_ended(session_id, identity, false);
+                self.end_session_when_ended(session_id, identity, false, WatchEnd::AtTheBound);
             }
         }
     }
@@ -1614,7 +1614,12 @@ impl Controller {
             }
             let asked = directories_asked_for(live.iter().copied());
             for (reservation, identity) in unaccounted {
-                self.end_session_when_ended(reservation.session_id, identity, false);
+                self.end_session_when_ended(
+                    reservation.session_id,
+                    identity,
+                    false,
+                    WatchEnd::AtTheBound,
+                );
             }
             asked
         };
@@ -1887,33 +1892,56 @@ impl Controller {
     /// how it ended, so when it ended the record is read, and the registration ends only if the
     /// journal shows a closure with nothing left running. A worker still running after the bound
     /// keeps the registration until its closure or until the daemon restarts, and so does one that
-    /// left a process behind or whose record shows nothing.
+    /// left a process behind or whose record shows nothing; with [`WatchEnd::WhenTheWorkerEnds`]
+    /// the watch has no bound and the registration ends when the worker's process has.
     pub(super) fn end_session_when_ended(
         &self,
         session_id: SessionId,
         identity: kr_protocol::identity::ProcessStartIdentity,
         never_claimed: bool,
+        end: WatchEnd,
     ) {
-        drop(self.watch_for_a_worker_to_end(session_id, identity, never_claimed));
+        drop(self.watch_for_a_worker_to_end(session_id, identity, never_claimed, end));
     }
 
     /// The watch [`Self::end_session_when_ended`] starts, which finishes when it has ended the
     /// registration or decided not to.
+    ///
+    /// It looks every 200 milliseconds until the first bound of [`Self::closure_watch_bounds`].
+    /// From there [`WatchEnd::AtTheBound`] gives up, and [`WatchEnd::WhenTheWorkerEnds`] goes on
+    /// looking at the slow look until the kernel says the process has ended: a look that cannot
+    /// tell is not an end. The task holds only the holds, the archive and the identity, so it
+    /// keeps no daemon alive, and one for a worker that never ends costs one look at each slow
+    /// look.
     pub(super) fn watch_for_a_worker_to_end(
         &self,
         session_id: SessionId,
         identity: kr_protocol::identity::ProcessStartIdentity,
         never_claimed: bool,
+        end: WatchEnd,
     ) -> tokio::task::JoinHandle<()> {
         let holds = Arc::clone(self.project().service().holds());
+        let (timeout, slow_look) = self.closure_watch_bounds();
+        #[cfg(feature = "testing")]
+        let counted = WatchCounted::begin(Arc::clone(&self.watches_over_a_worker_end));
         // The kernel says this worker's process has ended before the journal is read, so the
         // store is not a live worker's and the daemon's evidence is not asked: this look is the
         // only one, and a store held back for a busy registry would keep the registration for
         // good.
         let archive = crate::archive::ArchiveService::new(self.paths.clone());
         tokio::spawn(async move {
-            let deadline = tokio::time::Instant::now() + CLOSURE_WATCH_TIMEOUT;
-            while tokio::time::Instant::now() < deadline {
+            #[cfg(feature = "testing")]
+            let mut counted = counted;
+            let deadline = tokio::time::Instant::now() + timeout;
+            loop {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    if end == WatchEnd::AtTheBound {
+                        return;
+                    }
+                    #[cfg(feature = "testing")]
+                    counted.past_the_first_bound();
+                }
                 if matches!(
                     kr_ipc::identity::process_state(&identity),
                     kr_ipc::identity::ProcessState::Ended
@@ -1928,9 +1956,103 @@ impl Controller {
                     }
                     return;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                tokio::time::sleep(if now < deadline {
+                    std::time::Duration::from_millis(200)
+                } else {
+                    slow_look
+                })
+                .await;
             }
         })
+    }
+
+    /// How many watches over a worker's end have started, how many of them have gone past their
+    /// first bound, and how many have finished, so that a case waits for a state and not for a
+    /// time.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn watch_phases(&self) -> WatchPhases {
+        let counts = &self.watches_over_a_worker_end;
+        WatchPhases {
+            started: counts.started.load(std::sync::atomic::Ordering::SeqCst),
+            past_the_first_bound: counts
+                .past_the_first_bound
+                .load(std::sync::atomic::Ordering::SeqCst),
+            finished: counts.finished.load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+}
+
+/// Where a watch over a worker's end stops looking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WatchEnd {
+    /// At the first bound: a worker that has not ended by then keeps its registration until its
+    /// closure or until the daemon restarts.
+    AtTheBound,
+    /// Not before the worker's process has ended: past the first bound the watch looks at the slow
+    /// look, for a worker that was sent no specification and so leaves no closure behind.
+    #[allow(dead_code)]
+    WhenTheWorkerEnds,
+}
+
+/// What [`Controller::watch_phases`] counts.
+#[cfg(feature = "testing")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WatchPhases {
+    /// The watches that have started.
+    pub started: usize,
+    /// The watches that have gone past their first bound and look at the slow look.
+    pub past_the_first_bound: usize,
+    /// The watches that have finished, however they ended.
+    pub finished: usize,
+}
+
+/// The counts behind [`WatchPhases`].
+#[cfg(feature = "testing")]
+#[derive(Debug, Default)]
+pub(super) struct WatchCounts {
+    started: std::sync::atomic::AtomicUsize,
+    past_the_first_bound: std::sync::atomic::AtomicUsize,
+    finished: std::sync::atomic::AtomicUsize,
+}
+
+/// One watch's place in the counts, which it gives back as finished when it ends, however it
+/// ends.
+#[cfg(feature = "testing")]
+struct WatchCounted {
+    counts: Arc<WatchCounts>,
+    past_the_first_bound: bool,
+}
+
+#[cfg(feature = "testing")]
+impl WatchCounted {
+    fn begin(counts: Arc<WatchCounts>) -> Self {
+        counts
+            .started
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self {
+            counts,
+            past_the_first_bound: false,
+        }
+    }
+
+    /// Counts the watch once as past its first bound.
+    fn past_the_first_bound(&mut self) {
+        if !self.past_the_first_bound {
+            self.past_the_first_bound = true;
+            self.counts
+                .past_the_first_bound
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(feature = "testing")]
+impl Drop for WatchCounted {
+    fn drop(&mut self) {
+        self.counts
+            .finished
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

@@ -25,7 +25,7 @@ use kr_protocol::worker::{
 
 use crate::directory::KnownWorker;
 use crate::error::{ControllerError, Result};
-use crate::registry::{LaunchPhase, WorkerRecord};
+use crate::registry::{LaunchPhase, Reservation, WorkerRecord};
 
 use super::Controller;
 use super::create::{qualified_package, recorded_create};
@@ -37,6 +37,24 @@ use tokio::sync::oneshot;
 /// How long the rendezvous waits for the launcher to report the worker's identity.
 pub const LAUNCH_IDENTITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// A step between the claim's commit and the specification that a case can make fail once.
+#[cfg(feature = "testing")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepAfterTheClaim {
+    /// The reservation has no recorded create request.
+    RecordedRequest,
+    /// The recorded create request cannot be decoded.
+    ReadRequest,
+    /// The claim finds no environment to launch with.
+    Environment,
+    /// The task that resolves the shell package ends before it answers.
+    PackageTask,
+    /// The first admissions are empty.
+    FirstAdmissions,
+    /// The task that reads the privacy state ends before it answers.
+    PrivacyState,
+}
+
 impl Controller {
     /// Arms the pause a worker's rendezvous stops at once its claim is committed, before its
     /// specification and first admissions are made. Returns the end that says the rendezvous has
@@ -44,6 +62,48 @@ impl Controller {
     #[cfg(feature = "testing")]
     pub fn pause_rendezvous_after_claim(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         self.after_the_claim.arm()
+    }
+
+    /// Arms the pause a refused claim stops at after the refusal has written its row and before
+    /// it tells the create. Returns the end that says the refusal has arrived, and the end that
+    /// lets it go. The pause fires once.
+    #[cfg(feature = "testing")]
+    pub fn pause_the_refusal_before_it_tells(
+        &self,
+    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        self.before_the_refusal_tells.arm()
+    }
+
+    /// Makes `step` of the next rendezvous that gets as far as the claim's commit fail, once.
+    #[cfg(feature = "testing")]
+    pub fn fail_the_next_step_after_the_claim(&self, step: StepAfterTheClaim) {
+        *self
+            .step_to_fail
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(step);
+    }
+
+    /// Whether a case made `step` fail, which it does once.
+    #[cfg(feature = "testing")]
+    fn step_fails(&self, step: StepAfterTheClaim) -> bool {
+        let mut armed = self
+            .step_to_fail
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *armed == Some(step) {
+            *armed = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Makes the next read of the packages that a launched session's command integrations come
+    /// from take the branch for a read that does not finish in time.
+    #[cfg(feature = "testing")]
+    pub fn time_out_the_next_package_read(&self) {
+        self.package_read_times_out
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Serves the owner-only rendezvous socket.
@@ -353,17 +413,50 @@ impl Controller {
         };
         #[cfg(feature = "testing")]
         self.after_the_claim.wait().await;
-        let recorded = reservation.create_intent.as_deref().ok_or_else(|| {
+        self.specify_launch(&reservation, environment, start_not_after)
+            .await
+    }
+
+    /// Everything after the claim commits, up to the specification: the recorded request and its
+    /// decode, the environment, the shell package, the first admissions, the privacy state, the
+    /// build and the measure of the specification, and the notes that a specification which fits
+    /// is launched with. Nothing of it is sent to the worker. Returns the specification and the
+    /// admissions, or the error that stopped it.
+    ///
+    /// A specification that does not fit one control frame, with every integration left out, is an
+    /// error here: it must never be written, since the write would fail after the worker has been
+    /// admitted.
+    async fn specify_launch(
+        &self,
+        reservation: &Reservation,
+        environment: Option<super::create::SessionEnvironment>,
+        start_not_after: Option<u64>,
+    ) -> Result<(
+        WorkerLaunchSpec,
+        Vec<kr_protocol::admission::PluginAdmissions>,
+    )> {
+        let recorded = reservation.create_intent.as_deref();
+        #[cfg(feature = "testing")]
+        let recorded = recorded.filter(|_| !self.step_fails(StepAfterTheClaim::RecordedRequest));
+        let recorded = recorded.ok_or_else(|| {
             ControllerError::rendezvous(
                 "this reservation has no recorded create request, so nothing can be launched from it",
             )
         })?;
+        #[cfg(feature = "testing")]
+        let recorded = if self.step_fails(StepAfterTheClaim::ReadRequest) {
+            &[0xff][..]
+        } else {
+            recorded
+        };
         let mut create = recorded_create(recorded).map_err(|error| {
             ControllerError::registry(format!(
                 "the recorded create request cannot be read: {error}"
             ))
         })?;
         // Before the specification is measured: the variables are part of what the frame carries.
+        #[cfg(feature = "testing")]
+        let environment = environment.filter(|_| !self.step_fails(StepAfterTheClaim::Environment));
         let environment = environment.ok_or_else(|| {
             ControllerError::rendezvous("this claim found no environment to launch with")
         })?;
@@ -380,6 +473,12 @@ impl Controller {
             // answering must not occupy one of the runtime's own threads.
             let root = self.shell_packages.clone();
             let requested = create.shell.0.clone();
+            #[cfg(feature = "testing")]
+            if self.step_fails(StepAfterTheClaim::PackageTask) {
+                return Err(ControllerError::supervision(
+                    "the task that resolves the shell package ended before it answered",
+                ));
+            }
             let resolved = tokio::task::spawn_blocking(move || {
                 qualified_package(root.as_deref(), requested.as_deref())
             })
@@ -390,10 +489,16 @@ impl Controller {
             Nullable::null()
         };
         let admissions = self.first_admissions(reservation.session_id).await;
+        #[cfg(feature = "testing")]
+        let admissions = if self.step_fails(StepAfterTheClaim::FirstAdmissions) {
+            Vec::new()
+        } else {
+            admissions
+        };
         // The session's command integrations are fixed here, when it is launched: from the
         // admissions its worker is handed first, read by a worker's own rules, and the
         // configuration in force now.
-        let fill = self.session_integrations(&admissions).await;
+        let (fill, integration_note) = self.session_integrations(&admissions).await;
         create.launch_profile.command_integrations = fill.entries;
         let mut omitted = fill.omitted;
         let plugins = admissions
@@ -413,6 +518,12 @@ impl Controller {
         // when the worker was asked for if privacy mode was on then and when it was turned on
         // otherwise, keeps the daemon repeating until it is answered.
         let privacy = self.privacy.state();
+        #[cfg(feature = "testing")]
+        if self.step_fails(StepAfterTheClaim::PrivacyState) {
+            return Err(ControllerError::supervision(
+                "the task that reads the privacy state ended before it answered",
+            ));
+        }
         let launched_under = tokio::task::spawn_blocking(move || privacy.now())
             .await
             .map_err(|error| ControllerError::supervision(error.to_string()))?;
@@ -441,8 +552,9 @@ impl Controller {
         // The specification is one control frame. Beside a create request that leaves too little
         // room, the largest integrations are left out as well. The session starts without them,
         // and one note names every integration turned on that it was launched without.
+        let fit = crate::catalogue::integrations::fit_launch_specification(&mut specification);
         omitted.extend(
-            crate::catalogue::integrations::fit_launch_specification(&mut specification)
+            fit.omitted
                 .into_iter()
                 .filter(|entry| entry.enabled)
                 .map(|entry| entry.plugin_id),
@@ -452,23 +564,27 @@ impl Controller {
         {
             self.note_admissions(note);
         }
+        if let Some(note) = integration_note {
+            self.note_admissions(note);
+        }
         Ok((specification, admissions))
     }
 
     /// The command integrations a session launched with `admissions` gets: one for each
     /// connector whose integration applies there, on where the configuration in force names its
-    /// package. None where nothing is admitted, or where the packages cannot be read in time, which
-    /// is noted for the doctor: the worker then runs every command as typed.
+    /// package. None where nothing is admitted, or where the packages cannot be read in time: the
+    /// worker then runs every command as typed, and the note for the doctor that says so is
+    /// returned beside the fill, to be posted by the caller once the session is launched.
     async fn session_integrations(
         &self,
         admissions: &[kr_protocol::admission::PluginAdmissions],
-    ) -> crate::catalogue::integrations::Fill {
+    ) -> (crate::catalogue::integrations::Fill, Option<String>) {
         let packages: Vec<kr_protocol::admission::AdmittedPackage> = admissions
             .iter()
             .flat_map(|part| part.packages.iter().cloned())
             .collect();
         if packages.is_empty() {
-            return crate::catalogue::integrations::Fill::default();
+            return (crate::catalogue::integrations::Fill::default(), None);
         }
         let enabled = self.in_force().command_integrations;
         let integrations = Arc::clone(&self.integrations);
@@ -479,16 +595,27 @@ impl Controller {
                 kr_ipc::install::registered_forwarder().as_deref(),
             )
         });
-        match tokio::time::timeout(WORKER_EXCHANGE, read).await {
-            Ok(Ok(fill)) => fill,
-            Ok(Err(_)) | Err(_) => {
-                self.note_admissions(
+        #[cfg(feature = "testing")]
+        let timed_out = self
+            .package_read_times_out
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(not(feature = "testing"))]
+        let timed_out = false;
+        let read = if timed_out {
+            None
+        } else {
+            tokio::time::timeout(WORKER_EXCHANGE, read).await.ok()
+        };
+        match read {
+            Some(Ok(fill)) => (fill, None),
+            Some(Err(_)) | None => (
+                crate::catalogue::integrations::Fill::default(),
+                Some(
                     "a session's command integrations could not be read from its admissions in \
                      time, so it was launched with none"
                         .to_owned(),
-                );
-                crate::catalogue::integrations::Fill::default()
-            }
+                ),
+            ),
         }
     }
 

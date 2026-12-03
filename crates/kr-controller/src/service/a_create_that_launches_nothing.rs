@@ -4340,7 +4340,12 @@ async fn still_counted_after_the_worker_ends(
     never_claimed: bool,
 ) -> bool {
     let holds = Arc::clone(controller.project().service().holds());
-    let watching = controller.watch_for_a_worker_to_end(session_id, identity, never_claimed);
+    let watching = controller.watch_for_a_worker_to_end(
+        session_id,
+        identity,
+        never_claimed,
+        crate::service::close::WatchEnd::AtTheBound,
+    );
     for _ in 0..8 {
         tokio::task::yield_now().await;
     }

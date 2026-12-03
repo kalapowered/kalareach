@@ -21,6 +21,7 @@ use crate::registry::LaunchPhase;
 use crate::supervision::{LaunchOutcome, WorkerLaunch};
 
 use super::admission::Door;
+use super::close::WatchEnd;
 use super::{Controller, encode, parse};
 
 /// What a caller is told when it asks for a desktop this host does not have.
@@ -58,6 +59,32 @@ pub(super) const fn worker_wait(
                 + kr_worker::runtime::SHELL_END_BOUND.as_secs(),
         ),
         kr_protocol::session::ShellMode::NativeCompat => RENDEZVOUS_TIMEOUT,
+    }
+}
+
+impl Controller {
+    /// How long a create waits for its worker now: [`worker_wait`], or the shorter wait a case has
+    /// set.
+    fn worker_wait_now(&self, shell_mode: kr_protocol::session::ShellMode) -> std::time::Duration {
+        #[cfg(feature = "testing")]
+        if let Some(wait) = *self
+            .create_wait
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return wait;
+        }
+        worker_wait(shell_mode)
+    }
+
+    /// Makes every create of this daemon wait `wait` for its worker, in place of the daemon's own
+    /// bound.
+    #[cfg(feature = "testing")]
+    pub fn shorten_the_create_wait(&self, wait: std::time::Duration) {
+        *self
+            .create_wait
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(wait);
     }
 }
 
@@ -989,7 +1016,12 @@ impl Controller {
                     // started no session: the session stops being a writer when the kernel says
                     // the worker's process has ended. Without an identity there is nothing to
                     // ask, and the registration stays until the daemon restarts.
-                    self.end_session_when_ended(reservation.session_id, identity.clone(), true);
+                    self.end_session_when_ended(
+                        reservation.session_id,
+                        identity.clone(),
+                        true,
+                        WatchEnd::AtTheBound,
+                    );
                 }
                 self.retire_job_when_ended(reservation.reservation_id, launched);
                 return Err(ControllerError::Supervision { detail });
@@ -1000,73 +1032,80 @@ impl Controller {
             registry.record_launch(reservation.reservation_id, &identity)?;
         }
 
-        let ready = match tokio::time::timeout(worker_wait(create.shell_mode), receiver).await {
-            Ok(Ok(Ok(ready))) => ready,
-            // A worker that failed its rendezvous, or never reported, has no session to close, so
-            // no closure removes its job. It goes once the worker has ended.
-            Ok(Ok(Err(error))) => {
-                // The worker was refused its claim or reported that it could not start. A worker
-                // that reports a failure has ended the shell it started, but its own process may
-                // still be ending, so the session stops being a writer when the kernel says the
-                // worker's process has ended and its own journal shows it left nothing running,
-                // and not before.
-                // A claim the host refused sent the worker no launch specification, so it started
-                // no session; one that was admitted recorded its key, and then the worker did. A
-                // reservation that cannot be read counts as claimed, and the failure reported
-                // below is still the one the worker or the host gave.
-                let never_claimed = matches!(
-                    self.registry
-                        .lock()
-                        .await
-                        .reservation(reservation.reservation_id),
-                    Ok(Some(recorded)) if recorded.claimed_key.is_none()
-                );
-                self.end_session_when_ended(
-                    reservation.session_id,
-                    identity.clone(),
-                    never_claimed,
-                );
-                self.retire_job_when_ended(reservation.reservation_id, Some(identity));
-                // A refusal of the authority the create stood on is that, and not a launch that
-                // failed: the caller pauses on the one and fails on the other. A shell that cannot
-                // be managed is not a launch that failed either: the caller is told to mend the
-                // shell or to choose another, not to wait and ask again.
-                return Err(match error.code {
-                    ErrorCode::PermissionDenied => ControllerError::PermissionDenied {
-                        detail: error.message,
-                    },
-                    ErrorCode::ShellIntegrationUnsupported => {
-                        ControllerError::ShellIntegrationUnsupported(error.message)
-                    }
-                    _ => ControllerError::Supervision {
-                        detail: error.to_string(),
-                    },
-                });
-            }
-            Ok(Err(_)) | Err(_) => {
-                let claimed = hold.end_wait().await;
-                // A launch that was claimed may yet report itself and run, and then its closure
-                // decides; one that reports a failure after this create has stopped waiting ends
-                // when the kernel says its worker's process has and its own journal shows it left
-                // nothing running; one that no claim took started no session and ends when its
-                // process has. A worker that never ends, or that left something running, keeps
-                // the registration until the daemon restarts.
-                self.end_session_when_ended(reservation.session_id, identity.clone(), !claimed);
-                self.retire_job_when_ended(reservation.reservation_id, Some(identity));
-                // A claim that took the variables has a launch that may still complete, and its
-                // worker may yet report itself: what became of this create is not known, and its
-                // caller asks again under the same token rather than making another session.
-                return Err(if claimed {
-                    ControllerError::Uncertain {
-                        detail: "the worker did not report itself in time, and its launch may \
+        let ready =
+            match tokio::time::timeout(self.worker_wait_now(create.shell_mode), receiver).await {
+                Ok(Ok(Ok(ready))) => ready,
+                // A worker that failed its rendezvous, or never reported, has no session to close, so
+                // no closure removes its job. It goes once the worker has ended.
+                Ok(Ok(Err(error))) => {
+                    // The worker was refused its claim or reported that it could not start. A worker
+                    // that reports a failure has ended the shell it started, but its own process may
+                    // still be ending, so the session stops being a writer when the kernel says the
+                    // worker's process has ended and its own journal shows it left nothing running,
+                    // and not before.
+                    // A claim the host refused sent the worker no launch specification, so it started
+                    // no session; one that was admitted recorded its key, and then the worker did. A
+                    // reservation that cannot be read counts as claimed, and the failure reported
+                    // below is still the one the worker or the host gave.
+                    let never_claimed = matches!(
+                        self.registry
+                            .lock()
+                            .await
+                            .reservation(reservation.reservation_id),
+                        Ok(Some(recorded)) if recorded.claimed_key.is_none()
+                    );
+                    self.end_session_when_ended(
+                        reservation.session_id,
+                        identity.clone(),
+                        never_claimed,
+                        WatchEnd::AtTheBound,
+                    );
+                    self.retire_job_when_ended(reservation.reservation_id, Some(identity));
+                    // A refusal of the authority the create stood on is that, and not a launch that
+                    // failed: the caller pauses on the one and fails on the other. A shell that cannot
+                    // be managed is not a launch that failed either: the caller is told to mend the
+                    // shell or to choose another, not to wait and ask again.
+                    return Err(match error.code {
+                        ErrorCode::PermissionDenied => ControllerError::PermissionDenied {
+                            detail: error.message,
+                        },
+                        ErrorCode::ShellIntegrationUnsupported => {
+                            ControllerError::ShellIntegrationUnsupported(error.message)
+                        }
+                        _ => ControllerError::Supervision {
+                            detail: error.to_string(),
+                        },
+                    });
+                }
+                Ok(Err(_)) | Err(_) => {
+                    let claimed = hold.end_wait().await;
+                    // A launch that was claimed may yet report itself and run, and then its closure
+                    // decides; one that reports a failure after this create has stopped waiting ends
+                    // when the kernel says its worker's process has and its own journal shows it left
+                    // nothing running; one that no claim took started no session and ends when its
+                    // process has. A worker that never ends, or that left something running, keeps
+                    // the registration until the daemon restarts.
+                    self.end_session_when_ended(
+                        reservation.session_id,
+                        identity.clone(),
+                        !claimed,
+                        WatchEnd::AtTheBound,
+                    );
+                    self.retire_job_when_ended(reservation.reservation_id, Some(identity));
+                    // A claim that took the variables has a launch that may still complete, and its
+                    // worker may yet report itself: what became of this create is not known, and its
+                    // caller asks again under the same token rather than making another session.
+                    return Err(if claimed {
+                        ControllerError::Uncertain {
+                            detail: "the worker did not report itself in time, and its launch may \
                                  still be under way"
-                            .to_owned(),
-                    }
-                } else {
-                    ControllerError::supervision("the worker did not report itself in time")
-                });
-            }
-        };
+                                .to_owned(),
+                        }
+                    } else {
+                        ControllerError::supervision("the worker did not report itself in time")
+                    });
+                }
+            };
 
         self.answer_a_created_session(&create, &reservation, ready.endpoint)
             .await
