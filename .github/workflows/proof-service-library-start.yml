@@ -1,0 +1,140 @@
+# Runs ONE integration case of kr-cli on a hosted Linux runner, and nothing else: the case that
+# selects the service start, lets the user's service manager start a daemon that cannot start its
+# security library, and reads what the command says. 5 times. A push to a `proof/**` branch starts
+# only the job below. Its set-up steps are the steps of the same names in the `rust-tests` job of
+# core-ci.yml, on the same image, with the same toolchain and the `rust-tests-3` cargo cache. The
+# case must run: a run in which it stands down, or which starts no case, is red.
+name: proof-service-library-start
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-service-library-start-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # As core-ci.yml has them, but for the colour, which a log that is read as text does not want.
+  CARGO_TERM_COLOR: never
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  service-library-start:
+    name: the service start's library case, on Linux
+    runs-on: ubuntu-24.04
+    # The builds take the most of the job; one run of the case takes seconds.
+    timeout-minutes: 150
+    env:
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+    steps:
+      - name: Free the disk the build needs
+        timeout-minutes: 6
+        run: |
+          df -h /
+          for path in \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/share/miniconda \
+            /opt/hostedtoolcache/go \
+            /opt/az \
+            /usr/lib/google-cloud-sdk
+          do
+            if [ -e "$path" ]; then
+              sudo rm -rf -- "$path"
+            fi
+          done
+          df -h /
+
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: What this runner is
+        timeout-minutes: 2
+        run: |
+          uname -srm
+          echo "processors: $(nproc)"
+          free -g | awk 'NR==2 {print "memory: " $2 " GiB"}'
+          systemctl --version | head -n 1
+          echo "XDG_RUNTIME_DIR: ${XDG_RUNTIME_DIR:-unset}"
+          echo "TMPDIR: ${TMPDIR:-unset}"
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Install the component target
+        timeout-minutes: 5
+        run: rustup target add wasm32-wasip2
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        timeout-minutes: 5
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: rust-tests-3
+          fallback-name: linux
+
+      - name: Fetch the crates of every target
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      - name: Build the test components
+        timeout-minutes: 10
+        run: bash scripts/build-plugin-fixtures.sh
+
+      # The release that the case installs is assembled from these programs; the suite fails and
+      # says so where one is not built beside its test program.
+      - name: Build the programs the case's release holds
+        timeout-minutes: 60
+        run: |
+          cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-cli
+          cargo build --locked -p kr-describe-model --bin kr-describe-inference
+          cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+
+      # Built once; each run below only starts it.
+      - name: Build the case's test program
+        timeout-minutes: 40
+        run: cargo test --locked -p kr-cli --test daemon_library_start --no-run
+
+      # With the variable set, a case that finds no service manager fails where it would stand
+      # down. The loop reads the stand-down line too, so that a run without the case is red either
+      # way.
+      - name: The case, 5 times
+        timeout-minutes: 20
+        env:
+          KR_REQUIRE_SERVICE_MANAGER: "1"
+        run: |
+          case_name='a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds'
+          reds=0
+          for run in 1 2 3 4 5; do
+            echo "=== the service case, run $run of 5"
+            output="$(cargo test --locked -p kr-cli --test daemon_library_start -- --exact --nocapture --test-threads=1 "$case_name" 2>&1)"
+            code=$?
+            printf '%s\n' "$output"
+            if printf '%s\n' "$output" | grep -q -F 'stood down '; then
+              echo "=== the service case, run $run of 5: STOOD DOWN (the case did not run)"
+              reds=$((reds + 1))
+            elif [ "$code" -ne 0 ] || ! printf '%s\n' "$output" | grep -q -E '^test result: ok\. 1 passed'; then
+              echo "=== the service case, run $run of 5: RED (exit code $code)"
+              reds=$((reds + 1))
+            fi
+          done
+          echo "=== the service case: $reds reds in 5 runs"
+          [ "$reds" -eq 0 ]
