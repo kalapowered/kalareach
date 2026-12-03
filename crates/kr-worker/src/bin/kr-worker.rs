@@ -623,7 +623,14 @@ fn ready_report(
         dimensions: session.geometry().dimensions,
         session: Box::new(session.summary()),
         gateway_peer_check,
-        start_chain: None,
+        // Present only when the worker held the start to a chain, and then the chain it read.
+        start_chain: session.start_chain().map(|chain| {
+            chain
+                .iter()
+                .copied()
+                .map(kr_transfer::wire_identity)
+                .collect()
+        }),
     })
 }
 
@@ -875,7 +882,14 @@ fn session_config(
     // The directory the request named, or the root: where the shell started is said as one or the
     // other and never as the path.
     let (cwd, cwd_source) = create.cwd.as_ref().cloned().map_or_else(
-        || ("/".to_owned(), WorkingDirectorySource::WorkerDefault),
+        || {
+            (
+                kr_transfer::default_start_directory()
+                    .to_string_lossy()
+                    .into_owned(),
+                WorkingDirectorySource::WorkerDefault,
+            )
+        },
         |named| (named, WorkingDirectorySource::CreateRequest),
     );
     let sources = SessionEnvironmentSources {
@@ -904,7 +918,13 @@ fn session_config(
             program: shell_path,
             cwd,
             environment: environment_pairs,
-            expected_start: None,
+            expected_start: specification.start_chain.as_ref().map(|chain| {
+                chain
+                    .iter()
+                    .copied()
+                    .map(kr_transfer::identity_from_wire)
+                    .collect()
+            }),
         },
         shell_mode: create.shell_mode,
         launch_profile: create.launch_profile.clone(),

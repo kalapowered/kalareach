@@ -41,12 +41,18 @@ pub(super) struct Reads {
     /// The directory the shell starts in: the named one, opened, or why it did not open. The
     /// start fails with the reason; no other directory takes its place.
     opened: std::io::Result<OwnedFd>,
+    /// The identities of the opened directory and of every directory above it, nearest first, or
+    /// why they could not be read. It is kept apart from `opened`: a climb that stops is not a
+    /// directory that did not open. It is read only when the command carries the chain the
+    /// directory is expected to have, and only from a directory that opened.
+    climbed: Option<Result<Vec<kr_transfer::ObjectIdentity>, kr_transfer::ChainStop>>,
     /// What the child needs to find its descriptors, made here because the child cannot make it.
     room: kr_ipc::inheritance::TableRoom,
 }
 
 impl Reads {
-    /// Opens the directory `command` names. A directory that does not open is kept with the words
+    /// Opens the directory `command` names, and reads the chain above it when the command carries
+    /// the chain it is expected to have. A directory that does not open is kept with the words
     /// that say why, for the start to fail with; `named_is_there` tells one that is not there from
     /// one that is there and cannot be entered.
     pub(super) fn read(command: &ShellCommand) -> Self {
@@ -59,12 +65,30 @@ impl Reads {
         };
         #[cfg(test)]
         after_the_open(named);
+        let climbed = match (&command.expected_start, &opened) {
+            (Some(_), Ok(held)) => Some(
+                kr_transfer::dir_from_descriptor(held)
+                    .map_err(|_| kr_transfer::ChainStop::NothingOpens)
+                    .and_then(kr_transfer::identity_chain_from)
+                    .map(|chain| chain.identities().to_vec()),
+            ),
+            _ => None,
+        };
         let named_is_there = opened.is_ok() || named.is_dir();
         Self {
             named_is_there,
             opened,
+            climbed,
             room: kr_ipc::inheritance::TableRoom::make(),
         }
+    }
+
+    /// The chain of the opened directory, or why it could not be read, when there was a chain to
+    /// hold it to and the directory opened.
+    pub(super) const fn climbed(
+        &self,
+    ) -> Option<&Result<Vec<kr_transfer::ObjectIdentity>, kr_transfer::ChainStop>> {
+        self.climbed.as_ref()
     }
 
     /// Whether the directory the command names was there.

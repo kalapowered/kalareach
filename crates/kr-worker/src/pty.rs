@@ -224,6 +224,10 @@ impl Pty {
         let reads = spawn::Reads::read(command);
         #[cfg(unix)]
         let named_is_there = reads.named_is_there();
+        // The chain is held to what the host placed the session by before anything is admitted and
+        // before any process exists.
+        #[cfg(unix)]
+        let start_chain = held_to_the_expected_chain(command, &reads)?;
         #[cfg(windows)]
         let looked_at = directory::look_at(&command.cwd);
         #[cfg(windows)]
@@ -290,6 +294,9 @@ impl Pty {
             child,
             identity,
             process_group: foreground_group(self.master.as_ref()),
+            #[cfg(unix)]
+            start_chain,
+            #[cfg(windows)]
             start_chain: None,
             #[cfg(target_os = "linux")]
             held: None,
@@ -480,6 +487,33 @@ fn end_unrecorded(child: &mut (dyn portable_pty::Child + Send + Sync)) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Holds the directory a start opened to the chain the host placed the session by. A start with no
+/// chain to hold it to, and a directory that did not open (which fails the start with its own
+/// words), are not compared. A chain that differs, a chain that is empty, and a chain that could
+/// not be read all refuse the start; none of them reads a name instead.
+///
+/// Returns the chain that was read, to be reported as the one the shell started in.
+#[cfg(unix)]
+fn held_to_the_expected_chain(
+    command: &ShellCommand,
+    reads: &spawn::Reads,
+) -> Result<Option<Vec<kr_transfer::ObjectIdentity>>> {
+    let (Some(expected), Some(climbed)) = (&command.expected_start, reads.climbed()) else {
+        return Ok(None);
+    };
+    match climbed {
+        Ok(chain) if chain == expected => Ok(Some(chain.clone())),
+        Ok(_) => Err(WorkerError::pty(
+            "start the root shell",
+            "the place the session was to start in changed while the session started",
+        )),
+        Err(_) => Err(WorkerError::pty(
+            "start the root shell",
+            "the place the session was to start in could not be read while the session started",
+        )),
+    }
 }
 
 /// The root shell running in a session's terminal.
