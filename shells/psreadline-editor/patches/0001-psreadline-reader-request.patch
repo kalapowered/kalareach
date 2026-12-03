@@ -290,7 +290,7 @@
      <SuppressNETCoreSdkPreviewMessage>true</SuppressNETCoreSdkPreviewMessage>
 --- /dev/null
 +++ b/PSReadLine/KalaReachReader.cs
-@@ -0,0 +1,902 @@
+@@ -0,0 +1,903 @@
 +// Copyright (c) 2013, Jason Shirk
 +// Copyright (c) Microsoft Corporation.  All rights reserved.
 +// Copyright (c) 2026, KalaReach contributors
@@ -1033,9 +1033,9 @@
 +
 +        // True when a record that ReadKey of the runtime returns is in the console. The filter is a
 +        // superset of both predicates in the supported runtimes: a key-down that is not Shift, Control,
-+        // Alt, Caps Lock, Num Lock or Scroll Lock, and an Alt key-up that carries a character. Records
-+        // the runtime then skips (Alt with a numpad or navigation key) count until the thread discards
-+        // them. A key-up alone is clear. A full buffer or a failed call counts.
++        // Alt, Caps Lock, Num Lock or Scroll Lock (or that carries a character), and an Alt key-up that
++        // carries a character. Records the runtime then skips (Alt with a numpad or navigation key) count
++        // until the thread discards them. A key-up alone is clear. A full buffer or a failed call counts.
 +        internal static bool KalaReachPeekConsole(IntPtr handle)
 +        {
 +            var buffer = new KrInputRecord[KrPeekCapacity];
@@ -1076,9 +1076,9 @@
 +        //   While the record stands, KeyAvailable answers true without a look at the console and ReadKey returns the record again, until its
 +        //   count has reached 0 (a record of repeat count N above 1 is returned N + 1 times in all). The console's peek does not see it.
 +        //
-+        // This filter counts a key-down that the runtime skips (an Alt key-down with a numpad or navigation key; see KalaReachInputPending).
-+        // It does not count the one record that only the .NET 8 ReadKey returns: a Shift, Control, Alt, Caps Lock, Num Lock or Scroll Lock
-+        // key-down that carries a character.
++        // This filter counts every record that a ReadKey of a supported line returns. It also counts two kinds that a ReadKey skips: an Alt
++        // key-down with a numpad or navigation key (see KalaReachInputPending), and, on .NET 9 and 10, a modifier key-down that carries a
++        // character (only the .NET 8 ReadKey returns it). The key thread then waits in the runtime's ReadKey as for the first kind.
 +        internal static bool KalaReachIsReadKeyRecord(ushort eventType, int keyDown, ushort vk, ushort ch)
 +        {
 +            if (eventType != KrKeyEvent)
@@ -1087,7 +1087,8 @@
 +            }
 +            if (keyDown != 0)
 +            {
-+                return !((vk >= 0x10 && vk <= 0x12) || vk == 0x14 || vk == 0x90 || vk == 0x91);
++                // A modifier key-down is a key only when it carries a character: the .NET 8 ReadKey returns that record.
++                return ch != 0 || !((vk >= 0x10 && vk <= 0x12) || vk == 0x14 || vk == 0x90 || vk == 0x91);
 +            }
 +            return vk == 0x12 && ch != 0;
 +        }
