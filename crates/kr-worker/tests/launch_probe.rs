@@ -95,7 +95,11 @@ const END_WAIT: Duration = Duration::from_secs(10);
 /// read in the script from the process's own start time. A run is warm below it, and the script
 /// holds its process from it. "Warm" means that the interpreter was up and had run the four commands
 /// in under this time of its life, which is fast enough for every case's deadline whatever the
-/// reason.
+/// reason. The age is a difference of two wall-clock readings: a step of the machine's clock
+/// forward holds the run and counts it as not warm, which costs one more run, and a step backward
+/// makes the age smaller or negative, which is no error and is not warm. A backward step smaller
+/// than the age can make a cold run look warm; nothing guards that, and the printed lines would
+/// show it.
 #[cfg(windows)]
 const AGE_LIMIT: Duration = Duration::from_secs(5);
 
@@ -177,12 +181,18 @@ fn asked_to_end(child: &mut std::process::Child) -> String {
 /// What the interpreter wrote to its standard error in `here`, the first 2,000 characters of it.
 #[cfg(windows)]
 fn standard_error(here: &Path) -> String {
-    match std::fs::read_to_string(here.join("stderr.txt")) {
-        Ok(text) if text.trim().is_empty() => "; nothing on its standard error".to_owned(),
-        Ok(text) => format!(
-            "; its standard error: {:?}",
-            text.chars().take(2000).collect::<String>()
-        ),
+    match std::fs::read(here.join("stderr.txt")) {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            if text.trim().is_empty() {
+                "; nothing on its standard error".to_owned()
+            } else {
+                format!(
+                    "; its standard error: {:?}",
+                    text.chars().take(2000).collect::<String>()
+                )
+            }
+        }
         Err(error) => format!("; its standard error could not be read: {error}"),
     }
 }
@@ -192,8 +202,17 @@ fn standard_error(here: &Path) -> String {
 struct Run {
     /// From just before the spawn to the exit.
     took: Duration,
-    /// The process's age at the check in the script, which it wrote to `age.txt`.
-    age: Duration,
+    /// The process's age at the check in the script, in milliseconds as it wrote them to
+    /// `age.txt`, which are negative when the machine's clock stepped back.
+    age_ms: i64,
+}
+
+#[cfg(windows)]
+impl Run {
+    /// Whether the age is below `AGE_LIMIT`; a negative age is not warm.
+    fn is_warm(&self) -> bool {
+        u128::try_from(self.age_ms).is_ok_and(|age| age < AGE_LIMIT.as_millis())
+    }
 }
 
 /// One run of the first start: the stand-in's interpreter, started with the same program, argument
@@ -300,12 +319,12 @@ fn one_run(begun: Instant) -> Result<Run, String> {
             ));
         }
     }
-    let age = read("age.txt")?
-        .parse::<u64>()
+    let age_ms = read("age.txt")?
+        .parse::<i64>()
         .map_err(|error| fail(format!("age.txt does not hold a number: {error}"), lasted))?;
     Ok(Run {
         took: lasted,
-        age: Duration::from_millis(age),
+        age_ms,
     })
 }
 
@@ -365,7 +384,7 @@ fn first_start() -> &'static Result<Duration, String> {
             println!(
                 "launch probe timing: the first start of the stand-in's interpreter and its commands, run {number}, took {} ms from the spawn to the exit, and the process was {} ms old at its check",
                 run.took.as_millis(),
-                run.age.as_millis()
+                run.age_ms
             );
             println!(
                 "launch probe timing: the first start of the stand-in's interpreter and its commands, run {number}, analysis store: {}",
@@ -374,9 +393,9 @@ fn first_start() -> &'static Result<Duration, String> {
             runs.push(format!(
                 "run {number} took {} ms, age {} ms",
                 run.took.as_millis(),
-                run.age.as_millis()
+                run.age_ms
             ));
-            if run.age < AGE_LIMIT {
+            if run.is_warm() {
                 return Ok(begun.elapsed());
             }
             if begun.elapsed() >= FIRST_START_BOUND {
