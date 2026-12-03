@@ -153,6 +153,12 @@ pub fn main() -> ExitCode {
     if arguments.starter {
         return starter(&arguments);
     }
+    // After the release is held and the manifest read, and before the runtime has a thread and
+    // before the daemon makes a socket, a lock, a store or a key: a daemon whose security library
+    // cannot start says so in its log and ends.
+    if let Err(failure) = kr_crypto::start::start() {
+        return library_did_not_start(&failure);
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -175,6 +181,25 @@ pub fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Says in the log why the security library did not start, and gives the status that ends the daemon.
+///
+/// Three lines go to standard error, which is the log, in one write so that the lines of another
+/// start cannot come between them: what a person reads, the library's own account, and the line the
+/// command that started this daemon reads back.
+fn library_did_not_start(failure: &kr_crypto::start::StartFailure) -> ExitCode {
+    use std::io::Write as _;
+
+    let lines = format!(
+        "kr-controller: {}\nkr-controller: detail: {}\n{}\n",
+        failure.sentence(kr_crypto::start::Ask::Host),
+        failure.detail(),
+        kr_ipc::listen::LibraryLine::written(std::process::id()),
+    );
+    // A log that cannot be written has no way to say so.
+    let _ = std::io::stderr().lock().write_all(lines.as_bytes());
+    ExitCode::from(failure.status())
 }
 
 async fn run(

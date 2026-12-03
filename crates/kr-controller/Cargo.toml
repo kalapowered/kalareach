@@ -97,10 +97,12 @@ url.workspace = true
 # the stub that stands in for the description process, and the bound a test gives the project
 # service's Git reads, and the hold a suite puts on the end of a network connection. The worker's
 # stand-in seam goes with it, so that a test build of the daemon and one of the desktop reader
-# follow one rule for a service manager. It compiles to nothing without this feature, and no
-# shipped build enables it.
+# follow one rule for a service manager, and the security library's switch that fails the start of
+# the one program image it names. It compiles to nothing without this feature, and no shipped
+# build enables it.
 testing = [
     "kr-client/testing",
+    "kr-crypto/testing",
     "kr-describe/testing",
     "kr-ipc/testing",
     "kr-transport/testing",
