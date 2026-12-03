@@ -55,11 +55,13 @@ fn encoded(script: &str) -> String {
     text
 }
 
-/// The Windows stand-in's program: the interpreter that the platform has.
+/// The Windows stand-in's program: the interpreter that the platform has, or why this program
+/// cannot name it.
 #[cfg(windows)]
-fn interpreter() -> PathBuf {
-    Path::new(&std::env::var_os("SystemRoot").expect("a system directory"))
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+fn interpreter() -> Result<PathBuf, String> {
+    std::env::var_os("SystemRoot")
+        .map(|root| Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .ok_or_else(|| "SystemRoot is not set in this program".to_owned())
 }
 
 /// The arguments that run `script` in the Windows stand-in's interpreter.
@@ -79,10 +81,13 @@ fn interpreter_arguments(script: &str) -> Vec<String> {
 }
 
 /// The longest that the runs of the machine's first start of the stand-in's interpreter are waited
-/// for, all together: no run starts after it has passed, and a run that ends after it is the
-/// bound's error and not a success, so the first start ends within it plus `END_WAIT`. The standard
-/// library gives the `spawn` call itself no bound, and none is built here. When no run is warm
-/// within it, each Windows case fails with the first start's error.
+/// for, all together. A run starts only when the bound has not passed at the check just before its
+/// spawn, and a run that ends after the bound is the bound's error whatever its status. So the
+/// first start ends within the bound plus `END_WAIT` and one poll's sleep, except for the calls to
+/// which the standard library gives no bound, the spawn and the reads and writes of files, and none
+/// is built here: the product's own start of a probe, in every case of this program, has the same
+/// exposure to the spawn. When no run is warm within the bound, each Windows case fails with the
+/// first start's error.
 #[cfg(windows)]
 const FIRST_START_BOUND: Duration = Duration::from_secs(300);
 
@@ -93,13 +98,15 @@ const END_WAIT: Duration = Duration::from_secs(10);
 
 /// The age that the interpreter's process has when the first start's script has run its commands,
 /// read in the script from the process's own start time. A run is warm below it, and the script
-/// holds its process from it. "Warm" means that the interpreter was up and had run the four commands
-/// in under this time of its life, which is fast enough for every case's deadline whatever the
-/// reason. The age is a difference of two wall-clock readings: a step of the machine's clock
-/// forward holds the run and counts it as not warm, which costs one more run, and a step backward
-/// makes the age smaller or negative, which is no error and is not warm. A backward step smaller
-/// than the age can make a cold run look warm; nothing guards that, and the printed lines would
-/// show it.
+/// holds its process from it. "Warm" is one process's time measured alone: the interpreter was up
+/// and had run the four commands in under this time of its life. That is a reading, which the
+/// writes at 1.1 to 1.2 s that the proofs showed support, and it promises nothing for a loaded
+/// runner. The age is a difference of two readings of the wall clock in universal time: a step
+/// forward holds the run only when it makes the age 5,000 ms or more, which costs one more run,
+/// and a step backward makes the age smaller, and negative only when the step is larger than the
+/// age; a negative age is no error and is not warm. A backward step smaller than the age can make
+/// a cold run look warm, and nothing guards that. The two times that the first start prints show a
+/// gap that a slow creation of the process also gives, so they do not identify a clock step.
 #[cfg(windows)]
 const AGE_LIMIT: Duration = Duration::from_secs(5);
 
@@ -118,16 +125,16 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// the check to `age.txt`, and it stops at an error. From `AGE_LIMIT` of age it holds its process
 /// for `HOLD` by a .NET wait, which needs no command lookup.
 ///
-/// What is shown is that one finished run does not leave the next process fast, and that a run
-/// which lives 20 s longer does. The reading is that the interpreter stores its analysis of the
-/// modules for the user some seconds after an analysis, in a process that still lives: Windows
-/// PowerShell documents that its cache is written on a background thread sometime after a module is
-/// imported, and the open-source interpreter queues that write for 10 s after the first queued
-/// change and then until 3 s pass without a further one, so the store comes at the later of 13 s
-/// after the first queued change and 3 to 6 s after the last. Machine-wide work after the machine's
-/// start would fit the same lines. No case depends on the reading: the state of the store file is
-/// printed after each run. Nothing checks that this script names every command of the stand-in
-/// scripts, so a later stand-in command from a module that they do not use now would start cold.
+/// What is shown, in the runs that were measured, is that one finished run does not leave the next
+/// process fast, and that a run which lives 20 s longer does. The reading is that the interpreter
+/// stores its analysis of the modules for the user some seconds after an analysis, in a process
+/// that still lives: Windows PowerShell documents that its cache is written on a background thread
+/// sometime after a module is imported, and the open-source interpreter queues that write for 10 s
+/// after the first queued change and then until 3 s pass without a further one. A timer interval
+/// does not say when the write completes. Machine-wide work after the machine's start would fit the
+/// same lines. No case depends on the reading: the state of the store file is printed after each
+/// run that ends. Nothing checks that this script names every command of the stand-in scripts, so
+/// a later stand-in command from a module that they do not use now would start cold.
 #[cfg(windows)]
 fn first_start_script() -> String {
     format!(
@@ -137,8 +144,8 @@ fn first_start_script() -> String {
          Start-Sleep -Milliseconds 1; \
          [IO.File]::WriteAllText('leaf.txt', (Split-Path -Leaf $PWD)); \
          [IO.File]::WriteAllText('found.txt', (Get-Command Start-Process).Name); \
-         $span = [DateTime]::Now - [Diagnostics.Process]::GetCurrentProcess().StartTime; \
-         $age = [int]$span.TotalMilliseconds; \
+         $span = [DateTime]::UtcNow - [Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime(); \
+         $age = [long]$span.TotalMilliseconds; \
          [IO.File]::WriteAllText('age.txt', [string]$age); \
          if ($age -ge {limit}) {{ [Threading.Thread]::Sleep({hold}) }}; \
          exit 0",
@@ -148,8 +155,8 @@ fn first_start_script() -> String {
 }
 
 /// Asks the system to end `child`, which the caller keeps, waits up to `END_WAIT` for it to have
-/// ended, and says what did not go as asked: the kill's error, the wait's error, or that the
-/// process had not ended and may still run.
+/// ended, and says what did not go as asked: the kill's error, the wait's error with the note that
+/// the process may still run, or that the process had not ended and may still run.
 #[cfg(windows)]
 fn asked_to_end(child: &mut std::process::Child) -> String {
     let mut said = Vec::new();
@@ -170,7 +177,10 @@ fn asked_to_end(child: &mut std::process::Child) -> String {
                 break;
             }
             Err(error) => {
-                said.push(format!("the wait failed: {error}"));
+                said.push(format!(
+                    "the wait failed: {error}; process {} may still run",
+                    child.id()
+                ));
                 break;
             }
         }
@@ -200,7 +210,7 @@ fn standard_error(here: &Path) -> String {
 /// What one run of the first start gave.
 #[cfg(windows)]
 struct Run {
-    /// From just before the spawn to the exit.
+    /// From just before the spawn to the exit as this program saw it.
     took: Duration,
     /// The process's age at the check in the script, in milliseconds as it wrote them to
     /// `age.txt`, which are negative when the machine's clock stepped back.
@@ -218,23 +228,29 @@ impl Run {
 /// One run of the first start: the stand-in's interpreter, started with the same program, argument
 /// form and variables as in a case, with no input and no window, runs `first_start_script()` in a
 /// directory of its own, with its standard error in a file there. The start is not the product's
-/// start of a probe. Gives the run once the interpreter has ended with a success and the files that
-/// are checked hold what they should, or why not; each error names this run's own time and the
-/// interpreter's standard error. A run still going when `FIRST_START_BOUND` has passed from `begun`
-/// is asked to end and waited for up to `END_WAIT`.
+/// start of a probe. Gives the run once the interpreter has ended with a success before the bound
+/// and the files that are checked hold what they should, or why not. Each error after the spawn
+/// names this run's own time and the interpreter's standard error; the errors before it carry
+/// neither. The bound `FIRST_START_BOUND` from `begun` is checked after the run's directory and
+/// error file are made and directly before the spawn, at each poll, and after the exit before the
+/// status. A run still going at the bound is asked to end and waited for up to `END_WAIT`. Each
+/// failure of its own is an error and not a panic: `encoded` takes chunks that are never empty and
+/// indexes its alphabet with six bits, so it cannot fail.
 #[cfg(windows)]
 fn one_run(begun: Instant) -> Result<Run, String> {
     use std::os::windows::process::CommandExt;
 
+    let program = interpreter()?;
+    let here = tempfile::tempdir()
+        .map_err(|error| format!("this run's directory could not be made: {error}"))?;
+    let standard_error_file = std::fs::File::create(here.path().join("stderr.txt"))
+        .map_err(|error| format!("stderr.txt could not be made: {error}"))?;
     if begun.elapsed() >= FIRST_START_BOUND {
         return Err(format!(
             "the bound of {} ms had passed before this run started",
             FIRST_START_BOUND.as_millis()
         ));
     }
-    let here = directory();
-    let standard_error_file = std::fs::File::create(here.path().join("stderr.txt"))
-        .map_err(|error| format!("stderr.txt could not be made: {error}"))?;
     let started = Instant::now();
     let fail = |why: String, lasted: Duration| {
         format!(
@@ -243,7 +259,7 @@ fn one_run(begun: Instant) -> Result<Run, String> {
             standard_error(here.path())
         )
     };
-    let mut child = std::process::Command::new(interpreter())
+    let mut child = std::process::Command::new(program)
         .args(interpreter_arguments(&first_start_script()))
         .current_dir(here.path())
         .env_clear()
@@ -283,17 +299,17 @@ fn one_run(begun: Instant) -> Result<Run, String> {
         }
     };
     let lasted = started.elapsed();
-    if !status.success() {
-        return Err(fail(format!("ended with {status}"), lasted));
-    }
     if begun.elapsed() >= FIRST_START_BOUND {
         return Err(fail(
             format!(
-                "ended after the bound of {} ms",
+                "ended with {status}, after the bound of {} ms",
                 FIRST_START_BOUND.as_millis()
             ),
             lasted,
         ));
+    }
+    if !status.success() {
+        return Err(fail(format!("ended with {status}"), lasted));
     }
     let name = here
         .path()
@@ -330,9 +346,11 @@ fn one_run(begun: Instant) -> Result<Run, String> {
 
 /// The state of the file in which Windows PowerShell 5.1 keeps its analysis of modules for the user,
 /// `%LOCALAPPDATA%\Microsoft\Windows\PowerShell\ModuleAnalysisCache` by the documentation of its
-/// environment variables, as a phrase: its size and how long ago it was modified, or that no file
-/// stands there. It is read from this program's own `LOCALAPPDATA`. The phrase is printed after each
-/// run as a diagnostic of a reading: no case depends on it.
+/// environment variables, as a phrase: its size and how long ago it was modified, that no file
+/// stands there, or that it could not be read. The path is under THIS program's own `LOCALAPPDATA`,
+/// which may not be where the interpreter keeps its store: the stand-in is given no such variable.
+/// The phrase is printed after each run that ends, as a diagnostic of a reading: no case depends on
+/// it.
 #[cfg(windows)]
 fn store_state() -> String {
     const STORE: &str = r"Microsoft\Windows\PowerShell\ModuleAnalysisCache";
@@ -354,7 +372,10 @@ fn store_state() -> String {
                 found.len()
             )
         }
-        Err(error) => format!("no file stands at %LOCALAPPDATA%\\{STORE}: {error}"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            format!("no file stands at %LOCALAPPDATA%\\{STORE}")
+        }
+        Err(error) => format!("the file at %LOCALAPPDATA%\\{STORE} could not be read: {error}"),
     }
 }
 
@@ -366,7 +387,9 @@ fn store_state() -> String {
 /// What is shown is that one finished run does not leave the next process fast, and that a run
 /// which lives 20 s longer does (`first_start_script` says what is read from that). So every
 /// stand-in waits for this start, which no case's deadline holds, and then starts after a warm run
-/// of the same interpreter. Each run prints its times and the state of the analysis store file.
+/// of the same interpreter. Each run that ends prints its times and the state of the analysis store
+/// file; a failed run prints neither. The bound is checked once more before the start gives its
+/// success.
 #[cfg(windows)]
 fn first_start() -> &'static Result<Duration, String> {
     static FIRST: OnceLock<Result<Duration, String>> = OnceLock::new();
@@ -396,7 +419,15 @@ fn first_start() -> &'static Result<Duration, String> {
                 run.age_ms
             ));
             if run.is_warm() {
-                return Ok(begun.elapsed());
+                let spent = begun.elapsed();
+                if spent >= FIRST_START_BOUND {
+                    return Err(format!(
+                        "the bound of {} ms passed before the first start ended: [{}]",
+                        FIRST_START_BOUND.as_millis(),
+                        runs.join(", ")
+                    ));
+                }
+                return Ok(spent);
             }
             if begun.elapsed() >= FIRST_START_BOUND {
                 return Err(format!(
@@ -430,7 +461,7 @@ impl Standin {
             "the machine's first start of the stand-in's interpreter: {first:?}"
         );
         Self {
-            program: interpreter(),
+            program: interpreter().expect("the interpreter, which the first start has named"),
             arguments: interpreter_arguments(windows),
             refused: vec!["elevated".to_owned()],
         }
