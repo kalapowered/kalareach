@@ -4866,6 +4866,95 @@ fn the_android_job_runs_the_applications_unit_tests_and_keeps_their_results() {
     );
 }
 
+/// The steps of a job that use `action` on Gradle's dependency cache.
+fn gradle_cache_steps(job: &str, action: &str) -> Vec<String> {
+    steps_of(job)
+        .into_iter()
+        .filter(|step| {
+            value_at(step, 8, "uses").is_some_and(|uses| uses.starts_with(action))
+                && value_at(step, 10, "path").as_deref() == Some("~/.gradle/caches/modules-2")
+        })
+        .collect()
+}
+
+/// The android job keeps Gradle's dependencies in the Actions cache, because the package servers
+/// refuse a runner that asks too often. Only a run on the default branch or a manual run saves,
+/// since an entry that a pull request saves is read by that pull request alone and takes the room of
+/// an entry that every job reads; only after both builds and the unit tests succeeded, since a cache
+/// that a failed build half filled would get a name that later runs trust; and under a name made
+/// from the digest of the list of the files the cache holds, so that an entry is never overwritten.
+/// The restore never has an exact hit: it takes the newest entry of the prefix.
+#[test]
+fn the_android_job_saves_gradles_dependencies_only_after_good_builds_on_main_or_by_hand() {
+    let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
+        .expect("the landing workflow");
+    let android = job(&workflow, "android-app");
+    let steps = steps_of(&android);
+    let saves = gradle_cache_steps(&android, "actions/cache/save@");
+    let restores = gradle_cache_steps(&android, "actions/cache/restore@");
+    assert_eq!(
+        saves.len(),
+        1,
+        "the android job saves Gradle's dependencies in {} steps, not one",
+        saves.len()
+    );
+    assert_eq!(
+        restores.len(),
+        1,
+        "the android job restores Gradle's dependencies in {} steps, not one",
+        restores.len()
+    );
+    let save = &saves[0];
+    let saved_at = position_of_step(&android, save).expect("the save step stands in the job");
+    let condition = step_condition(save).unwrap_or_default();
+    let mut lost = Vec::new();
+    if !condition.starts_with("${{!cancelled()&&") {
+        lost.push("the save after a step that failed, the emulator's among them".to_owned());
+    }
+    let branch = "(github.ref=='refs/heads/main'||github.event_name=='workflow_dispatch')";
+    if !condition.contains(branch) {
+        lost.push("the restriction to the default branch and a manual run".to_owned());
+    }
+    if !condition.contains("steps.gradle-fetched.outputs.save=='true'") {
+        lost.push("the test that the builds fetched something".to_owned());
+    }
+    for id in ["debug-build", "minified-build", "unit-tests"] {
+        let stands_before = position_of_id(&android, id).is_some_and(|at| at < saved_at);
+        if !stands_before {
+            lost.push(format!(
+                "the step {id}, which the save reads, before the save"
+            ));
+        }
+        if !condition.contains(&format!("steps.{id}.outcome=='success'")) {
+            lost.push(format!("the outcome of the step {id}"));
+        }
+    }
+    let prefix = "gradle-v1-${{ runner.os }}-${{ runner.arch }}-";
+    let key = value_at(save, 10, "key").unwrap_or_default();
+    if key != format!("{prefix}${{{{ steps.gradle-fetched.outputs.entry }}}}") {
+        lost.push(format!(
+            "the key made from the entry that the naming step writes, not {key}"
+        ));
+    }
+    let digest = "echo \"entry=$(sha256sum \"$after\" | cut -c1-32)\" >> \"$GITHUB_OUTPUT\"";
+    let naming = position_of_id(&android, "gradle-fetched").map(|at| &steps[at]);
+    if !naming.is_some_and(|step| step.contains(digest)) {
+        lost.push("the entry named by the digest of the list of files".to_owned());
+    }
+    let unique = format!("{prefix}${{{{ github.run_id }}}}");
+    if value_at(&restores[0], 10, "key").as_deref() != Some(unique.as_str()) {
+        lost.push("the restore key that no entry has".to_owned());
+    }
+    if value_at(&restores[0], 10, "restore-keys").as_deref() != Some(prefix) {
+        lost.push("the restore of the newest entry of the prefix".to_owned());
+    }
+    assert!(
+        lost.is_empty(),
+        "the Gradle dependency cache of the android job has lost:\n{}",
+        lost.join("\n")
+    );
+}
+
 /// The ios job runs the unit tests of the Swift package that holds the application's session, call
 /// link and QR reading code, on the runner's own macOS with no simulator. The step runs whatever
 /// the steps before it did, so that each answer is read on its own, has a limit of its own, and
