@@ -2132,8 +2132,11 @@ jobs:
       # one that prints too much, never finishes or cannot start records no mode and is ended with
       # everything it started. The cases print how long each stand-in took to start what it starts, and
       # how many variables the probe was given, so that the log shows them for a case that passes.
+      # The limit of 20 minutes bounds the wait when a process creation stands: it ends no child, the
+      # program's own job does.
       - name: Test what a launch reads of its application's mode
         if: ${{ !cancelled() && matrix.part == 'second' }}
+        timeout-minutes: 20
         run: cargo test --locked -p kr-worker --test launch_probe -- --nocapture
 
       # The backends an integrated invocation is given before it runs, on this platform: a launch's
