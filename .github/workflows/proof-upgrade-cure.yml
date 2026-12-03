@@ -1,0 +1,199 @@
+# Runs the upgrade suite on hosted Linux runners twice in each job, and samples the runner while it
+# runs: the kernel's pressure figures for the disk, the processors and the memory, the pages that
+# wait to be written, each disk's write counters, the load, and the programs of this project that
+# run. The suite builds the release before from its own commit and copies that release's programs
+# for each case, so the size of those programs decides how much a run writes to the disk. The four
+# lanes are alike: each runs the suite as the `contract-tests` job of core-ci.yml does, and shows
+# what a run writes, how far the disk's pressure rises and whether a run fails. After the two runs
+# a last step prints the sizes of the release before's programs and of the folder they are kept in.
+# A push to the `proof/upgrade-cure-2` branch starts only the jobs below. Their set-up steps are the
+# steps of the same names in the `contract-tests` job of core-ci.yml, on the same image, and the
+# suite runs through the same script with the same arguments. A run of the suite that fails is
+# counted, and the next run still starts.
+name: proof-upgrade-cure
+
+on:
+  push:
+    branches: ["proof/upgrade-cure-2"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-upgrade-cure-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # As core-ci.yml has them, but for the colour, which a log that is read as text does not want.
+  CARGO_TERM_COLOR: never
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  upgrade-cure:
+    name: the upgrade suite on Linux, lane ${{ matrix.lane }}
+    runs-on: ubuntu-24.04
+    # The first run builds the programs, the test components and the release before.
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [1, 2, 3, 4]
+    steps:
+      - name: Free the disk the build needs
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+
+      # The history and the release tags: the upgrade suite builds the release before from its
+      # commit, which a shallow checkout does not have.
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      - name: What this runner is
+        timeout-minutes: 2
+        run: |
+          uname -srm
+          echo "processors: $(nproc)"
+          free -g | awk 'NR==2 {print "memory: " $2 " GiB"}'
+          echo "XDG_RUNTIME_DIR: ${XDG_RUNTIME_DIR:-unset}"
+          echo "TMPDIR: ${TMPDIR:-unset}"
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Use the Ubuntu archive hosts
+        timeout-minutes: 2
+        run: bash scripts/ubuntu-archive-hosts.sh
+
+      - name: Restore the desktop packages' archives
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/desktop
+          key: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the desktop build dependencies
+        timeout-minutes: 35
+        run: |
+          bash scripts/apt-install.sh --deadline 1800 --archive ~/.cache/kalareach/apt/desktop \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libsoup-3.0-dev libjavascriptcoregtk-4.1-dev desktop-file-utils python3-gi
+
+      - name: Install the Windows cross-check target
+        run: rustup target add x86_64-pc-windows-gnu
+
+      - name: Restore the Windows cross compiler's archives
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/mingw
+          key: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-mingw-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the Windows cross compiler
+        timeout-minutes: 20
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if ! command -v x86_64-w64-mingw32-gcc > /dev/null; then
+            bash scripts/apt-install.sh --deadline 900 --archive ~/.cache/kalareach/apt/mingw \
+              gcc-mingw-w64-x86-64
+          fi
+          x86_64-w64-mingw32-gcc --version
+          x86_64-w64-mingw32-windres --version
+
+      - name: Fetch the crates of every target
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      - name: What the disks and the pressure files are
+        timeout-minutes: 2
+        run: |
+          findmnt -n -o SOURCE,FSTYPE,OPTIONS /
+          lsblk -d -o NAME,SIZE,ROTA,SCHED,MODEL
+          cat /proc/pressure/io || echo "this kernel gives no pressure files"
+          swapon --show || true
+
+      # The sampler writes one line each 10 seconds to a file, and each run's lines are printed after
+      # the run, so that they do not stand between the lines of the cases. Its counters are totals
+      # since the runner's start. The script of the suite ends at its first failed command, so the
+      # loop takes its exit code and goes on.
+      - name: The upgrade suite, twice, with samples
+        timeout-minutes: 200
+        run: |
+          samples="$RUNNER_TEMP/samples.txt"
+          : > "$samples"
+          (
+            while :; do
+              {
+                printf 'sample %s' "$(date -u +%H:%M:%S)"
+                awk '{printf " io-%s %s %s", $1, substr($2, 7), substr($3, 7)}' /proc/pressure/io
+                awk '{printf " cpu-%s %s", $1, substr($2, 7)}' /proc/pressure/cpu
+                awk '{printf " mem-%s %s", $1, substr($2, 7)}' /proc/pressure/memory
+                awk '/^(MemAvailable|Dirty|Writeback|Shmem):/ {printf " %s%d", $1, $2 / 1024}' /proc/meminfo
+                awk '$3 ~ /^(sd[a-z]|nvme[0-9]+n[0-9]+)$/ {printf " %s w=%s ws=%s wms=%s fl=%s busy=%s", $3, $8, $10, $11, $12, $13}' /proc/diskstats
+                printf ' load %s' "$(cut -d' ' -f1 /proc/loadavg)"
+                ps -e -o comm= | awk '$1 ~ /^kr/ {n[$1]++} END {for (k in n) printf " %s=%d", k, n[k]}'
+                printf '\n'
+              } >> "$samples" 2> /dev/null
+              sleep 10
+            done
+          ) > /dev/null 2>&1 < /dev/null &
+          sampler=$!
+          root="${TMPDIR:-/tmp}"
+          echo "the suite's temporary folder: $root"
+          reds=0
+          for run in 1 2; do
+            echo "=== the upgrade suite, run $run of 2"
+            from=$(wc -l < "$samples")
+            code=0
+            bash scripts/contract-cases.sh upgrade || code=$?
+            if [ "$code" -ne 0 ]; then
+              echo "=== the upgrade suite, run $run of 2: RED (exit code $code)"
+              reds=$((reds + 1))
+            fi
+            echo "=== samples of run $run of 2"
+            tail -n "+$((from + 1))" "$samples"
+            echo "=== after run $run of 2"
+            df -m / "$root" | awk 'NR > 1 {print "used MB " $3 " of " $2 " at " $6}'
+            du -sm "$root"/kr-* 2> /dev/null | awk '{n++; s += $1} END {print "folders named kr-* in the temporary folder: " n + 0 ", MB in all: " s + 0}'
+            ps -e -o comm= | awk '$1 ~ /^kr/ {n[$1]++} END {for (k in n) printf "left running: %s=%d\n", k, n[k]}'
+            stat -c 'program size %s %n' target/debug/kr target/debug/kr-controller target/debug/kr-worker 2> /dev/null || true
+          done
+          kill "$sampler" 2> /dev/null || true
+          echo "=== the upgrade suite: $reds reds in 2 runs"
+          [ "$reds" -eq 0 ]
+
+      # The release before is built under the cache folder in the runner's home. Its programs are
+      # the ones each case copies.
+      - name: The release before's programs and the cache they are kept in
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          cache="$HOME/.cache/kalareach-upgrade"
+          for directory in "$cache"/*/target/debug; do
+            echo "programs in $directory"
+            for name in kr kr-controller kr-worker kr-hook kr-plugin-host kr-attach-guard; do
+              stat -c 'program size %s %n' "$directory/$name" 2> /dev/null || echo "no $name there"
+            done
+          done
+          du -sm "$cache" || true
+
+      - name: What the disk has left
+        if: ${{ !cancelled() }}
+        run: df -h /
