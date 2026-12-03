@@ -10,7 +10,7 @@ The exceptions are patches the upstream projects publish as files of their own. 
 official patch series of the pinned Bash release: `shells/bash/patches/upstream/` keeps each exactly
 as ftp.gnu.org publishes it. The fish project's commit that lets the install rules of fish 4.9.3
 configure under CMake 4.5 is in no release yet: `shells/fish/patches/upstream/` keeps it exactly as
-GitHub publishes it. The manifest pins each file's digest, so the release tool states them beside the package's own. The pins live in
+GitHub publishes it. The manifest pins each file's digest, so the release tool states them beside the package's own. One more file is kept as upstream has it: PSReadLine's licence, `shells/psreadline-editor/patches/License.txt`, exactly as the pinned PSReadLine archive carries it. The pins live in
 `shells/<shell>/manifest.json`, and the identity record the build writes beside the binary
 (`kr-shell-identity.json`) carries the archive it actually fetched, its digest, the patches it
 applied and the module tree it installed. The qualification reads all three and refuses a package

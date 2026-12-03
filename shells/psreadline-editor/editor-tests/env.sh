@@ -1,8 +1,8 @@
 # Environment for building and running the reader cases. Every state folder lives under the work folder that the caller names.
-#   usage: . env.sh <work folder>
+#   usage: source it from a shell, `. <path>/env.sh <work folder>`; `bash env.sh` would set nothing in the calling shell
 # Sets KR_WORK (the absolute work folder), the private dotnet home, the package cache (NUGET_PACKAGES, kept when already set) and TMPDIR,
 # and defines kr_unpack <archive> <new folder>: unpack the upstream archive (one top folder) into a folder that does not exist yet.
-KR_WORK=${1:?usage: . env.sh <work folder>}
+KR_WORK=${1:?usage: source this file, as in: . path/to/env.sh <work folder>}
 mkdir -p "$KR_WORK" || return 1
 KR_WORK=$(cd "$KR_WORK" && pwd)
 export KR_WORK

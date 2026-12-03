@@ -1,0 +1,11 @@
+The KalaReach editor patch for PSReadLine
+=========================================
+
+Everything in this directory belongs to the editor patch for PSReadLine. The patch under patches/
+modifies PSReadLine's own source and adds one source file to it, the reader, and both are compiled
+into the editor, so the patch's changes and the reader are distributed under PSReadLine's BSD
+2-Clause Licence, which is the file patches/License.txt, kept exactly as the pinned PSReadLine
+archive carries it. The changes the patch makes and the reader are Copyright (c) 2026, KalaReach
+contributors, who license them on these terms as part of this package. The cases under
+editor-tests/ are not compiled into the editor, and they and the rest of the repository stay under
+the BSD 3-Clause Licence in the repository root.
