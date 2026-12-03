@@ -9,6 +9,7 @@ use kr_ipc::framed::split;
 use kr_ipc::paths::Endpoint;
 use kr_ipc::peer::PeerIdentity;
 use kr_ipc::verify::check_rendezvous;
+use kr_project::holds::SessionPlace;
 use kr_protocol::envelope::ControlFrame;
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::frame::{FrameCodec, StreamKind};
@@ -648,6 +649,22 @@ impl Controller {
             .await
             .map_err(|error| ControllerError::supervision(error.to_string()))?;
         self.local_access.launching(reservation.reservation_id);
+        // The chain the session was placed by, nearest first, is what the worker is to read from
+        // the directory it opens. A session placed by no chain is sent none.
+        let start_chain = match self
+            .project()
+            .service()
+            .holds()
+            .placed(reservation.session_id)
+        {
+            Some(SessionPlace::Chain(chain)) => Some(
+                chain
+                    .into_iter()
+                    .map(kr_transfer::wire_identity)
+                    .collect::<Vec<_>>(),
+            ),
+            Some(SessionPlace::Unknown) | None => None,
+        };
         let mut specification = WorkerLaunchSpec {
             session_id: reservation.session_id,
             session_epoch: SessionEpoch::V1,
@@ -668,7 +685,7 @@ impl Controller {
             root_command: command.as_ref().map(|(command, _)| command.clone()),
             workflow: command.map(|(_, workflow)| workflow),
             start_not_after_boot_ms: start_not_after.map(kr_protocol::scalars::U64::new),
-            start_chain: None,
+            start_chain,
         };
         #[cfg(feature = "testing")]
         if self
@@ -859,6 +876,7 @@ impl Controller {
         // to know which desktop each worker belongs to.
         registry.record_worker(reservation_id, &record, &ready.session.desktop)?;
         drop(registry);
+        self.compare_the_start_chain(reservation.session_id, ready);
 
         let descriptor = WorkerDescriptor {
             session_id: reservation.session_id,
@@ -890,6 +908,50 @@ impl Controller {
             &held,
         )
         .await
+    }
+
+    /// Compares the chain the worker says its root shell started in with the chain the session was
+    /// placed by. A session placed by a chain keeps that place only while the two are the same list,
+    /// entry for entry; a difference, or a report that carries no chain, leaves the session
+    /// placed nowhere, so it is judged as a session of unknown place. The create does not fail on
+    /// it: the worker is running, and one line on stderr says what was found. A session that was
+    /// placed nowhere stays so.
+    fn compare_the_start_chain(&self, session: SessionId, ready: &WorkerReady) {
+        let holds = self.project().service().holds();
+        #[cfg(feature = "testing")]
+        if self
+            .directories_are_read_at_the_compare
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            *self
+                .directories_read_at_the_compare
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(holds.directories_held(session));
+        }
+        let Some(SessionPlace::Chain(registered)) = holds.placed(session) else {
+            return;
+        };
+        let reported = ready.start_chain.as_ref().map(|chain| {
+            chain
+                .iter()
+                .copied()
+                .map(kr_transfer::identity_from_wire)
+                .collect::<Vec<_>>()
+        });
+        if reported.as_ref() == Some(&registered) {
+            return;
+        }
+        holds.unplace_session(session);
+        let found = if reported.is_some() {
+            "a different chain of folders"
+        } else {
+            "no chain of folders"
+        };
+        eprintln!(
+            "kr-controller: the worker of session {session} reported {found} for the folder it \
+             started in, so the session is judged by no place"
+        );
     }
 
     /// The release this daemon runs, which a worker it launched from its own program states too.

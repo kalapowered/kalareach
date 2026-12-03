@@ -713,15 +713,30 @@ pub fn session_place_in(directory: Option<&str>) -> SessionPlace {
 
 /// Where a session that is asked to start in `directory` starts, and the directories of the look
 /// that said so, for a caller that keeps them open.
+///
+/// A session that starts nowhere in particular starts in the default start directory the worker
+/// uses, so the look reads the chain of that directory.
 fn place_by_look(directory: Option<&str>) -> (SessionPlace, Option<StartHold>) {
+    let default;
     let path = match directory {
-        None => Path::new("/"),
+        None => {
+            default = kr_transfer::default_start_directory();
+            default.as_path()
+        }
         Some(named) if Path::new(named).is_absolute() => Path::new(named),
         Some(_) => return (SessionPlace::Unknown, None),
     };
     match look(path) {
         Ok(chain) => {
             let (identities, directories) = chain.into_parts();
+            // A chain whose volume does not give each folder an identity that stays its own is
+            // not one a worker can be held to, so the session is placed nowhere. This is asked
+            // here and of no other look: a writer and a hold judge a folder by the chain they
+            // read, as they always did.
+            #[cfg(windows)]
+            if !kr_transfer::start_can_be_verified(&directories) {
+                return (SessionPlace::Unknown, None);
+            }
             (
                 SessionPlace::Chain(identities),
                 Some(StartHold { directories }),

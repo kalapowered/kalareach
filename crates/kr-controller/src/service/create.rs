@@ -844,23 +844,32 @@ impl Controller {
         // Where the session starts, as the identities of that directory and of every directory
         // above it, so that a capture asking for a repository to be held still can tell whether
         // this session's shell writes there. It opens directories, so it is not done under the
-        // registry's lock.
-        let place = {
+        // registry's lock. The directories the look read stay open with the place, so that the
+        // chain it read is still the chain of those directories when the worker's report is
+        // compared with it.
+        let (place, look) = {
             let project = Arc::clone(self.project().service());
             let directory = create.cwd.as_ref().cloned();
             #[cfg(test)]
             let panics = self
                 .place_lookup_panics
                 .swap(false, std::sync::atomic::Ordering::SeqCst);
+            #[cfg(feature = "testing")]
+            let unverifiable = self
+                .starts_are_unverifiable
+                .load(std::sync::atomic::Ordering::SeqCst);
             let looked = tokio::task::spawn_blocking(move || {
                 #[cfg(test)]
                 assert!(!panics, "the look at where the session starts was lost");
+                #[cfg(feature = "testing")]
+                if unverifiable {
+                    return (kr_project::holds::SessionPlace::Unknown, None);
+                }
                 project.session_place(directory.as_deref())
             })
             .await;
             match looked {
-                // The directories of the look close here: the daemon does not keep them yet.
-                Ok((place, _look)) => place,
+                Ok(looked) => looked,
                 Err(error) => {
                     // The thread that looked is lost, and nothing was started, so the reservation
                     // is resolved as a confirmed failure and stops occupying the environment. No
@@ -906,7 +915,7 @@ impl Controller {
             registration = match self.project().service().holds().begin_session(
                 reservation.session_id,
                 place,
-                None,
+                look,
             ) {
                 Ok(registration) => Some(registration),
                 Err(held) => {
