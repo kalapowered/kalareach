@@ -121,6 +121,12 @@ mod tests {
                 );
             }
         }
+        // Folders that all report the same missing serial agree with each other, so only the
+        // serial itself can refuse them.
+        assert!(
+            !chain_can_be_verified(&[ntfs(0, 1), ntfs(0, 2), ntfs(0, 3)]),
+            "a volume that reports no serial, for every folder of the chain"
+        );
     }
 
     /// A chain whose start is on a local NTFS volume and whose ancestor is on another volume,
