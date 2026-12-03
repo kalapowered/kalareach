@@ -34,9 +34,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use cap_std::fs::Dir;
 use kr_protocol::ids::{SessionId, WorkspaceId};
 use kr_protocol::project::{IsolationMechanism, WorkspaceKind, WorkspaceState};
-use kr_transfer::{ChainStop, ObjectIdentity, identity_chain_from};
+use kr_transfer::{ChainStop, ObjectIdentity, ReadChain, identity_chain_from};
 
 use crate::error::{ProjectError, Result};
 use crate::identity::OpenedRepository;
@@ -122,10 +123,22 @@ impl Footprint {
 /// Where a session started.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionPlace {
-    /// The identities of the directory it started in and of every parent above it.
-    Chain(Identities),
+    /// The identities of the directory it started in and of every parent above it, nearest first,
+    /// as the climb gave them: a folder that a mount shows twice in a row stands twice.
+    Chain(Vec<ObjectIdentity>),
     /// Nobody can say where it started, so every hold waits for it to end.
     Unknown,
+}
+
+/// The directories that the look which placed a session read its chain from, nearest first, kept
+/// open so that none of them can be freed and its number reissued to another folder while the
+/// worker compares what it reads with what the daemon registered.
+///
+/// Closing them is dropping this. A hold on Windows keeps every directory of the chain from being
+/// renamed or removed for as long as it lives.
+#[derive(Debug)]
+pub struct StartHold {
+    directories: Vec<Dir>,
 }
 
 /// What a hold keeps other writers off.
@@ -215,6 +228,9 @@ struct State {
     next: u64,
     writers: BTreeMap<u64, (&'static str, Footprint)>,
     sessions: BTreeMap<SessionId, SessionPlace>,
+    /// The directories of the look that placed a session, until the worker has reported or its
+    /// create stops waiting.
+    looks: BTreeMap<SessionId, StartHold>,
     holds: BTreeMap<u64, Granted>,
 }
 
@@ -272,7 +288,7 @@ fn writer_meets(footprint: &Footprint, reach: &Reach) -> bool {
 fn session_meets(place: &SessionPlace, reach: &Reach) -> bool {
     match place {
         SessionPlace::Unknown => true,
-        SessionPlace::Chain(chain) => !chain.is_disjoint(&reach.covers),
+        SessionPlace::Chain(chain) => chain.iter().any(|identity| reach.covers.contains(identity)),
     }
 }
 
@@ -351,16 +367,18 @@ impl WorkspaceHolds {
     }
 
     /// Registers a session as alive, where it started, for as long as the returned guard lives
-    /// unless it is kept.
+    /// unless it is kept. The directories of the look that placed it are kept open with it until
+    /// [`Self::release_look`] or the end of the registration.
     ///
     /// # Errors
     ///
     /// Returns [`ProjectError::Held`] when a hold stands where the session started. Nothing is
-    /// registered then.
+    /// registered then, and the directories are closed.
     pub fn begin_session(
         self: &Arc<Self>,
         session: SessionId,
         place: SessionPlace,
+        look: Option<StartHold>,
     ) -> Result<SessionRegistration> {
         let now = (self.moment)();
         let mut state = self.state();
@@ -370,6 +388,9 @@ impl WorkspaceHolds {
             .values()
             .any(|granted| session_meets(&place, &granted.reach))
         {
+            drop(state);
+            // Outside the registry's mutex: closing a chain's directories can wait on a slow mount.
+            drop(look);
             return Err(ProjectError::Held {
                 detail: "a session was refused because a capture is holding the repository it \
                          would start in still; ask again when the capture has finished"
@@ -378,6 +399,9 @@ impl WorkspaceHolds {
             });
         }
         state.sessions.insert(session, place);
+        let replaced = look.and_then(|look| state.looks.insert(session, look));
+        drop(state);
+        drop(replaced);
         Ok(SessionRegistration {
             holds: Arc::clone(self),
             session,
@@ -405,15 +429,68 @@ impl WorkspaceHolds {
         }
     }
 
-    /// Records that a session has ended and can no longer write.
+    /// Where a session is registered as having started, or `None` for one that is not registered.
+    #[must_use]
+    pub fn placed(&self, session: SessionId) -> Option<SessionPlace> {
+        self.state().sessions.get(&session).cloned()
+    }
+
+    /// Makes a registered session [`SessionPlace::Unknown`]: it counts against every hold from
+    /// here. A session that is not registered stays unregistered.
+    pub fn unplace_session(&self, session: SessionId) {
+        if let Some(registered) = self.state().sessions.get_mut(&session) {
+            *registered = SessionPlace::Unknown;
+        }
+    }
+
+    /// Closes the directories of the look that placed a session. Once is enough: a second call
+    /// finds nothing.
+    pub fn release_look(&self, session: SessionId) {
+        let released = self.state().looks.remove(&session);
+        // The mutex is let go before the directories are closed.
+        drop(released);
+    }
+
+    /// Records that a session has ended and can no longer write, and closes the directories of the
+    /// look that placed it.
     pub fn end_session(&self, session: SessionId) {
-        self.state().sessions.remove(&session);
+        let released = {
+            let mut state = self.state();
+            state.sessions.remove(&session);
+            state.looks.remove(&session)
+        };
+        drop(released);
     }
 
     /// Whether a session is registered as alive.
     #[must_use]
     pub fn has_session(&self, session: SessionId) -> bool {
         self.state().sessions.contains_key(&session)
+    }
+
+    /// The identity of each directory the look of `session` still holds open, nearest first, read
+    /// from the open directories themselves; nothing when it holds none. For this host's own cases.
+    #[cfg(feature = "git-fixtures")]
+    #[must_use]
+    pub fn directories_held(&self, session: SessionId) -> Vec<ObjectIdentity> {
+        let held: Vec<Dir> = self
+            .state()
+            .looks
+            .get(&session)
+            .map(|look| {
+                look.directories
+                    .iter()
+                    .filter_map(|directory| directory.try_clone().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        held.into_iter()
+            .filter_map(|directory| {
+                identity_chain_from(directory)
+                    .ok()
+                    .and_then(|chain| chain.identities().first().copied())
+            })
+            .collect()
     }
 
     /// Holds a repository still now, or says why not. It never waits.
@@ -565,6 +642,12 @@ impl Drop for Hold {
 /// handle of the directory below: no name is tried instead, and what is above it is not named. So
 /// does a climb that has made [`kr_transfer::MAX_CLIMB`] parents and not reached the top.
 fn identity_chain(path: &Path) -> std::result::Result<Vec<ObjectIdentity>, ChainStop> {
+    look(path).map(|chain| chain.identities().to_vec())
+}
+
+/// The look [`identity_chain`] answers from, with the directory each identity was read from: what
+/// a session that starts at `path` keeps open until its worker has reported.
+fn look(path: &Path) -> std::result::Result<ReadChain, ChainStop> {
     let mut candidate: PathBuf = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -596,7 +679,7 @@ fn identity_chain(path: &Path) -> std::result::Result<Vec<ObjectIdentity>, Chain
     let start = kr_transfer::dir_from_descriptor(&held).map_err(|_| ChainStop::NothingOpens)?;
     #[cfg(test)]
     after_the_open(&real);
-    identity_chain_from(start).map(|chain| chain.identities().to_vec())
+    identity_chain_from(start)
 }
 
 /// What a unit case of this module does between the daemon's open of a start and its climb.
@@ -625,14 +708,27 @@ fn after_the_open(real: &Path) {
 /// may leave behind when the directory is on a mount that does not answer.
 #[must_use]
 pub fn session_place_in(directory: Option<&str>) -> SessionPlace {
+    place_by_look(directory).0
+}
+
+/// Where a session that is asked to start in `directory` starts, and the directories of the look
+/// that said so, for a caller that keeps them open.
+fn place_by_look(directory: Option<&str>) -> (SessionPlace, Option<StartHold>) {
     let path = match directory {
         None => Path::new("/"),
         Some(named) if Path::new(named).is_absolute() => Path::new(named),
-        Some(_) => return SessionPlace::Unknown,
+        Some(_) => return (SessionPlace::Unknown, None),
     };
-    identity_chain(path).map_or(SessionPlace::Unknown, |chain| {
-        SessionPlace::Chain(chain.into_iter().collect())
-    })
+    match look(path) {
+        Ok(chain) => {
+            let (identities, directories) = chain.into_parts();
+            (
+                SessionPlace::Chain(identities),
+                Some(StartHold { directories }),
+            )
+        }
+        Err(_) => (SessionPlace::Unknown, None),
+    }
 }
 
 /// What a writer of a directory writes, given the chain of identities the directory opened to: the
@@ -676,10 +772,11 @@ impl ProjectService {
     /// unknown.
     ///
     /// This opens the directory and every directory above it, so it waits for as long as a
-    /// mount on the way takes to answer.
+    /// mount on the way takes to answer. The directories it opened come back with the place, to be
+    /// kept open until the worker has reported; a place that is unknown has none.
     #[must_use]
-    pub fn session_place(&self, directory: Option<&str>) -> SessionPlace {
-        session_place_in(directory)
+    pub fn session_place(&self, directory: Option<&str>) -> (SessionPlace, Option<StartHold>) {
+        place_by_look(directory)
     }
 
     /// Registers a writer of the directory a path names, or of the one it would be in.
@@ -963,6 +1060,11 @@ mod tests {
         numbers.iter().copied().map(identity).collect()
     }
 
+    /// The identities a session's chain names, in the order given.
+    fn chain(numbers: &[u64]) -> Vec<ObjectIdentity> {
+        numbers.iter().copied().map(identity).collect()
+    }
+
     fn session(number: u8) -> SessionId {
         SessionId::new(Uuid::from_bytes([number; 16]))
     }
@@ -1051,13 +1153,13 @@ mod tests {
         drop(writer);
 
         let inside = holds
-            .begin_session(session(1), SessionPlace::Chain(identities(&[3, 20])))
+            .begin_session(session(1), SessionPlace::Chain(chain(&[3, 20])), None)
             .expect("no hold stands");
         let unknown = holds
-            .begin_session(session(2), SessionPlace::Unknown)
+            .begin_session(session(2), SessionPlace::Unknown, None)
             .expect("no hold stands");
         let elsewhere = holds
-            .begin_session(session(3), SessionPlace::Chain(identities(&[30, 31])))
+            .begin_session(session(3), SessionPlace::Chain(chain(&[30, 31])), None)
             .expect("no hold stands");
         assert_eq!(
             holds
@@ -1126,13 +1228,13 @@ mod tests {
             holds.try_hold(reach()).expect_err("an unplaced session"),
             Refusal::SessionsUnplaced(1)
         );
-        holds.place_session(session(1), SessionPlace::Chain(identities(&[30, 31])));
+        holds.place_session(session(1), SessionPlace::Chain(chain(&[30, 31])));
         drop(
             holds
                 .try_hold(reach())
                 .expect("the session started elsewhere"),
         );
-        holds.place_session(session(1), SessionPlace::Chain(identities(&[3])));
+        holds.place_session(session(1), SessionPlace::Chain(chain(&[3])));
         drop(
             holds
                 .try_hold(reach())
@@ -1141,7 +1243,7 @@ mod tests {
 
         holds.adopt_session(session(2), SessionPlace::Unknown);
         holds.end_session(session(2));
-        holds.place_session(session(2), SessionPlace::Chain(identities(&[3])));
+        holds.place_session(session(2), SessionPlace::Chain(chain(&[3])));
         assert!(
             !holds.has_session(session(2)),
             "a session that ended before it was placed stays ended"
@@ -1154,10 +1256,9 @@ mod tests {
     #[test]
     fn a_chain_with_a_repeated_identity_still_meets_a_hold_above_it() {
         let holds = registry();
-        let chain = vec![identity(20), identity(20), identity(3), identity(30)];
-        let place = SessionPlace::Chain(chain.into_iter().collect());
+        let place = SessionPlace::Chain(chain(&[20, 20, 3, 30]));
         let session_in_the_tree = holds
-            .begin_session(session(1), place)
+            .begin_session(session(1), place, None)
             .expect("no hold stands");
         assert_eq!(
             holds
@@ -1171,6 +1272,74 @@ mod tests {
             .expect("no session is left where the hold reaches");
     }
 
+    /// KR-REQ-14.32: a session that starts in a folder is placed by the chain of that folder,
+    /// nearest first and not in the order of the identities. The folder is made so that a folder
+    /// above it has the smaller identity, which a set would have put first.
+    #[test]
+    fn a_placement_names_the_chain_it_started_in() {
+        let temp = tempfile::TempDir::new().expect("a directory");
+        let start = temp.path().join("above").join("start");
+        std::fs::create_dir_all(&start).expect("the folders are made");
+        let start = start.canonicalize().expect("the folder resolves");
+
+        let expected = identity_chain(&start).expect("the folder can be looked at");
+        assert!(
+            expected.first() != expected.iter().min(),
+            "the fixture puts a folder above the start before it in a sorted chain"
+        );
+        let (place, look) = place_by_look(start.to_str());
+        assert_eq!(
+            place,
+            SessionPlace::Chain(expected),
+            "the place is the chain, in the order the climb gave it"
+        );
+        assert!(
+            look.is_some(),
+            "the look that placed it comes with the place"
+        );
+    }
+
+    /// KR-REQ-14.32: a registered chain is handed back as it was given, repeats and order kept, and
+    /// it meets a hold whose covers hold any one of its entries and no other.
+    #[test]
+    fn a_session_placed_by_a_list_with_a_repeat_keeps_it_and_meets_a_hold_by_any_entry() {
+        let holds = registry();
+        let given = chain(&[20, 20, 3, 30]);
+        let _registered = holds
+            .begin_session(session(1), SessionPlace::Chain(given.clone()), None)
+            .expect("no hold stands");
+        assert_eq!(
+            holds.placed(session(1)),
+            Some(SessionPlace::Chain(given.clone())),
+            "the list comes back as it went in"
+        );
+        assert_eq!(
+            holds.placed(session(2)),
+            None,
+            "an unregistered session has no place"
+        );
+
+        let place = SessionPlace::Chain(given);
+        for number in [20, 3, 30] {
+            let reach = Reach {
+                covers: identities(&[number]),
+                ancestors: Identities::new(),
+            };
+            assert!(
+                session_meets(&place, &reach),
+                "a hold over {number} meets it"
+            );
+        }
+        let unrelated = Reach {
+            covers: identities(&[99]),
+            ancestors: identities(&[20]),
+        };
+        assert!(
+            !session_meets(&place, &unrelated),
+            "a hold over another folder does not, whatever stands above it"
+        );
+    }
+
     /// KR-REQ-14.32: a session is refused where a hold stands, and registers nowhere; one that
     /// is registered ends with its guard unless it is kept, so an exit before a process can run
     /// leaves no session behind.
@@ -1180,7 +1349,7 @@ mod tests {
         let hold = holds.try_hold(reach()).expect("nothing is at work");
         assert!(
             holds
-                .begin_session(session(1), SessionPlace::Chain(identities(&[1])))
+                .begin_session(session(1), SessionPlace::Chain(chain(&[1])), None)
                 .is_err()
         );
         assert!(
@@ -1190,7 +1359,7 @@ mod tests {
         drop(hold);
 
         let dropped = holds
-            .begin_session(session(1), SessionPlace::Chain(identities(&[1])))
+            .begin_session(session(1), SessionPlace::Chain(chain(&[1])), None)
             .expect("no hold stands");
         assert!(holds.has_session(session(1)));
         drop(dropped);
@@ -1200,7 +1369,7 @@ mod tests {
         );
 
         let kept = holds
-            .begin_session(session(1), SessionPlace::Chain(identities(&[1])))
+            .begin_session(session(1), SessionPlace::Chain(chain(&[1])), None)
             .expect("no hold stands");
         kept.keep();
         assert!(holds.has_session(session(1)), "a kept registration stays");
@@ -1302,7 +1471,7 @@ mod tests {
         );
         drop(writer);
         let session_there = holds
-            .begin_session(session(1), SessionPlace::Chain(identities(&[3, 20])))
+            .begin_session(session(1), SessionPlace::Chain(chain(&[3, 20])), None)
             .expect("the tree is not held yet");
         assert_eq!(
             hold.widen(identities(&[3]), Identities::new()),

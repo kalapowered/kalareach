@@ -147,7 +147,9 @@ kr-plugin-catalogue = { workspace = true, features = ["testing"] }
 # of its backup outbox to talk to.
 kr-service-stand-in = { path = "../../tests/support/service-stand-in" }
 kr-term.workspace = true
-kr-transfer.workspace = true
+# The cases of the daemon's look at where a session starts make one step of the climb fail without
+# changing any permission.
+kr-transfer = { workspace = true, features = ["testing"] }
 # A frame read at a moment of the test's own, which the daemon's connection loop cannot make.
 kr-transport = { workspace = true, features = ["testing"] }
 # The connector packages a test publishes and installs are the worker's own test packages, so the

@@ -4287,7 +4287,7 @@ fn a_session_with_a_worker_running(
         .project()
         .service()
         .holds()
-        .begin_session(session_id, kr_project::holds::SessionPlace::Unknown)
+        .begin_session(session_id, kr_project::holds::SessionPlace::Unknown, None)
         .expect("nothing holds anything")
         .keep();
     let worker = std::process::Command::new("cat")

@@ -812,6 +812,26 @@ pub struct Controller {
     /// not fit one control frame. Compiled away in every shipped build.
     #[cfg(feature = "testing")]
     specification_padding: std::sync::atomic::AtomicUsize,
+    /// Whether a case has made the daemon's look at where a session starts answer that the start
+    /// cannot be verified. Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    starts_are_unverifiable: std::sync::atomic::AtomicBool,
+    /// Whether a case has made the next record of a launch fail. Compiled away in every shipped
+    /// build.
+    #[cfg(feature = "testing")]
+    next_record_launch_fails: std::sync::atomic::AtomicBool,
+    /// Whether a case has asked for the next specification to be kept as it is built, and the one
+    /// it kept. Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    specification_is_recorded: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "testing")]
+    recorded_specification: std::sync::Mutex<Option<kr_protocol::worker::WorkerLaunchSpec>>,
+    /// Whether a case has asked for the directories the daemon holds open to be read at the next
+    /// compare of a worker's report, and what it read. Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    directories_are_read_at_the_compare: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "testing")]
+    directories_read_at_the_compare: std::sync::Mutex<Option<Vec<kr_transfer::ObjectIdentity>>>,
     /// How long a create waits for its worker where a case has set it shorter than the daemon's
     /// own. Compiled away in every shipped build.
     #[cfg(feature = "testing")]

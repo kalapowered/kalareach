@@ -53,7 +53,7 @@ fn registered_as_a_writer(controller: &Controller, session_id: SessionId) {
         .project()
         .service()
         .holds()
-        .begin_session(session_id, kr_project::holds::SessionPlace::Unknown)
+        .begin_session(session_id, kr_project::holds::SessionPlace::Unknown, None)
         .expect("nothing holds anything")
         .keep();
 }

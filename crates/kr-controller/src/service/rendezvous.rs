@@ -106,6 +106,56 @@ impl Controller {
             .store(bytes, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Makes the daemon's look at where a session starts answer that the start cannot be verified,
+    /// for every create from here.
+    #[cfg(feature = "testing")]
+    pub fn treat_starts_as_unverifiable(&self) {
+        self.starts_are_unverifiable
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Makes the next record of a launch fail.
+    #[cfg(feature = "testing")]
+    pub fn fail_the_next_record_launch(&self) {
+        self.next_record_launch_fails
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Keeps the next specification as it is built, before it is padded or fitted, for
+    /// [`Self::the_recorded_specification`].
+    #[cfg(feature = "testing")]
+    pub fn record_the_next_specification(&self) {
+        self.specification_is_recorded
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The specification kept since [`Self::record_the_next_specification`], once.
+    #[cfg(feature = "testing")]
+    pub fn the_recorded_specification(&self) -> Option<WorkerLaunchSpec> {
+        self.recorded_specification
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    /// Reads the directories the daemon holds open for a session at the next compare of that
+    /// session's worker report, for [`Self::the_directories_read_at_the_compare`].
+    #[cfg(feature = "testing")]
+    pub fn read_the_held_directories_at_the_next_compare(&self) {
+        self.directories_are_read_at_the_compare
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The identity of each directory the daemon held open when the compare ran, nearest first,
+    /// once.
+    #[cfg(feature = "testing")]
+    pub fn the_directories_read_at_the_compare(&self) -> Option<Vec<kr_transfer::ObjectIdentity>> {
+        self.directories_read_at_the_compare
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
     /// Makes the next read of the packages that a launched session's command integrations come
     /// from take the branch for a read that does not finish in time.
     #[cfg(feature = "testing")]
@@ -620,6 +670,16 @@ impl Controller {
             start_not_after_boot_ms: start_not_after.map(kr_protocol::scalars::U64::new),
             start_chain: None,
         };
+        #[cfg(feature = "testing")]
+        if self
+            .specification_is_recorded
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            *self
+                .recorded_specification
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(specification.clone());
+        }
         // The specification is one control frame. Beside a create request that leaves too little
         // room, the largest integrations are left out as well. The session starts without them,
         // and one note names every integration turned on that it was launched without.

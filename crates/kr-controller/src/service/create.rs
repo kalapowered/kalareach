@@ -859,7 +859,8 @@ impl Controller {
             })
             .await;
             match looked {
-                Ok(place) => place,
+                // The directories of the look close here: the daemon does not keep them yet.
+                Ok((place, _look)) => place,
                 Err(error) => {
                     // The thread that looked is lost, and nothing was started, so the reservation
                     // is resolved as a confirmed failure and stops occupying the environment. No
@@ -902,12 +903,11 @@ impl Controller {
             // holding the repository it starts in still refuses it now, before the admission, so
             // the clock is still read last. The registration ends with this scope unless a
             // process may be running.
-            registration = match self
-                .project()
-                .service()
-                .holds()
-                .begin_session(reservation.session_id, place)
-            {
+            registration = match self.project().service().holds().begin_session(
+                reservation.session_id,
+                place,
+                None,
+            ) {
                 Ok(registration) => Some(registration),
                 Err(held) => {
                     self.record_failed(&mut registry, reservation.reservation_id);

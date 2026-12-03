@@ -369,10 +369,11 @@ fn a_capture_under_the_projects_authority_is_quiesced_and_the_hosts_writers_are_
                 ) {
                     seen.push(("workspace.create", error.code()));
                 }
-                if let Err(error) = project
-                    .holds()
-                    .begin_session(session(7), kr_project::holds::SessionPlace::Unknown)
-                {
+                if let Err(error) = project.holds().begin_session(
+                    session(7),
+                    kr_project::holds::SessionPlace::Unknown,
+                    None,
+                ) {
                     seen.push(("a session", error.code()));
                 }
                 if let Err(error) = project
@@ -606,10 +607,10 @@ fn a_shared_checkout_a_live_session_and_a_writer_at_work_each_leave_the_capture_
     assert_eq!(refusal, Some(Refusal::SharedCheckout));
 
     // A session started in the user's checkout, which is a tree of the worktree's repository.
-    let place = project.session_place(Some(&scene.checkout.display().to_string()));
+    let (place, look) = project.session_place(Some(&scene.checkout.display().to_string()));
     let registration = project
         .holds()
-        .begin_session(session(1), place)
+        .begin_session(session(1), place, look)
         .expect("nothing is held");
     let (outcome, refusal) = ask(scene.isolated, Some(SourceConsistency::QuiescedCapture));
     outcome.expect_err("the quiesced class is required and a session is alive");

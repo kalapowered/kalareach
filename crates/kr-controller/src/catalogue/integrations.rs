@@ -206,6 +206,14 @@ fn encoded_specification(specification: &kr_protocol::worker::WorkerLaunchSpec) 
         .ok()
 }
 
+/// How many bytes the control frame that carries `specification` has, by the codec that writes it,
+/// or `None` where the specification does not encode as one frame. For this host's own cases.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn launch_frame_length(specification: &kr_protocol::worker::WorkerLaunchSpec) -> Option<usize> {
+    encoded_specification(specification).map(|frame| frame.len())
+}
+
 /// Leaves out of `specification` the command integrations one control frame cannot carry beside
 /// the rest of it, the largest first, and says which it left out and whether the specification
 /// then fits: a session is launched without an integration rather than not launched at all, and

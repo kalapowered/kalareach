@@ -1435,6 +1435,18 @@ impl Controller {
             #[cfg(feature = "testing")]
             specification_padding: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(feature = "testing")]
+            starts_are_unverifiable: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            next_record_launch_fails: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            specification_is_recorded: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            recorded_specification: std::sync::Mutex::new(None),
+            #[cfg(feature = "testing")]
+            directories_are_read_at_the_compare: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            directories_read_at_the_compare: std::sync::Mutex::new(None),
+            #[cfg(feature = "testing")]
             create_wait: std::sync::Mutex::new(None),
             #[cfg(feature = "testing")]
             watches_over_a_worker_end: Arc::new(super::close::WatchCounts::default()),

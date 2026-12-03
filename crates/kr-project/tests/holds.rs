@@ -494,7 +494,7 @@ fn a_session_in_any_tree_of_the_repository_blocks_a_hold_on_another_tree() {
     std::fs::write(elsewhere.join("note.txt"), b"a file\n").expect("a file outside every tree");
     std::os::unix::fs::symlink(&source, fixture.work().join("alias")).expect("a link");
 
-    let starts = |directory: Option<&str>| service.session_place(directory);
+    let starts = |directory: Option<&str>| service.session_place(directory).0;
     let named = |path: std::path::PathBuf| path.display().to_string();
 
     for (what, place) in [
@@ -513,7 +513,7 @@ fn a_session_in_any_tree_of_the_repository_blocks_a_hold_on_another_tree() {
     ] {
         let registration = service
             .holds()
-            .begin_session(session(1), place)
+            .begin_session(session(1), place, None)
             .expect("nothing is held");
         // A path that is not absolute cannot be placed: the session counts against every hold,
         // and the refusal says so.
@@ -540,7 +540,7 @@ fn a_session_in_any_tree_of_the_repository_blocks_a_hold_on_another_tree() {
     ] {
         let _registration = service
             .holds()
-            .begin_session(session(2), place)
+            .begin_session(session(2), place, None)
             .expect("nothing is held");
         assert!(hold(service, linked).is_ok(), "{what} blocks nothing");
     }
@@ -554,11 +554,13 @@ fn a_session_that_began_before_its_tree_was_known_still_blocks_the_hold() {
     let fixture = Fixture::create();
     ordinary_repository(fixture.work(), "later");
     let service = fixture.service();
-    let place = service.session_place(Some(&fixture.work().join("later").display().to_string()));
+    let place = service
+        .session_place(Some(&fixture.work().join("later").display().to_string()))
+        .0;
     assert!(matches!(place, SessionPlace::Chain(_)));
     let registration = service
         .holds()
-        .begin_session(session(1), place)
+        .begin_session(session(1), place, None)
         .expect("nothing is held");
 
     let project = adopt_existing(&fixture, "later", 1);
@@ -623,7 +625,7 @@ fn a_directory_that_cannot_be_looked_at_is_placed_nowhere_and_not_at_the_one_abo
     std::fs::create_dir_all(&inside).expect("a directory outside every tree");
     let named = |path: &std::path::Path| path.display().to_string();
 
-    let control = service.session_place(Some(&named(&inside)));
+    let control = service.session_place(Some(&named(&inside))).0;
     assert!(
         matches!(control, SessionPlace::Chain(_)),
         "a directory that can be searched is placed"
@@ -635,7 +637,7 @@ fn a_directory_that_cannot_be_looked_at_is_placed_nowhere_and_not_at_the_one_abo
         eprintln!("skipped: this account is not kept out of a directory by its mode");
         return;
     }
-    let place = service.session_place(Some(&named(&inside)));
+    let place = service.session_place(Some(&named(&inside))).0;
     assert_eq!(place, SessionPlace::Unknown, "it is not placed above");
     assert!(
         service.footprint_inside(&inside).anywhere,
@@ -643,7 +645,7 @@ fn a_directory_that_cannot_be_looked_at_is_placed_nowhere_and_not_at_the_one_abo
     );
     let _registration = service
         .holds()
-        .begin_session(session(1), place)
+        .begin_session(session(1), place, None)
         .expect("nothing is held");
     assert_eq!(
         hold(service, linked).expect_err("a session that cannot be placed is in the way"),
@@ -703,7 +705,7 @@ fn a_start_below_a_search_only_ancestor_is_placed() {
     std::fs::create_dir_all(&inside).expect("a directory in the tree, under one to be locked");
     let named = |path: &std::path::Path| path.display().to_string();
 
-    let control = service.session_place(Some(&named(&inside)));
+    let control = service.session_place(Some(&named(&inside))).0;
     assert!(
         matches!(control, SessionPlace::Chain(_)),
         "a directory whose parents can be read is placed"
@@ -717,7 +719,7 @@ fn a_start_below_a_search_only_ancestor_is_placed() {
         );
         return;
     }
-    let place = service.session_place(Some(&named(&inside)));
+    let place = service.session_place(Some(&named(&inside))).0;
     assert_eq!(
         place, control,
         "the climb goes through a directory that may be searched and not read, so the chain is \
@@ -729,7 +731,7 @@ fn a_start_below_a_search_only_ancestor_is_placed() {
     );
     let _registration = service
         .holds()
-        .begin_session(session(1), place)
+        .begin_session(session(1), place, None)
         .expect("nothing is held");
     assert_eq!(
         hold(service, linked).expect_err("the session started in the tree"),
@@ -757,7 +759,7 @@ fn a_start_the_account_may_read_and_not_search_reads_unknown() {
     );
     let named = |path: &std::path::Path| path.display().to_string();
 
-    let control = service.session_place(Some(&named(&start)));
+    let control = service.session_place(Some(&named(&start))).0;
     assert!(
         matches!(control, SessionPlace::Chain(_)),
         "a directory that can be searched is placed"
@@ -772,7 +774,7 @@ fn a_start_the_account_may_read_and_not_search_reads_unknown() {
         );
         return;
     }
-    let place = service.session_place(Some(&named(&start)));
+    let place = service.session_place(Some(&named(&start))).0;
     assert_eq!(
         place,
         SessionPlace::Unknown,
@@ -784,7 +786,7 @@ fn a_start_the_account_may_read_and_not_search_reads_unknown() {
     );
     let _registration = service
         .holds()
-        .begin_session(session(1), place)
+        .begin_session(session(1), place, None)
         .expect("nothing is held");
     assert_eq!(
         hold(service, linked).expect_err("a session that cannot be placed is in the way"),
@@ -807,7 +809,7 @@ fn a_start_the_account_may_search_and_not_read_is_placed() {
     std::fs::create_dir_all(&start).expect("a directory in the tree");
     let named = |path: &std::path::Path| path.display().to_string();
 
-    let control = service.session_place(Some(&named(&start)));
+    let control = service.session_place(Some(&named(&start))).0;
     assert!(
         matches!(control, SessionPlace::Chain(_)),
         "a directory that can be searched is placed"
@@ -821,7 +823,7 @@ fn a_start_the_account_may_search_and_not_read_is_placed() {
         );
         return;
     }
-    let place = service.session_place(Some(&named(&start)));
+    let place = service.session_place(Some(&named(&start))).0;
     assert_eq!(
         place, control,
         "a start that can be entered and not listed is placed where it is"
@@ -832,7 +834,7 @@ fn a_start_the_account_may_search_and_not_read_is_placed() {
     );
     let _registration = service
         .holds()
-        .begin_session(session(1), place)
+        .begin_session(session(1), place, None)
         .expect("nothing is held");
     assert_eq!(
         hold(service, linked).expect_err("the session started in the tree"),
@@ -863,7 +865,7 @@ fn a_climb_that_reaches_its_limit_places_nothing_and_leaves_a_tree_that_deep_unr
     let shallow = nested(20);
     assert!(
         matches!(
-            service.session_place(Some(&named(&shallow))),
+            service.session_place(Some(&named(&shallow))).0,
             SessionPlace::Chain(_)
         ),
         "a directory whose climb reaches the top is placed"
@@ -880,7 +882,7 @@ fn a_climb_that_reaches_its_limit_places_nothing_and_leaves_a_tree_that_deep_unr
     for (parents, placed) in [(255, true), (256, true), (257, false)] {
         let path = nested(parents - level_parents);
         let chain = service.directory_chain(&path);
-        let place = service.session_place(Some(&named(&path)));
+        let place = service.session_place(Some(&named(&path))).0;
         if placed {
             assert_eq!(
                 chain.map(|chain| chain.len()),
@@ -907,7 +909,7 @@ fn a_climb_that_reaches_its_limit_places_nothing_and_leaves_a_tree_that_deep_unr
     // A directory far deeper than that is not placed either.
     let deep = nested(300);
     assert_eq!(
-        service.session_place(Some(&named(&deep))),
+        service.session_place(Some(&named(&deep))).0,
         SessionPlace::Unknown,
         "the climb ended at its limit, so nothing is said of what is above it"
     );
