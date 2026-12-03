@@ -121,6 +121,16 @@ impl Running {
         *self.ended.lock().expect("the status")
     }
 
+    /// How the host ended, whenever it does: the caller bounds the wait.
+    async fn ends(&self) -> ExitStatus {
+        loop {
+            if let Some(status) = self.status() {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// How the host ended, waiting for it for at most `limit`.
     async fn ends_within(&self, limit: Duration) -> Option<ExitStatus> {
         let until = tokio::time::Instant::now() + limit;
@@ -173,6 +183,27 @@ impl Setup {
         let packages = self.environment.state_dir().join("packages");
         std::fs::create_dir_all(&packages).expect("a packages folder");
         reservation.arguments(&self.environment, &packages)
+    }
+
+    /// What the launcher gives for `host`, which was started for `reservation`, and how the host
+    /// ended if it ended before the launcher gave anything.
+    ///
+    /// A host that connects keeps its connection until the launcher closes it, so a host that ends
+    /// first never reached the launcher: the second answer is `Some` then, at once, and not at the
+    /// end of the launcher's wait. The first is `None` in that case.
+    async fn heard_unless_it_ends(
+        &self,
+        reservation: HostReservation,
+        host: &Running,
+    ) -> (Option<Result<(), LaunchError>>, Option<ExitStatus>) {
+        let launched = host.identity();
+        tokio::select! {
+            biased;
+            heard = reservation.accept(&self.environment, &launched, Duration::from_secs(20)) => {
+                (Some(heard.map(|_| ())), None)
+            }
+            status = host.ends() => (None, Some(status)),
+        }
     }
 
     /// What the launcher gives when a host started with `arguments` is accepted `delay` after the
@@ -448,15 +479,12 @@ async fn a_host_whose_library_cannot_start_is_heard_and_stops_with_status_69() {
         HostReservation::open(&setup.environment, HostProtocol::V3).expect("a reservation");
     let arguments = setup.arguments(&reservation);
     let host = Running::start_down(&arguments);
-    let heard = reservation
-        .accept(
-            &setup.environment,
-            &host.identity(),
-            Duration::from_secs(20),
-        )
-        .await
-        .map(|_| ());
-    let Err(LaunchError::HostFailed { reason }) = heard else {
+    let (heard, ended_first) = setup.heard_unless_it_ends(reservation, &host).await;
+    assert_eq!(
+        ended_first, None,
+        "the host ended before the launcher heard it"
+    );
+    let Some(Err(LaunchError::HostFailed { reason })) = heard else {
         panic!("the launcher hears the host's reason, not {heard:?}");
     };
     assert_eq!(reason, LIBRARY_REASON);
@@ -471,24 +499,22 @@ async fn a_host_whose_library_cannot_start_is_heard_and_stops_with_status_69() {
     );
 }
 
-/// A host whose library cannot start makes no endpoint, though the launcher is told.
+/// A host whose library cannot start makes no endpoint and no cache folder, though the launcher
+/// is told.
 #[tokio::test]
-async fn a_host_whose_library_cannot_start_makes_no_environment_folder_and_no_endpoint() {
+async fn a_host_whose_library_cannot_start_makes_no_endpoint_and_no_cache_folder() {
     let setup = Setup::new();
     let reservation =
         HostReservation::open(&setup.environment, HostProtocol::V3).expect("a reservation");
     let arguments = setup.arguments(&reservation);
     let host = Running::start_down(&arguments);
-    let heard = reservation
-        .accept(
-            &setup.environment,
-            &host.identity(),
-            Duration::from_secs(20),
-        )
-        .await
-        .map(|_| ());
+    let (heard, ended_first) = setup.heard_unless_it_ends(reservation, &host).await;
+    assert_eq!(
+        ended_first, None,
+        "the host ended before the launcher heard it"
+    );
     assert!(
-        matches!(heard, Err(LaunchError::HostFailed { .. })),
+        matches!(heard, Some(Err(LaunchError::HostFailed { .. }))),
         "the launcher hears a failure, not {heard:?}"
     );
     host.ends_within(Duration::from_secs(30))
