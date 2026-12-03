@@ -1433,6 +1433,8 @@ impl Controller {
             #[cfg(feature = "testing")]
             package_read_times_out: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "testing")]
+            specification_padding: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(feature = "testing")]
             create_wait: std::sync::Mutex::new(None),
             #[cfg(feature = "testing")]
             watches_over_a_worker_end: Arc::new(super::close::WatchCounts::default()),

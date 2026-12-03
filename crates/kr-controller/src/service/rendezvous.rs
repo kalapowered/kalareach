@@ -98,6 +98,14 @@ impl Controller {
         }
     }
 
+    /// Makes the next specification carry `bytes` more than its own, in its working directory, so
+    /// that it does not fit one control frame whatever the request was.
+    #[cfg(feature = "testing")]
+    pub fn pad_the_next_specification(&self, bytes: usize) {
+        self.specification_padding
+            .store(bytes, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Makes the next read of the packages that a launched session's command integrations come
     /// from take the branch for a read that does not finish in time.
     #[cfg(feature = "testing")]
@@ -552,6 +560,15 @@ impl Controller {
         // The specification is one control frame. Beside a create request that leaves too little
         // room, the largest integrations are left out as well. The session starts without them,
         // and one note names every integration turned on that it was launched without.
+        #[cfg(feature = "testing")]
+        {
+            let padding = self
+                .specification_padding
+                .swap(0, std::sync::atomic::Ordering::SeqCst);
+            if padding > 0 {
+                specification.create.cwd = Nullable::some("x".repeat(padding));
+            }
+        }
         let fit = crate::catalogue::integrations::fit_launch_specification(&mut specification);
         omitted.extend(
             fit.omitted

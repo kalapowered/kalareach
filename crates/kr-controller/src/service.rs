@@ -808,6 +808,10 @@ pub struct Controller {
     /// Compiled away in every shipped build.
     #[cfg(feature = "testing")]
     package_read_times_out: std::sync::atomic::AtomicBool,
+    /// How many bytes a case has made the next specification carry beyond its own, so that it does
+    /// not fit one control frame. Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    specification_padding: std::sync::atomic::AtomicUsize,
     /// How long a create waits for its worker where a case has set it shorter than the daemon's
     /// own. Compiled away in every shipped build.
     #[cfg(feature = "testing")]
