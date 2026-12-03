@@ -1,0 +1,123 @@
+# Runs ONE library case of kr-cli on a hosted macOS runner, and nothing else: the case that starts
+# a real child, asks the system whether the child has ended without collecting it, and collects it
+# after. 10 times alone, and then 5 times with the other cases of its module beside it. A push to a
+# `proof/**` branch starts only the job below. Its set-up steps are the steps of the same names in
+# the macOS job of core-ci.yml, on the same image, with the same toolchain and the same cargo cache.
+# A run that starts no case is red: each loop reads the program's own count of passed cases.
+name: proof-uncollected-child
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-uncollected-child-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # As core-ci.yml has them, but for the colour, which a log that is read as text does not want.
+  CARGO_TERM_COLOR: never
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  uncollected-child:
+    name: the uncollected child's case, on macOS
+    runs-on: macos-15
+    # The build takes the most of the job; one run of the case takes under a second.
+    timeout-minutes: 150
+    steps:
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Free the disk the build needs
+        continue-on-error: true
+        timeout-minutes: 8
+        run: bash scripts/free-simulator-runtimes.sh
+
+      - name: What this runner is
+        timeout-minutes: 2
+        run: |
+          sw_vers
+          uname -srm
+          echo "processors: $(sysctl -n hw.logicalcpu) logical, $(sysctl -n machdep.cpu.brand_string)"
+          echo "memory: $(( $(sysctl -n hw.memsize) / 1073741824 )) GiB"
+          df -h /System/Volumes/Data
+          echo "CARGO_BUILD_JOBS=$(sysctl -n hw.logicalcpu)" >> "$GITHUB_ENV"
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Install the component target
+        timeout-minutes: 5
+        run: rustup target add wasm32-wasip2 x86_64-pc-windows-gnu
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        timeout-minutes: 10
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: macos-tests-2
+          fallback-name: macos
+
+      - name: Fetch the crates of every target
+        timeout-minutes: 10
+        run: cargo fetch --locked
+
+      - name: Build the test components
+        timeout-minutes: 10
+        run: bash scripts/build-plugin-fixtures.sh
+
+      # Built once; each run below only starts it.
+      - name: Build the library's test program
+        timeout-minutes: 90
+        run: cargo test --locked -p kr-cli --lib --no-run
+
+      - name: The case alone, 10 times
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          case_name='startup::watch::tests::a_probe_leaves_an_ended_child_uncollected_and_the_collection_after_it_succeeds'
+          reds=0
+          for run in 1 2 3 4 5 6 7 8 9 10; do
+            echo "=== the case alone, run $run of 10"
+            output="$(cargo test --locked -p kr-cli --lib -- --exact --nocapture "$case_name" 2>&1)"
+            code=$?
+            printf '%s\n' "$output"
+            if [ "$code" -ne 0 ] || ! printf '%s\n' "$output" | grep -q -E '^test result: ok\. 1 passed'; then
+              echo "=== the case alone, run $run of 10: RED (exit code $code)"
+              reds=$((reds + 1))
+            fi
+          done
+          echo "=== the case alone: $reds reds in 10 runs"
+          [ "$reds" -eq 0 ]
+
+      - name: The module's cases together, 5 times
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          reds=0
+          for run in 1 2 3 4 5; do
+            echo "=== the module's cases, run $run of 5"
+            output="$(cargo test --locked -p kr-cli --lib -- --nocapture 'startup::watch::tests::' 2>&1)"
+            code=$?
+            printf '%s\n' "$output"
+            if [ "$code" -ne 0 ] || ! printf '%s\n' "$output" | grep -q -E '^test result: ok\. [1-9][0-9]* passed'; then
+              echo "=== the module's cases, run $run of 5: RED (exit code $code)"
+              reds=$((reds + 1))
+            fi
+          done
+          echo "=== the module's cases: $reds reds in 5 runs"
+          [ "$reds" -eq 0 ]
