@@ -2226,6 +2226,8 @@ struct Log {
     path: PathBuf,
     /// Where this start's part of it begins.
     from: u64,
+    /// How much of the end of that part a read takes.
+    tail: u64,
 }
 
 impl Log {
@@ -2241,6 +2243,7 @@ impl Log {
             file,
             path: path.to_path_buf(),
             from,
+            tail: LOG_TAIL,
         })
     }
 
@@ -2278,7 +2281,7 @@ impl Log {
     /// start's daemon's. A read that fails is that failure, never a log that holds nothing.
     fn last_line(&self) -> std::io::Result<Option<String>> {
         let length = self.file.metadata()?.len();
-        let begin = self.from.max(length.saturating_sub(LOG_TAIL));
+        let begin = self.from.max(length.saturating_sub(self.tail));
         let tail = usize::try_from(length.saturating_sub(begin)).map_err(std::io::Error::other)?;
         let mut bytes = vec![0; tail];
         let mut read = 0;
@@ -3779,6 +3782,7 @@ mod tests {
             file: options.open(&path).expect("opens the log"),
             path: path.clone(),
             from: 0,
+            tail: LOG_TAIL,
         };
         let host = kr_ipc::testing::TempHost::create();
         let environment = host.environment();
@@ -4216,7 +4220,6 @@ mod tests {
     }
 
     /// Appends `text` to the log at `path`, as a daemon that holds it open for appending does.
-    #[cfg(unix)]
     fn append_to(path: &std::path::Path, text: &str) {
         use std::io::Write as _;
 
@@ -4340,7 +4343,7 @@ mod tests {
                     "{line}"
                 );
                 assert_eq!(
-                    last_line_said(&line, expect).as_str(),
+                    log.said("nothing", expect).as_str(),
                     "its log holds a line since it started, which is not repeated here",
                     "{line}"
                 );
@@ -4348,22 +4351,127 @@ mod tests {
         }
     }
 
+    /// The library line is the whole of a line of the log: a space before it or after it, a tab, or a
+    /// carriage return before the line's end make it another line, which keeps the wait going and is
+    /// not said to be a record of a library that did not start. The same line written bare is the
+    /// one that stops it.
+    #[cfg(unix)]
+    #[test]
+    fn a_library_line_with_anything_before_or_after_it_stops_nothing() {
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let path = environment.state_dir().join(LOG_FILE);
+        let log = Log::open(&path).expect("opens the log");
+        let mine = Expect {
+            environment: &environment,
+            daemon: Some(4242),
+        };
+        let marker = kr_ipc::listen::LibraryLine::written(4242);
+        for line in [
+            format!(" {marker}"),
+            format!("{marker} "),
+            format!("\t{marker}"),
+            format!("{marker}\r"),
+        ] {
+            append_to(&path, &format!("{line}\n"));
+            assert!(
+                matches!(stop_on_last_line(&log, mine), Step::Continue),
+                "{line:?}"
+            );
+            assert_eq!(
+                log.said("nothing", mine).as_str(),
+                "its log holds a line since it started, which is not repeated here",
+                "{line:?}"
+            );
+        }
+        append_to(&path, &format!("{marker}\n"));
+        assert!(
+            matches!(stop_on_last_line(&log, mine), Step::Stop(Stopped::Library)),
+            "the same line written bare is the daemon's"
+        );
+    }
+
+    /// A library line is a line once it has its end: until then the writer may be in the middle of it,
+    /// and the wait goes on. The same bytes with their end are the line that stops it.
+    #[cfg(unix)]
+    #[test]
+    fn a_library_line_without_its_line_end_stops_nothing_until_it_has_one() {
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let path = environment.state_dir().join(LOG_FILE);
+        let log = Log::open(&path).expect("opens the log");
+        let mine = Expect {
+            environment: &environment,
+            daemon: Some(4242),
+        };
+        append_to(&path, &kr_ipc::listen::LibraryLine::written(4242));
+        assert!(
+            matches!(stop_on_last_line(&log, mine), Step::Continue),
+            "a line that has not ended is not yet a line"
+        );
+        assert_eq!(
+            log.said("nothing", mine).as_str(),
+            "its log holds a line since it started, which is not repeated here"
+        );
+        append_to(&path, "\n");
+        assert!(
+            matches!(stop_on_last_line(&log, mine), Step::Stop(Stopped::Library)),
+            "the line that has ended is the daemon's"
+        );
+    }
+
+    /// A read that takes the end of the log takes only whole lines: where its first byte is inside a
+    /// line, what it holds of that line is not a line, even when it reads as the library line. Where
+    /// the first byte begins a line, the line is read.
+    #[cfg(unix)]
+    #[test]
+    fn a_library_line_that_the_tail_begins_inside_of_is_not_a_line() {
+        let host = kr_ipc::testing::TempHost::create();
+        let environment = host.environment();
+        let path = environment.state_dir().join(LOG_FILE);
+        let mut log = Log::open(&path).expect("opens the log");
+        let mine = Expect {
+            environment: &environment,
+            daemon: Some(4242),
+        };
+        let marker = kr_ipc::listen::LibraryLine::written(4242);
+        log.tail = marker.len() as u64 + 1;
+        append_to(&path, &format!("what came before {marker}\n"));
+        assert!(
+            matches!(stop_on_last_line(&log, mine), Step::Continue),
+            "the tail begins where the library line's text does, inside a longer line"
+        );
+        assert_eq!(
+            log.said("nothing", mine).as_str(),
+            "its log holds a line since it started, which is not repeated here"
+        );
+        append_to(&path, &format!("{marker}\n"));
+        assert!(
+            matches!(stop_on_last_line(&log, mine), Step::Stop(Stopped::Library)),
+            "the tail begins where a line does"
+        );
+    }
+
     /// After the bound, a library line that is not this start's, or that this start cannot vouch
     /// for, is said to be the log's last record, with no more than that: not whose it is and not
     /// what the daemon wrote with it.
-    #[cfg(unix)]
     #[test]
     fn after_the_bound_a_library_line_that_may_not_be_this_starts_is_said_and_no_more() {
         let host = kr_ipc::testing::TempHost::create();
         let environment = host.environment();
-        let marker = kr_ipc::listen::LibraryLine::written(4243);
+        let path = environment.state_dir().join(LOG_FILE);
+        let log = Log::open(&path).expect("opens the log");
+        append_to(
+            &path,
+            &format!("{}\n", kr_ipc::listen::LibraryLine::written(4243)),
+        );
         for daemon in [Some(4242), None] {
             let expect = Expect {
                 environment: &environment,
                 daemon,
             };
             assert_eq!(
-                last_line_said(&marker, expect).as_str(),
+                log.said("nothing", expect).as_str(),
                 "the log ends with a record that a security library did not start; it may not be \
                  from this start",
                 "{daemon:?}"
@@ -4374,18 +4482,22 @@ mod tests {
     /// After the bound, the library line of the process this start made is said to be the log's last
     /// record with no doubt whose it is, and with no more words than the record: the number is this
     /// start's own. A start that holds no process cannot say that, and keeps the doubt.
-    #[cfg(unix)]
     #[test]
     fn after_the_bound_a_library_line_of_this_starts_own_process_is_said_without_a_doubt() {
         let host = kr_ipc::testing::TempHost::create();
         let environment = host.environment();
-        let marker = kr_ipc::listen::LibraryLine::written(4242);
+        let path = environment.state_dir().join(LOG_FILE);
+        let log = Log::open(&path).expect("opens the log");
+        append_to(
+            &path,
+            &format!("{}\n", kr_ipc::listen::LibraryLine::written(4242)),
+        );
         let mine = Expect {
             environment: &environment,
             daemon: Some(4242),
         };
         assert_eq!(
-            last_line_said(&marker, mine).as_str(),
+            log.said("nothing", mine).as_str(),
             "the log ends with a record that a security library did not start"
         );
         let anyones = Expect {
@@ -4393,7 +4505,7 @@ mod tests {
             daemon: None,
         };
         assert_eq!(
-            last_line_said(&marker, anyones).as_str(),
+            log.said("nothing", anyones).as_str(),
             "the log ends with a record that a security library did not start; it may not be \
              from this start"
         );
@@ -4865,6 +4977,7 @@ mod tests {
             file: std::fs::File::create(host.root().join("daemon.log")).expect("a log"),
             path: host.root().join("daemon.log"),
             from: 0,
+            tail: LOG_TAIL,
         };
         let asked = || windows::Asked {
             request: kr_ipc::new_uuid(),

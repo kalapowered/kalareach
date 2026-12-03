@@ -93,26 +93,6 @@ fn select_standalone(host: &Host) {
     .expect("writes the configuration document");
 }
 
-/// What a command's failure says of a daemon that did not start, and how soon: the words of a
-/// command, the daemon's log, no bound of a wait. How the command ends is each case's own to assert.
-fn assert_the_daemon_did_not_start(said: &Value, took: Duration) {
-    let message = said["message"].as_str().unwrap_or_default();
-    assert!(message.starts_with(WORDS_BEGIN), "{message}");
-    assert!(message.ends_with(WORDS_END), "{message}");
-    assert!(
-        message.contains("controller.log"),
-        "it names the daemon's log: {message}"
-    );
-    assert!(
-        !message.contains("seconds"),
-        "it did not wait out a bound: {message}"
-    );
-    assert!(
-        took < SECONDS,
-        "it said so after {took:?}, which is the bound's order and not the daemon's end"
-    );
-}
-
 /// KR-REQ-07.12: a standalone start whose daemon cannot start its library says so as soon as the
 /// daemon has ended, in the words of a command, and ends as a daemon that did not answer does.
 #[test]
@@ -138,7 +118,24 @@ fn a_standalone_start_whose_daemon_cannot_start_its_library_says_so_in_seconds()
     assert_eq!(said["ok"], false, "{said}");
     assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
     assert_eq!(said["exit_code"], 1, "{said}");
-    assert_the_daemon_did_not_start(&said, began.elapsed());
+    // It says what a command says of a daemon that did not start, with the daemon's log, and says it
+    // as soon as the daemon has ended, not at the bound of its wait.
+    let message = said["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with(WORDS_BEGIN), "{message}");
+    assert!(message.ends_with(WORDS_END), "{message}");
+    assert!(
+        message.contains("controller.log"),
+        "it names the daemon's log: {message}"
+    );
+    assert!(
+        !message.contains("seconds"),
+        "it did not wait out a bound: {message}"
+    );
+    assert!(
+        began.elapsed() < SECONDS,
+        "it said so after {:?}, which is the bound's order and not the daemon's end",
+        began.elapsed()
+    );
 }
 
 /// Takes the variable that fails a daemon's start out of the case's own manager again.
@@ -217,7 +214,24 @@ fn a_service_start_whose_daemon_cannot_start_its_library_says_so_in_seconds() {
     assert_eq!(said["ok"], false, "{said}");
     assert_eq!(said["code"], "ENVIRONMENT_UNAVAILABLE", "{said}");
     assert_eq!(said["exit_code"], 1, "{said}");
-    assert_the_daemon_did_not_start(&said, began.elapsed());
+    // It says what a command says of a daemon that did not start, with the daemon's log, and says it
+    // as soon as the manager's daemon has ended, not at the bound of its wait.
+    let message = said["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with(WORDS_BEGIN), "{message}");
+    assert!(message.ends_with(WORDS_END), "{message}");
+    assert!(
+        message.contains("controller.log"),
+        "it names the daemon's log: {message}"
+    );
+    assert!(
+        !message.contains("seconds"),
+        "it did not wait out a bound: {message}"
+    );
+    assert!(
+        began.elapsed() < SECONDS,
+        "it said so after {:?}, which is the bound's order and not the daemon's end",
+        began.elapsed()
+    );
 }
 
 /// KR-REQ-07.12: a standalone wait does not stop at the library line while the process it started
@@ -244,13 +258,14 @@ fn a_standalone_wait_does_not_stop_at_a_library_line_while_its_daemon_is_still_r
         &script,
         format!(
             "#!/bin/sh\nprintf 'kr-controller: its security library did not start (process %s)\\n' \
-             \"$$\"\nwhile [ -d '{}' ]; do sleep 0.1; done\n",
+             \"$$\"\nn=0\nwhile [ -d '{}' ] && [ \"$n\" -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done\n",
             host.tree.root().display()
         ),
     )
     .expect("writes the stand-in daemon");
     kr_ipc::testing::place_program(&script, &installation.join("kr-controller"));
 
+    let began = Instant::now();
     let output = {
         let mut command = host.command(&installation.join("kr"), &[]);
         command.args(new_session_arguments(&host));
@@ -269,6 +284,11 @@ fn a_standalone_wait_does_not_stop_at_a_library_line_while_its_daemon_is_still_r
     assert!(
         message.contains("did not answer within 30 seconds"),
         "it waited out its bound: {message}"
+    );
+    assert!(
+        began.elapsed() >= Duration::from_secs(30),
+        "and the wait ran its 30 seconds, not less, before it said so: after {:?}",
+        began.elapsed()
     );
     assert!(
         message.contains("it is still running"),
