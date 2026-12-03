@@ -69,21 +69,34 @@ It looks at the last whole line the log has gained since the wait began, and rea
 line with no end yet, or with a space or any other character around it, is not that line, and the
 wait goes on. In the standalone start the number is that of the process the command started, and
 the command reads the line once that process has ended. In the service start the number comes from
-the service manager, when the manager names the process. The command then says that the daemon did
-not start, why, where its log is and what a person can do.
+the service manager. On Linux the user manager names the process it runs for the unit. Where that
+daemon has already ended, the manager names none, and the command takes the process the manager
+keeps for the unit's last run, but only when the manager's own start time for that run is later
+than the one it held just before the command asked for the start. On macOS the command takes the
+number from what `launchctl kickstart -p` prints at the start, not from a later read, and no test
+runs this wait. The command then says that the daemon did not start, why, where its log is and what
+a person can do.
+
+On Linux the manager can also answer the start command with a failure, as systemd up to version 255
+can for a daemon that ran and ended at once. The command then reads the manager once more and makes the same
+choice of process. If it has a number and the log holds this line with that number, it says what it
+says above, after one look at the log and with no wait. If the log holds no such line, it reports
+the failed command and names the process the manager started. If it has no number, it reports the
+failed command and says that the manager did not start the daemon.
 
 Where the command knows no number, as in the start through a Windows scheduled task or through a
-manager that names no process, it waits out its bound, as it did before. After the bound it says
-that the log ends with a record that a security library did not start. It adds that the record may
-not be from this start when the record's number is not the one the command holds. An update's
-restart does not read the line. A listen line still stops a wait, as it did before, and a line left
-by an earlier start of the same environment changes nothing.
+manager that names no process for this start, it waits out its bound, as it did before. After the
+bound it says that the log ends with a record that a security library did not start. It adds that
+the record may not be from this start when the record's number is not the one the command holds.
+An update's restart does not read the line. A listen line still stops a wait, as it did before, and
+a line left by an earlier start of the same environment changes nothing.
 
 Two limits follow. The command compares numbers, not processes, so a line with the right number
-that another process of the same number wrote since the wait began is taken for the daemon's. And a
-service manager that names no process by the time its start returns, as can happen when the daemon
-ends at once, leaves the command with no number. The answer then comes after the bound, not within
-seconds.
+that another process of the same number wrote since the wait began is taken for the daemon's. And
+the Linux service start gives no number when both values the manager holds are 0, as for a unit it
+has collected; when the unit is active and its process ended before the command read it; and when
+the manager skipped the start, so that the last run is an earlier one. The answer then comes after
+the bound, not within seconds.
 
 The call runs `sodium_init` once and then compares with the linked library's own accessors the
 lengths of the X25519 agreement output and scalar, the `crypto_box` public key, secret key, seed,
