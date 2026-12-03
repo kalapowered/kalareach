@@ -11491,23 +11491,38 @@ impl Refusing {
         .await;
     }
 
-    /// Waits until a capture of the repository is no longer turned away.
-    async fn until_the_hold_is_granted(&self, what: &str) {
-        until(what, || !self.hold_is_refused()).await;
+    /// Whether a capture of the repository is no longer turned away within the liveness bound: the
+    /// case asserts the answer.
+    async fn hold_is_granted_in_time(&self) -> bool {
+        held_within_liveness(|| !self.hold_is_refused()).await
     }
 }
 
-/// Waits for the refusal to reach its pause. The create is answered instead where no refusal
-/// runs, and the case fails there, by this assertion.
+/// Polls `condition` until it holds, and says whether it did within the liveness bound. A case
+/// that has to see something happen asserts the answer in its own body.
+async fn held_within_liveness(mut condition: impl FnMut() -> bool) -> bool {
+    let started = std::time::Instant::now();
+    while !condition() {
+        if started.elapsed() >= LIVENESS {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    true
+}
+
+/// Waits for the refusal to reach its pause. Where no refusal runs the create is answered instead,
+/// and this says what it was told: the case asserts that nothing was, in its own body.
 async fn until_the_refusal_pauses(
     arrived: tokio::sync::oneshot::Receiver<()>,
     create: &mut tokio::task::JoinHandle<CreateAnswer>,
-) {
+) -> Option<String> {
     tokio::select! {
-        reached = arrived => reached.expect("the refusal reached its pause"),
-        answered = &mut *create => {
-            panic!("the create was answered before any refusal reached its pause: {answered:?}")
+        reached = arrived => {
+            reached.expect("the refusal reached its pause");
+            None
         }
+        answered = &mut *create => Some(format!("{answered:?}")),
     }
 }
 
@@ -11559,7 +11574,11 @@ async fn a_specification_that_does_not_fit_is_refused_and_leaves_nothing_behind(
     controller.pad_the_next_specification(2 << 20);
     let token = kr_ipc::new_uuid();
     let (mut create, composed) = a_create_to_repeat(&refusing.host, token, &refusing.source).await;
-    until_the_refusal_pauses(arrived, &mut create).await;
+    let early = until_the_refusal_pauses(arrived, &mut create).await;
+    assert!(
+        early.is_none(),
+        "the create was answered before any refusal reached its pause: {early:?}"
+    );
 
     assert_eq!(
         refusing.phase(),
@@ -11601,9 +11620,10 @@ async fn a_specification_that_does_not_fit_is_refused_and_leaves_nothing_behind(
         drop(worker);
     }
     refusing.until_the_worker_ends(&identity).await;
-    refusing
-        .until_the_hold_is_granted("the registration to end with the worker's process")
-        .await;
+    assert!(
+        refusing.hold_is_granted_in_time().await,
+        "the registration ends with the worker's process"
+    );
 
     let repeat = the_create_again(&refusing.host, &composed)
         .await
@@ -11620,7 +11640,11 @@ async fn a_refusal_after_the_create_has_stopped_ends_the_registration_when_the_w
     let (arrived, release) = controller.pause_the_refusal_before_it_tells();
     controller.pad_the_next_specification(2 << 20);
     let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source);
-    until_the_refusal_pauses(arrived, &mut create).await;
+    let early = until_the_refusal_pauses(arrived, &mut create).await;
+    assert!(
+        early.is_none(),
+        "the create was answered before any refusal reached its pause: {early:?}"
+    );
     let identity = refusing.the_workers_identity();
     #[cfg(target_os = "linux")]
     let worker = {
@@ -11644,9 +11668,10 @@ async fn a_refusal_after_the_create_has_stopped_ends_the_registration_when_the_w
         drop(worker);
     }
     refusing.until_the_worker_ends(&identity).await;
-    refusing
-        .until_the_hold_is_granted("the registration to end with the worker's process")
-        .await;
+    assert!(
+        refusing.hold_is_granted_in_time().await,
+        "the registration ends with the worker's process"
+    );
 }
 
 /// A refusal keeps a fence a second claim wrote: the row stays `fenced`, the create is told, and
@@ -11666,7 +11691,11 @@ async fn a_refusal_keeps_a_fence() {
     refusing.write("UPDATE reservations SET phase = 'fenced'");
     let identity = refusing.the_workers_identity();
     resume.send(()).expect("the rendezvous goes on");
-    until_the_refusal_pauses(arrived, &mut create).await;
+    let early = until_the_refusal_pauses(arrived, &mut create).await;
+    assert!(
+        early.is_none(),
+        "the create was answered before any refusal reached its pause: {early:?}"
+    );
     assert_eq!(refusing.phase(), "fenced", "the refusal left the fence");
     release.send(()).expect("the refusal goes on");
     let told = create
@@ -11698,7 +11727,11 @@ async fn a_refusal_whose_registry_write_fails_leaves_the_base_result() {
     controller.pad_the_next_specification(2 << 20);
     let token = kr_ipc::new_uuid();
     let (mut create, composed) = a_create_to_repeat(&refusing.host, token, &refusing.source).await;
-    until_the_refusal_pauses(arrived, &mut create).await;
+    let early = until_the_refusal_pauses(arrived, &mut create).await;
+    assert!(
+        early.is_none(),
+        "the create was answered before any refusal reached its pause: {early:?}"
+    );
     assert_eq!(refusing.phase(), "claimed", "the write was refused");
     let identity = refusing.the_workers_identity();
     let repeat = the_create_again(&refusing.host, &composed)
@@ -11741,7 +11774,11 @@ async fn a_refusal_goes_on_watching_past_the_first_bound_until_the_worker_ends()
     let (arrived, release) = controller.pause_the_refusal_before_it_tells();
     controller.pad_the_next_specification(2 << 20);
     let mut create = a_create_under(&refusing.host, kr_ipc::new_uuid(), &refusing.source);
-    until_the_refusal_pauses(arrived, &mut create).await;
+    let early = until_the_refusal_pauses(arrived, &mut create).await;
+    assert!(
+        early.is_none(),
+        "the create was answered before any refusal reached its pause: {early:?}"
+    );
     let identity = refusing.the_workers_identity();
     #[cfg(target_os = "linux")]
     let worker = {
@@ -11754,10 +11791,10 @@ async fn a_refusal_goes_on_watching_past_the_first_bound_until_the_worker_ends()
         .await
         .expect("the create's task ends")
         .expect_err("the create is told");
-    until("the refusal's watch to pass its first bound", || {
-        controller.watch_phases().past_the_first_bound >= 1
-    })
-    .await;
+    assert!(
+        held_within_liveness(|| controller.watch_phases().past_the_first_bound >= 1).await,
+        "the refusal's watch passes its first bound and goes on"
+    );
     #[cfg(target_os = "linux")]
     {
         assert!(
@@ -11771,14 +11808,18 @@ async fn a_refusal_goes_on_watching_past_the_first_bound_until_the_worker_ends()
         drop(worker);
     }
     refusing.until_the_worker_ends(&identity).await;
-    refusing
-        .until_the_hold_is_granted("the registration to end once the worker has ended")
-        .await;
-    until("the watch to finish", || {
-        let phases = controller.watch_phases();
-        phases.finished == phases.started
-    })
-    .await;
+    assert!(
+        refusing.hold_is_granted_in_time().await,
+        "the registration ends once the worker has ended"
+    );
+    assert!(
+        held_within_liveness(|| {
+            let phases = controller.watch_phases();
+            phases.finished == phases.started
+        })
+        .await,
+        "the watch finishes"
+    );
 }
 
 /// Every failure after the claim is undone the same way: the create is told the launch failed,
@@ -11808,9 +11849,10 @@ async fn every_failure_after_the_claim_is_undone() {
             "{step:?}: {told:?}"
         );
         assert_eq!(refusing.phase(), "failed", "{step:?}");
-        refusing
-            .until_the_hold_is_granted("the registration to end with the worker's process")
-            .await;
+        assert!(
+            refusing.hold_is_granted_in_time().await,
+            "{step:?}: the registration ends with the worker's process"
+        );
         refusing.host.clients.abort();
     }
 }
