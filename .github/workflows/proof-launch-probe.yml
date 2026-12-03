@@ -1,0 +1,120 @@
+# Runs kr-worker's `launch_probe` test program on a hosted Windows runner, and nothing else: 10 times
+# as the Windows job of core-ci.yml runs it, and then 5 times with four test threads. A push to a
+# `proof/**` branch starts only the job below. Its set-up steps are the steps of the same names in
+# that job, on the same image, with the same toolchain, the same libsodium archives, the same cargo
+# cache and the same two builds in the same order. Every run prints the program's own timing lines,
+# and each loop counts the runs that failed.
+name: proof-launch-probe
+
+on:
+  push:
+    branches: ["proof/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-launch-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # As core-ci.yml has them, but for the colour, which a log that is read as text does not want.
+  CARGO_TERM_COLOR: never
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  launch-probe:
+    name: the launch probe's test program, on Windows
+    runs-on: windows-2025
+    # The builds take the most of the set-up; a run of the program took 78 seconds in the report.
+    timeout-minutes: 150
+    steps:
+      - name: Choose where the tests keep their artefacts
+        timeout-minutes: 2
+        run: |
+          $temporary = (Get-Item $env:TEMP).FullName
+          "KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV
+
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Place libsodium's archives
+        id: libsodium
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        uses: ./.github/actions/libsodium-archive
+
+      - name: Restore the cargo cache
+        id: cargo-cache
+        timeout-minutes: 15
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: windows
+
+      - name: What this runner is
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          $PSVersionTable.PSVersion.ToString()
+          "image $env:ImageOS $env:ImageVersion, $env:NUMBER_OF_PROCESSORS processors"
+          Get-CimInstance Win32_OperatingSystem | ForEach-Object { '{0} {1}, {2:N1} GiB of memory' -f $_.Caption, $_.Version, ($_.TotalVisibleMemorySize / 1MB) }
+
+      - name: Build the control daemon, the worker and the forwarder the suites run
+        timeout-minutes: 60
+        run: cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
+
+      - name: Build the control daemon the suites start
+        timeout-minutes: 30
+        run: cargo build --locked -p kr-controller --features testing --bin kr-controller-held
+
+      # Built once; each run below only starts it.
+      - name: Build the test program
+        timeout-minutes: 30
+        run: cargo test --locked -p kr-worker --test launch_probe --no-run
+
+      - name: The program as the report runs it, 10 times
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $reds = 0
+          for ($run = 1; $run -le 10; $run++) {
+            "=== as the report runs it, run $run of 10, begins at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) ms"
+            cargo test --locked -p kr-worker --test launch_probe -- --nocapture
+            $code = $LASTEXITCODE
+            "=== as the report runs it, run $run of 10, ended at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) ms with exit code $code"
+            if ($code -ne 0) { $reds++ }
+          }
+          "=== as the report runs it: $reds reds in 10 runs"
+          if ($reds -gt 0) { exit 1 }
+          exit 0
+
+      - name: The program with four test threads, 5 times
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $reds = 0
+          for ($run = 1; $run -le 5; $run++) {
+            "=== with four test threads, run $run of 5, begins at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) ms"
+            cargo test --locked -p kr-worker --test launch_probe -- --nocapture --test-threads=4
+            $code = $LASTEXITCODE
+            "=== with four test threads, run $run of 5, ended at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) ms with exit code $code"
+            if ($code -ne 0) { $reds++ }
+          }
+          "=== with four test threads: $reds reds in 5 runs"
+          if ($reds -gt 0) { exit 1 }
+          exit 0
