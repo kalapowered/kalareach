@@ -55,6 +55,187 @@ fn encoded(script: &str) -> String {
     text
 }
 
+/// The Windows stand-in's program: the interpreter that the platform has.
+#[cfg(windows)]
+fn interpreter() -> PathBuf {
+    Path::new(&std::env::var_os("SystemRoot").expect("a system directory"))
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+}
+
+/// The arguments that run `script` in the Windows stand-in's interpreter.
+#[cfg(windows)]
+fn interpreter_arguments(script: &str) -> Vec<String> {
+    [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+    ]
+    .iter()
+    .map(|argument| (*argument).to_owned())
+    .chain(std::iter::once(encoded(script)))
+    .collect()
+}
+
+/// The longest that the machine's first start of the stand-in's interpreter is waited for. A hosted
+/// runner has taken up to a minute and a half for it, so a start that passes this bound is a machine
+/// that cannot run the stand-in, and the cases say so instead of waiting on.
+#[cfg(windows)]
+const FIRST_START_BOUND: Duration = Duration::from_secs(300);
+
+/// The script of the machine's first start of the stand-in's interpreter: every command of the
+/// interpreter that a Windows stand-in script of this file uses, run once in a directory of its own
+/// and with no lasting effect, to its end. A command that starts a process starts one child that
+/// ends by itself after one reply or one second, and the script waits for it, so nothing outlives the
+/// start, whether the start ends or is ended at `FIRST_START_BOUND`.
+///
+/// A stand-in script that uses a command this one does not fails
+/// `kr_req_07_64_the_first_start_script_uses_every_command_the_stand_ins_use`.
+const FIRST_START_SCRIPT: &str = r#"$line = [Console]::In.ReadLine(); $leaf = Split-Path -Leaf $PWD; [IO.File]::WriteAllText('main.pid', [string]$PID); $PID | Out-File -Encoding ascii child.pid; 'ran' | Out-File ran.txt; Start-Sleep -Milliseconds 1; $child = Start-Process "$env:SystemRoot\System32\ping.exe" -ArgumentList '-n','1','-w','1000','127.0.0.1' -PassThru -WindowStyle Hidden -WorkingDirectory $env:SystemRoot; $child.WaitForExit(); [Console]::Out.Write('x' * 20 + $leaf); exit 0"#;
+
+/// Starts the stand-in's interpreter as it is started in a case, with the same arguments and the
+/// same environment, and no input, to run `FIRST_START_SCRIPT` in a directory of its own, and waits
+/// for its end. Gives why it did not end with a success, which includes that it passed
+/// `FIRST_START_BOUND` from `begun`.
+#[cfg(windows)]
+fn start_to_its_end(begun: Instant) -> Result<(), String> {
+    let here = directory();
+    let mut child = std::process::Command::new(interpreter())
+        .args(interpreter_arguments(FIRST_START_SCRIPT))
+        .current_dir(here.path())
+        .env_clear()
+        .envs(given(&[]))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("could not be started: {error}"))?;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("ended with {status}")),
+            Ok(None) if begun.elapsed() < FIRST_START_BOUND => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "did not end within {} ms",
+                    FIRST_START_BOUND.as_millis()
+                ));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("could not be waited for: {error}"));
+            }
+        }
+    }
+}
+
+/// The machine's first start of the stand-in's interpreter and of the commands its scripts use, made
+/// once in this test program and run to its end, and how long it took, or why it did not end with a
+/// success.
+///
+/// The machine's first use of the interpreter and of each of these commands is slow on some
+/// machines, and a case that ends the interpreter at its deadline never lets that first use
+/// complete. This start has no case's deadline: every stand-in waits for it, and then finds an
+/// interpreter and commands that have been used before on this machine.
+#[cfg(windows)]
+fn first_start() -> &'static Result<Duration, String> {
+    static FIRST: OnceLock<Result<Duration, String>> = OnceLock::new();
+    FIRST.get_or_init(|| {
+        let begun = Instant::now();
+        let ended = start_to_its_end(begun);
+        let took = begun.elapsed();
+        println!(
+            "launch probe timing: the first start of the stand-in's interpreter and its commands took {} ms",
+            took.as_millis()
+        );
+        ended
+            .map(|()| took)
+            .map_err(|why| format!("{why} after {} ms", took.as_millis()))
+    })
+}
+
+/// The commands of Windows PowerShell that `text` names: cmdlets, which have a capitalised verb, a
+/// hyphen and a capitalised noun, and static .NET members, which are a type in square brackets, two
+/// colons and a member.
+fn commands_named(text: &str) -> std::collections::BTreeSet<String> {
+    let capitalised = |part: &str, lower: bool| {
+        let mut chars = part.chars();
+        chars.next().is_some_and(|first| first.is_ascii_uppercase())
+            && part.len() > 1
+            && chars.all(|next| {
+                if lower {
+                    next.is_ascii_lowercase()
+                } else {
+                    next.is_ascii_alphabetic()
+                }
+            })
+    };
+    let mut found = std::collections::BTreeSet::new();
+    for word in
+        text.split(|character: char| !(character.is_ascii_alphanumeric() || character == '-'))
+    {
+        if let Some((verb, noun)) = word.split_once('-')
+            && capitalised(verb, true)
+            && capitalised(noun, false)
+        {
+            found.insert(word.to_owned());
+        }
+    }
+    let mut rest = text;
+    while let Some(at) = rest.find("]::") {
+        let (before, after) = (&rest[..at], &rest[at + 3..]);
+        let member: String = after
+            .chars()
+            .take_while(|character| character.is_ascii_alphanumeric() || *character == '.')
+            .collect();
+        if let Some(open) = before.rfind('[') {
+            let kind = &before[open + 1..];
+            if !kind.is_empty()
+                && !member.is_empty()
+                && kind
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '.')
+            {
+                found.insert(format!("[{kind}]::{member}"));
+            }
+        }
+        rest = after;
+    }
+    found
+}
+
+/// The machine's first start of the interpreter runs every command that a stand-in script of this
+/// file uses, so that no case meets the machine's first use of one inside its own deadline. The
+/// commands a stand-in script names are read from this file's text, so that one added later is seen
+/// here and not found slow by a case.
+#[test]
+fn kr_req_07_64_the_first_start_script_uses_every_command_the_stand_ins_use() {
+    let used = commands_named(include_str!("launch_probe.rs"));
+    let first = commands_named(FIRST_START_SCRIPT);
+    assert!(
+        [
+            "Start-Sleep",
+            "Start-Process",
+            "Out-File",
+            "[Console]::Out.Write"
+        ]
+        .iter()
+        .all(|command| used.contains(*command)),
+        "the scan reads the commands the stand-ins use: {used:?}"
+    );
+    let missing: Vec<&String> = used.difference(&first).collect();
+    assert!(
+        missing.is_empty(),
+        "the stand-in scripts use commands that the first start's script does not: {missing:?}"
+    );
+}
+
 impl Standin {
     /// A program that runs the script written for this platform.
     #[cfg(unix)]
@@ -66,22 +247,18 @@ impl Standin {
         }
     }
 
+    /// A program that runs the script written for this platform. It returns once the machine's first
+    /// start of the interpreter has run to its end, so that no case's deadline holds that start.
     #[cfg(windows)]
     fn running(_unix: &str, windows: &str) -> Self {
+        let first = first_start();
+        assert!(
+            first.is_ok(),
+            "the machine's first start of the stand-in's interpreter: {first:?}"
+        );
         Self {
-            program: Path::new(&std::env::var_os("SystemRoot").expect("a system directory"))
-                .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
-            arguments: [
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-EncodedCommand",
-            ]
-            .iter()
-            .map(|argument| (*argument).to_owned())
-            .chain(std::iter::once(encoded(windows)))
-            .collect(),
+            program: interpreter(),
+            arguments: interpreter_arguments(windows),
             refused: vec!["elevated".to_owned()],
         }
     }
