@@ -35742,7 +35742,8 @@ export interface ProtocolVersion8 {
  * request for it included. A record stays in the journal, and in `workflow.read`, until the
  * environment's attention state has taken it. A re-arm of a chain writes a further record that
  * ends the chain's item; the journal keeps it for the attention state to take, and
- * `workflow.read` does not list it, because it asks nothing of the person.
+ * `workflow.read` does not list it, because it shows every record of a chain as a limit the chain
+ * reached, and the ending record would read as a new one.
  */
 export interface WorkflowAlert {
   /**

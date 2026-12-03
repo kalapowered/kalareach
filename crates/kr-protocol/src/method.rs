@@ -2090,10 +2090,12 @@ methods! {
     confirmation: None, idempotency: keyed("causal root + the budget generation it leaves"),
     doc: "Give a causal chain whose budget ran out a new one, under a grant this host holds with \
           the right to manage automation, and continue the chain from the descendants the \
-          exhausted budget refused. A chain whose budget has not run out is refused. The request \
-          names the generation it leaves, so a repeat of it after a lost reply is answered with \
-          the generation the chain went to while the chain is still on it, and no repeat gives a \
-          second budget. Nothing an event carries can rearm a chain.";
+          exhausted budget refused. A chain whose budget has not run out is refused. The re-arm \
+          also resumes the runs that a ceiling of the chain paused at a node, moves the runs that \
+          wait or run onto the new budget, and ends the attention item the chain raised. The \
+          request names the generation it leaves, so a repeat of it after a lost reply is \
+          answered with the generation the chain went to while the chain is still on it, and no \
+          repeat gives a second budget. Nothing an event carries can rearm a chain.";
 
     WorkflowRead = "workflow.read", Automation,
     effect: Read, ingress: [LocalIpc, PairedDevice], rights: [req(AutomationManage)],
