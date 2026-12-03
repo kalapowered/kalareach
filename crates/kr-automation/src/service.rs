@@ -733,9 +733,8 @@ impl AutomationService {
     /// admits a run of every enabled, unpaused workflow whose trigger names that event. Each
     /// descendant's root, depth and parent come from the journal's record of the run that produced
     /// the event, its generation is the one the event recorded, and its trigger's identifier is
-    /// the producing node's action
-    /// identifier under [`DERIVED_TRIGGER_PREFIX`], a namespace no external trigger may use, so
-    /// a replay of the event is the same trigger and runs once.
+    /// the producing node's action identifier under [`DERIVED_TRIGGER_PREFIX`], a namespace no
+    /// external trigger may use, so a replay of the event is the same trigger and runs once.
     ///
     /// The runs an event starts, the refusals it earned (a self-retrigger, a breached rate and the
     /// pause it owes, an exhausted chain and the one attention item it owes) and the dispatcher's
