@@ -1520,7 +1520,10 @@ mod tests {
             Some(expected.as_slice()),
             "the shell reports the chain it started in"
         );
-        assert!(ended_within_ten_seconds(&mut shell), "the shell ended");
+        assert!(
+            ended_within_ten_seconds(&mut shell),
+            "the shell did not end within ten seconds"
+        );
         assert!(
             work.join("ran-here").exists(),
             "the shell ran in the folder"
@@ -1556,7 +1559,10 @@ mod tests {
             Some(expected.as_slice()),
             "the chain read is the one of the folder that was opened"
         );
-        assert!(ended_within_ten_seconds(&mut shell), "the shell ended");
+        assert!(
+            ended_within_ten_seconds(&mut shell),
+            "the shell did not end within ten seconds"
+        );
         assert!(
             moved.join("ran-here").exists(),
             "the shell ran in the folder that was opened"
@@ -1736,7 +1742,10 @@ mod tests {
             "no step of a climb was made"
         );
         assert_eq!(shell.start_chain(), None, "and no chain was read");
-        assert!(ended_within_ten_seconds(&mut shell), "the shell ended");
+        assert!(
+            ended_within_ten_seconds(&mut shell),
+            "the shell did not end within ten seconds"
+        );
     }
 
     /// A program that cannot be run is a start that failed: it is reported when the start is
@@ -1811,9 +1820,14 @@ mod tests {
         let (work, home) = (host.root().join("work"), host.root().join("home"));
         std::fs::create_dir(&work).expect("the directory the shell is to start in");
         std::fs::create_dir(&home).expect("the home directory");
+        let _restored = Searchable(work.clone());
         std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o000))
             .expect("that cannot be entered");
-        let enforced = std::fs::read_dir(&work).is_err();
+        let enforced = match std::fs::read_dir(&work) {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => true,
+            Err(error) => panic!("the probe failed for a reason that is not the right: {error}"),
+        };
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = work.display().to_string();
         command

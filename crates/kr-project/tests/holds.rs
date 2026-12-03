@@ -740,8 +740,8 @@ fn a_start_below_a_search_only_ancestor_is_placed() {
 /// KR-REQ-14.32: a start this account may read and not search is placed nowhere. A shell cannot
 /// be started in it, and the climb from it needs the right to search it, so the host cannot say
 /// where a session there is: it counts against every hold, and a writer there writes anywhere, and
-/// neither is placed in the directory above it by its name. Run as the superuser, a mode stops
-/// nothing, and the case then stands down and says so.
+/// neither is placed in the directory above it by its name. Where the probe gets through, a mode
+/// stops nothing, and the case then stands down and says so.
 #[test]
 fn a_start_the_account_may_read_and_not_search_reads_unknown() {
     let fixture = Fixture::create();

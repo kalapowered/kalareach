@@ -929,9 +929,11 @@ impl ProjectService {
 ///
 /// Only a name that is not there, or is no longer a directory, is not the tree the host recorded.
 /// Every other answer shows no move: a folder the host may not search, a right that came back
-/// between the two opens, a mount whose server stopped, a limit of open descriptors. One case is
-/// not told from those: a folder that the host may not search, put at the recorded name of a tree
-/// that moved away, reads as unreadable.
+/// between the two opens, on Unix a mount whose server stopped, a limit of open descriptors. One
+/// case is not told from those: a folder that the host may not search, put at the recorded name of
+/// a tree that moved away, reads as unreadable. On Windows a share that cannot be reached, a share
+/// name that is not there and a drive that is not there answer with the kind of an absent name, so
+/// such a tree reads as moved.
 fn refusal_after_a_start_that_did_not_open(
     second_open: std::result::Result<(), ErrorKind>,
 ) -> Refusal {
@@ -1427,7 +1429,11 @@ mod tests {
         let _restored = Searchable(above_the_parent.clone());
         std::fs::set_permissions(&above_the_parent, std::fs::Permissions::from_mode(0o000))
             .expect("takes the right away");
-        let kept_out = std::fs::metadata(above_the_parent.join("b")).is_err();
+        let kept_out = match std::fs::metadata(above_the_parent.join("b")) {
+            Ok(_) => false,
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => true,
+            Err(error) => panic!("the probe failed for a reason that is not the right: {error}"),
+        };
         std::fs::set_permissions(&above_the_parent, std::fs::Permissions::from_mode(0o700))
             .expect("gives it back");
         if kept_out {
