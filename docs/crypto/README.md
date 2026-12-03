@@ -46,14 +46,17 @@ its own rule.
 plugin host, the description process and the control daemon make it. The other programs of a
 release, `kr-hook` and `kr-attach-guard`, make no start check: each starts the library at the first
 call that needs it, if it makes one. `kr` first takes its release hold, reads its arguments, builds
-its runtime and, for a package manager's copy, hands the commands that recover from a release the
-current one refuses to the store's current release. It then makes the call, before it admits itself
-to a store and before it reads, writes or connects for any other command; `--help`, `--version` and
-a usage mistake are answered before the call. The worker makes
-the call after it has become a session leader, taken its release hold and read its arguments, and
-before it connects to anything. The plugin host makes it after it has read its arguments, built its
-runtime and connected to the launcher that started it, so that the launcher is told why the host
-stops, and before it makes a key, a folder or an endpoint. The description process makes it after
+its runtime and, for a package manager's copy, hands some commands to the store's current release:
+the ones that recover from a release the current one refuses (`kr host rollback`,
+`kr host versions` and `kr doctor`) and the two that read the host's policy before any release is
+switched to (`kr host update --automatic` and `kr host update --policy`). It then makes the call,
+before it admits itself to a store and before it reads, writes or connects for any other command;
+`--help`, `--version` and a usage mistake are answered before the call. The worker makes the call
+after it has become a session leader, taken its release hold and read its arguments, and before it
+connects to anything. The plugin host makes it after it has read its arguments, built its runtime
+and connected to the launcher that started it, so that the launcher is told why the host stops, and
+before it makes a key, a folder or an endpoint. The description process answers `--version`, given
+alone, before it reads its arguments, and a usage mistake before the call; it makes the call after
 it has read its arguments and before it verifies a profile. The control daemon makes it after it has
 read its arguments, put itself in a session of its own when it is asked to (`--own-session`, which
 the standalone start passes and a service manager's start does not), taken its release hold and read

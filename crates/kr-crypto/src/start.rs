@@ -14,15 +14,19 @@
 //! after the steps named here, none of which needs the library, and before its own work:
 //!
 //! - `kr` after it has taken its release hold, read its arguments, built its runtime and, for a
-//!   package manager's copy, handed the commands that recover from a release the current one
-//!   refuses to the store's current release, and before it admits itself to a store or runs any
-//!   other command;
+//!   package manager's copy, handed some commands to the store's current release: the ones that
+//!   recover from a release the current one refuses (`kr host rollback`, `kr host versions` and
+//!   `kr doctor`) and the two that read the host's policy before any release is switched to
+//!   (`kr host update --automatic` and `kr host update --policy`); and before it admits itself to a
+//!   store or runs any other command;
 //! - the worker after it has become a session leader, taken its release hold and read its
 //!   arguments, and before it connects to anything;
 //! - the plugin host after it has read its arguments, built its runtime and connected to the
 //!   launcher that started it, which is waiting on that connection and is told why the host stops,
 //!   and before it makes a key, a folder or an endpoint;
-//! - the description process after it has read its arguments, and before it verifies a profile;
+//! - the description process after it has read its arguments, and before it verifies a profile (it
+//!   answers `--version`, given alone, before it reads its arguments, and a usage mistake before
+//!   the call);
 //! - the control daemon after it has read its arguments, put itself in a session of its own when it
 //!   is asked to (`--own-session`, which the standalone start passes and a service manager's start
 //!   does not), taken its release hold and read its manifest, and before it builds its runtime or
