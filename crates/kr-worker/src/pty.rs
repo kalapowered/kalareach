@@ -1396,7 +1396,9 @@ mod tests {
     }
 
     /// Takes the right to search a folder away and says whether that kept this account out of it:
-    /// an account that ignores folder modes (root) is not kept out. The mode is given back at once.
+    /// only a refusal for want of the right counts, so an account that the probe reaches through
+    /// is not kept out, and any other error is not evidence of a missing right. The mode is given
+    /// back at once.
     #[cfg(unix)]
     fn mode_keeps_this_account_out(folder: &std::path::Path, inside: &str) -> bool {
         use std::os::unix::fs::PermissionsExt as _;
@@ -1404,7 +1406,27 @@ mod tests {
         let _restored = Searchable(folder.to_path_buf());
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o000))
             .expect("takes the right away");
-        std::fs::metadata(folder.join(inside)).is_err()
+        std::fs::metadata(folder.join(inside))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+
+    /// Waits for the shell to end for ten seconds at most and says whether it did, so that a shell
+    /// that does not end is a failed assertion of the case that waits and not a case that stands
+    /// for as long as the row driver allows.
+    #[cfg(unix)]
+    fn ended_within_ten_seconds(shell: &mut RootShell) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if shell
+                .try_wait()
+                .expect("the shell's status is read")
+                .is_some()
+            {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
     }
 
     /// KR-REQ-14.32: a start whose folder and the folders above it are not the ones the start was
@@ -1495,7 +1517,7 @@ mod tests {
             Some(expected.as_slice()),
             "the shell reports the chain it started in"
         );
-        shell.wait().expect("the shell ends");
+        assert!(ended_within_ten_seconds(&mut shell), "the shell ended");
         assert!(
             work.join("ran-here").exists(),
             "the shell ran in the folder"
@@ -1531,7 +1553,7 @@ mod tests {
             Some(expected.as_slice()),
             "the chain read is the one of the folder that was opened"
         );
-        shell.wait().expect("the shell ends");
+        assert!(ended_within_ten_seconds(&mut shell), "the shell ended");
         assert!(
             moved.join("ran-here").exists(),
             "the shell ran in the folder that was opened"
@@ -1669,7 +1691,9 @@ mod tests {
 
     /// KR-REQ-14.32: a start given no chain to compare reads no folder above its own: a folder
     /// above its parent that has lost the right to be searched does not refuse it, no step of a
-    /// climb is made, and the shell reports no chain.
+    /// climb is made, and the shell reports no chain. Where the probe gets through, a mode stops
+    /// nothing: the case says so for the folder that loses its right and asserts the rest all the
+    /// same, since the count of steps and the chain hold on every host.
     #[cfg(unix)]
     #[test]
     fn a_start_with_no_expectation_reads_no_ancestor() {
@@ -1679,22 +1703,24 @@ mod tests {
         let above = host.root().join("a");
         let work = above.join("b").join("work");
         std::fs::create_dir_all(&work).expect("the folder the shell is to start in");
-        if !mode_keeps_this_account_out(&above, "b") {
+        let kept_out = mode_keeps_this_account_out(&above, "b");
+        if !kept_out {
             kr_ipc::testing::stand_down(
                 "NOT RUN: the probe got through, so the account's rights do not bind here: the \
-                 assertions that a start given no chain is not refused by a folder above it that \
-                 may not be searched did not run",
+                 part that takes the search right away at the moment of the race did not run; the \
+                 start, the count of climb steps and the chain are asserted all the same",
             );
-            return;
         }
         let first = chain_of(&work)[0];
         let made = kr_transfer::authority::testing::climb_steps_made(first);
         let _restored = Searchable(above.clone());
-        let locked = above.clone();
-        spawn::between_the_open_and_the_climb(move |_| {
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
-                .expect("takes the right away at the moment of the race");
-        });
+        if kept_out {
+            let locked = above.clone();
+            spawn::between_the_open_and_the_climb(move |_| {
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+                    .expect("takes the right away at the moment of the race");
+            });
+        }
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = work.display().to_string();
         assert_eq!(command.expected_start, None);
@@ -1707,7 +1733,7 @@ mod tests {
             "no step of a climb was made"
         );
         assert_eq!(shell.start_chain(), None, "and no chain was read");
-        shell.wait().expect("the shell ends");
+        assert!(ended_within_ten_seconds(&mut shell), "the shell ended");
     }
 
     /// A program that cannot be run is a start that failed: it is reported when the start is
